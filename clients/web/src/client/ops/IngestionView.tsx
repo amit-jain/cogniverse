@@ -63,8 +63,8 @@ export interface UploadProfile {
 
 export interface UploadTargets {
   backend: string;
-  /** Per content type, the profile an upload naming none goes to. */
-  default_profiles: Record<string, string>;
+  /** Per content type, the profiles an upload naming none goes to. */
+  default_profiles: Record<string, string[]>;
   profiles: UploadProfile[];
 }
 
@@ -216,12 +216,18 @@ export function unreadableReason(filename: string, profile: UploadProfile): stri
   return `${filename} ${what}; profile '${profile.name}' ingests ${profile.kind} files (${profile.extensions.join(', ')}).`;
 }
 
-/** The type default that reads ``filename``, the profile the runtime gives an
- * upload of it that names none. */
-export function defaultProfileFor(filename: string, targets: UploadTargets): string | undefined {
+/** The defaults of one content type that read ``filename``, the profiles the
+ * runtime gives an upload of it that names none. */
+export function defaultProfilesFor(filename: string, targets: UploadTargets): string[] {
   const suffix = suffixOf(filename);
-  const defaults = new Set(Object.values(targets.default_profiles));
-  return targets.profiles.find((profile) => defaults.has(profile.name) && profile.extensions.includes(suffix))?.name;
+  const reads = new Set(
+    targets.profiles.filter((profile) => profile.extensions.includes(suffix)).map((profile) => profile.name),
+  );
+  for (const names of Object.values(targets.default_profiles)) {
+    const reading = names.filter((name) => reads.has(name));
+    if (reading.length > 0) return reading;
+  }
+  return [];
 }
 
 /** A batch's line once every profile of it has ended, or how far it got. */
@@ -443,8 +449,7 @@ function UploadContent({
   const [refused, setRefused] = useState<string[]>([]);
   const action = useAction();
   const profiles = targets.data?.profiles ?? [];
-  const fileDefault = file && targets.data ? defaultProfileFor(file.name, targets.data) : undefined;
-  const selected = chosen ?? (fileDefault ? [fileDefault] : []);
+  const selected = chosen ?? (file && targets.data ? defaultProfilesFor(file.name, targets.data) : []);
   const selectedProfiles = profiles.filter((profile) => selected.includes(profile.name));
   const accept = [...new Set(selectedProfiles.flatMap((profile) => profile.extensions))].join(',');
   const unreadable = file

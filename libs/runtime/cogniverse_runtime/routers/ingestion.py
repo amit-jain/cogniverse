@@ -38,7 +38,6 @@ from cogniverse_core.registries.backend_registry import BackendRegistry, leased_
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import (
     get_config,
-    resolve_default_profile,
     resolve_default_profiles,
 )
 from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
@@ -361,7 +360,7 @@ def _upload_profile_unavailable(exc: Exception, tenant_id: str):
 def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     """The tenant's profiles that ingest an uploaded file, each with the
     kind of file it reads and the suffixes it accepts, and per content type
-    the profile an upload naming none goes to."""
+    the profiles an upload naming none goes to."""
     from cogniverse_runtime.ingestion.strategies import UPLOAD_TYPE_EXTENSIONS
 
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
@@ -395,9 +394,15 @@ def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     listed_types = {entry["name"]: entry["type"] for entry in listed}
     defaults = {}
     for content_type in UPLOAD_TYPE_EXTENSIONS:
-        default = resolve_default_profile(config, content_type)
-        if listed_types.get(default) == content_type:
-            defaults[content_type] = default
+        try:
+            names = resolve_default_profiles(config, content_type)
+        except ValueError as exc:
+            raise _UploadProfileConfigurationError(
+                f"tenant {tenant_id!r} {exc}"
+            ) from exc
+        names = [name for name in names if listed_types.get(name) == content_type]
+        if names:
+            defaults[content_type] = names
     return {"profiles": listed, "default_profiles": defaults}
 
 
@@ -409,8 +414,8 @@ async def list_upload_profiles(
     """What ``/ingestion/upload`` accepts for ``tenant_id``: the backend it
     ingests to, the profiles that ingest an uploaded file (name, type, the
     kind of file and its suffixes) and, per content type, the default profile
-    an upload naming none goes to (a type whose default cannot take uploads
-    is left out)."""
+    and the profiles beside it that an upload naming none goes to (a profile
+    that cannot take uploads is left out, and a type left with none)."""
     try:
         resolved = require_tenant_id(tenant_id, source="/ingestion/profiles")
     except ValueError as exc:

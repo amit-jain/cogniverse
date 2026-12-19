@@ -25,7 +25,11 @@ import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
 from cogniverse_core.common.media import MediaLocator
-from cogniverse_foundation.config.utils import get_config, resolve_default_profile
+from cogniverse_foundation.config.utils import (
+    get_config,
+    resolve_default_profile,
+    resolve_default_profiles,
+)
 from cogniverse_runtime.ingestion_worker.worker import _media_config_from_defaults
 from tests.system.minio_test_manager import MinIOTestManager
 from tests.utils.web_client import (
@@ -347,11 +351,11 @@ class TestIngestion:
     def test_a_file_the_profile_cannot_read_is_refused_with_the_reason(
         self, page, web_url, tenant, config_manager, minio, tmp_path
     ):
-        """A text file no default of the tenant reads ticks no profile; sent
-        to the default video profile it is refused when it is uploaded, with
-        the reason, and nothing is stored or queued."""
+        """A file no default of the tenant reads ticks no profile; sent to the
+        default video profile it is refused when it is uploaded, with the
+        reason, and nothing is stored or queued."""
         stored_before = _stored_keys(minio, tenant)
-        text = tmp_path / "zephyr_kangaroo.txt"
+        text = tmp_path / "zephyr_kangaroo.dat"
         text.write_text("A red kangaroo named Zephyr plays chess.\n")
         profile = resolve_default_profile(get_config(tenant, config_manager))
         _ingestion_view(page, web_url, tenant)
@@ -368,7 +372,7 @@ class TestIngestion:
         form.get_by_role("button", name="Upload and ingest").click()
 
         expect(form.get_by_role("alert")).to_have_text(
-            f"zephyr_kangaroo.txt is a .txt file; profile '{profile}' ingests "
+            f"zephyr_kangaroo.dat is a .dat file; profile '{profile}' ingests "
             "video files (.avi, .mkv, .mov, .mp4, .webm)."
         )
         expect(
@@ -458,7 +462,7 @@ def _second_video_profile(targets: dict) -> str:
         profile["name"]
         for profile in targets["profiles"]
         if profile["kind"] == "video"
-        and profile["name"] != targets["default_profiles"]["video"]
+        and profile["name"] not in targets["default_profiles"]["video"]
     ]
     assert others, targets
     return others[0]
@@ -478,17 +482,18 @@ class TestUploadChoices:
         self, page, web_url, runtime_url, tenant, config_manager, tmp_path
     ):
         """Nothing is checked until a file is picked; a photo checks the photo
-        default and a clip the video default, as an upload naming no profile
-        is routed."""
+        default, a document every document default that reads it and a clip
+        the video default, as an upload naming no profile is routed."""
         targets = _upload_targets(runtime_url, tenant)
         config = get_config(tenant, config_manager)
         default = resolve_default_profile(config, "video")
         photo_default = resolve_default_profile(config, "image")
+        document_defaults = resolve_default_profiles(config, "document")
         assert targets["tenant_id"] == tenant
         assert targets["backend"] == "vespa"
         assert targets["default_profiles"] == {
-            content_type: resolve_default_profile(config, content_type)
-            for content_type in ("video", "image", "audio", "code")
+            content_type: resolve_default_profiles(config, content_type)
+            for content_type in ("video", "image", "audio", "document", "code")
         }
         by_name = {profile["name"]: profile for profile in targets["profiles"]}
         assert by_name[default]["kind"] == "video"
@@ -522,6 +527,21 @@ class TestUploadChoices:
         expect(file_input).to_have_attribute(
             "accept", ",".join(by_name[photo_default]["extensions"])
         )
+
+        read_by_defaults = {}
+        for suffix in (".pdf", ".md"):
+            paper = tmp_path / f"dusk{suffix}"
+            paper.write_bytes(b"paper")
+            file_input.set_input_files(str(paper))
+            reading = sorted(
+                name
+                for name in document_defaults
+                if suffix in by_name[name]["extensions"]
+            )
+            for name in reading:
+                expect(_profile_box(page, name)).to_be_checked()
+            read_by_defaults[suffix] = (len(reading), _checked(page) == reading)
+        assert read_by_defaults == {".pdf": (2, True), ".md": (1, True)}
 
         clip = tmp_path / "dusk.mp4"
         clip.write_bytes(b"clip")

@@ -14,7 +14,7 @@ import {
   selfConsistencyLines,
   type ReviewedItem,
 } from '../src/client/ops/ApprovalsView';
-import { batchSummary, defaultProfileFor, ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
+import { batchSummary, defaultProfilesFor, ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
 import { jsonText, parseJsonObject, sameJson } from '../src/client/ops/forms';
 import { splitList, withSavedReviews } from '../src/client/ops/WorkflowReviewsView';
 import { matchingPoints } from '../src/client/ops/EmbeddingAtlasView';
@@ -341,33 +341,39 @@ describe('batchSummary', () => {
   });
 });
 
-describe('defaultProfileFor', () => {
+describe('defaultProfilesFor', () => {
   const targets = {
     backend: 'vespa',
-    default_profiles: { video: 'chunks', image: 'photos', document: 'pages' },
+    default_profiles: { video: ['chunks'], image: ['photos'], document: ['pages', 'pieces'] },
     profiles: [
       { name: 'chunks', type: 'video', kind: 'video', extensions: ['.mp4', '.webm'] },
       { name: 'frames', type: 'video', kind: 'video', extensions: ['.mp4', '.webm'] },
       { name: 'photos', type: 'image', kind: 'image', extensions: ['.jpg', '.png'] },
       { name: 'pages', type: 'document', kind: 'PDF', extensions: ['.pdf'] },
+      { name: 'pieces', type: 'document', kind: 'document', extensions: ['.md', '.pdf'] },
+      { name: 'soundtracks', type: 'audio', kind: 'video', extensions: ['.mp4'] },
       { name: 'songs', type: 'audio', kind: 'audio', extensions: ['.mp3'] },
     ],
   };
 
-  it("picks the default of the file's type", () => {
-    expect(['DUSK.MP4', 'dusk.png', 'paper.pdf'].map((name) => defaultProfileFor(name, targets))).toEqual([
-      'chunks',
-      'photos',
-      'pages',
-    ]);
+  it("picks every default of the file's type that reads it", () => {
+    expect(
+      ['DUSK.MP4', 'dusk.png', 'paper.pdf', 'notes.md'].map((name) => defaultProfilesFor(name, targets)),
+    ).toEqual([['chunks'], ['photos'], ['pages', 'pieces'], ['pieces']]);
   });
 
   it('picks none for a type without a default or a file no default reads', () => {
-    expect(['song.mp3', 'notes.txt', 'README'].map((name) => defaultProfileFor(name, targets))).toEqual([
-      undefined,
-      undefined,
-      undefined,
+    expect(['song.mp3', 'notes.txt', 'README'].map((name) => defaultProfilesFor(name, targets))).toEqual([
+      [],
+      [],
+      [],
     ]);
+  });
+
+  it('keeps to the first type whose defaults read the file', () => {
+    const both = { ...targets, default_profiles: { ...targets.default_profiles, audio: ['soundtracks'] } };
+
+    expect(defaultProfilesFor('dusk.mp4', both)).toEqual(['chunks']);
   });
 });
 

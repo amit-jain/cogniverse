@@ -1187,9 +1187,9 @@ def test_profiles_lists_what_an_upload_can_go_to(upload_client):
         "tenant_id": "acme:acme",
         "backend": "vespa",
         "default_profiles": {
-            "video": _TENANT_DEFAULT_PROFILE,
-            "image": _IMAGE_FILE_PROFILE,
-            "document": _PDF_DOCUMENT_PROFILE,
+            "video": [_TENANT_DEFAULT_PROFILE],
+            "image": [_IMAGE_FILE_PROFILE],
+            "document": [_PDF_DOCUMENT_PROFILE],
         },
         "profiles": [
             entry(_AUDIO_FILE_PROFILE, "audio", "audio", AUDIO_EXTENSIONS),
@@ -1216,10 +1216,42 @@ def test_profiles_leaves_out_a_default_that_cannot_take_uploads(upload_client):
     resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["default_profiles"] == {"document": _PDF_DOCUMENT_PROFILE}
+    assert resp.json()["default_profiles"] == {"document": [_PDF_DOCUMENT_PROFILE]}
     assert _UNSEGMENTED_PROFILE not in [
         profile["name"] for profile in resp.json()["profiles"]
     ]
+
+
+def test_profiles_lists_the_profiles_beside_a_default_after_it(upload_client):
+    client, _, state = upload_client
+    _pages_beside_text(state)
+
+    resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["default_profiles"] == {
+        "video": [_TENANT_DEFAULT_PROFILE],
+        "image": [_IMAGE_FILE_PROFILE],
+        "document": [_PDF_DOCUMENT_PROFILE, _TEXT_DOCUMENT_PROFILE],
+    }
+
+
+def test_profiles_answers_503_for_a_malformed_beside_list(upload_client):
+    client, _, state = upload_client
+    state["document_default"] = {
+        "profile": _PDF_DOCUMENT_PROFILE,
+        "beside": _TEXT_DOCUMENT_PROFILE,
+    }
+
+    resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json() == {
+        "detail": (
+            "tenant 'acme:acme' backend.default_profiles.document.beside must be "
+            f"a list of profile names, got '{_TEXT_DOCUMENT_PROFILE}'"
+        )
+    }
 
 
 def test_profiles_refuses_a_malformed_tenant(upload_client):
@@ -1290,18 +1322,18 @@ async def test_concurrent_profile_listings_each_name_their_tenants_default(
             200,
             "alpha:alpha",
             {
-                "video": _TENANT_DEFAULT_PROFILE,
-                "image": _IMAGE_FILE_PROFILE,
-                "document": _PDF_DOCUMENT_PROFILE,
+                "video": [_TENANT_DEFAULT_PROFILE],
+                "image": [_IMAGE_FILE_PROFILE],
+                "document": [_PDF_DOCUMENT_PROFILE],
             },
         ),
         (
             200,
             "beta:beta",
             {
-                "video": _EXPLICIT_PROFILE,
-                "image": _IMAGE_FILE_PROFILE,
-                "document": _PDF_DOCUMENT_PROFILE,
+                "video": [_EXPLICIT_PROFILE],
+                "image": [_IMAGE_FILE_PROFILE],
+                "document": [_PDF_DOCUMENT_PROFILE],
             },
         ),
     ]
