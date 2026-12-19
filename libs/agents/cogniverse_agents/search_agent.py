@@ -48,6 +48,7 @@ from pydantic import BaseModel, Field
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
 from cogniverse_agents.search.second_pass import (
+    SECOND_PASS_TIER_FIELDS,
     second_pass_depth,
     second_pass_order,
 )
@@ -2821,11 +2822,13 @@ class SearchAgent(
         # Build context from results for RLM decision
         results_context = "\n".join(
             [
+        tier_field = SECOND_PASS_TIER_FIELDS.get(modality)
                 f"Result {i + 1}: {r.get('summary', r.get('title', str(r)))}"
                 for i, r in enumerate(results[:20])
             ]
         )
 
+            [result.get(tier_field) for result in results] if tier_field else None,
         if self.should_use_rlm_for_query(input.rlm, results_context):
             self.emit_progress("rlm_synthesis", "Synthesizing answer with RLM...")
             logger.info(f"RLM enabled for query: {query[:50]}...")

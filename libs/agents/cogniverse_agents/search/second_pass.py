@@ -14,6 +14,8 @@ import numpy as np
 
 RRF_K = 60
 SECOND_PASS_SOURCES = frozenset({"document", "wiki"})
+# Per source, the field of a hit that its ranking orders by before the match.
+SECOND_PASS_TIER_FIELDS = {"wiki": "origin"}
 
 
 def maxsim(query_tokens: np.ndarray, text_tokens: np.ndarray) -> float:
@@ -22,12 +24,17 @@ def maxsim(query_tokens: np.ndarray, text_tokens: np.ndarray) -> float:
 
 
 async def second_pass_order(
-    config: Any, source: str, query: str, texts: Sequence[Optional[str]]
+    config: Any,
+    source: str,
+    query: str,
+    texts: Sequence[Optional[str]],
+    tiers: Optional[Sequence[Any]] = None,
 ) -> List[int]:
     """The positions of ``texts`` after the configured second pass for
-    ``source``: unchanged when ``config`` turns none on for it. The encoder is
-    the configured profile's, resolved through its inference service; the
-    encodes run off the event loop."""
+    ``source``: unchanged when ``config`` turns none on for it. A hit moves
+    only among the hits sharing its entry in ``tiers``. The encoder is the
+    configured profile's, resolved through its inference service; the encodes
+    run off the event loop."""
     import asyncio
 
     from cogniverse_core.query.encoders import QueryEncoderFactory
@@ -36,7 +43,7 @@ async def second_pass_order(
     unchanged = list(range(len(texts)))
     if settings is None or source not in settings["sources"]:
         return unchanged
-    if len(_scored(texts, settings["max_candidates"])) < 2:
+    if not _compared(texts, tiers, settings["max_candidates"]):
         return unchanged
     encoder = await asyncio.to_thread(
         QueryEncoderFactory.create_encoder, settings["profile"], config=config
@@ -45,6 +52,7 @@ async def second_pass_order(
         LateInteractionSecondPass(encoder.model, settings["max_candidates"]).order,
         query,
         list(texts),
+        tiers,
     )
 
 
@@ -62,9 +70,31 @@ def second_pass_depth(config: Any, source: str, requested: int) -> int:
     )
 
 
-def _scored(texts: Sequence[Optional[str]], top_n: int) -> List[int]:
-    """Positions among the first ``top_n`` hits that have text to score."""
-    return [i for i in range(min(top_n, len(texts))) if texts[i] and texts[i].strip()]
+def _tier_places(
+    texts: Sequence[Optional[str]], tiers: Optional[Sequence[Any]], top_n: int
+) -> List[List[int]]:
+    """The places among the first ``top_n`` hits that each tier holds, in
+    retrieval order; one tier of them all when ``tiers`` is None."""
+    if tiers is not None and len(tiers) != len(texts):
+        raise ValueError(
+            f"second pass was given {len(texts)} hits and {len(tiers)} tiers"
+        )
+    places: dict[Any, List[int]] = {}
+    for i in range(min(top_n, len(texts))):
+        places.setdefault(tiers[i] if tiers is not None else None, []).append(i)
+    return list(places.values())
+
+
+def _compared(
+    texts: Sequence[Optional[str]], tiers: Optional[Sequence[Any]], top_n: int
+) -> List[int]:
+    """Positions the model scores: hits with text whose tier has another."""
+    compared = []
+    for places in _tier_places(texts, tiers, top_n):
+        with_text = [i for i in places if texts[i] and texts[i].strip()]
+        if len(with_text) > 1:
+            compared.extend(with_text)
+    return sorted(compared)
 
 
 def second_pass_settings(config: Any) -> Optional[dict]:
@@ -119,8 +149,9 @@ class LateInteractionSecondPass:
     """Re-orders the first ``top_n`` hits of a search.
 
     ``model`` is a ColBERT model: ``encode(texts, is_query=...)`` returns one
-    per-token matrix per text. The model's order permutes the hits that have
-    text among the places they hold; a hit with no text keeps its place in
+    per-token matrix per text. Within each tier, the model's order permutes
+    the hits that have text among the places they hold, and the fused order
+    fills the places the tier holds; a hit with no text keeps its place in
     both orders. Hits past ``top_n`` follow in their retrieval order.
     """
 
@@ -128,32 +159,41 @@ class LateInteractionSecondPass:
         self._model = model
         self._top_n = top_n
 
-    def order(self, query: str, texts: Sequence[Optional[str]]) -> List[int]:
+    def order(
+        self,
+        query: str,
+        texts: Sequence[Optional[str]],
+        tiers: Optional[Sequence[Any]] = None,
+    ) -> List[int]:
         """The positions of ``texts`` in their order after the second pass."""
-        head = min(self._top_n, len(texts))
-        scored = _scored(texts, self._top_n)
-        if len(scored) < 2:
-            return list(range(len(texts)))
+        ordered = list(range(len(texts)))
+        compared = _compared(texts, tiers, self._top_n)
+        if not compared:
+            return ordered
         query_tokens = np.asarray(
             self._model.encode([query], is_query=True)[0], dtype=np.float32
         )
-        matrices = self._model.encode([texts[i] for i in scored], is_query=False)
-        if len(matrices) != len(scored):
+        matrices = self._model.encode([texts[i] for i in compared], is_query=False)
+        if len(matrices) != len(compared):
             raise RuntimeError(
-                f"second pass encoded {len(scored)} texts and got "
+                f"second pass encoded {len(compared)} texts and got "
                 f"{len(matrices)} matrices"
             )
         scores = {
             i: maxsim(query_tokens, np.asarray(matrix, dtype=np.float32))
-            for i, matrix in zip(scored, matrices)
+            for i, matrix in zip(compared, matrices)
         }
-        rescored = sorted(scored, key=lambda i: (-scores[i], i))
-        model_place = {i: i for i in range(head)}
-        for place, i in zip(scored, rescored):
-            model_place[i] = place
-        points = {
-            i: 1.0 / (RRF_K + i + 1) + 1.0 / (RRF_K + model_place[i] + 1)
-            for i in range(head)
-        }
-        fused = sorted(range(head), key=lambda i: (-points[i], i))
-        return fused + list(range(head, len(texts)))
+        for places in _tier_places(texts, tiers, self._top_n):
+            rank = {i: n for n, i in enumerate(places)}
+            scored = [i for i in places if i in scores]
+            model_rank = dict(rank)
+            for holder, i in zip(scored, sorted(scored, key=lambda i: (-scores[i], i))):
+                model_rank[i] = rank[holder]
+            points = {
+                i: 1.0 / (RRF_K + rank[i] + 1) + 1.0 / (RRF_K + model_rank[i] + 1)
+                for i in places
+            }
+            fused = sorted(places, key=lambda i: (-points[i], i))
+            for place, i in zip(places, fused):
+                ordered[place] = i
+        return ordered

@@ -86,6 +86,78 @@ def test_a_hit_without_text_keeps_its_place_in_both_orders():
     assert model.calls[1] == (("alpha", "charlie", "delta"), False)
 
 
+def test_a_hit_is_reordered_only_among_the_hits_of_its_own_tier():
+    """Retrieval ranks the saved tier above the filed one. charlie, the
+    model's best, is filed: it moves up its tier and stays below every saved
+    hit. Without tiers the order is delta, alpha, charlie, bravo, echo."""
+    model = _ScoringModel()
+    texts = ["alpha", "delta", "bravo", "echo", "charlie"]
+    tiers = ["saved", "saved", "filed", "filed", "filed"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
+    untiered = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
+
+    # Saved: the model ranks delta, alpha; both tie on 1/61 + 1/62 and keep
+    # their retrieval order. Filed: the model ranks charlie, echo, bravo;
+    # bravo and charlie tie on 1/61 + 1/63 above echo's 2/62.
+    assert [texts[i] for i in order] == ["alpha", "delta", "bravo", "charlie", "echo"]
+    assert [texts[i] for i in untiered] == [
+        "delta",
+        "alpha",
+        "charlie",
+        "bravo",
+        "echo",
+    ]
+    assert model.calls[1] == (tuple(texts), False)
+
+
+def test_tiers_interleaved_in_retrieval_each_keep_their_own_places():
+    """Hits of one tier permute among the places that tier holds, wherever
+    those places are."""
+    model = _ScoringModel()
+    texts = ["alpha", "charlie", "bravo", "delta", "echo"]
+    tiers = ["a", "b", "a", "b", "a"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
+
+    # Tier a holds places 1, 3, 5 with alpha, bravo, echo; the model ranks
+    # echo, bravo, alpha, so alpha and echo tie on 1/61 + 1/63 above bravo's
+    # 2/62. Tier b holds places 2, 4 with charlie, delta, as the model ranks
+    # them.
+    assert [texts[i] for i in order] == ["alpha", "charlie", "echo", "delta", "bravo"]
+
+
+def test_a_tier_with_one_text_is_not_sent_to_the_model():
+    model = _ScoringModel()
+    texts = ["alpha", "bravo", "charlie", None]
+    tiers = ["saved", "saved", "filed", "filed"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
+
+    assert order == [0, 1, 2, 3]
+    assert model.calls == [((QUERY,), True), (("alpha", "bravo"), False)]
+
+
+def test_tiers_of_single_texts_call_no_model():
+    model = _ScoringModel()
+
+    order = LateInteractionSecondPass(model, top_n=10).order(
+        QUERY, ["alpha", "bravo", "charlie"], ["saved", "filed", "index"]
+    )
+
+    assert order == [0, 1, 2]
+    assert model.calls == []
+
+
+def test_tiers_that_do_not_cover_every_hit_are_refused():
+    with pytest.raises(ValueError) as refused:
+        LateInteractionSecondPass(_ScoringModel(), top_n=10).order(
+            QUERY, ["alpha", "bravo"], ["saved"]
+        )
+
+    assert str(refused.value) == "second pass was given 2 hits and 1 tiers"
+
+
 @pytest.mark.parametrize(
     "texts",
     [[], ["alpha"], [None, None, None], ["alpha", "", "   "], [None, "bravo"]],

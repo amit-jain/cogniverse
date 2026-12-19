@@ -704,9 +704,12 @@ MaxSim with the ColBERT encoder of the named `profile`
 (`document_text_semantic`, LateOn), fuse that order with the retrieval order
 by reciprocal rank (k = 60, ties keeping retrieval order), and return the
 requested count. A hit without text, such as a page image, keeps its place in
-both orders, and hits past `max_candidates` follow unchanged. The encoder is
-resolved only when two or more hits have text; an encoder that does not
-answer fails the search.
+both orders, and hits past `max_candidates` follow unchanged. A wiki page
+moves only among the pages of its own `origin` (`SECOND_PASS_TIER_FIELDS`),
+which the wiki ranking orders by before the match, so a saved page stays
+above a filed answer and the index page. The encoder is resolved only when
+two or more hits of one tier have text; an encoder that does not answer fails
+the search.
 
 ## Reranking Strategies
 
