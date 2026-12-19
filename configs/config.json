@@ -466,8 +466,7 @@
     "enabled": true,
     "second_pass": {
       "sources": [
-        "document",
-        "wiki"
+        "document"
       ],
       "profile": "document_text_semantic",
       "overfetch": 10,
@@ -1475,7 +1474,7 @@
         "profile": "image_embeddinggemma2_sv"
       },
       "audio": {
-        "profile": "audio_embeddinggemma2"
+        "profile": "audio_clap_semantic"
       },
       "document": {
         "profile": "document_embeddinggemma2_sv",

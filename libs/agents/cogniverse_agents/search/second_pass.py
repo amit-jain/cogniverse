@@ -1,9 +1,7 @@
 """A late-interaction second pass over the first hits of a search.
 
-The retrieval order of a search's first hits is fused with their order under
-a ColBERT model's MaxSim score against the query. Fusion is reciprocal rank,
-so a hit both orders agree on stays put and a hit the model ranks well moves
-up, without either score scale entering the result.
+The first hits of a search that carry text are put in the order of a ColBERT
+model's MaxSim score against the query. A hit with no text keeps its place.
 """
 
 from __future__ import annotations
@@ -12,7 +10,6 @@ from typing import Any, List, Mapping, Optional, Sequence
 
 import numpy as np
 
-RRF_K = 60
 SECOND_PASS_SOURCES = frozenset({"document", "wiki"})
 # Per source, the field of a hit that its ranking orders by before the match.
 SECOND_PASS_TIER_FIELDS = {"wiki": "origin"}
@@ -149,10 +146,10 @@ class LateInteractionSecondPass:
     """Re-orders the first ``top_n`` hits of a search.
 
     ``model`` is a ColBERT model: ``encode(texts, is_query=...)`` returns one
-    per-token matrix per text. Within each tier, the model's order permutes
-    the hits that have text among the places they hold, and the fused order
-    fills the places the tier holds; a hit with no text keeps its place in
-    both orders. Hits past ``top_n`` follow in their retrieval order.
+    per-token matrix per text. Within each tier, the hits that have text take
+    the places they hold in the order of their MaxSim score, equal scores in
+    retrieval order; a hit with no text keeps its place. Hits past ``top_n``
+    follow in their retrieval order.
     """
 
     def __init__(self, model: Any, top_n: int) -> None:
@@ -184,16 +181,7 @@ class LateInteractionSecondPass:
             for i, matrix in zip(compared, matrices)
         }
         for places in _tier_places(texts, tiers, self._top_n):
-            rank = {i: n for n, i in enumerate(places)}
             scored = [i for i in places if i in scores]
-            model_rank = dict(rank)
-            for holder, i in zip(scored, sorted(scored, key=lambda i: (-scores[i], i))):
-                model_rank[i] = rank[holder]
-            points = {
-                i: 1.0 / (RRF_K + rank[i] + 1) + 1.0 / (RRF_K + model_rank[i] + 1)
-                for i in places
-            }
-            fused = sorted(places, key=lambda i: (-points[i], i))
-            for place, i in zip(places, fused):
+            for place, i in zip(scored, sorted(scored, key=lambda i: (-scores[i], i))):
                 ordered[place] = i
         return ordered

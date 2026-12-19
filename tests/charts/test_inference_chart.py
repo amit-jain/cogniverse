@@ -1130,7 +1130,7 @@ def test_rocm_overlay_selects_the_shipped_default_video_and_image_profiles():
     assert shipped == {
         "video": {"profile": _DEFAULT_VIDEO_PROFILE},
         "image": {"profile": "image_embeddinggemma2_sv"},
-        "audio": {"profile": "audio_embeddinggemma2"},
+        "audio": {"profile": "audio_clap_semantic"},
         "document": {
             "profile": "document_embeddinggemma2_sv",
             "beside": ["document_text_semantic"],
@@ -1990,6 +1990,32 @@ def _runtime_startup_budget(docs: list[dict]) -> int:
         probe["initialDelaySeconds"]
         + probe["periodSeconds"] * probe["failureThreshold"]
     )
+
+
+def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
+    """On the ROCm image the pod answers /health 10 minutes after it starts
+    and peaks at 5.7 GiB on the way. Liveness must not act before then (a
+    restart begins the graph capture again) and the limit must hold the peak."""
+    docs = _render("inference.pplx_embed.enabled=true", values="values.rocm.yaml")
+    (pod,) = [
+        d
+        for d in docs
+        if d.get("kind") == "Deployment"
+        and d["metadata"]["name"] == "cogniverse-pplx-embed"
+    ]
+    (container,) = pod["spec"]["template"]["spec"]["containers"]
+
+    assert container["livenessProbe"] == {
+        "httpGet": {"path": "/health", "port": 8000},
+        "initialDelaySeconds": 900,
+        "periodSeconds": 30,
+        "timeoutSeconds": 5,
+        "failureThreshold": 10,
+    }
+    assert container["resources"] == {
+        "limits": {"cpu": "2", "memory": "7Gi"},
+        "requests": {"cpu": "500m", "memory": "7Gi"},
+    }
 
 
 def test_each_runtime_call_is_bounded_by_one_deploy_attempt():

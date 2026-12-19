@@ -58,7 +58,9 @@ def lateon_url(remote_inference):
     QueryEncoderFactory._encoder_cache.clear()
 
 
-def test_the_served_model_scores_the_answer_highest_and_fusion_lifts_it(lateon_url):
+def test_the_served_model_scores_the_answer_highest_and_the_pass_puts_it_first(
+    lateon_url,
+):
     model = ColBERTQueryEncoder(
         "lightonai/LateOn", embedding_dim=128, inference_service_url=lateon_url
     ).model
@@ -68,21 +70,21 @@ def test_the_served_model_scores_the_answer_highest_and_fusion_lifts_it(lateon_u
         for matrix in model.encode(TEXTS, is_query=False)
     ]
 
-    fused = LateInteractionSecondPass(model, top_n=10).order(QUERY, TEXTS)
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, TEXTS)
 
     assert scores.index(max(scores)) == 2
-    # The model's first place lifts the answer from third to second: its
-    # 1/63 + 1/61 passes whichever sentence the model puts last, and the
-    # sentence retrieved first keeps the lead on 1/61 plus second or third.
-    assert fused == [0, 2, 1]
+    assert sorted(range(len(TEXTS)), key=lambda i: -scores[i]) == [2, 1, 0]
+    # The answer, retrieved last, is first; the tram sentence scores above
+    # the bread one.
+    assert order == [2, 1, 0]
 
 
 @pytest.mark.asyncio
-async def test_the_shipped_second_pass_reorders_documents_and_wiki_only(lateon_url):
+async def test_the_shipped_second_pass_reorders_documents_only(lateon_url):
     config = _config(lateon_url)
 
     assert second_pass_settings(config) == {
-        "sources": ("document", "wiki"),
+        "sources": ("document",),
         "profile": "document_text_semantic",
         "overfetch": 10,
         "max_candidates": 100,
@@ -90,7 +92,7 @@ async def test_the_shipped_second_pass_reorders_documents_and_wiki_only(lateon_u
     assert [
         await second_pass_order(config, source, QUERY, TEXTS)
         for source in ("document", "wiki", "video", "audio")
-    ] == [[0, 2, 1], [0, 2, 1], [0, 1, 2], [0, 1, 2]]
+    ] == [[2, 1, 0], [0, 1, 2], [0, 1, 2], [0, 1, 2]]
 
 
 @pytest.mark.asyncio

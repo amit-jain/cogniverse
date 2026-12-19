@@ -71,7 +71,6 @@ _SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
 _FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
 _CLAP_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
-_GEMMA_AUDIO = {"audio": {"profile": "audio_embeddinggemma2"}}
 # A document default; the page profiles index the text profile beside them.
 _TEXT_DOCUMENT = {"document": {"profile": "document_text_semantic"}}
 _GEMMA_DOCUMENT = {
@@ -91,11 +90,12 @@ _SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
 _SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
 # What the base values select: no visual or acoustic embedder is enabled there.
 _BASE_SOURCES = {**_TEXT_DOCUMENT, **_SELECTED_TEXT}
-# The memory-limited selection: every media type on EmbeddingGemma 2.
+# The memory-limited selection: video, photos and document pages on
+# EmbeddingGemma 2, audio on the CLAP encoder that also detects voice.
 _SELECTED = {
     **_SELECTED_VIDEO,
     **_SELECTED_IMAGE,
-    **_GEMMA_AUDIO,
+    **_CLAP_AUDIO,
     **_GEMMA_DOCUMENT,
     **_SELECTED_TEXT,
 }

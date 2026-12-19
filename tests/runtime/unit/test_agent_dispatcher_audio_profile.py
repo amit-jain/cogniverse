@@ -36,42 +36,42 @@ def _deployed(*schemas: str):
     return lambda schema: schema in schemas
 
 
-def test_both_deployed_searches_the_shipped_default_omni_profile():
+def test_both_deployed_searches_the_shipped_default_clap_profile():
     target = audio_search_target(
         SHIPPED, URLS, _deployed("audio_content", "audio_embeddinggemma2")
     )
 
-    assert SHIPPED["default_profiles"]["audio"] == {"profile": "audio_embeddinggemma2"}
-    assert target == OMNI_TARGET
+    assert SHIPPED["default_profiles"]["audio"] == {"profile": "audio_clap_semantic"}
+    assert target == CLAP_TARGET
 
 
-def test_a_tenant_defaulting_to_the_clap_profile_searches_it():
+def test_a_tenant_defaulting_to_the_omni_profile_searches_it():
     backend = {
         **SHIPPED,
-        "default_profiles": {"audio": {"profile": "audio_clap_semantic"}},
+        "default_profiles": {"audio": {"profile": "audio_embeddinggemma2"}},
     }
 
     target = audio_search_target(
         backend, URLS, _deployed("audio_content", "audio_embeddinggemma2")
     )
 
-    assert target == CLAP_TARGET
+    assert target == OMNI_TARGET
 
 
-def test_a_tenant_with_only_the_clap_schema_searches_it_despite_the_default():
-    assert audio_search_target(SHIPPED, URLS, _deployed("audio_content")) == (
+def test_a_tenant_with_only_the_clap_schema_searches_it_despite_an_omni_default():
+    backend = {
+        **SHIPPED,
+        "default_profiles": {"audio": {"profile": "audio_embeddinggemma2"}},
+    }
+
+    assert audio_search_target(backend, URLS, _deployed("audio_content")) == (
         CLAP_TARGET
     )
 
 
-def test_a_tenant_with_only_the_omni_schema_searches_it_despite_a_clap_default():
-    backend = {
-        **SHIPPED,
-        "default_profiles": {"audio": {"profile": "audio_clap_semantic"}},
-    }
-
+def test_a_tenant_with_only_the_omni_schema_searches_it_despite_the_default():
     assert (
-        audio_search_target(backend, URLS, _deployed("audio_embeddinggemma2"))
+        audio_search_target(SHIPPED, URLS, _deployed("audio_embeddinggemma2"))
         == OMNI_TARGET
     )
 

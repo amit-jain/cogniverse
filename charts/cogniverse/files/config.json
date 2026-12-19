@@ -387,8 +387,7 @@
     "enabled": true,
     "second_pass": {
       "sources": [
-        "document",
-        "wiki"
+        "document"
       ],
       "profile": "document_text_semantic",
       "overfetch": 10,

@@ -1,7 +1,7 @@
-"""The second pass fuses a search's retrieval order with a ColBERT model's
-order by reciprocal rank. The model here is exact arithmetic: every text and
-query is one unit token, so a text's MaxSim score is its dot product with the
-query and the expected orders can be written out."""
+"""The second pass puts a search's first hits in a ColBERT model's order. The
+model here is exact arithmetic: every text and query is one unit token, so a
+text's MaxSim score is its dot product with the query and the expected orders
+can be written out."""
 
 from __future__ import annotations
 
@@ -20,7 +20,14 @@ from cogniverse_agents.search.second_pass import (
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 # text -> its score against QUERY
-SCORES = {"alpha": 0.1, "bravo": 0.2, "charlie": 0.9, "delta": 0.6, "echo": 0.3}
+SCORES = {
+    "alpha": 0.1,
+    "bravo": 0.2,
+    "charlie": 0.9,
+    "delta": 0.6,
+    "echo": 0.3,
+    "foxtrot": 0.6,
+}
 QUERY = "which one"
 
 
@@ -46,17 +53,29 @@ def test_maxsim_sums_each_query_tokens_best_match():
     assert maxsim(query, text) == pytest.approx(0.5 + 0.9)
 
 
-def test_a_hit_the_model_ranks_first_moves_up_and_agreement_stays_put():
-    """Retrieval alpha, bravo, charlie, delta; the model ranks charlie, delta,
-    bravo, alpha. Reciprocal-rank points: charlie 1/63+1/61, alpha 1/61+1/64,
-    bravo 1/62+1/63, delta 1/64+1/62."""
+def test_the_hits_take_the_models_order_whatever_their_retrieval_order():
+    """Retrieval alpha, bravo, charlie, delta; the model scores charlie 0.9,
+    delta 0.6, bravo 0.2, alpha 0.1. The hit retrieved first is the model's
+    last and ends last."""
     model = _ScoringModel()
     texts = ["alpha", "bravo", "charlie", "delta"]
 
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
 
-    assert [texts[i] for i in order] == ["charlie", "alpha", "bravo", "delta"]
+    assert [texts[i] for i in order] == ["charlie", "delta", "bravo", "alpha"]
     assert model.calls == [((QUERY,), True), (tuple(texts), False)]
+
+
+def test_hits_the_model_scores_equally_keep_their_retrieval_order():
+    model = _ScoringModel()
+
+    assert [
+        LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
+        for texts in (
+            ["alpha", "foxtrot", "delta", "charlie"],
+            ["alpha", "delta", "foxtrot", "charlie"],
+        )
+    ] == [[3, 1, 2, 0], [3, 1, 2, 0]]
 
 
 def test_hits_past_top_n_follow_in_retrieval_order_unscored():
@@ -65,31 +84,27 @@ def test_hits_past_top_n_follow_in_retrieval_order_unscored():
 
     order = LateInteractionSecondPass(model, top_n=3).order(QUERY, texts)
 
-    # Among the first three the model ranks charlie, bravo, alpha. alpha and
-    # charlie tie on 1/61 + 1/63 and keep their retrieval order; bravo's 2/62
-    # is lower.
-    assert [texts[i] for i in order] == ["alpha", "charlie", "bravo", "delta", "echo"]
+    # delta scores above bravo and alpha and is past the first three.
+    assert [texts[i] for i in order] == ["charlie", "bravo", "alpha", "delta", "echo"]
     assert model.calls[1] == (("alpha", "bravo", "charlie"), False)
 
 
-def test_a_hit_without_text_keeps_its_place_in_both_orders():
-    """The second hit has no text (a page image): the model permutes the
-    others among places 1, 3 and 4, and the textless hit counts place 2 twice."""
+def test_a_hit_without_text_keeps_its_place():
+    """The second hit has no text (a page image): the model orders the others
+    charlie, delta, alpha among places 1, 3 and 4."""
     model = _ScoringModel()
     texts = ["alpha", None, "charlie", "delta"]
 
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
 
-    # Model places: charlie 1, delta 3, alpha 4. Points: charlie 1/63+1/61,
-    # textless 2/62, delta 1/64+1/63, alpha 1/61+1/64.
-    assert order == [2, 1, 0, 3]
+    assert order == [2, 1, 3, 0]
     assert model.calls[1] == (("alpha", "charlie", "delta"), False)
 
 
 def test_a_hit_is_reordered_only_among_the_hits_of_its_own_tier():
     """Retrieval ranks the saved tier above the filed one. charlie, the
     model's best, is filed: it moves up its tier and stays below every saved
-    hit. Without tiers the order is delta, alpha, charlie, bravo, echo."""
+    hit. Without tiers it is first."""
     model = _ScoringModel()
     texts = ["alpha", "delta", "bravo", "echo", "charlie"]
     tiers = ["saved", "saved", "filed", "filed", "filed"]
@@ -97,16 +112,13 @@ def test_a_hit_is_reordered_only_among_the_hits_of_its_own_tier():
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
     untiered = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
 
-    # Saved: the model ranks delta, alpha; both tie on 1/61 + 1/62 and keep
-    # their retrieval order. Filed: the model ranks charlie, echo, bravo;
-    # bravo and charlie tie on 1/61 + 1/63 above echo's 2/62.
-    assert [texts[i] for i in order] == ["alpha", "delta", "bravo", "charlie", "echo"]
+    assert [texts[i] for i in order] == ["delta", "alpha", "charlie", "echo", "bravo"]
     assert [texts[i] for i in untiered] == [
-        "delta",
-        "alpha",
         "charlie",
-        "bravo",
+        "delta",
         "echo",
+        "bravo",
+        "alpha",
     ]
     assert model.calls[1] == (tuple(texts), False)
 
@@ -121,10 +133,9 @@ def test_tiers_interleaved_in_retrieval_each_keep_their_own_places():
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
 
     # Tier a holds places 1, 3, 5 with alpha, bravo, echo; the model ranks
-    # echo, bravo, alpha, so alpha and echo tie on 1/61 + 1/63 above bravo's
-    # 2/62. Tier b holds places 2, 4 with charlie, delta, as the model ranks
-    # them.
-    assert [texts[i] for i in order] == ["alpha", "charlie", "echo", "delta", "bravo"]
+    # echo, bravo, alpha. Tier b holds places 2, 4 with charlie, delta, as the
+    # model ranks them.
+    assert [texts[i] for i in order] == ["echo", "charlie", "bravo", "delta", "alpha"]
 
 
 def test_a_tier_with_one_text_is_not_sent_to_the_model():
@@ -134,7 +145,7 @@ def test_a_tier_with_one_text_is_not_sent_to_the_model():
 
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts, tiers)
 
-    assert order == [0, 1, 2, 3]
+    assert order == [1, 0, 2, 3]
     assert model.calls == [((QUERY,), True), (("alpha", "bravo"), False)]
 
 
@@ -326,12 +337,12 @@ def test_a_search_retrieves_ten_times_what_it_returns_up_to_the_ceiling():
 
 def test_a_hit_retrieved_below_the_requested_count_is_promoted_into_it():
     """Three hits are asked for and the best text is retrieved fourth. Seen by
-    the pass, its 1/64 + 1/61 passes the second hit's 1/62 + 1/63 and puts
-    the third hit, which the model ranks last, out of the three."""
+    the pass it is first, and the third hit, which the model ranks last, is
+    out of the three."""
     model = _ScoringModel()
     texts = ["delta", "echo", "alpha", "charlie", "bravo"]
 
     order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
 
-    assert [texts[i] for i in order][:3] == ["delta", "charlie", "echo"]
+    assert [texts[i] for i in order][:3] == ["charlie", "delta", "echo"]
     assert [texts[i] for i in range(3)] == ["delta", "echo", "alpha"]

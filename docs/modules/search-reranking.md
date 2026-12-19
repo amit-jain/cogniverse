@@ -696,15 +696,15 @@ async def apply_reranking_to_traces(
 ## Second Pass
 
 `reranking.enabled` turns on `reranking.second_pass` for the sources it lists
-(`document`, `wiki`). A search of such a source retrieves `overfetch` (10)
-times the requested count, up to `max_candidates` (100) and never fewer than
-requested, so a request for 3 hits retrieves 30. `DocumentAgent` and
-`SearchAgent` score the retrieved hits that have text against the query by
-MaxSim with the ColBERT encoder of the named `profile`
-(`document_text_semantic`, LateOn), fuse that order with the retrieval order
-by reciprocal rank (k = 60, ties keeping retrieval order), and return the
-requested count. A hit without text, such as a page image, keeps its place in
-both orders, and hits past `max_candidates` follow unchanged. A wiki page
+(`document` as shipped; `wiki` is the other source it accepts). A search of
+such a source retrieves `overfetch` (10) times the requested count, up to
+`max_candidates` (100) and never fewer than requested, so a request for 3 hits
+retrieves 30. `DocumentAgent` and `SearchAgent` score the retrieved hits that
+have text against the query by MaxSim with the ColBERT encoder of the named
+`profile` (`document_text_semantic`, LateOn), put those hits in the order of
+that score among the places they hold (equal scores keep retrieval order),
+and return the requested count. A hit without text, such as a page image,
+keeps its place, and hits past `max_candidates` follow unchanged. A wiki page
 moves only among the pages of its own `origin` (`SECOND_PASS_TIER_FIELDS`),
 which the wiki ranking orders by before the match, so a saved page stays
 above a filed answer and the index page. The encoder is resolved only when

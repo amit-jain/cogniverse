@@ -1617,7 +1617,7 @@ class TestStreamingAgentConstruction:
                 agent._audio_profile,
                 agent._audio_schema,
                 agent._acoustic_service,
-            ) == ("audio_embeddinggemma2", "audio_embeddinggemma2", "vllm_omni_embed")
+            ) == ("audio_clap_semantic", "audio_content", "clap_embed")
         if capability == "document_analysis":
             # On the tenant's document default and the profile beside it.
             assert (

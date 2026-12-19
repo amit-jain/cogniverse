@@ -516,15 +516,16 @@ async def test_visual_returns_limit_distinct_documents_by_best_page(
 async def test_hybrid_fuses_per_document_rankings(agent):
     results = await agent.search_documents(QUERY, strategy="hybrid", limit=3)
 
-    # visual [driveway, yard, stonewall] and text [stonewall, driveway, campfire]
+    # visual [driveway, yard, stonewall] and text [stonewall, driveway, campfire]:
+    # each document on the better of its ranks, the text search's first on a tie
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 61 + 1 / 62),
-        ("stonewall", 1 / 63 + 1 / 61),
+        ("stonewall", 1 / 61),
+        ("driveway", 1 / 61),
         ("yard", 1 / 62),
     ]
     assert [(r.strategy_used, r.page_number) for r in results] == [
-        ("hybrid", 1),
         ("hybrid", 3),
+        ("hybrid", 1),
         ("hybrid", 1),
     ]
 
@@ -540,8 +541,8 @@ async def test_hybrid_with_limit_two_keeps_two_documents(agent):
 
     # visual [driveway, yard] and text [stonewall, driveway]
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 61 + 1 / 62),
         ("stonewall", 1 / 61),
+        ("driveway", 1 / 61),
     ]
 
 
@@ -582,8 +583,8 @@ async def test_concurrent_searches_each_get_their_own_documents(
         expected[strategy][:limit]
         if strategy != "hybrid"
         else {
-            3: ["driveway", "stonewall", "yard"],
-            2: ["driveway", "stonewall"],
+            3: ["stonewall", "driveway", "yard"],
+            2: ["stonewall", "driveway"],
         }[limit]
         for strategy, limit in calls
     ]

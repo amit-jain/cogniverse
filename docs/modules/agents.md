@@ -2578,8 +2578,11 @@ and a PDF as several pages, all sharing `document_id`; the visual and text
 searches group their Vespa matches by `document_id` with the backend's
 `source_grouping` clause, so each returns up to `limit` distinct documents,
 each carrying its best-scoring window or page (that hit's score, page number
-and text preview), ordered by that score. Hybrid fuses the two per-document
-rankings with Reciprocal Rank Fusion and keeps the top `limit`.
+and text preview), ordered by that score. Hybrid places each document on the
+better of its ranks in the two searches (on the same rank the text search's
+document first), scores it `1 / (60 + rank)` and keeps the top `limit`; a
+document is not credited for being in both, since the visual search holds
+only the documents that have pages.
 
 The visual and text searches rank with the `default_ranking` of the agent's
 visual and text profiles (`search/vespa_query.py` `maxsim_profile_ranking`),

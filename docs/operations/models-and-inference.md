@@ -733,13 +733,14 @@ acoustic embedder and select no video, image or audio profile;
 |---|---|---|---|---|
 | `values.yaml` | none | none | none | `document_text_semantic` |
 | `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
-| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_embeddinggemma2` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
 
-On the ROCm host every media type embeds with EmbeddingGemma 2
+On the ROCm host video, photos and document pages embed with EmbeddingGemma 2
 (`vllm_omni_embed`): `document_embeddinggemma2_sv` stores one vector per
-rendered PDF page. `clap_embed` stays deployed there as the voice detector of
-the video and audio profiles.
+rendered PDF page. Audio stays on `audio_clap_semantic`: `clap_embed` is
+deployed there as the voice detector of the video and audio profiles, and
+`audio_embeddinggemma2` is deployed beside it without being the default.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
 overlays enable. On the ROCm host the pro model takes ColPali's share of the
