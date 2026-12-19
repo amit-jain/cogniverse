@@ -116,6 +116,9 @@ async def test_audio_transcript_search_raises_on_4xx(monkeypatch):
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent = AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
             tenant_id="acme:acme",
             vespa_endpoint="http://vespa:8080",
             deployed_audio_schema=True,

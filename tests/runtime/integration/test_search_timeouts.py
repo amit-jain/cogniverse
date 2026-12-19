@@ -468,13 +468,22 @@ def _document_agent(stack, schema_loader, rankings: dict[str, str]) -> DocumentA
     profiles = {PAGES_SCHEMA: PAGES_PROFILE, TEXT_SCHEMA: TEXT_PROFILE}
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
+            text_profile=TEXT_PROFILE,
+            visual_profile=PAGES_PROFILE,
             vespa_endpoint=stack["proxy"].url,
             tenant_id=SLOW_TENANT,
             encoder_config={
                 "backend": {
                     "profiles": {
-                        profiles[schema]: {"default_ranking": ranking}
-                        for schema, ranking in rankings.items()
+                        profile: {
+                            "schema_name": schema,
+                            **(
+                                {"default_ranking": rankings[schema]}
+                                if schema in rankings
+                                else {}
+                            ),
+                        }
+                        for schema, profile in profiles.items()
                     }
                 }
             },

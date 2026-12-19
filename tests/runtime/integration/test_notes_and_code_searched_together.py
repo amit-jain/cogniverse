@@ -21,7 +21,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from cogniverse_agents.document_agent import DocumentAgentDeps
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
@@ -45,6 +44,7 @@ from cogniverse_runtime.agent_dispatcher import (
     CODE_SEARCH_PROFILE,
     AgentDispatcher,
     _flatten_search_hit,
+    document_search_target,
 )
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.runtime.integration.test_wiki_beside_routed_search import (
@@ -77,7 +77,9 @@ SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
 _SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
 _PROFILES = _SHIPPED["backend"]["profiles"]
 
-NOTES_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
+NOTES_PROFILE = document_search_target(_SHIPPED["backend"], lambda schema: False)[
+    "text_profile"
+]
 WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
 NOTES_SCHEMA = _PROFILES[NOTES_PROFILE]["schema_name"]
 CODE_SCHEMA = _PROFILES[CODE_SEARCH_PROFILE]["schema_name"]

@@ -547,13 +547,27 @@ def paused_encoder(deployment):
 
 
 def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
-    deployment, agent, paused_encoder
+    deployment, agent, paused_encoder, monkeypatch
 ):
-    from cogniverse_core.query.serving_pause import ServingPause, current_serving_pause
+    from cogniverse_core.query.serving_pause import (
+        PAUSE_KEY,
+        PAUSE_SERVICE,
+        ServingPause,
+        current_serving_pause,
+    )
 
     store = deployment["config_manager"].store
     run = paused_encoder
     others = _leg_keys(sorted(set(SHIPPED_PROFILES) - set(PAUSED_PROFILES)))
+    pause_reads = []
+    read_config = store.get_config
+
+    def counted(tenant_id, scope, service, key, *args, **kwargs):
+        if (service, key) == (PAUSE_SERVICE, PAUSE_KEY):
+            pause_reads.append(key)
+        return read_config(tenant_id, scope, service, key, *args, **kwargs)
+
+    monkeypatch.setattr(store, "get_config", counted)
 
     recorded = _serving_cli(
         deployment,
@@ -565,7 +579,9 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
         f"{PAUSED_SERVICE},vllm_asr",
     )
     read_back = current_serving_pause(store)
+    pause_reads.clear()
     paused = _fan_out(agent, sorted(SHIPPED_PROFILES))
+    reads_by_the_paused_fan_out = len(pause_reads)
     resumed = _serving_cli(deployment, "--mode", "resume-serving")
     cleared = current_serving_pause(store)
     outage = _fan_out(agent, sorted(SHIPPED_PROFILES))
@@ -578,6 +594,7 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
     assert read_back == ServingPause(run=run, services=("vllm_asr", PAUSED_SERVICE))
     assert PAUSED_PROFILES == [
         "audio_embeddinggemma2",
+        "document_embeddinggemma2_sv",
         "image_embeddinggemma2_sv",
         "video_embeddinggemma2_sv_chunk_30s",
         "video_embeddinggemma2_sv_chunk_6s",
@@ -586,6 +603,8 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
         others,
         tuple((leg, "paused_for_optimization") for leg in _leg_keys(PAUSED_PROFILES)),
     )
+    # Every failed leg is judged against one read of the pause record.
+    assert (len(_leg_keys(PAUSED_PROFILES)), reads_by_the_paused_fan_out) == (5, 1)
     assert (resumed, cleared) == ({"status": "success", "paused": []}, None)
     assert (outage.searched, outage.degraded) == (
         others,

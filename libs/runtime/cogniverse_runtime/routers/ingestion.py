@@ -36,7 +36,10 @@ from cogniverse_core.common.tenant_utils import (
 from cogniverse_core.ingestion.exceptions import describe_segment_failures
 from cogniverse_core.registries.backend_registry import BackendRegistry, leased_backend
 from cogniverse_foundation.config.manager import ConfigManager
-from cogniverse_foundation.config.utils import get_config, resolve_default_profile
+from cogniverse_foundation.config.utils import (
+    get_config,
+    resolve_default_profiles,
+)
 from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 from cogniverse_runtime.http_errors import failure_response
 from cogniverse_runtime.ingestion_jobs import (
@@ -154,14 +157,16 @@ def _refuse_unreadable_upload(
     )
 
 
-def _resolve_upload_profile(
+def _resolve_upload_profiles(
     tenant_id: str,
     requested_profile: Optional[str],
     filename: Optional[str],
     config_manager: ConfigManager,
-) -> str:
-    """Resolve and validate one upload profile from the tenant config view,
-    and refuse a file its pipeline does not read."""
+) -> List[str]:
+    """The profiles one upload is indexed under, from the tenant config view:
+    the profile the request names, or the default profile of the file's type
+    and the profiles beside it, each of them that reads the file. A file none
+    of them reads is refused."""
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     backend = config.get("backend", {})
     if not isinstance(backend, dict):
@@ -174,58 +179,71 @@ def _resolve_upload_profile(
             f"tenant {tenant_id!r} has no usable backend profile catalog"
         )
 
-    explicit = requested_profile is not None
-    if explicit:
-        profile_name = requested_profile
-    else:
-        from cogniverse_runtime.ingestion.strategies import upload_content_type
+    def usable(name: Any) -> bool:
+        profile_config = profiles.get(name) if isinstance(name, str) else None
+        return (
+            isinstance(name, str)
+            and bool(name.strip())
+            and isinstance(profile_config, dict)
+            and isinstance(profile_config.get("strategies"), dict)
+            and bool(profile_config["strategies"])
+        )
 
-        content_type = upload_content_type(filename)
-        if content_type is None:
-            suffix = Path(filename or "").suffix.lower()
-            what = f"is a {suffix} file" if suffix else "has no file extension"
-            raise _UnreadableUpload(
-                f"{filename or 'The upload'} {what}, which no content type "
-                "reads; name a profile that ingests it."
-            )
-        # The one resolver search and the dispatcher also call, so a tenant
-        # that named no profile ingests into the corpus it queries.
-        profile_name = resolve_default_profile(config, content_type)
-        if profile_name is None:
-            raise _NoDefaultUploadProfile(
-                f"No profile specified on the request and tenant {tenant_id!r} "
-                f"has no configured default {content_type} profile."
-            )
-
-    profile_config = profiles.get(profile_name)
-    usable = (
-        isinstance(profile_name, str)
-        and bool(profile_name.strip())
-        and isinstance(profile_config, dict)
-        and isinstance(profile_config.get("strategies"), dict)
-        and bool(profile_config["strategies"])
-    )
-    if explicit:
+    if requested_profile is not None:
         # The caller named this profile, so the modality is their choice: a
         # document, audio or image profile is as valid a target as a video one.
-        if not usable:
+        if not usable(requested_profile):
             raise _InvalidUploadProfile(
                 "profile must name a configured profile with usable strategies"
             )
-    elif not (usable and profile_config.get("type") == content_type):
-        raise _UploadProfileConfigurationError(
-            f"tenant {tenant_id!r} default {content_type} profile "
-            f"{profile_name!r} is missing or has no usable strategies"
-        )
-
-    try:
-        kind, suffixes = _files_read_by(profile_name, profile_config)
-    except ValueError as exc:
-        if explicit:
+        try:
+            kind, suffixes = _files_read_by(
+                requested_profile, profiles[requested_profile]
+            )
+        except ValueError as exc:
             raise _InvalidUploadProfile(str(exc)) from exc
+        _refuse_unreadable_upload(filename, requested_profile, kind, suffixes)
+        return [requested_profile]
+
+    from cogniverse_runtime.ingestion.strategies import upload_content_type
+
+    content_type = upload_content_type(filename)
+    if content_type is None:
+        suffix = Path(filename or "").suffix.lower()
+        what = f"is a {suffix} file" if suffix else "has no file extension"
+        raise _UnreadableUpload(
+            f"{filename or 'The upload'} {what}, which no content type "
+            "reads; name a profile that ingests it."
+        )
+    # The resolver search and the dispatcher also read, so a tenant that
+    # named no profile ingests into the corpora it queries.
+    try:
+        names = resolve_default_profiles(config, content_type)
+    except ValueError as exc:
         raise _UploadProfileConfigurationError(f"tenant {tenant_id!r} {exc}") from exc
-    _refuse_unreadable_upload(filename, profile_name, kind, suffixes)
-    return profile_name
+    if not names:
+        raise _NoDefaultUploadProfile(
+            f"No profile specified on the request and tenant {tenant_id!r} "
+            f"has no configured default {content_type} profile."
+        )
+    reads = []
+    for name in names:
+        if not (usable(name) and profiles[name].get("type") == content_type):
+            raise _UploadProfileConfigurationError(
+                f"tenant {tenant_id!r} default {content_type} profile "
+                f"{name!r} is missing or has no usable strategies"
+            )
+        try:
+            reads.append((name, *_files_read_by(name, profiles[name])))
+        except ValueError as exc:
+            raise _UploadProfileConfigurationError(
+                f"tenant {tenant_id!r} {exc}"
+            ) from exc
+    suffix = Path(filename or "").suffix.lower()
+    selected = [name for name, _, suffixes in reads if suffix in suffixes]
+    if not selected:
+        _refuse_unreadable_upload(filename, *reads[0])
+    return selected
 
 
 class IngestionRequest(BaseModel):
@@ -342,7 +360,7 @@ def _upload_profile_unavailable(exc: Exception, tenant_id: str):
 def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     """The tenant's profiles that ingest an uploaded file, each with the
     kind of file it reads and the suffixes it accepts, and per content type
-    the profile an upload naming none goes to."""
+    the profiles an upload naming none goes to."""
     from cogniverse_runtime.ingestion.strategies import UPLOAD_TYPE_EXTENSIONS
 
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
@@ -376,9 +394,15 @@ def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     listed_types = {entry["name"]: entry["type"] for entry in listed}
     defaults = {}
     for content_type in UPLOAD_TYPE_EXTENSIONS:
-        default = resolve_default_profile(config, content_type)
-        if listed_types.get(default) == content_type:
-            defaults[content_type] = default
+        try:
+            names = resolve_default_profiles(config, content_type)
+        except ValueError as exc:
+            raise _UploadProfileConfigurationError(
+                f"tenant {tenant_id!r} {exc}"
+            ) from exc
+        names = [name for name in names if listed_types.get(name) == content_type]
+        if names:
+            defaults[content_type] = names
     return {"profiles": listed, "default_profiles": defaults}
 
 
@@ -390,8 +414,8 @@ async def list_upload_profiles(
     """What ``/ingestion/upload`` accepts for ``tenant_id``: the backend it
     ingests to, the profiles that ingest an uploaded file (name, type, the
     kind of file and its suffixes) and, per content type, the default profile
-    an upload naming none goes to (a type whose default cannot take uploads
-    is left out)."""
+    and the profiles beside it that an upload naming none goes to (a profile
+    that cannot take uploads is left out, and a type left with none)."""
     try:
         resolved = require_tenant_id(tenant_id, source="/ingestion/profiles")
     except ValueError as exc:
@@ -633,8 +657,8 @@ async def upload_video(
         )
 
     try:
-        resolved_profile = await asyncio.to_thread(
-            _resolve_upload_profile,
+        resolved_profiles = await asyncio.to_thread(
+            _resolve_upload_profiles,
             upload_tenant_id,
             profile,
             file.filename,
@@ -650,7 +674,7 @@ async def upload_video(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except _UploadProfileConfigurationError as exc:
         # Its text is built only from the tenant and profile names
-        # (_resolve_upload_profile), so it is the message itself.
+        # (_resolve_upload_profiles), so it is the message itself.
         raise failure_response(
             503,
             "upload_profile_unusable",
@@ -717,16 +741,21 @@ async def upload_video(
 
     redis = await get_redis(redis_url)
     try:
-        result = await enqueue_ingestion(
-            redis,
-            task_events=get_task_event_store(),
-            source_url=source_url,
-            filename=file.filename,
-            profile=resolved_profile,
-            tenant_id=upload_tenant_id,
-            force=force,
-            wait=wait,
-            wait_timeout=wait_timeout,
+        results = await asyncio.gather(
+            *(
+                enqueue_ingestion(
+                    redis,
+                    task_events=get_task_event_store(),
+                    source_url=source_url,
+                    filename=file.filename,
+                    profile=resolved_profile,
+                    tenant_id=upload_tenant_id,
+                    force=force,
+                    wait=wait,
+                    wait_timeout=wait_timeout,
+                )
+                for resolved_profile in resolved_profiles
+            )
         )
     except BackpressureError as exc:
         raise HTTPException(
@@ -769,24 +798,39 @@ async def upload_video(
             tenant_id=upload_tenant_id,
         )
 
+    responses = [
+        _ingest_response(result, profile, file.filename, source_url)
+        for profile, result in zip(resolved_profiles, results)
+    ]
+    response = {**responses[0], "beside": responses[1:]}
+    if any(result.wait_timed_out for result in results):
+        return JSONResponse(status_code=202, content=response)
+    return response
+
+
+def _ingest_response(
+    result: Any, profile: str, filename: Optional[str], source_url: str
+) -> Dict[str, Any]:
+    """One profile's ingest of an upload, as the upload route answers it."""
     response: Dict[str, Any] = {
         "ingest_id": result.ingest_id,
         "sha": result.sha,
         "state": result.state,
         "existing": result.existing,
-        "filename": file.filename,
+        "filename": filename,
         "source_url": source_url,
+        "profile": profile,
     }
     if result.wait_timed_out:
         # No terminal event inside wait_timeout. ``state`` is what the stream
         # last showed (running, retrying, ...); a retrying job carries the
-        # error the worker will retry on. 202: accepted, not finished.
+        # error the worker will retry on.
         response["status"] = "wait_timeout"
         response["wait_timed_out"] = True
         for key in ("error", "error_type"):
             if key in result.last_event:
                 response[key] = result.last_event[key]
-        return JSONResponse(status_code=202, content=response)
+        return response
     if result.final_event is not None:
         pipeline_result = result.final_event.get("result", {}) or {}
         response["video_id"] = pipeline_result.get("video_id")
@@ -815,6 +859,205 @@ async def upload_video(
         response["status"] = "queued"
         response["wait_timed_out"] = False
     return response
+
+
+class ReindexRequest(BaseModel):
+    """Which stored uploads to index again."""
+
+    tenant_id: str
+    content_type: str
+    profile: Optional[str] = None
+
+
+@router.post("/reindex")
+async def reindex_uploads(
+    request: ReindexRequest,
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
+) -> Dict[str, Any]:
+    """Queue every stored upload of one content type under the tenant's
+    default profiles for it, or under ``profile`` alone when the request names
+    one.
+
+    Each upload goes to the type's default profile and the profiles beside it
+    that read the file, as a fresh upload naming no profile would. An ingest
+    already run or in flight for an upload and profile is answered with
+    ``existing: true`` and not queued again, so a repeat of the call, or one
+    after a queue outage, queues only what is missing. Uploads none of the
+    profiles reads are listed under ``unreadable``.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+    from redis.exceptions import RedisError
+
+    from cogniverse_core.redis_client import get_redis
+    from cogniverse_runtime.ingestion.strategies import (
+        UPLOAD_TYPE_EXTENSIONS,
+        upload_content_type,
+    )
+    from cogniverse_runtime.ingestion_worker import minio_client
+    from cogniverse_runtime.ingestion_worker.queue import IngestTenantDeletedError
+    from cogniverse_runtime.ingestion_worker.submit_api import (
+        BackpressureError,
+        enqueue_ingestion,
+    )
+
+    try:
+        tenant_id = require_tenant_id(request.tenant_id, source="/ingestion/reindex")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if request.content_type not in UPLOAD_TYPE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"content_type {request.content_type!r} is not one an upload "
+                f"has: {sorted(UPLOAD_TYPE_EXTENSIONS)}"
+            ),
+        )
+    await assert_tenant_exists(tenant_id)
+
+    try:
+        sys_cfg = await asyncio.to_thread(config_manager.get_system_config)
+    except Exception as exc:
+        raise _upload_profile_unavailable(exc, tenant_id) from exc
+    if not (sys_cfg.redis_url and sys_cfg.minio_endpoint):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": (
+                    "/ingestion/reindex requires the redis queue and MinIO "
+                    "object store to be deployed."
+                ),
+                "missing_env": [
+                    name
+                    for name, value in (
+                        ("redis_url", sys_cfg.redis_url),
+                        ("minio_endpoint", sys_cfg.minio_endpoint),
+                    )
+                    if not value
+                ],
+            },
+        )
+
+    try:
+        uploads = await asyncio.to_thread(minio_client.tenant_uploads, tenant_id)
+    except RuntimeError as exc:
+        raise failure_response(
+            503,
+            "object_store_unconfigured",
+            "The object store is advertised but this runtime is missing one of "
+            "MINIO_DEFAULT_BUCKET, MINIO_ENDPOINT, MINIO_ACCESS_KEY and "
+            "MINIO_SECRET_KEY; enable minio in the chart values or set them.",
+            exc,
+            tenant_id=tenant_id,
+        )
+    except (BotoCoreError, ClientError) as exc:
+        raise failure_response(
+            503,
+            "object_store_unavailable",
+            "The object store did not list the tenant's uploads; retry.",
+            exc,
+            tenant_id=tenant_id,
+        )
+
+    selected = []
+    unreadable = []
+    for source_url, filename in uploads:
+        if upload_content_type(filename) != request.content_type:
+            continue
+        try:
+            profiles = await asyncio.to_thread(
+                _resolve_upload_profiles,
+                tenant_id,
+                request.profile,
+                filename,
+                config_manager,
+            )
+        except _InvalidUploadProfile as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except _UnreadableUpload as exc:
+            unreadable.append(
+                {"source_url": source_url, "filename": filename, "reason": str(exc)}
+            )
+            continue
+        except _NoDefaultUploadProfile as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except _UploadProfileConfigurationError as exc:
+            raise failure_response(
+                503, "upload_profile_unusable", str(exc), exc, tenant_id=tenant_id
+            ) from exc
+        except Exception as exc:
+            raise _upload_profile_unavailable(exc, tenant_id) from exc
+        selected.append((source_url, filename, profiles))
+
+    redis = await get_redis(sys_cfg.redis_url)
+    items = []
+    try:
+        for source_url, filename, profiles in selected:
+            results = await asyncio.gather(
+                *(
+                    enqueue_ingestion(
+                        redis,
+                        task_events=get_task_event_store(),
+                        source_url=source_url,
+                        filename=filename,
+                        profile=profile,
+                        tenant_id=tenant_id,
+                    )
+                    for profile in profiles
+                )
+            )
+            items.append(
+                {
+                    "source_url": source_url,
+                    "filename": filename,
+                    "ingests": [
+                        {
+                            "profile": profile,
+                            "ingest_id": result.ingest_id,
+                            "sha": result.sha,
+                            "state": result.state,
+                            "existing": result.existing,
+                        }
+                        for profile, result in zip(profiles, results)
+                    ],
+                }
+            )
+    except BackpressureError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "axis": exc.rejection.axis,
+                "current": exc.rejection.current,
+                "limit": exc.rejection.limit,
+                "message": exc.rejection.message,
+                "uploads_queued": len(items),
+                "uploads_selected": len(selected),
+            },
+        )
+    except IngestTenantDeletedError as exc:
+        raise failure_response(
+            410,
+            "tenant_deleted",
+            f"Tenant {tenant_id} has been deleted; its uploads are not "
+            "ingested until it is created again.",
+            exc,
+            tenant_id=tenant_id,
+        ) from exc
+    except RedisError as exc:
+        raise failure_response(
+            503,
+            "ingest_queue_unavailable",
+            f"The ingest queue did not answer after {len(items)} of "
+            f"{len(selected)} uploads; repeat the call to queue the rest.",
+            exc,
+            tenant_id=tenant_id,
+        )
+
+    return {
+        "tenant_id": tenant_id,
+        "content_type": request.content_type,
+        "items": items,
+        "unreadable": unreadable,
+    }
 
 
 _ITEM_ID = re.compile(r"[0-9a-f]{64}")

@@ -443,6 +443,82 @@ class TestResolveDefaultProfile:
         assert resolve_default_profile(config, "image") == "image_beta"
 
 
+class TestResolveDefaultProfiles:
+    """A type's default profile, then the profiles indexed and searched
+    beside it."""
+
+    def test_the_default_comes_first_then_each_profile_beside_it(self):
+        from cogniverse_foundation.config.utils import resolve_default_profiles
+
+        config = {
+            "backend": {
+                "default_profiles": {
+                    "document": {
+                        "profile": "document_embeddinggemma2_sv",
+                        "beside": ["document_text_semantic", "document_text_pplx"],
+                    },
+                    "video": {"profile": "video_alpha"},
+                }
+            }
+        }
+
+        assert [
+            resolve_default_profiles(config, modality)
+            for modality in ("document", "video", "audio")
+        ] == [
+            [
+                "document_embeddinggemma2_sv",
+                "document_text_semantic",
+                "document_text_pplx",
+            ],
+            ["video_alpha"],
+            [],
+        ]
+
+    def test_the_active_profile_key_is_the_default_when_no_selection_names_one(self):
+        from cogniverse_foundation.config.utils import resolve_default_profiles
+
+        assert resolve_default_profiles(
+            {"active_image_profile": "image_beta"}, "image"
+        ) == ["image_beta"]
+
+    @pytest.mark.parametrize(
+        ("selection", "message"),
+        [
+            (
+                {"profile": "pages", "beside": "document_text_semantic"},
+                "backend.default_profiles.document.beside must be a list of "
+                "profile names, got 'document_text_semantic'",
+            ),
+            (
+                {"profile": "pages", "beside": ["text", ""]},
+                "backend.default_profiles.document.beside must be a list of "
+                "profile names, got ['text', '']",
+            ),
+            (
+                {"profile": "pages", "beside": ["text", "pages"]},
+                "backend.default_profiles.document.beside repeats a profile: "
+                "['pages', 'text', 'pages']",
+            ),
+            (
+                {"beside": ["text"]},
+                "backend.default_profiles.document.beside names ['text'] but "
+                "no default profile is set for them to sit beside",
+            ),
+        ],
+    )
+    def test_a_malformed_beside_list_is_refused_naming_it(self, selection, message):
+        from cogniverse_foundation.config.utils import resolve_default_profiles
+
+        with pytest.raises(ValueError) as refused:
+            resolve_default_profiles(
+                {"backend": {"default_profiles": {"document": selection}}},
+                "document",
+            )
+
+        assert str(refused.value) == message
+
+
 class TestSelectTypeProfile:
     PROFILES = {
         "audio_clap_semantic": {"type": "audio"},

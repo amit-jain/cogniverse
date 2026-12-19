@@ -204,6 +204,35 @@ async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
     assert [r.audio_id for r in output.results] == ["rain"]
 
 
+@pytest.mark.parametrize(
+    ("mode", "ranking"),
+    [("semantic", "phased_semantic"), ("hybrid", "hybrid_semantic_bm25")],
+)
+async def test_a_mode_the_profiles_schema_does_not_rank_is_refused_unsent(
+    mode, ranking
+):
+    """The EmbeddingGemma 2 audio schema declares no transcript-embedding
+    rankings, so the modes that rank with them are refused before any search."""
+    with (
+        _JsonServer(
+            lambda body: {"data": [{"index": 0, "embedding": QUERY_VECTOR}]}
+        ) as omni,
+        _JsonServer(lambda body: {"root": {"children": [HIT]}}) as vespa,
+    ):
+        agent = _agent(
+            omni.url, vespa.url, FilesystemSchemaLoader(Path("configs/schemas"))
+        )
+        with pytest.raises(ValueError) as refused:
+            await agent.search_audio("rain on a tin roof", search_mode=mode, limit=3)
+
+    assert str(refused.value) == (
+        f"Audio search mode '{mode}' ranks with '{ranking}', which profile "
+        "'audio_embeddinggemma2' (schema 'audio_embeddinggemma2') does not "
+        "declare; its modes: ['acoustic', 'transcript']"
+    )
+    assert (omni.posts, vespa.posts) == ([], [])
+
+
 def _bare_schema_loader(tmp_path) -> FilesystemSchemaLoader:
     (tmp_path / "audio_bare_schema.json").write_text(
         json.dumps(
@@ -283,7 +312,12 @@ async def test_a_search_naming_no_mode_needs_a_schema_loader():
 
 def test_an_unknown_acoustic_service_is_refused():
     with pytest.raises(ValueError) as caught:
-        AudioAnalysisDeps(tenant_id="acme:prod", acoustic_service="face_embed")
+        AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            tenant_id="acme:prod",
+            acoustic_service="face_embed",
+        )
 
     assert (
         "acoustic_service must be one of ['clap_embed', 'vllm_omni_embed'], "

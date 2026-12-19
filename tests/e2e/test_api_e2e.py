@@ -2958,6 +2958,44 @@ def _window_spans(windows: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
+def _served_document_pieces(path: Path, title: str) -> list[str]:
+    """The pieces ingestion cuts the document at ``path`` into when it is
+    uploaded as ``title``.
+
+    Each piece is embedded behind its context line (title, heading chain,
+    page), so it is the served model's first window of that line followed by
+    the text that remains.
+    """
+    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
+    from cogniverse_runtime.ingestion.document_text import (
+        extract_document_text,
+        piece_context,
+    )
+
+    profile = json.loads(CONFIG_PATH.read_text())["backend"]["profiles"][
+        DOCUMENT_PROFILE
+    ]
+    model, _ = RemoteColBERTLoader(
+        profile["embedding_model"],
+        {"remote_inference_url": _colbert_endpoint()},
+        _resolved_headers={},
+    ).load_model()
+    document = extract_document_text(path)
+    text = document["extracted_text"]
+    pieces: list[str] = []
+    start = 0
+    try:
+        while start < len(text):
+            context = piece_context(document, title, start)
+            first_end = model.text_windows([context + text[start:]])[0][0][1]
+            end = start + first_end - len(context)
+            pieces.append(text[start:end])
+            start = end
+    finally:
+        model._close()
+    return pieces
+
+
 def _text_over_three_windows(marker: str, window_tokens: int) -> str:
     """A document whose token count is at least three of the model's windows,
     carrying ``marker`` only in its final paragraph.
@@ -2989,14 +3027,14 @@ class TestDocumentIngestionAndSearch:
         document_text = real_document_path.read_text(encoding="utf-8").strip()
         assert "# Evaluation Dataset" in document_text
         assert "Provides:\n- **500 test videos** from ActivityNet-200" in document_text
-        windows, window_tokens = _served_document_windows(document_text)
-        # The count the upload must report, derived from the document's own
-        # token count and the model's window, not from the split under test.
+        _, window_tokens = _served_document_windows("probe")
+        windows = _served_document_pieces(real_document_path, real_document_path.name)
         tokens = _served_document_tokens(document_text)
         assert len(tokens) == 1408
-        expected_windows = math.ceil(len(tokens) / window_tokens)
-        # One window would make every count below pass on a truncated index.
-        assert expected_windows == 5
+        # Each piece shares the model's window with its context line, so the
+        # document takes one piece more than its token count alone fills.
+        assert math.ceil(len(tokens) / window_tokens) == 5
+        expected_windows = 6
         assert len(windows) == expected_windows
         assert "".join(windows) == document_text
         expected_source_url = _expected_artifact_source_url(real_document_path)
@@ -3050,12 +3088,16 @@ class TestDocumentIngestionAndSearch:
                 },
             )
             # Source granularity returns the document's best-matching window,
-            # so the hit carries that window's slice, and it is the slice that
-            # holds the sentence the query names.
+            # so the hit carries that window's slice. The heading line closes
+            # one piece; the piece after it begins under that heading, is
+            # embedded behind it, and is the one returned.
             hit_text = search_resp.json()["results"][0]["metadata"]["full_text"]
             holding = [index for index, window in enumerate(windows) if query in window]
             assert holding == [1], [windows[index] for index in holding]
-            assert hit_text == windows[holding[0]]
+            assert hit_text == windows[2]
+            assert hit_text.startswith(
+                "- **Elephants Dream**: https://orange.blender.org/"
+            )
 
     def test_a_document_larger_than_the_window_is_indexed_whole(self, tmp_path):
         """A document several model windows long is indexed as one document per
@@ -3074,9 +3116,14 @@ class TestDocumentIngestionAndSearch:
         # surrounding whitespace; the fixture differs only by its final newline.
         indexed_text = document_text.strip()
         assert document_text == f"{indexed_text}\n"
-        windows, _ = _served_document_windows(indexed_text)
+        document_path = tmp_path / "windowed_corpus.md"
+        document_path.write_text(document_text, encoding="utf-8")
+        windows = _served_document_pieces(document_path, document_path.name)
         tokens = _served_document_tokens(indexed_text)
-        expected_windows = math.ceil(len(tokens) / window_tokens)
+        # Every piece is embedded behind the same line, the file's name, and
+        # gives up that line's tokens of the window.
+        context_tokens = len(_served_document_tokens(f"{document_path.name}\n"))
+        expected_windows = math.ceil(len(tokens) / (window_tokens - context_tokens))
         assert len(windows) == expected_windows
         assert "".join(windows) == indexed_text
         # The whole document in one window is exactly the truncated index this
@@ -3084,9 +3131,6 @@ class TestDocumentIngestionAndSearch:
         assert windows[0] != indexed_text
         holding = [index for index, window in enumerate(windows) if marker in window]
         assert holding == [expected_windows - 1]
-
-        document_path = tmp_path / "windowed_corpus.md"
-        document_path.write_text(document_text, encoding="utf-8")
 
         register_tenant_and_wait(tenant_id, created_by="e2e-test")
         schema = _tenant_schema_name(

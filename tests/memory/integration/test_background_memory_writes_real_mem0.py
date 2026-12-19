@@ -249,6 +249,7 @@ def _document_agent(*, shared_memory_vespa, embedder, agent_name):
 
     agent._search_text = search_text
     agent._deployed_strategy = lambda strategy: strategy
+    agent._encoder_config = None
     assert (
         _initialize(
             agent,

@@ -106,6 +106,9 @@ def upload_client(monkeypatch):
         "profile_threads": [],
         "tenant_defaults": {"acme:acme": _TENANT_DEFAULT_PROFILE},
         "image_default": _IMAGE_FILE_PROFILE,
+        "document_default": {"profile": _PDF_DOCUMENT_PROFILE},
+        "results": {},
+        "enqueue_errors": {},
         "uploads": [],
         "task_events": task_events,
     }
@@ -172,7 +175,7 @@ def upload_client(monkeypatch):
                             )
                         },
                         "image": {"profile": state["image_default"]},
-                        "document": {"profile": _PDF_DOCUMENT_PROFILE},
+                        "document": state["document_default"],
                     },
                 }
             if key == "active_video_profile":
@@ -194,7 +197,9 @@ def upload_client(monkeypatch):
     async def _enqueue(redis, **kwargs):
         captured.update(kwargs)
         state["enqueued"].append(dict(kwargs))
-        return state["result"]
+        if kwargs["profile"] in state["enqueue_errors"]:
+            raise state["enqueue_errors"][kwargs["profile"]]
+        return state["results"].get(kwargs["profile"], state["result"])
 
     monkeypatch.setattr(submit_api, "enqueue_ingestion", _enqueue, raising=True)
 
@@ -293,6 +298,8 @@ def test_wait_and_force_query_params_drive_synchronous_success(upload_client):
         "existing": False,
         "filename": "v.mp4",
         "source_url": _SOURCE_URL,
+        "profile": _TENANT_DEFAULT_PROFILE,
+        "beside": [],
         "video_id": "vid-9",
         "chunks_created": 3,
         "documents_fed": 5,
@@ -369,6 +376,8 @@ def test_wait_surfaces_the_terminal_error_of_a_failed_run(upload_client):
         "existing": False,
         "filename": "v.mp4",
         "source_url": _SOURCE_URL,
+        "profile": _TENANT_DEFAULT_PROFILE,
+        "beside": [],
         "video_id": None,
         "chunks_created": 0,
         "documents_fed": 0,
@@ -413,6 +422,8 @@ def test_lapsed_wait_returns_202_with_the_last_observed_state(upload_client):
         "existing": False,
         "filename": "v.mp4",
         "source_url": _SOURCE_URL,
+        "profile": _TENANT_DEFAULT_PROFILE,
+        "beside": [],
         "status": "wait_timeout",
         "wait_timed_out": True,
         "error": "graph extraction left 46 failed writes for ingest ing-4",
@@ -712,6 +723,205 @@ def test_an_upload_naming_no_profile_goes_to_its_types_default(
     assert [entry["profile"] for entry in state["enqueued"]] == [profile]
 
 
+def _queued(ingest_id: str, sha: str) -> EnqueueResult:
+    return EnqueueResult(
+        ingest_id=ingest_id, sha=sha, state="queued", existing=False, final_event=None
+    )
+
+
+def _pages_beside_text(state) -> None:
+    state["document_default"] = {
+        "profile": _PDF_DOCUMENT_PROFILE,
+        "beside": [_TEXT_DOCUMENT_PROFILE],
+    }
+    state["results"] = {
+        _PDF_DOCUMENT_PROFILE: _queued("ing-pages", "sha-pages"),
+        _TEXT_DOCUMENT_PROFILE: _queued("ing-text", "sha-text"),
+    }
+
+
+def test_a_pdf_is_indexed_under_the_document_default_and_the_profile_beside_it(
+    upload_client,
+):
+    """One stored object, one ingest per default document profile that reads a
+    PDF; the reply leads with the default's ingest and lists the other."""
+    client, _, state = upload_client
+    _pages_beside_text(state)
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("paper.pdf", b"content", "application/pdf")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [kwargs["filename"] for _, kwargs in state["uploads"]] == ["paper.pdf"]
+    assert sorted(
+        (entry["profile"], entry["source_url"], entry["filename"])
+        for entry in state["enqueued"]
+    ) == [
+        (_PDF_DOCUMENT_PROFILE, _SOURCE_URL, "paper.pdf"),
+        (_TEXT_DOCUMENT_PROFILE, _SOURCE_URL, "paper.pdf"),
+    ]
+    assert resp.json() == {
+        "ingest_id": "ing-pages",
+        "sha": "sha-pages",
+        "state": "queued",
+        "existing": False,
+        "filename": "paper.pdf",
+        "source_url": _SOURCE_URL,
+        "profile": _PDF_DOCUMENT_PROFILE,
+        "status": "queued",
+        "wait_timed_out": False,
+        "beside": [
+            {
+                "ingest_id": "ing-text",
+                "sha": "sha-text",
+                "state": "queued",
+                "existing": False,
+                "filename": "paper.pdf",
+                "source_url": _SOURCE_URL,
+                "profile": _TEXT_DOCUMENT_PROFILE,
+                "status": "queued",
+                "wait_timed_out": False,
+            }
+        ],
+    }
+
+
+def test_a_text_file_goes_only_to_the_document_profile_that_reads_it(upload_client):
+    """The page profile renders PDFs alone, so a Markdown file is indexed
+    under the text profile beside it."""
+    client, _, state = upload_client
+    _pages_beside_text(state)
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("notes.md", b"content", "text/markdown")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [entry["profile"] for entry in state["enqueued"]] == [_TEXT_DOCUMENT_PROFILE]
+    body = resp.json()
+    assert (body["profile"], body["ingest_id"], body["beside"]) == (
+        _TEXT_DOCUMENT_PROFILE,
+        "ing-text",
+        [],
+    )
+
+
+def test_a_file_no_default_document_profile_reads_is_refused_before_side_effects(
+    upload_client,
+):
+    client, captured, state = upload_client
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("notes.md", b"content", "text/markdown")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert (resp.status_code, resp.json()) == (
+        400,
+        {
+            "detail": (
+                f"notes.md is a .md file; profile '{_PDF_DOCUMENT_PROFILE}' "
+                "ingests PDF files (.pdf)."
+            )
+        },
+    )
+    assert state["uploads"] == []
+    assert state["enqueued"] == []
+    assert captured == {}
+
+
+def test_a_queue_outage_on_one_profile_fails_the_upload_and_a_retry_finishes_it(
+    upload_client,
+):
+    """The text profile's enqueue fails: the upload answers 503 while the page
+    ingest is queued; the retry enqueues both again, idempotently."""
+    from redis.exceptions import RedisError
+
+    client, _, state = upload_client
+    _pages_beside_text(state)
+    state["enqueue_errors"] = {_TEXT_DOCUMENT_PROFILE: RedisError("redis down")}
+
+    def post():
+        return client.post(
+            "/ingestion/upload",
+            files={"file": ("paper.pdf", b"content", "application/pdf")},
+            data={"tenant_id": "acme:acme"},
+        )
+
+    failed = post()
+    state["enqueue_errors"] = {}
+    retried = post()
+
+    assert failed.status_code == 503, failed.text
+    assert failed.json()["detail"]["error"] == "ingest_queue_unavailable"
+    assert retried.status_code == 200, retried.text
+    assert sorted(entry["profile"] for entry in state["enqueued"]) == sorted(
+        [_PDF_DOCUMENT_PROFILE, _TEXT_DOCUMENT_PROFILE] * 2
+    )
+    assert [
+        (retried.json()["profile"], *(b["profile"] for b in retried.json()["beside"]))
+    ] == [(_PDF_DOCUMENT_PROFILE, _TEXT_DOCUMENT_PROFILE)]
+
+
+def test_a_malformed_beside_list_is_a_configuration_error(upload_client):
+    client, _, state = upload_client
+    state["document_default"] = {
+        "profile": _PDF_DOCUMENT_PROFILE,
+        "beside": _TEXT_DOCUMENT_PROFILE,
+    }
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("paper.pdf", b"content", "application/pdf")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"]["error"] == "upload_profile_unusable"
+    assert resp.json()["detail"]["message"] == (
+        "tenant 'acme:acme' backend.default_profiles.document.beside must be a "
+        f"list of profile names, got '{_TEXT_DOCUMENT_PROFILE}'"
+    )
+    assert state["uploads"] == []
+    assert state["enqueued"] == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pdf_and_text_uploads_each_reach_their_own_profiles(
+    upload_client,
+):
+    _, _, state = upload_client
+    _pages_beside_text(state)
+    state["profile_barrier"] = threading.Barrier(2)
+    transport = httpx.ASGITransport(app=state["application"])
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        responses = await asyncio.gather(
+            *(
+                client.post(
+                    "/ingestion/upload",
+                    files={"file": (name, b"content", "application/octet-stream")},
+                    data={"tenant_id": "acme:acme"},
+                )
+                for name in ("paper.pdf", "notes.md")
+            )
+        )
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert sorted(
+        (entry["filename"], entry["profile"]) for entry in state["enqueued"]
+    ) == [
+        ("notes.md", _TEXT_DOCUMENT_PROFILE),
+        ("paper.pdf", _PDF_DOCUMENT_PROFILE),
+        ("paper.pdf", _TEXT_DOCUMENT_PROFILE),
+    ]
+
+
 def test_a_type_without_a_default_profile_is_refused_before_side_effects(
     upload_client,
 ):
@@ -977,9 +1187,9 @@ def test_profiles_lists_what_an_upload_can_go_to(upload_client):
         "tenant_id": "acme:acme",
         "backend": "vespa",
         "default_profiles": {
-            "video": _TENANT_DEFAULT_PROFILE,
-            "image": _IMAGE_FILE_PROFILE,
-            "document": _PDF_DOCUMENT_PROFILE,
+            "video": [_TENANT_DEFAULT_PROFILE],
+            "image": [_IMAGE_FILE_PROFILE],
+            "document": [_PDF_DOCUMENT_PROFILE],
         },
         "profiles": [
             entry(_AUDIO_FILE_PROFILE, "audio", "audio", AUDIO_EXTENSIONS),
@@ -1006,10 +1216,42 @@ def test_profiles_leaves_out_a_default_that_cannot_take_uploads(upload_client):
     resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["default_profiles"] == {"document": _PDF_DOCUMENT_PROFILE}
+    assert resp.json()["default_profiles"] == {"document": [_PDF_DOCUMENT_PROFILE]}
     assert _UNSEGMENTED_PROFILE not in [
         profile["name"] for profile in resp.json()["profiles"]
     ]
+
+
+def test_profiles_lists_the_profiles_beside_a_default_after_it(upload_client):
+    client, _, state = upload_client
+    _pages_beside_text(state)
+
+    resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["default_profiles"] == {
+        "video": [_TENANT_DEFAULT_PROFILE],
+        "image": [_IMAGE_FILE_PROFILE],
+        "document": [_PDF_DOCUMENT_PROFILE, _TEXT_DOCUMENT_PROFILE],
+    }
+
+
+def test_profiles_answers_503_for_a_malformed_beside_list(upload_client):
+    client, _, state = upload_client
+    state["document_default"] = {
+        "profile": _PDF_DOCUMENT_PROFILE,
+        "beside": _TEXT_DOCUMENT_PROFILE,
+    }
+
+    resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json() == {
+        "detail": (
+            "tenant 'acme:acme' backend.default_profiles.document.beside must be "
+            f"a list of profile names, got '{_TEXT_DOCUMENT_PROFILE}'"
+        )
+    }
 
 
 def test_profiles_refuses_a_malformed_tenant(upload_client):
@@ -1080,18 +1322,18 @@ async def test_concurrent_profile_listings_each_name_their_tenants_default(
             200,
             "alpha:alpha",
             {
-                "video": _TENANT_DEFAULT_PROFILE,
-                "image": _IMAGE_FILE_PROFILE,
-                "document": _PDF_DOCUMENT_PROFILE,
+                "video": [_TENANT_DEFAULT_PROFILE],
+                "image": [_IMAGE_FILE_PROFILE],
+                "document": [_PDF_DOCUMENT_PROFILE],
             },
         ),
         (
             200,
             "beta:beta",
             {
-                "video": _EXPLICIT_PROFILE,
-                "image": _IMAGE_FILE_PROFILE,
-                "document": _PDF_DOCUMENT_PROFILE,
+                "video": [_EXPLICIT_PROFILE],
+                "image": [_IMAGE_FILE_PROFILE],
+                "document": [_PDF_DOCUMENT_PROFILE],
             },
         ),
     ]

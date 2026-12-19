@@ -702,33 +702,49 @@ true
 {{- end -}}
 
 {{/*
-Fails the render when config.defaultProfiles.video or .image selects a
-profile this composition cannot serve. Reads each profile from the rendered
-config.json: it must be a profile of that type, and every inference_services
-key it binds needs an enabled service or an externalUrl.
+Fails the render when config.defaultProfiles.video, .image, .audio or
+.document, or a config.defaultProfilesBeside entry of one of them, selects a
+profile this composition cannot serve. Reads each profile from the rendered config.json:
+it must be a profile of that type, and every inference_services key it binds
+needs an enabled service or an externalUrl. A beside list needs a default to
+sit beside and does not repeat it.
 */}}
 {{- define "cogniverse.validateDefaultProfiles" -}}
+{{- $selections := list -}}
+{{- range $modality := list "video" "image" "audio" "document" -}}
+{{- $beside := index ($.Values.config.defaultProfilesBeside | default dict) $modality | default list -}}
+{{- $name := index $.Values.config.defaultProfiles $modality -}}
+{{- if $name -}}
+{{- $selections = append $selections (dict "key" (printf "config.defaultProfiles.%s" $modality) "modality" $modality "name" $name) -}}
+{{- range $other := $beside -}}
+{{- if eq $other $name -}}
+{{- fail (printf "config.defaultProfilesBeside.%s repeats config.defaultProfiles.%s=%s" $modality $modality $name) -}}
+{{- end -}}
+{{- $selections = append $selections (dict "key" (printf "config.defaultProfilesBeside.%s" $modality) "modality" $modality "name" $other) -}}
+{{- end -}}
+{{- else if $beside -}}
+{{- fail (printf "config.defaultProfilesBeside.%s is set but config.defaultProfiles.%s selects no profile" $modality $modality) -}}
+{{- end -}}
+{{- end -}}
 {{- $config := dict -}}
-{{- range $modality := list "video" "image" -}}
-{{- with $name := index $.Values.config.defaultProfiles $modality -}}
+{{- range $selection := $selections -}}
 {{- if not $config -}}
 {{- $config = tpl ($.Files.Get "files/config.json") $ | fromJson -}}
 {{- end -}}
-{{- $profile := index $config.backend.profiles $name -}}
+{{- $profile := index $config.backend.profiles $selection.name -}}
 {{- if not $profile -}}
-{{- fail (printf "config.defaultProfiles.%s=%s is not a profile in backend.profiles" $modality $name) -}}
+{{- fail (printf "%s=%s is not a profile in backend.profiles" $selection.key $selection.name) -}}
 {{- end -}}
-{{- if ne $profile.type $modality -}}
-{{- fail (printf "config.defaultProfiles.%s=%s is a profile of type %s" $modality $name $profile.type) -}}
+{{- if ne $profile.type $selection.modality -}}
+{{- fail (printf "%s=%s is a profile of type %s" $selection.key $selection.name $profile.type) -}}
 {{- end -}}
 {{- range $role, $key := $profile.inference_services -}}
 {{- if not (hasKey $.Values.inference $key) -}}
-{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s, which is not a service under inference" $modality $name $role $key) -}}
+{{- fail (printf "%s=%s binds inference_services.%s to %s, which is not a service under inference" $selection.key $selection.name $role $key) -}}
 {{- end -}}
 {{- $svc := index $.Values.inference $key -}}
 {{- if not (or $svc.enabled $svc.externalUrl) -}}
-{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $modality $name $role $key $key $key) -}}
-{{- end -}}
+{{- fail (printf "%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $selection.key $selection.name $role $key $key $key) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

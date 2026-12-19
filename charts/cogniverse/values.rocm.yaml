@@ -410,6 +410,11 @@ config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_embeddinggemma2_sv
+    audio: audio_embeddinggemma2
+    document: document_embeddinggemma2_sv
+  defaultProfilesBeside:
+    document:
+      - document_text_semantic
 
 # The GPU trains the router adapters (argo.optimization.gpuRun).
 argo:

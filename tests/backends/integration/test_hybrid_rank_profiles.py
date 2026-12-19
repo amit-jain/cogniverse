@@ -143,6 +143,7 @@ FUSED_HYBRIDS = [
     ("audio_content", "hybrid_acoustic_bm25"),
     ("audio_embeddinggemma2", "hybrid_acoustic_bm25"),
     ("code_lateon_mv", "hybrid_float_bm25"),
+    ("document_embeddinggemma2_sv", "hybrid_binary_bm25"),
     ("document_text_pplx", "hybrid_int8_bm25"),
     ("document_text", "hybrid_float_bm25"),
     ("document_text", "hybrid_binary_bm25"),

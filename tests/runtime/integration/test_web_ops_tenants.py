@@ -9,6 +9,7 @@ runtime, not from the page alone.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -34,10 +35,15 @@ from tests.utils.web_ops import serve_ops_runtime
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
+_SHIPPED_BACKEND = json.loads(
+    (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+)["backend"]
 # A tenant created with no base schemas under the shipped config: its default
 # video profile's schema, then memories and provenance.
 SHIPPED_BASE_SCHEMAS = [
-    "video_colpali_smol500_mv_frame",
+    _SHIPPED_BACKEND["profiles"][
+        _SHIPPED_BACKEND["default_profiles"]["video"]["profile"]
+    ]["schema_name"],
     MEMORY_BASE_SCHEMA,
     PROVENANCE_BASE_SCHEMA,
 ]

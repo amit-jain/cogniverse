@@ -966,7 +966,9 @@ class TestModalitySearchDispatchSerialization:
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
+        backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema == "audio_content"
+        )
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
         )
@@ -1184,16 +1186,20 @@ class TestModalitySearchDispatchSerialization:
         # The tenant's deployed document schemas are read once each and handed
         # to the agent, which narrows its search strategy to them.
         assert schema_calls == [
+            ("document_embeddinggemma2_sv", "acme:prod"),
             ("document_text", "acme:prod"),
-            ("document_visual", "acme:prod"),
         ]
         deps = captured["deps"]
         assert isinstance(deps, DocumentAgentDeps)
         assert deps.tenant_id == "acme:prod"
         assert deps.vespa_endpoint == "http://vespa"
+        assert (deps.visual_profile, deps.text_profile) == (
+            "document_embeddinggemma2_sv",
+            "document_text_semantic",
+        )
         assert deps.deployed_document_schemas == (
+            "document_embeddinggemma2_sv",
             "document_text",
-            "document_visual",
         )
         assert deps.schema_loader is dispatcher._schema_loader
         assert search_documents.call_args_list == [
@@ -1240,8 +1246,8 @@ class TestModalitySearchDispatchSerialization:
         )
 
         assert backend.schema_exists.call_args_list == [
+            call("document_embeddinggemma2_sv", "acme:prod"),
             call("document_text", "acme:prod"),
-            call("document_visual", "acme:prod"),
         ]
         assert captured["deps"].deployed_document_schemas == ("document_text",)
         assert result == {
@@ -1281,7 +1287,7 @@ class TestModalitySearchDispatchSerialization:
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
 
         assert backend.schema_exists.call_args_list == [
-            call("document_text", "acme:prod")
+            call("document_embeddinggemma2_sv", "acme:prod")
         ]
 
     @pytest.mark.asyncio
@@ -1326,8 +1332,8 @@ class TestModalitySearchDispatchSerialization:
         with pytest.raises(VespaSearchDegraded, match="code 12"):
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
         assert backend.schema_exists.call_args_list == [
+            call("document_embeddinggemma2_sv", "acme:prod"),
             call("document_text", "acme:prod"),
-            call("document_visual", "acme:prod"),
         ]
 
 
@@ -1604,6 +1610,25 @@ class TestStreamingAgentConstruction:
                 "image_embeddinggemma2_sv",
                 "image_embeddinggemma2_sv",
             )
+        if capability == "audio_analysis":
+            # Streamed like the dispatched search: on the tenant's audio
+            # profile, here the shipped default among the two deployed.
+            assert (
+                agent._audio_profile,
+                agent._audio_schema,
+                agent._acoustic_service,
+            ) == ("audio_embeddinggemma2", "audio_embeddinggemma2", "vllm_omni_embed")
+        if capability == "document_analysis":
+            # On the tenant's document default and the profile beside it.
+            assert (
+                agent._visual_profile,
+                agent._text_profile,
+                sorted(agent._deployed_document_schemas),
+            ) == (
+                "document_embeddinggemma2_sv",
+                "document_text_semantic",
+                ["document_embeddinggemma2_sv", "document_text"],
+            )
         if capability == "query_enhancement":
             # Interactive callers carry no sampled source; the input is built
             # with an empty source_text and grounding applies only when a
@@ -1644,6 +1669,35 @@ class TestStreamingAgentConstruction:
             "status": "success",
             "agent": "image_search_agent",
             "message": "No image content indexed for tenant 'acme:prod'",
+            "results_count": 0,
+            "results": [],
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_audio_stream_for_a_tenant_without_audio_ends_on_the_no_content_reply(
+        self, dispatcher, monkeypatch
+    ):
+        from cogniverse_runtime.agent_dispatcher import NothingToSearch
+
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=False)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        entry = MagicMock()
+        entry.capabilities = ["audio_analysis"]
+        dispatcher._registry.get_agent.return_value = entry
+
+        with pytest.raises(NothingToSearch) as ended:
+            await dispatcher.create_streaming_agent(
+                "audio_analysis_agent", "rain on a roof", "acme:prod"
+            )
+
+        assert ended.value.reply == {
+            "status": "success",
+            "agent": "audio_analysis_agent",
+            "message": "No audio content indexed for tenant 'acme:prod'",
             "results_count": 0,
             "results": [],
         }
@@ -2128,7 +2182,8 @@ class TestAudioTextSearchBackendContract:
 
     def _without_clap_embed(self, dispatcher, monkeypatch) -> MagicMock:
         """A runtime with no clap_embed service and no in-process CLAP, whose
-        tenant has an audio schema; returns the search backend."""
+        tenant holds audio only under the CLAP profile; returns the search
+        backend."""
         import importlib.util as _importlib_util
         from pathlib import Path
 
@@ -2149,7 +2204,9 @@ class TestAudioTextSearchBackendContract:
             lambda self: search_backend,
         )
         tenant_backend = MagicMock()
-        tenant_backend.schema_exists = MagicMock(return_value=True)
+        tenant_backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema != "audio_embeddinggemma2"
+        )
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend",
             lambda: tenant_backend,

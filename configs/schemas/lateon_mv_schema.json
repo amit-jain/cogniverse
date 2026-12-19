@@ -40,6 +40,11 @@
         "index": "enable-bm25"
       },
       {
+        "name": "page_number",
+        "type": "int",
+        "indexing": ["summary", "attribute"]
+      },
+      {
         "name": "chunk_index",
         "type": "int",
         "indexing": ["summary", "attribute"],

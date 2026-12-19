@@ -47,6 +47,11 @@ from pydantic import BaseModel, Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
+from cogniverse_agents.search.second_pass import (
+    SECOND_PASS_TIER_FIELDS,
+    second_pass_depth,
+    second_pass_order,
+)
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.agents.rlm_options import RLMOptions
@@ -59,6 +64,7 @@ from cogniverse_core.query.encoders import (
     query_encoder_identity,
 )
 from cogniverse_core.query.serving_pause import (
+    ServingPause,
     ServingPausedError,
     current_serving_pause,
 )
@@ -1450,12 +1456,16 @@ class SearchAgent(
         _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_HEURISTIC_FALLBACK)
         return query, None, None
 
-    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
-        """``ServingPausedError`` when an optimization run stopped the
-        encoder's service, else ``exc``."""
-        pause = await asyncio.to_thread(
-            current_serving_pause, self.config_manager.store
-        )
+    async def _serving_pause(self) -> Optional[ServingPause]:
+        """The recorded serving pause, read off the event loop."""
+        return await asyncio.to_thread(current_serving_pause, self.config_manager.store)
+
+    @staticmethod
+    def _paused_or(
+        exc: EncoderUnavailableError, pause: Optional[ServingPause]
+    ) -> Exception:
+        """``ServingPausedError`` when ``pause`` stopped the encoder's
+        service, else ``exc``."""
         if pause is None or exc.service not in pause.services:
             return exc
         paused = ServingPausedError(
@@ -1463,6 +1473,11 @@ class SearchAgent(
         )
         paused.__cause__ = exc
         return paused
+
+    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
+        """``ServingPausedError`` when an optimization run stopped the
+        encoder's service, else ``exc``."""
+        return self._paused_or(exc, await self._serving_pause())
 
     def _leg_count(self, profiles: Sequence[str]) -> int:
         """How many legs an ensemble over ``profiles`` runs (``search_legs``);
@@ -1634,12 +1649,17 @@ class SearchAgent(
             if isinstance(result, EnsembleLegTimeout):
                 logger.warning("Search leg %s: %s", profile, result)
 
-        profile_results_list = [
-            (profile, await self._serving_paused_or(result))
-            if isinstance(result, EncoderUnavailableError)
-            else (profile, result)
-            for profile, result in profile_results_list
-        ]
+        if any(
+            isinstance(result, EncoderUnavailableError)
+            for _profile, result in profile_results_list
+        ):
+            pause = await self._serving_pause()
+            profile_results_list = [
+                (profile, self._paused_or(result, pause))
+                if isinstance(result, EncoderUnavailableError)
+                else (profile, result)
+                for profile, result in profile_results_list
+            ]
 
         # A leg that raised returns its exception. If EVERY leg failed, that's a
         # backend outage — re-raise like the plain-text path instead of
@@ -2657,7 +2677,8 @@ class SearchAgent(
         query = input.query
         tenant_id = input.tenant_id
         modality = input.modality
-        top_k = input.top_k
+        requested = input.top_k
+        top_k = second_pass_depth(self.search_config, modality, requested)
 
         self.set_tenant_for_context(tenant_id)
 
@@ -2800,6 +2821,16 @@ class SearchAgent(
                     )
                 except EncoderUnavailableError as exc:
                     raise await self._serving_paused_or(exc) from exc
+
+        tier_field = SECOND_PASS_TIER_FIELDS.get(modality)
+        order = await second_pass_order(
+            self.search_config,
+            modality,
+            query,
+            [result.get("content") for result in results],
+            [result.get(tier_field) for result in results] if tier_field else None,
+        )
+        results = [results[i] for i in order][:requested]
 
         # RLM Processing: Synthesize answer from results if RLM is enabled
         rlm_synthesis = None

@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -584,6 +584,40 @@ def resolve_default_profile(config: Any, modality: str = "video") -> Optional[st
     if isinstance(active, str) and active.strip():
         return active
     return None
+
+
+def resolve_default_profiles(config: Any, modality: str) -> List[str]:
+    """The tenant's default profile for ``modality`` followed by the profiles
+    ``backend.default_profiles.<modality>.beside`` names: content of that type
+    is indexed under each, and a search of the type reads each.
+
+    Returns ``[]`` when the tenant has no default for the modality.
+
+    Raises:
+        ValueError: ``beside`` is not a list of distinct profile names, or it
+            is set with no default profile.
+    """
+    primary = resolve_default_profile(config, modality)
+    backend = config.get("backend", {})
+    defaults = (
+        backend.get("default_profiles") if isinstance(backend, dict) else {}
+    ) or {}
+    selection = defaults.get(modality) if isinstance(defaults, dict) else None
+    beside = selection.get("beside", []) if isinstance(selection, dict) else []
+    key = f"backend.default_profiles.{modality}.beside"
+    if not isinstance(beside, list) or not all(
+        isinstance(name, str) and name.strip() for name in beside
+    ):
+        raise ValueError(f"{key} must be a list of profile names, got {beside!r}")
+    if beside and primary is None:
+        raise ValueError(
+            f"{key} names {beside!r} but no default profile is set for them to "
+            "sit beside"
+        )
+    profiles = ([primary] if primary is not None else []) + beside
+    if len(set(profiles)) != len(profiles):
+        raise ValueError(f"{key} repeats a profile: {profiles!r}")
+    return profiles
 
 
 class RankingUnavailableError(ValueError):

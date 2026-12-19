@@ -1408,10 +1408,7 @@ class TestSharedStateAcrossWorkers:
                 "status": "failed",
                 "videos_processed": 0,
                 "videos_total": 0,
-                "errors": [
-                    "Profile mp_unknown_profile missing 'strategies' configuration. "
-                    "All profiles must use explicit strategy configuration."
-                ],
+                "errors": ["Profile 'mp_unknown_profile' not found in config"],
             },
         )
         assert first("GET", f"/ingestion/status/{job_id}") == status
@@ -1447,10 +1444,7 @@ class TestIngestionEventsAcrossWorkers:
         finally:
             connection.close()
 
-        error = (
-            "Profile mp_unknown_profile missing 'strategies' configuration. "
-            "All profiles must use explicit strategy configuration."
-        )
+        error = "Profile 'mp_unknown_profile' not found in config"
         assert info == (
             200,
             {

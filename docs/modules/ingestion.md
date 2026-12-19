@@ -12,7 +12,7 @@ The runtime exposes two ingest entrypoints with different execution models:
 | Endpoint | Path | Pipeline call site |
 |---|---|---|
 | Synchronous | `POST /ingestion/start` | `routers/ingestion.run_ingestion` background task imports `ingestion/` directly |
-| Async (queued) | `POST /ingestion/upload` | Runtime resolves and validates the canonical tenant's requested or configured video profile, uploads to MinIO, then enqueues that exact profile on Redis Streams. The `cogniverse-ingestor` pod runs `python -m cogniverse_runtime.ingestion_worker.worker`, which consumes jobs and calls into `ingestion/` |
+| Async (queued) | `POST /ingestion/upload` | Runtime resolves and validates the canonical tenant's requested profile, or the default profile of the file's content type and each profile beside it that reads the file, uploads to MinIO once, then enqueues one ingest per profile on Redis Streams; the reply carries the first ingest and lists the others under `beside`. `POST /ingestion/reindex` (`tenant_id`, `content_type`) queues every stored upload of that type the same way, answering `existing: true` for ingests already run or in flight; `profile` queues them under that profile alone. The `cogniverse-ingestor` pod runs `python -m cogniverse_runtime.ingestion_worker.worker`, which consumes jobs and calls into `ingestion/` |
 
 `DELETE /ingestion/items/{item_id}` removes one uploaded item of a tenant: its documents, graph edges, idempotency markers and stored objects (`docs/modules/runtime.md`).
 
@@ -34,6 +34,7 @@ libs/runtime/cogniverse_runtime/ingestion/
 ├── strategies.py                  # 18 BaseStrategy implementations (Frame, Chunk, SingleVector,
 │                                   # Image, AudioFile, Document, DocumentVisual, Code, etc.)
 ├── processing_strategy_set.py     # Strategy container with execution flow
+├── document_text.py               # Document text with its pages, heading chains and context lines
 ├── processor_manager.py           # Manages processor instances
 ├── processor_base.py              # Base classes for processors and strategies
 └── processors/
@@ -108,7 +109,7 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 4. **Embedding Generation** - ColPali, EmbeddingGemma 2, ColQwen, ColBERT embeddings
 5. **Image Processing** - Directory of images presented as keyframes (`ImageSegmentationStrategy`) for ColPali embedding
 6. **Document Processing** - Text extraction and ColBERT semantic embeddings for PDFs/documents
-7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) with ColPali multi-vector page embeddings (`document_visual_colpali` profile → `document_visual` schema)
+7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) and embedded per page: one EmbeddingGemma 2 vector (`document_embeddinggemma2_sv` profile and schema) or ColPali patch vectors (`document_visual_colpali` profile → `document_visual` schema)
 8. **Audio Processing** - CLAP acoustic + ColBERT semantic dual embeddings for audio content, plus standalone audio-file discovery (`AudioFileSegmentationStrategy`)
 9. **Code Processing** - tree-sitter AST-aware chunking of source files (`CodeSegmentationStrategy`) with ColBERT multi-vector embeddings (`CodeTextEmbeddingStrategy`)
 10. **Backend Ingestion** - Feed documents to Vespa search
@@ -128,6 +129,30 @@ and `audio_clap_semantic` profiles resolve results at source granularity, so a
 search returns one hit per source with its matched windows. Each span is re-tokenized on its own and shortened until the encoder
 takes it whole, and a reply whose spans leave a gap, overlap or stop short of
 the text fails the document.
+
+A document's text pieces also carry where they sit in the document
+(`ingestion/document_text.py`), in the `page_number` and `section_headings`
+fields of the `document_text`, `document_text_pplx` and `lateon_mv` schemas
+(`section_headings` is searched with BM25). `page_number` is the 1-based page of the
+piece's first character and `page_count` the document's page count; a text or
+markdown file is one page. `section_headings` is the heading chain in effect
+at that character, outermost first, joined with ` > `: a markdown file's ATX
+headings (a heading closes the open headings of its own and deeper levels;
+lines inside a fenced code block are not headings), or a PDF's outline
+entries on that page or an earlier one, nearest per level. A PDF without an
+outline and a plain text file have none.
+
+Each piece is embedded behind one context line built from the parts it has —
+`{title} > {section} > {section} > p.{N}` and a newline, the page only for a
+PDF — while `full_text`, `chunk_start` and `chunk_end` stay the piece's own
+slice of the extracted text. The piece is cut to fit the model's window
+together with its line: it is the first window the model cuts from the line
+followed by the text ahead (`EmbeddingGeneratorImpl._text_windows`, which
+sends `TEXT_WINDOW_LOOKAHEAD_CHARS` of the text per request), so the pieces
+tile the text without gap or overlap. A context line that leaves no room
+in the window fails the document. A PDF page whose text cannot be extracted,
+or an outline that cannot be read, fails the document with a
+`ContentProcessingError` naming the file (and the page).
 
 Each run writes its keyframes — extracted or rehydrated from the cache —
 chunks, rendered pages, transcripts and their metadata under its own scratch
@@ -1385,7 +1410,7 @@ strategy = AudioEmbeddingStrategy(
 
 ### 12. DocumentSegmentationStrategy
 
-**Purpose**: Discover document files (PDF via PyPDF2, plain text, markdown) in a directory for text-based ingestion.
+**Purpose**: Discover document files (PDF via PyPDF2, plain text, markdown) in a directory for text-based ingestion. Each file's `document_files` entry holds its `extracted_text`, `page_count`, `page_starts` (the offset at which each PDF page begins; `None` for a file without pages) and `sections` (the offset from which each heading chain is in effect).
 
 **Parameters**:
 
@@ -2334,6 +2359,7 @@ The `tests/ingestion/` suite has 69 files (42 unit, 26 integration, 1 shared
 | `test_audio_ingestion.py` | Audio-file directory discovery (`AudioFileSegmentationStrategy`) |
 | `test_audio_embedding_failure.py` | Acoustic embedding failure raises instead of returning zeros |
 | `test_document_ingestion.py` | Document-file directory discovery (`DocumentSegmentationStrategy`) |
+| `test_document_text_structure.py` | Page, heading chain and context line of each document text piece |
 | `test_image_ingestion.py` | Image directory discovery (`ImageSegmentationStrategy`) |
 | `test_embedding_generator_impl.py` | `EmbeddingGeneratorImpl` |
 | `test_token_pooling.py` | Token-pooling utilities |

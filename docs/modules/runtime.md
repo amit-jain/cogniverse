@@ -119,6 +119,7 @@ cogniverse_runtime/
 │   ├── strategy_registry.py         # StrategyRegistry / get_registry over StrategyConfig
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
+│   ├── document_text.py             # Document text with its pages and heading chains
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py
@@ -995,7 +996,7 @@ curl -X DELETE "http://localhost:8000/ingestion/items/<sha256 of the file>?tenan
 ```bash
 curl "http://localhost:8000/ingestion/profiles?tenant_id=acme:production"
 ```
-Answers `{tenant_id, backend, default_profiles: {<type>: <profile>}, profiles: [{name, type, kind, extensions}]}`: the backend uploads ingest to, every profile of the tenant whose segmentation reads one uploaded file with the kind of file (`video`, `document`, `PDF`, `audio`, `image`, `source`) and its suffixes (the same `ingested_files` mapping the upload route refuses by), sorted by name, and per content type the profile an upload of that type naming none goes to (a type whose default is not a listed profile of that type is left out). The web client's upload form checks the default of the picked file's type. A malformed tenant is 400, an unregistered one 404, a tenant without a usable profile catalog 503, and a config store that does not answer 503 `upload_profile_unavailable`.
+Answers `{tenant_id, backend, default_profiles: {<type>: [<profile>, ...]}, profiles: [{name, type, kind, extensions}]}`: the backend uploads ingest to, every profile of the tenant whose segmentation reads one uploaded file with the kind of file (`video`, `document`, `PDF`, `audio`, `image`, `source`) and its suffixes (the same `ingested_files` mapping the upload route refuses by), sorted by name, and per content type the default profile followed by the profiles beside it, which an upload of that type naming none goes to (a profile that is not a listed profile of that type is left out, and a type left with none). The web client's upload form checks every default of the picked file's type that reads the file. A malformed tenant is 400, an unregistered one 404, a tenant without a usable profile catalog 503, and a config store that does not answer 503 `upload_profile_unavailable`.
 
 **GET /ingestion/status/{job_id}** - Check processing status
 ```bash

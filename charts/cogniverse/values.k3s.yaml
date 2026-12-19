@@ -331,6 +331,8 @@ config:
   tenants:
     - id: "default"
       name: "Default Tenant"
+  defaultProfiles:
+    audio: audio_clap_semantic
 
 initJobs:
   # Post-install hook: registers each config.tenants entry and deploys

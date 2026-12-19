@@ -11,12 +11,14 @@ path that previously sent a nonexistent profile + wrong embedding and always
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import requests
 
-from cogniverse_agents.document_agent import DocumentAgent
+from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
@@ -42,6 +44,8 @@ def doctext_schema(shared_vespa):
             "document_path": "s3://corpus/docs/ml.pdf",
             "document_type": "pdf",
             "page_count": 10,
+            "page_number": 3,
+            "section_headings": "Models > Neural networks",
             "embedding": {"blocks": {"0": _MATCH}},
         },
         "doc_cook": {
@@ -79,12 +83,16 @@ def doctext_schema(shared_vespa):
 def agent(doctext_schema):
     from types import SimpleNamespace
 
-    a = DocumentAgent.__new__(DocumentAgent)
-    a._vespa_endpoint = f"http://localhost:{doctext_schema['http_port']}"
-    a._tenant_id = TENANT
-    a._encoder_config = shipped_profiles_config()
-    a._text_profile = "document_text_semantic"
-    a._visual_profile = "document_visual_colpali"
+    a = DocumentAgent(
+        deps=DocumentAgentDeps(
+            tenant_id=TENANT,
+            vespa_endpoint=f"http://localhost:{doctext_schema['http_port']}",
+            encoder_config=shipped_profiles_config(),
+            text_profile="document_text_semantic",
+            deployed_document_schemas=("document_text",),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+    )
     # Controlled ColBERT query embedding aligned with doc_ml.
     a._text_query_encoder = SimpleNamespace(
         encode=lambda q: np.array([_MATCH], dtype=np.float32)
@@ -111,3 +119,8 @@ async def test_search_text_retrieves_and_parses_document(agent):
     assert ml.document_type == "pdf"
     assert ml.strategy_used == "text"
     assert ml.relevance_score > 0
+    assert (ml.page_number, ml.page_count) == (3, 10)
+    assert ml.metadata == {
+        "full_text": "an overview of machine learning algorithms and neural networks",
+        "section_headings": "Models > Neural networks",
+    }

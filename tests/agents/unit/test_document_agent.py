@@ -85,6 +85,8 @@ class TestDocumentAgent:
         """Set up test fixtures"""
         self.agent = DocumentAgent(
             deps=DocumentAgentDeps(
+                text_profile="document_text_semantic",
+                visual_profile="document_visual_colpali",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
@@ -633,6 +635,8 @@ class TestSearchDocumentsEventLoop:
 
         agent = DocumentAgent(
             deps=DocumentAgentDeps(
+                text_profile="document_text_semantic",
+                visual_profile="document_visual_colpali",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
@@ -720,9 +724,12 @@ class TestDeployedStrategy:
     def _agent(deployed):
         agent = DocumentAgent(
             deps=DocumentAgentDeps(
+                text_profile="document_text_semantic",
+                visual_profile="document_visual_colpali",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=deployed,
+                encoder_config=shipped_profiles_config(),
             ),
             port=8007,
         )

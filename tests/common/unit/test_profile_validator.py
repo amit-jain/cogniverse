@@ -782,8 +782,49 @@ def _omni_image_profile(modalities: list[str] | None) -> BackendProfileConfig:
     return BackendProfileConfig.from_dict("pictures", config)
 
 
+def _omni_document_profile(
+    modalities: list[str] | None, segmentation: str
+) -> BackendProfileConfig:
+    config = {
+        "type": "document",
+        "schema_name": "document_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "strategies": {"segmentation": {"class": segmentation, "params": {}}},
+    }
+    if modalities is not None:
+        config["modalities"] = modalities
+    return BackendProfileConfig.from_dict("pages", config)
+
+
 class TestImageModality:
-    """An EmbeddingGemma 2 image profile names the image modality."""
+    """An EmbeddingGemma 2 profile that embeds images names the image modality."""
+
+    def test_a_page_profile_without_the_image_modality_is_refused(self, validator):
+        check = validator._validate_image_modality
+        pages = "DocumentVisualSegmentationStrategy"
+
+        assert [
+            check(_omni_document_profile(modalities, segmentation))
+            for modalities, segmentation in (
+                (["image"], pages),
+                (["video"], pages),
+                (None, pages),
+                (None, "DocumentSegmentationStrategy"),
+            )
+        ] == [
+            [],
+            [
+                "a document page profile on embeddinggemma2 needs 'image' in "
+                "modalities, got ['video']"
+            ],
+            [
+                "a document page profile on embeddinggemma2 needs 'image' in "
+                "modalities, got []"
+            ],
+            [],
+        ]
 
     def test_an_image_profile_without_the_image_modality_is_refused(
         self, validator, valid_profile
@@ -828,12 +869,15 @@ class TestImageModality:
             found[config_file.name] = {
                 name: profile.get("modalities")
                 for name, profile in profiles.items()
-                if profile.get("type") == "image"
+                if profile.get("type") in ("image", "document")
                 and profile.get("model_loader") == "embeddinggemma2"
             }
 
         assert found == {
-            "config.json": {"image_embeddinggemma2_sv": ["image"]},
+            "config.json": {
+                "image_embeddinggemma2_sv": ["image"],
+                "document_embeddinggemma2_sv": ["image"],
+            },
             "config.example.json": {},
         }
 
@@ -1349,6 +1393,7 @@ class TestRankingValidation:
             "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),
             "document_visual_colpali": ("phased", None),
+            "document_embeddinggemma2_sv": ("default", None),
             "document_text_pplx": ("int8_int8", None),
             "lateon_mv": ("default", None),
             "video_colqwen_omni_mv_chunk_30s": ("default", None),

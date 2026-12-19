@@ -22,7 +22,6 @@ import httpx
 import pytest
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
-from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from tests.e2e.cluster import RUNTIME, TENANT_ID
 from tests.e2e.conftest import (
     GATEWAY_VIDEO_QUERIES,
@@ -34,7 +33,7 @@ from tests.e2e.test_api_e2e import (
     AUDIO_PROFILE,
     DOCUMENT_PROFILE,
     PROFILE,
-    _served_document_windows,
+    _served_document_pieces,
 )
 from tests.e2e.web_client import (
     RUN_TIMEOUT_MS,
@@ -336,8 +335,8 @@ class TestMultiProfileIngestion:
         """Document profile ingests text via ColBERT embeddings."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             _deploy_schema(client, DOCUMENT_PROFILE, TENANT_ID)
-            windows, _ = _served_document_windows(
-                ProcessingStrategySet._extract_document_text(real_document_path)
+            windows = _served_document_pieces(
+                real_document_path, real_document_path.name
             )
             assert len(windows) > 1, windows
 

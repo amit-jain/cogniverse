@@ -558,6 +558,9 @@ def test_real_whisper_agent_returns_the_exact_normalized_transcript(
     store = InMemoryConfigStore()
     store.initialize()
     deps = AudioAnalysisDeps(
+        audio_profile="audio_clap_semantic",
+        audio_schema="audio_content",
+        acoustic_service="clap_embed",
         tenant_id="modal:whisper-test",
         whisper_endpoint=endpoint.base_url,
         whisper_headers=dict(endpoint.headers),

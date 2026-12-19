@@ -984,6 +984,55 @@ def image_search_target(
     }
 
 
+def document_search_target(
+    backend_config: Dict[str, Any], is_deployed: Callable[[str], bool]
+) -> Dict[str, Any]:
+    """The page and text profiles a document search reads, and which of their
+    base schemas the tenant has deployed.
+
+    The profiles are the tenant's default document profile and those beside
+    it (``resolve_default_profiles``): the one whose segmentation renders
+    pages is the page profile, the other the text profile. A tenant with no
+    document default searches neither.
+
+    Raises:
+        ValueError: The defaults name a profile that is not a document profile,
+            or two page or two text profiles.
+    """
+    from cogniverse_agents.document_agent import PAGE_SEGMENTATION
+    from cogniverse_foundation.config.utils import resolve_default_profiles
+
+    profiles = backend_config.get("profiles") or {}
+    key = "backend.default_profiles.document"
+    chosen: Dict[str, List[str]] = {"page": [], "text": []}
+    for name in resolve_default_profiles({"backend": backend_config}, "document"):
+        config = profiles.get(name)
+        if not isinstance(config, dict) or config.get("type") != "document":
+            raise ValueError(
+                f"{key} names {name!r}, which is not a document profile in "
+                "backend.profiles"
+            )
+        segmentation = ((config.get("strategies") or {}).get("segmentation") or {}).get(
+            "class"
+        )
+        chosen["page" if segmentation == PAGE_SEGMENTATION else "text"].append(name)
+    for kind, names in chosen.items():
+        if len(names) > 1:
+            raise ValueError(
+                f"{key} names two {kind} profiles {tuple(names)}; a document "
+                "search reads one page profile and one text profile"
+            )
+    selected = [*chosen["page"], *chosen["text"]]
+    schemas = [profiles[name].get("schema_name", name) for name in selected]
+    return {
+        "visual_profile": chosen["page"][0] if chosen["page"] else None,
+        "text_profile": chosen["text"][0] if chosen["text"] else None,
+        "deployed_document_schemas": tuple(
+            schema for schema in schemas if is_deployed(schema)
+        ),
+    }
+
+
 class AgentDispatcher:
     """Routes agent tasks to the correct in-process agent implementation.
 
@@ -3340,10 +3389,27 @@ class AgentDispatcher:
                 ImageSearchInput, query=query, tenant_id=tenant_id, context=context
             )
 
+        if capabilities & {"audio_analysis", "transcription"}:
+            from cogniverse_agents.audio_analysis_agent import AudioSearchInput
+
+            agent = await self._audio_search_agent(tenant_id)
+            if agent is None:
+                raise NothingToSearch(self._no_audio_reply(tenant_id))
+            return agent, typed_input_from_context(
+                AudioSearchInput, query=query, tenant_id=tenant_id, context=context
+            )
+
+        if capabilities & {"document_analysis", "pdf_processing"}:
+            from cogniverse_agents.document_agent import DocumentSearchInput
+
+            agent = await self._document_search_agent(tenant_id)
+            return agent, typed_input_from_context(
+                DocumentSearchInput, query=query, tenant_id=tenant_id, context=context
+            )
+
         # Generic fallback: any registered agent that follows the
-        # Agent/Deps/Input convention (audio/document search, entity
-        # extraction, query enhancement, profile selection, …) streams via the
-        # base framework. Construct it exactly as the non-streaming generic
+        # Agent/Deps/Input convention (entity extraction, query enhancement,
+        # profile selection, …) streams via the base framework. Construct it exactly as the non-streaming generic
         # path does so streaming and non-streaming stay in lockstep.
         agent_input = await asyncio.to_thread(
             self._build_generic_streaming_agent, agent_name, query, tenant_id, context
@@ -5339,9 +5405,24 @@ class AgentDispatcher:
             "results": result_list,
         }
 
-    async def _execute_audio_search_task(
-        self, query: str, tenant_id: str, top_k: int
-    ) -> Dict[str, Any]:
+    @staticmethod
+    def _no_audio_reply(tenant_id: str) -> Dict[str, Any]:
+        return {
+            "status": "success",
+            "agent": "audio_analysis_agent",
+            "message": f"No audio content indexed for tenant '{tenant_id}'",
+            "results_count": 0,
+            "results": [],
+        }
+
+    async def _audio_search_agent(self, tenant_id: str):
+        """The AudioAnalysisAgent on the tenant's audio profile
+        (``audio_search_target``), or None when the tenant has deployed none.
+
+        Tenant schemas deploy on first ingest, so a tenant that never ingested
+        audio has no audio schema. That is a no-content answer; a registry
+        lookup failure raises and is not read as one.
+        """
         from cogniverse_agents.audio_analysis_agent import (
             AudioAnalysisAgent,
             AudioAnalysisDeps,
@@ -5356,9 +5437,6 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        # Tenant schemas deploy on first ingest, so a tenant that never
-        # ingested audio has no audio schema. That is a no-content answer; a
-        # registry lookup failure raises and is not read as one.
         backend = await asyncio.to_thread(get_backend)
         target = await asyncio.to_thread(
             audio_search_target,
@@ -5367,32 +5445,34 @@ class AgentDispatcher:
             lambda schema: backend.schema_exists(schema, tenant_id),
         )
         if target is None:
-            return {
-                "status": "success",
-                "agent": "audio_analysis_agent",
-                "message": f"No audio content indexed for tenant '{tenant_id}'",
-                "results_count": 0,
-                "results": [],
-            }
+            return None
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
-        deps = AudioAnalysisDeps(
-            backend_type=sys_cfg.search_backend,
-            backend_config={
-                "url": sys_cfg.backend_url,
-                "port": sys_cfg.backend_port,
-                "config_port": calculate_config_port(sys_cfg.backend_port),
-                "schema_name": target["audio_schema"],
-                "backend": backend_config,
-            },
-            config_manager=self._config_manager,
-            schema_loader=self._schema_loader,
-            vespa_endpoint=vespa_endpoint,
-            tenant_id=tenant_id,
-            deployed_audio_schema=True,
-            **target,
+        return AudioAnalysisAgent(
+            deps=AudioAnalysisDeps(
+                backend_type=sys_cfg.search_backend,
+                backend_config={
+                    "url": sys_cfg.backend_url,
+                    "port": sys_cfg.backend_port,
+                    "config_port": calculate_config_port(sys_cfg.backend_port),
+                    "schema_name": target["audio_schema"],
+                    "backend": backend_config,
+                },
+                config_manager=self._config_manager,
+                schema_loader=self._schema_loader,
+                vespa_endpoint=vespa_endpoint,
+                tenant_id=tenant_id,
+                deployed_audio_schema=True,
+                **target,
+            )
         )
-        agent = AudioAnalysisAgent(deps=deps)
+
+    async def _execute_audio_search_task(
+        self, query: str, tenant_id: str, top_k: int
+    ) -> Dict[str, Any]:
+        agent = await self._audio_search_agent(tenant_id)
+        if agent is None:
+            return self._no_audio_reply(tenant_id)
 
         results = await agent.search_audio(query=query, limit=top_k)
 
@@ -5405,42 +5485,66 @@ class AgentDispatcher:
             "results": result_list,
         }
 
-    async def _execute_document_search_task(
-        self, query: str, tenant_id: str, top_k: int
-    ) -> Dict[str, Any]:
-        from cogniverse_agents.document_agent import (
-            DocumentAgent,
-            DocumentAgentDeps,
-            DocumentSearchInput,
-        )
+    async def _document_search_agent(self, tenant_id: str):
+        """The DocumentAgent on the tenant's page and text profiles
+        (``document_search_target``), with its telemetry and memory.
+
+        Tenant schemas deploy on first ingest, so a tenant that ingested only
+        text documents has no page schema. Querying it makes Vespa reject the
+        whole search; a registry lookup failure raises and is not read as an
+        undeployed schema.
+        """
+        from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
+        from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
         from cogniverse_runtime.admin.tenant_manager import get_backend
+        from cogniverse_vespa.config_utils import calculate_config_port
 
-        # Tenant schemas deploy on first ingest, so a tenant that ingested
-        # only text documents has no document_visual schema. Querying it
-        # makes Vespa reject the whole search; a registry lookup failure
-        # raises and is not read as an undeployed schema.
+        backend_config = (
+            await asyncio.to_thread(
+                get_config, tenant_id=tenant_id, config_manager=self._config_manager
+            )
+        ).get("backend", {})
+        sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
         backend = await asyncio.to_thread(get_backend)
-        deployed_document_schemas = []
-        for base_schema in ("document_text", "document_visual"):
-            if await asyncio.to_thread(backend.schema_exists, base_schema, tenant_id):
-                deployed_document_schemas.append(base_schema)
+        target = await asyncio.to_thread(
+            document_search_target,
+            backend_config,
+            lambda schema: backend.schema_exists(schema, tenant_id),
+        )
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
-        deps = DocumentAgentDeps(
-            vespa_endpoint=vespa_endpoint,
-            tenant_id=tenant_id,
-            encoder_config=await self._build_encoder_config(),
-            deployed_document_schemas=tuple(deployed_document_schemas),
-            schema_loader=self._schema_loader,
+        agent = DocumentAgent(
+            deps=DocumentAgentDeps(
+                vespa_endpoint=vespa_endpoint,
+                tenant_id=tenant_id,
+                encoder_config=await self._build_encoder_config(),
+                schema_loader=self._schema_loader,
+                config_manager=self._config_manager,
+                backend_type=sys_cfg.search_backend,
+                backend_config={
+                    "url": sys_cfg.backend_url,
+                    "port": sys_cfg.backend_port,
+                    "config_port": calculate_config_port(sys_cfg.backend_port),
+                    "backend": backend_config,
+                },
+                **target,
+            )
         )
-        agent = DocumentAgent(deps=deps)
         # The search runs in the agent's process span, whose id the envelope
         # carries so a client can rate the hits.
         agent.telemetry_manager = get_telemetry_manager()
         await asyncio.to_thread(
             self._init_agent_memory, agent, "document_agent", tenant_id
         )
+        return agent
+
+    async def _execute_document_search_task(
+        self, query: str, tenant_id: str, top_k: int
+    ) -> Dict[str, Any]:
+        from cogniverse_agents.document_agent import DocumentSearchInput
+
+        agent = await self._document_search_agent(tenant_id)
 
         output = await agent.process(
             DocumentSearchInput(query=query, limit=top_k, tenant_id=tenant_id)

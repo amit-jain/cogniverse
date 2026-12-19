@@ -496,6 +496,7 @@ class TestSourceIdentityAttribute:
             "audio_content": "audio_id",
             "audio_embeddinggemma2": "audio_id",
             "code_lateon_mv": "code_id",
+            "document_embeddinggemma2_sv": "document_id",
             "document_text": "document_id",
             "document_text_pplx": "document_id",
             "document_visual": "document_id",
@@ -1250,20 +1251,31 @@ class TestSelectedDefaultVideoProfileFromTheConfigStore:
         assert [hit.document.metadata["source_id"] for hit in results] == ["bigdom"]
         assert results.source_search_incomplete is True
 
-    def test_a_tenant_without_a_stored_default_uses_the_shipped_selection(
-        self, counted, mv_corpus
+    def test_a_tenant_without_a_stored_default_uses_the_deployments_selection(
+        self, counted, mv_corpus, config_manager
     ):
+        from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+
         backend, proxy = counted
-        shipped = json.loads(Path("configs/config.json").read_text())["backend"][
-            "default_profiles"
-        ]["video"]["profile"]
-        assert shipped == MV_PROFILE
+        deployment = config_manager.get_backend_config(SYSTEM_TENANT_ID)
+        read_defaults = dict(deployment.default_profiles)
+        deployment.default_profiles = {
+            **read_defaults,
+            "video": {"profile": MV_PROFILE},
+        }
+        config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
+        stored = config_manager.get_backend_config(SYSTEM_TENANT_ID).default_profiles
         query = _mv_query(10, "bigcorpus")
         del query["profile"]
         before = len(proxy.requests)
 
-        results = backend.search(query)
+        try:
+            results = backend.search(query)
+        finally:
+            deployment.default_profiles = read_defaults
+            config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
 
+        assert stored["video"] == {"profile": MV_PROFILE}
         assert self._restricted_schemas(proxy, before) == [mv_corpus]
         assert [hit.document.metadata["source_id"] for hit in results] == [
             "bigdom",

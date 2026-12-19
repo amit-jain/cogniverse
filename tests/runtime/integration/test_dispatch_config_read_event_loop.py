@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,6 @@ from httpx import ASGITransport, AsyncClient
 from requests.exceptions import HTTPError
 
 import cogniverse_vespa  # noqa: F401 — registers the vespa backend
-from cogniverse_agents.document_agent import _STRATEGY_SCHEMAS
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -23,7 +23,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.admin import tenant_manager
-from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.agent_dispatcher import AgentDispatcher, document_search_target
 from cogniverse_runtime.routers import agents
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa._yql import yql_quote
@@ -37,6 +37,16 @@ SCHEMA = "config_metadata"
 """The store schema ``VespaConfigStore`` visits; asserted against the store."""
 
 QUERY = "find PDF documents about washing dishes"
+
+_SHIPPED_BACKEND = json.loads(Path("configs/config.json").read_text())["backend"]
+DOCUMENT_SCHEMAS = sorted(
+    _SHIPPED_BACKEND["profiles"][profile]["schema_name"]
+    for profile in (
+        document_search_target(_SHIPPED_BACKEND, lambda schema: False)[kind]
+        for kind in ("visual_profile", "text_profile")
+    )
+)
+"""The base schemas of the shipped document defaults, none deployed here."""
 
 SESSION_ID = "loopstall-config-read"
 """Session the dispatch runs under; the route seeds ``request_id`` from it, so
@@ -164,6 +174,6 @@ async def test_document_dispatch_answers_peers_while_the_backend_config_read_is_
     assert response.json() == {
         "detail": (
             f"No document schema deployed for tenant '{env.tenant}': "
-            f"expected one of {sorted(_STRATEGY_SCHEMAS.values())}"
+            f"expected one of {DOCUMENT_SCHEMAS}"
         )
     }

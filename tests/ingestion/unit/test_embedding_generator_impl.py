@@ -1896,7 +1896,7 @@ class TestEmbeddingGeneratorImpl:
         assert result.documents_processed == 1
         assert result.documents_fed == 1
         mock_colbert.encode.assert_called_once_with(
-            ["This is test document content."], is_query=False
+            ["readme.txt\nThis is test document content."], is_query=False
         )
         mock_backend_client.ingest_documents.assert_called_once()
 

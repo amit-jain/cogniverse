@@ -174,15 +174,15 @@ class AudioAnalysisDeps(AgentDeps):
         ),
     )
     audio_profile: str = PydanticField(
-        "audio_clap_semantic",
+        ...,
         description="The tenant's audio profile, which every search names.",
     )
     audio_schema: str = PydanticField(
-        "audio_content",
+        ...,
         description="Base schema of audio_profile, deployed per tenant.",
     )
     acoustic_service: str = PydanticField(
-        "clap_embed",
+        ...,
         description=(
             "Inference service that embeds audio_profile's acoustic_embedding "
             "field: clap_embed or vllm_omni_embed."
@@ -630,19 +630,21 @@ class AudioAnalysisAgent(
                     results = await self._search_acoustic(query, limit)
                 else:
                     results = await self._search_backend_mode(query, ranking, limit)
-            elif search_mode == "acoustic":
-                results = await self._search_acoustic(query, limit)
-            elif search_mode == "transcript":
-                results = await self._search_transcript(query, limit)
-            elif search_mode == "semantic":
-                results = await self._search_semantic(query, limit)
-            elif search_mode == "hybrid":
-                results = await self._search_hybrid(query, limit)
-            else:
+            elif search_mode not in SEARCH_MODE_STRATEGIES:
                 raise ValueError(
                     f"Unknown audio search mode {search_mode!r}; expected one of "
                     "acoustic, transcript, semantic, hybrid"
                 )
+            else:
+                await asyncio.to_thread(self._require_mode_ranking, search_mode)
+                if search_mode == "acoustic":
+                    results = await self._search_acoustic(query, limit)
+                elif search_mode == "transcript":
+                    results = await self._search_transcript(query, limit)
+                elif search_mode == "semantic":
+                    results = await self._search_semantic(query, limit)
+                else:
+                    results = await self._search_hybrid(query, limit)
 
             logger.info(f"✅ Found {len(results)} audio results")
             return results
@@ -806,6 +808,30 @@ class AudioAnalysisAgent(
             self.config_manager, self.schema_loader
         )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
+
+    def _require_mode_ranking(self, search_mode: str) -> None:
+        """Refuse ``search_mode`` when the profile's schema declares no rank
+        profile for it. A schema folder is what says so; an agent without one
+        leaves the check to the search itself."""
+        if self.schema_loader is None:
+            return
+        declared = {
+            profile["name"]
+            for profile in self.schema_loader.load_schema(self._audio_schema)[
+                "rank_profiles"
+            ]
+        }
+        ranking = SEARCH_MODE_STRATEGIES[search_mode]
+        if ranking in declared:
+            return
+        modes = sorted(
+            mode for mode, name in SEARCH_MODE_STRATEGIES.items() if name in declared
+        )
+        raise ValueError(
+            f"Audio search mode {search_mode!r} ranks with {ranking!r}, which "
+            f"profile {self._audio_profile!r} (schema {self._audio_schema!r}) "
+            f"does not declare; its modes: {modes}"
+        )
 
     def _default_ranking(self) -> str:
         """The rank profile a search naming no mode ranks with."""

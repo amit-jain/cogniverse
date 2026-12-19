@@ -136,6 +136,9 @@ def _image_agent(tenant_id, config_manager, schema_loader):
 def _audio_agent(tenant_id, config_manager, schema_loader):
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
             tenant_id=tenant_id,
             config_manager=config_manager,
             schema_loader=schema_loader,

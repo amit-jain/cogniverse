@@ -70,15 +70,35 @@ _SELECTED_VIDEO = {"video": {"profile": "video_embeddinggemma2_sv_chunk_30s"}}
 _SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
 _FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
-_SELECTED_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
+_CLAP_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
+_GEMMA_AUDIO = {"audio": {"profile": "audio_embeddinggemma2"}}
+# A document default; the page profiles index the text profile beside them.
+_TEXT_DOCUMENT = {"document": {"profile": "document_text_semantic"}}
+_GEMMA_DOCUMENT = {
+    "document": {
+        "profile": "document_embeddinggemma2_sv",
+        "beside": ["document_text_semantic"],
+    }
+}
+_COLPALI_DOCUMENT = {
+    "document": {
+        "profile": "document_visual_colpali",
+        "beside": ["document_text_semantic"],
+    }
+}
 # The profiles the code and wiki search agents search.
 _SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
-_SELECTED_SOURCES = {
-    **_SELECTED_AUDIO,
-    **_SELECTED_CODE,
-    "wiki": {"profile": "wiki_semantic"},
+_SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
+# What the base values select: no visual or acoustic embedder is enabled there.
+_BASE_SOURCES = {**_TEXT_DOCUMENT, **_SELECTED_TEXT}
+# The memory-limited selection: every media type on EmbeddingGemma 2.
+_SELECTED = {
+    **_SELECTED_VIDEO,
+    **_SELECTED_IMAGE,
+    **_GEMMA_AUDIO,
+    **_GEMMA_DOCUMENT,
+    **_SELECTED_TEXT,
 }
-_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_IMAGE, **_SELECTED_SOURCES}
 
 
 @pytest.mark.unit
@@ -132,7 +152,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
 @pytest.mark.parametrize(
     ("values", "set_args", "expected"),
     [
-        ((), (), _SELECTED_SOURCES),
+        ((), (), _BASE_SOURCES),
         (
             ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
             (),
@@ -150,7 +170,9 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
             {
                 **_SELECTED_VIDEO,
                 "image": {"profile": "image_colpali_mv"},
-                **_SELECTED_SOURCES,
+                **_CLAP_AUDIO,
+                **_COLPALI_DOCUMENT,
+                **_SELECTED_TEXT,
             },
         ),
         (
@@ -165,9 +187,10 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
                 "inference.clap_embed.externalUrl=https://voice.example.com",
+                "config.defaultProfiles.audio=audio_clap_semantic",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {**_FRAME_VIDEO, **_SELECTED_SOURCES},
+            {**_FRAME_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],

@@ -62,15 +62,24 @@ def runtime_url(config_manager, schema_loader, workflow_state_redis_url):
 
 @pytest.fixture(scope="module")
 def tenant(runtime_url):
-    """A registered tenant with the runtime's base schemas deployed."""
+    """A registered tenant with the runtime's base schemas and ``BASE_SCHEMA``
+    deployed."""
     tenant_id = f"webprof{uuid.uuid4().hex[:8]}:main"
+    defaults = httpx.get(f"{runtime_url}/admin/base-schemas", timeout=60).json()[
+        "default"
+    ]
+    base_schemas = [BASE_SCHEMA, *(s for s in defaults if s != BASE_SCHEMA)]
     created = httpx.post(
         f"{runtime_url}/admin/tenants",
-        json={"tenant_id": tenant_id, "created_by": "web-ops-test"},
+        json={
+            "tenant_id": tenant_id,
+            "created_by": "web-ops-test",
+            "base_schemas": base_schemas,
+        },
         timeout=DEPLOY_TIMEOUT_MS / 1000,
     )
     assert created.status_code == 200, created.text
-    assert BASE_SCHEMA in created.json()["schemas_deployed"]
+    assert created.json()["schemas_deployed"] == base_schemas
     yield tenant_id
     deleted = httpx.delete(
         f"{runtime_url}/admin/tenants/{tenant_id}", timeout=DEPLOY_TIMEOUT_MS / 1000

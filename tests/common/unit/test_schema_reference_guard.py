@@ -235,6 +235,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Pipeline schema label for the required-transcription run",
         "transcription",
     ),
+    "tests/ingestion/integration/test_text_window_ingestion.py": (
+        "Shipped document profile the production pipeline runs under",
+        "document_text_semantic",
+    ),
     "tests/ingestion/integration/test_real_ingestion_pipeline.py": (
         "Local Strategy fixture for processor resolution",
         "video_colpali",
