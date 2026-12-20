@@ -566,13 +566,21 @@ class TestValidation:
         ("", "empty"),
         ("   ", "empty"),
         ("a" * 10001, "too long"),
-    ])
+    ], ids=["empty", "blank", "too-long"])
     def test_invalid_queries(self, agent, query, expected_validation):
         """Test validation of invalid queries."""
         result = agent.search_by_text(query=query, tenant_id="test-tenant", modality="video", top_k=10)
         # SearchAgent returns a list (may be empty for invalid queries)
         assert isinstance(result, list)
 ```
+
+pytest builds a parametrized test's id from its values, so data passed as a
+parameter (base64 audio, a page of text) becomes part of the node id, and CI's
+`-v` prints each node id as one output line. The session plugin
+`tests/fixtures/node_id_length.py` refuses collection of any node id longer
+than 512 characters, naming each one: a line of about a megabyte stops the
+GitHub Actions runner from processing the job's output. Give such values short
+`ids=`.
 
 ### Testing Exceptions
 
@@ -641,6 +649,12 @@ def workflow_store(telemetry_manager_with_phoenix):
 ```
 
 ### Mocking External Services
+
+A stand-in HTTP service is a `http.server.ThreadingHTTPServer` built in the test.
+`tests/conftest.py` sets socketserver's listen backlog to 128 for the session, so
+a concurrency test's burst of clients is accepted rather than reset; no product
+code serves through socketserver, which
+`tests/common/unit/test_stand_in_server_backlog.py` pins.
 
 ```python
 from unittest.mock import AsyncMock, MagicMock, patch

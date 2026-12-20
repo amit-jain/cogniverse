@@ -5,6 +5,7 @@ pytest_plugins = [
     "tests.fixtures.instafail",
     "tests.fixtures.llm",
     "tests.fixtures.no_local_models",
+    "tests.fixtures.node_id_length",
     "tests.fixtures.sidecars",
     "tests.fixtures.telemetry_loss_guard",
 ]
@@ -15,6 +16,7 @@ import json
 import os
 import shutil
 import socket
+import socketserver
 import sys
 import tempfile
 import threading
@@ -26,6 +28,12 @@ import pytest_asyncio
 import requests
 
 from tests.utils.async_polling import simulate_processing_delay
+
+# Every test stand-in server (http.server's servers are socketserver's) takes
+# bursts of concurrent clients; socketserver's listen backlog of 5 resets
+# connections in a burst on a busy host. No product code serves through
+# socketserver (tests/common/unit/test_stand_in_server_backlog.py).
+socketserver.TCPServer.request_queue_size = 128
 
 
 @pytest.fixture(scope="session")

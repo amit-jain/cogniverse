@@ -786,15 +786,9 @@ def _serve_tokenize(
             "failures": list(failures or []),
         },
     )
-    server = _ConcurrentServer(("127.0.0.1", 0), handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}/v1", received
-
-
-class _ConcurrentServer(ThreadingHTTPServer):
-    # socketserver's listen backlog of 5 resets connections when the
-    # concurrency tests connect eight clients at once on a loaded host.
-    request_queue_size = 64
 
 
 # Past httpx's default 5 s keep-alive, inside the counter's own.
@@ -825,7 +819,7 @@ def _serve_tokenize_kept_alive(
 
     Handler.received = received
     Handler.failures = []
-    server = _ConcurrentServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return (
         server,

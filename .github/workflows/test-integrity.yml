@@ -109,6 +109,7 @@ jobs:
           tests/common/unit/test_phoenix_image_pin_guard.py \
           tests/common/unit/test_referenced_test_paths_exist.py \
           tests/common/unit/test_schema_reference_guard.py \
+          tests/common/unit/test_stand_in_server_backlog.py \
           tests/common/unit/test_system_config_reads.py \
           tests/common/unit/test_tenant_create_budget_guard.py \
           tests/common/unit/test_tenant_create_teardown_guard.py \

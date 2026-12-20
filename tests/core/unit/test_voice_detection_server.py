@@ -291,6 +291,7 @@ def test_audio_with_no_samples_is_no_voice_and_asks_no_model(client, detector):
             "voice detection takes at most 30 s of audio, got 30.50 s",
         ),
     ],
+    ids=["not-base64", "not-audio", "48-khz", "stereo", "over-30-s"],
 )
 def test_audio_the_detector_cannot_take_is_refused_by_name(
     client, detector, audio_b64, detail
