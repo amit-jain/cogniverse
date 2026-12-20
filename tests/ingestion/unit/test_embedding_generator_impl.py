@@ -2624,7 +2624,9 @@ class TestColPaliSegmentAttempts:
             PILImage.new("RGB", (4, 4), color=(index, 0, 0)).save(path)
             frames.append({"frame_path": str(path), "frame_id": index})
         backend = _RecordingBackend()
-        with _colpali_pooling_server(lambda n: n == 1) as (url, seen):
+        # The 503 goes to the last of the first attempt's three requests: an
+        # earlier one would cancel frames not yet posted.
+        with _colpali_pooling_server(lambda n: n == 3) as (url, seen):
             result = _colqwen_generator(url, backend).generate_embeddings(
                 {"video_id": "clip", "video_path": "clip.mp4", "keyframes": frames},
                 tmp_path,

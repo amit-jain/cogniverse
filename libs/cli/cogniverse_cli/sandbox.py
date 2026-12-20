@@ -17,7 +17,9 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -181,6 +183,56 @@ def gateway_port_accepting_connections(timeout_s: float = 2.0) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+# The gateway container healthcheck's own give-up bound: a 20 s start period
+# plus 60 retries 5 s apart.
+GATEWAY_SERVE_TIMEOUT_S = 320
+
+
+def gateway_completes_mtls_handshake(timeout_s: float = 5.0) -> bool:
+    """Return True if the active gateway completes a TLS handshake on its
+    advertised port, verified against its CA and presenting its client
+    certificate.
+
+    A TCP accept is not enough: Docker's port mapping accepts on the host
+    port while the gateway pod inside the container is not yet serving, and
+    the TLS handshake then ends in EOF.
+    """
+    gateway_dir = get_active_gateway_dir()
+    if gateway_dir is None:
+        return False
+    try:
+        port = active_gateway_metadata().get("gateway_port")
+    except (RuntimeError, ValueError, OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(port, int) or port <= 0:
+        return False
+    mtls = gateway_dir / "mtls"
+    try:
+        context = ssl.create_default_context(cafile=str(mtls / "ca.crt"))
+        context.load_cert_chain(str(mtls / "tls.crt"), str(mtls / "tls.key"))
+    except OSError:
+        return False
+    context.set_alpn_protocols(["h2"])
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout_s) as raw:
+            with context.wrap_socket(raw, server_hostname="127.0.0.1"):
+                return True
+    except OSError:
+        return False
+
+
+def wait_for_gateway_handshake(deadline_s: float, poll_s: float = 2.0) -> bool:
+    """Return True once the active gateway completes an mTLS handshake;
+    False if it has not within ``deadline_s``."""
+    deadline = time.monotonic() + deadline_s
+    while True:
+        if gateway_completes_mtls_handshake():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+
+
 def start_gateway() -> bool:
     """Start the openshell gateway. Returns True on success.
 
@@ -218,11 +270,13 @@ def start_gateway() -> bool:
             argv,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=GATEWAY_SERVE_TIMEOUT_S,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        console.print("[red]Gateway start timed out after 120s[/red]")
+        console.print(
+            f"[red]Gateway start timed out after {GATEWAY_SERVE_TIMEOUT_S}s[/red]"
+        )
         return False
 
     if result.returncode != 0:
@@ -419,7 +473,8 @@ def restart_gateway_on_boot(container: str) -> None:
 def ensure_host_gateway() -> bool:
     """Install the openshell CLI if missing, start the host gateway if it is
     not running, and make Docker restart it after a reboot. Returns True
-    when a gateway is healthy on the host.
+    once the gateway completes an mTLS handshake on the host; False if it
+    has not within ``GATEWAY_SERVE_TIMEOUT_S``.
 
     Raises:
         RuntimeError: The restart policy could not be applied.
@@ -434,7 +489,15 @@ def ensure_host_gateway() -> bool:
         # the retry builds clean because the first attempt cleared it.
         if not start_gateway() and not start_gateway():
             return False
-    restart_gateway_on_boot(gateway_container(active_gateway_metadata()["name"]))
+    metadata = active_gateway_metadata()
+    restart_gateway_on_boot(gateway_container(metadata["name"]))
+    if not wait_for_gateway_handshake(GATEWAY_SERVE_TIMEOUT_S):
+        console.print(
+            f"[red]OpenShell gateway {metadata['name']} did not complete an "
+            f"mTLS handshake on port {metadata.get('gateway_port')} within "
+            f"{GATEWAY_SERVE_TIMEOUT_S}s[/red]"
+        )
+        return False
     return True
 
 

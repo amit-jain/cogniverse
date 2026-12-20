@@ -26,6 +26,7 @@ import requests
 
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_core.common.models import semantic_embedder
+from cogniverse_core.common.models.model_loaders import PPLX_PAGE_SERVICE
 from cogniverse_core.query.encoders import SERVICE_TEXT_ENCODERS, QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -42,6 +43,9 @@ SHIPPED_PROFILES: dict[str, dict] = SHIPPED["profiles"]
 # The shipped audio profile searched as a transcript leg and a sound leg, the
 # several-leg arrangement ``search_strategies`` configures.
 ENSEMBLE_PROFILE = "audio_clap_semantic"
+# Services that answer in their model's 8-bit form: whole numbers in
+# [-128, 127], which the client rejects otherwise.
+EIGHT_BIT_SERVICES = frozenset({PPLX_PAGE_SERVICE})
 ENSEMBLE_LEGS = ["phased_semantic", "acoustic_similarity"]
 SHIPPED_PROFILES[ENSEMBLE_PROFILE]["search_strategies"] = ENSEMBLE_LEGS
 ACTIVE_PROFILE = SHIPPED["default_profiles"]["video"]["profile"]
@@ -122,8 +126,9 @@ class _Sidecar(BaseHTTPRequestHandler):
         elif self.path == "/v1/embeddings":
             # A chat-messages request embeds one conversation into one vector.
             count = 1 if "messages" in body else len(body["input"])
+            value = 1 if self.server.service in EIGHT_BIT_SERVICES else 0.01
             out = {
-                "data": [{"index": i, "embedding": [0.01] * dim} for i in range(count)]
+                "data": [{"index": i, "embedding": [value] * dim} for i in range(count)]
             }
         else:
             self.send_response(404)

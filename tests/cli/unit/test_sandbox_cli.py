@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import datetime
+import ipaddress
 import json
 import socket
+import ssl
 import subprocess
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +17,10 @@ import pytest
 from click.testing import CliRunner
 from cogniverse_cli import sandbox as sandbox_mod
 from cogniverse_cli.main import cli
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
 def _completed(returncode: int = 0, stdout: str = "", stderr: str = ""):
@@ -29,6 +38,216 @@ def _activate_gateway(home: Path, name: str, port: int) -> None:
     (home / ".config" / "openshell" / "active_gateway").write_text(
         name, encoding="utf-8"
     )
+
+
+CLIENT_CN = "gateway-client"
+
+
+class _Authority:
+    """A CA that issues the gateway's server certificate and its client
+    certificate, as ``openshell gateway start`` does."""
+
+    def __init__(self, cn: str):
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.cert = (
+            x509.CertificateBuilder()
+            .subject_name(self.name)
+            .issuer_name(self.name)
+            .public_key(self.key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                True,
+            )
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(self.key.public_key()), False
+            )
+            .sign(self.key, hashes.SHA256())
+        )
+
+    def issue(self, cn: str, usage) -> tuple[bytes, bytes]:
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+            .issuer_name(self.name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .add_extension(x509.ExtendedKeyUsage([usage]), False)
+            .add_extension(
+                x509.SubjectAlternativeName(
+                    [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                ),
+                False,
+            )
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                    self.key.public_key()
+                ),
+                False,
+            )
+            .sign(self.key, hashes.SHA256())
+        )
+        return (
+            cert.public_bytes(serialization.Encoding.PEM),
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ),
+        )
+
+    def pem(self) -> bytes:
+        return self.cert.public_bytes(serialization.Encoding.PEM)
+
+
+class _MtlsGateway:
+    """A TLS server on the gateway's advertised port that requires a client
+    certificate from the gateway's CA, recording the client CN of every
+    completed handshake."""
+
+    def __init__(self, home: Path, name: str, *, server_ca: _Authority | None = None):
+        self.port = _free_port()
+        _activate_gateway(home, name, self.port)
+        authority = _Authority("openshell-ca")
+        mtls = home / ".config" / "openshell" / "gateways" / name / "mtls"
+        mtls.mkdir()
+        (mtls / "ca.crt").write_bytes(authority.pem())
+        client_crt, client_key = authority.issue(
+            CLIENT_CN, ExtendedKeyUsageOID.CLIENT_AUTH
+        )
+        (mtls / "tls.crt").write_bytes(client_crt)
+        (mtls / "tls.key").write_bytes(client_key)
+        signer = server_ca or authority
+        server_crt, server_key = signer.issue(
+            "openshell-gateway", ExtendedKeyUsageOID.SERVER_AUTH
+        )
+        server_dir = home / f"server-{name}"
+        server_dir.mkdir()
+        (server_dir / "server.crt").write_bytes(server_crt)
+        (server_dir / "server.key").write_bytes(server_key)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(
+            str(server_dir / "server.crt"), str(server_dir / "server.key")
+        )
+        self.context.load_verify_locations(str(mtls / "ca.crt"))
+        self.context.verify_mode = ssl.CERT_REQUIRED
+        self.context.set_alpn_protocols(["h2"])
+        self.handshakes: list[str] = []
+        self._lock = threading.Lock()
+        self._listener: socket.socket | None = None
+
+    def start(self) -> None:
+        self._listener = socket.create_server(("127.0.0.1", self.port))
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                raw, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(raw,), daemon=True).start()
+
+    def _serve(self, raw: socket.socket) -> None:
+        raw.settimeout(5)
+        try:
+            with self.context.wrap_socket(raw, server_side=True) as tls:
+                subject = dict(item[0] for item in tls.getpeercert()["subject"])
+                with self._lock:
+                    self.handshakes.append(subject["commonName"])
+        except OSError:
+            raw.close()
+
+    def recorded(self, count: int) -> list[str]:
+        """The recorded client CNs once ``count`` handshakes have completed
+        on the server side, or after 5 s."""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with self._lock:
+                if len(self.handshakes) >= count:
+                    break
+            time.sleep(0.02)
+        with self._lock:
+            return list(self.handshakes)
+
+    def close(self) -> None:
+        if self._listener is not None:
+            self._listener.close()
+
+
+class _AcceptAndClose:
+    """Accepts and closes every connection on a port, as Docker's port
+    mapping does while nothing inside the container serves it."""
+
+    def __init__(self, port: int):
+        self.listener = socket.create_server(("127.0.0.1", port))
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            conn.close()
+
+    def __enter__(self) -> "_AcceptAndClose":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.listener.close()
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.fixture
+def gateway_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Builds the active gateway in a private ``HOME``: its CA, client
+    certificate and metadata on disk, and an mTLS server for its port that
+    the test starts when the gateway should be serving."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    built: list[_MtlsGateway] = []
+
+    def build(name: str, **kwargs) -> _MtlsGateway:
+        gateway = _MtlsGateway(tmp_path, name, **kwargs)
+        built.append(gateway)
+        return gateway
+
+    yield build
+    for gateway in built:
+        gateway.close()
+
+
+@pytest.fixture
+def serving_gateway(gateway_factory):
+    """The active gateway ``openshell``, serving mTLS."""
+    gateway = gateway_factory("openshell")
+    gateway.start()
+    return gateway
 
 
 @pytest.fixture
@@ -524,12 +743,10 @@ class TestEnsureSandboxReady:
     def test_threads_kube_context_into_sync(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
+        serving_gateway: _MtlsGateway,
         restart_policy_calls: list[str],
     ) -> None:
         sync_calls: list[str | None] = []
-        monkeypatch.setenv("HOME", str(tmp_path))
-        _activate_gateway(tmp_path, "openshell", 28080)
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
         monkeypatch.setattr(sandbox_mod, "gateway_running", lambda: True)
         monkeypatch.setattr(
@@ -543,6 +760,7 @@ class TestEnsureSandboxReady:
         )
         assert sync_calls == ["k3d-cogniverse-e2e"]
         assert restart_policy_calls == ["openshell-cluster-openshell"]
+        assert serving_gateway.recorded(1) == [CLIENT_CN]
 
 
 class TestGatewayRunningRequiresAReachablePort:
@@ -586,10 +804,9 @@ class TestGatewayRunningRequiresAReachablePort:
         assert sandbox_mod.gateway_running() is False
 
     def test_dead_gateway_is_restarted_rather_than_reused(
-        self, tmp_path, monkeypatch, restart_policy_calls
+        self, gateway_factory, monkeypatch, restart_policy_calls
     ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        self._write_active_gateway(tmp_path, self._closed_port())
+        gateway = gateway_factory("gw")
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
         monkeypatch.setattr(
             sandbox_mod.subprocess,
@@ -599,18 +816,21 @@ class TestGatewayRunningRequiresAReachablePort:
             ),
         )
         started: list[bool] = []
-        monkeypatch.setattr(
-            sandbox_mod, "start_gateway", lambda: (started.append(True), True)[1]
-        )
+
+        def start() -> bool:
+            started.append(True)
+            gateway.start()
+            return True
+
+        monkeypatch.setattr(sandbox_mod, "start_gateway", start)
         assert sandbox_mod.ensure_host_gateway() is True
         assert started == [True]
         assert restart_policy_calls == ["openshell-cluster-gw"]
+        assert gateway.recorded(1) == [CLIENT_CN]
 
     def test_live_gateway_is_reused_without_start(
-        self, monkeypatch, tmp_path, restart_policy_calls
+        self, monkeypatch, serving_gateway, restart_policy_calls
     ):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        _activate_gateway(tmp_path, "openshell", 28080)
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
         monkeypatch.setattr(sandbox_mod, "gateway_running", lambda: True)
         start = MagicMock(side_effect=AssertionError("start_gateway must not run"))
@@ -621,6 +841,7 @@ class TestGatewayRunningRequiresAReachablePort:
         assert restart_policy_calls == ["openshell-cluster-openshell"], (
             "a gateway created before its restart policy existed gets one on reuse"
         )
+        assert serving_gateway.recorded(1) == [CLIENT_CN]
 
 
 class TestStartGatewayRecoversStaleRegistration:
@@ -668,6 +889,27 @@ class TestStartGatewayRecoversStaleRegistration:
             f"a first start must not destroy anything; argv was {calls}"
         )
 
+    def test_a_start_gets_the_container_healthcheck_limit(self, monkeypatch, capsys):
+        """A fresh gateway boots K3s and pulls its pod image inside the
+        container; the start is given as long as the container's own
+        healthcheck allows before it is reported timed out."""
+        timeouts: list[float] = []
+
+        def slow_run(argv, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
+        monkeypatch.setattr(sandbox_mod, "gateway_registered", lambda: False)
+        monkeypatch.setattr(sandbox_mod.subprocess, "run", slow_run)
+
+        assert sandbox_mod.start_gateway() is False
+        assert timeouts == [320]
+        assert capsys.readouterr().out.splitlines() == [
+            "Starting OpenShell gateway on port 28080...",
+            "Gateway start timed out after 320s",
+        ]
+
 
 class TestEnsureHostGatewayRecoversCorruptedState:
     """An unclean shutdown corrupts the gateway's internal cluster state.
@@ -680,11 +922,9 @@ class TestEnsureHostGatewayRecoversCorruptedState:
     """
 
     def test_retries_once_after_a_failed_start(
-        self, monkeypatch, tmp_path, restart_policy_calls
+        self, monkeypatch, serving_gateway, restart_policy_calls
     ):
         attempts: list[int] = []
-        monkeypatch.setenv("HOME", str(tmp_path))
-        _activate_gateway(tmp_path, "openshell", 28080)
 
         def fake_start() -> bool:
             attempts.append(len(attempts) + 1)
@@ -717,3 +957,112 @@ class TestEnsureHostGatewayRecoversCorruptedState:
             f"two failures is a real failure, not a loop; attempts were {attempts}"
         )
         assert restart_policy_calls == []
+
+
+class TestGatewayReadinessIsAnMtlsHandshake:
+    """A TCP accept is not readiness: Docker's port mapping accepts on the
+    gateway's host port while the gateway pod inside the container is not
+    serving, and the handshake then ends in EOF."""
+
+    def test_a_serving_gateway_completes_the_handshake_with_its_client_cert(
+        self, serving_gateway
+    ):
+        assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=5.0) is True
+        assert serving_gateway.recorded(1) == [CLIENT_CN]
+
+    def test_a_port_that_accepts_then_closes_is_not_serving(self, gateway_factory):
+        gateway = gateway_factory("openshell")
+        with _AcceptAndClose(gateway.port):
+            assert sandbox_mod.gateway_port_accepting_connections(timeout_s=1.0) is True
+            assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=1.0) is False
+
+    def test_a_closed_port_is_not_serving(self, gateway_factory):
+        gateway_factory("openshell")
+        assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=1.0) is False
+
+    def test_a_gateway_certificate_from_another_ca_is_not_trusted(
+        self, gateway_factory
+    ):
+        gateway = gateway_factory("openshell", server_ca=_Authority("other-ca"))
+        gateway.start()
+        assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=5.0) is False
+        assert gateway.handshakes == []
+
+    def test_a_missing_client_key_is_not_serving(self, serving_gateway, tmp_path):
+        (
+            tmp_path / ".config" / "openshell" / "gateways" / "openshell" / "mtls"
+        ).joinpath("tls.key").unlink()
+        assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=5.0) is False
+        assert serving_gateway.handshakes == []
+
+    def test_a_hung_gateway_fails_within_the_probe_timeout(self, gateway_factory):
+        gateway = gateway_factory("openshell")
+        # Listening without accepting: the kernel completes the TCP connect
+        # and nothing ever answers the TLS hello.
+        with socket.create_server(("127.0.0.1", gateway.port)):
+            started = time.monotonic()
+            assert sandbox_mod.gateway_completes_mtls_handshake(timeout_s=0.5) is False
+            elapsed = time.monotonic() - started
+        assert 0.5 <= elapsed < 2.0, elapsed
+
+    def test_the_wait_returns_once_the_gateway_starts_serving(self, gateway_factory):
+        gateway = gateway_factory("openshell")
+        timer = threading.Timer(1.0, gateway.start)
+        timer.start()
+        started = time.monotonic()
+        try:
+            assert sandbox_mod.wait_for_gateway_handshake(10.0, poll_s=0.2) is True
+            elapsed = time.monotonic() - started
+        finally:
+            timer.cancel()
+        assert 1.0 <= elapsed < 3.0, elapsed
+        assert gateway.recorded(1) == [CLIENT_CN]
+
+    def test_the_wait_gives_up_at_its_deadline(self, gateway_factory):
+        gateway = gateway_factory("openshell")
+        with _AcceptAndClose(gateway.port):
+            started = time.monotonic()
+            assert sandbox_mod.wait_for_gateway_handshake(1.0, poll_s=0.2) is False
+            elapsed = time.monotonic() - started
+        assert 1.0 <= elapsed < 2.0, elapsed
+
+    def test_ensure_reports_a_gateway_that_accepts_but_never_handshakes(
+        self, gateway_factory, monkeypatch, restart_policy_calls, capsys
+    ):
+        gateway = gateway_factory("openshell")
+        monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
+        monkeypatch.setattr(sandbox_mod, "gateway_running", lambda: True)
+        start = MagicMock(side_effect=AssertionError("start_gateway must not run"))
+        monkeypatch.setattr(sandbox_mod, "start_gateway", start)
+        monkeypatch.setattr(sandbox_mod, "GATEWAY_SERVE_TIMEOUT_S", 1)
+
+        with _AcceptAndClose(gateway.port):
+            assert sandbox_mod.ensure_host_gateway() is False
+
+        start.assert_not_called()
+        assert restart_policy_calls == ["openshell-cluster-openshell"]
+        assert " ".join(capsys.readouterr().out.split()) == (
+            "OpenShell gateway openshell did not complete an mTLS handshake on "
+            f"port {gateway.port} within 1s"
+        )
+
+    def test_concurrent_probes_each_complete_their_own_handshake(self, serving_gateway):
+        workers = 8
+        barrier = threading.Barrier(workers)
+        results: dict[int, bool] = {}
+        lock = threading.Lock()
+
+        def probe(index: int) -> None:
+            barrier.wait()
+            served = sandbox_mod.gateway_completes_mtls_handshake(timeout_s=5.0)
+            with lock:
+                results[index] = served
+
+        threads = [threading.Thread(target=probe, args=(i,)) for i in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert results == {index: True for index in range(workers)}
+        assert serving_gateway.recorded(workers) == [CLIENT_CN] * workers
