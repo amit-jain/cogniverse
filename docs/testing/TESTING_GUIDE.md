@@ -650,6 +650,12 @@ def workflow_store(telemetry_manager_with_phoenix):
 
 ### Mocking External Services
 
+A stand-in HTTP service is a `http.server.ThreadingHTTPServer` built in the test.
+`tests/conftest.py` sets socketserver's listen backlog to 128 for the session, so
+a concurrency test's burst of clients is accepted rather than reset; no product
+code serves through socketserver, which
+`tests/common/unit/test_stand_in_server_backlog.py` pins.
+
 ```python
 from unittest.mock import AsyncMock, MagicMock, patch
 

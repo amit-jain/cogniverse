@@ -13,16 +13,9 @@ import json
 import socket
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler
-from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dspy
-
-
-class ThreadingHTTPServer(_ThreadingHTTPServer):
-    # The default backlog of 5 resets connections when a test opens more at
-    # once.
-    request_queue_size = 128
 
 
 def _handler(content, requests):

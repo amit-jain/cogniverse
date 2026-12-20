@@ -948,10 +948,6 @@ class _EchoingChatEndpoint:
         class Server(ThreadingHTTPServer):
             # Non-daemon handlers are tracked and joined by server_close().
             daemon_threads = False
-            # Every connection the tests open at once is accepted: the
-            # socketserver default of 5 is smaller than the concurrency case,
-            # and connections past the accept queue are reset.
-            request_queue_size = 128
 
         self._server = Server(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
