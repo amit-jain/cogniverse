@@ -35,10 +35,6 @@ GATEWAY_NAME = "cogniverse-reboot-gw"
 GATEWAY_PORT = 19093
 CONTAINER = f"openshell-cluster-{GATEWAY_NAME}"
 
-# The container healthcheck's own give-up bound: a 20s start period plus 60
-# retries 5s apart.
-GATEWAY_RECOVERY_TIMEOUT_S = 320
-
 
 def _docker(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -135,7 +131,7 @@ def gateway_env(tmp_path_factory):
 def _wait_for_recovery(env: dict[str, str], started_before: str) -> float:
     """Wait for the container's NEXT start, then for it to serve again."""
     started = time.monotonic()
-    deadline = started + GATEWAY_RECOVERY_TIMEOUT_S
+    deadline = started + sandbox_mod.GATEWAY_SERVE_TIMEOUT_S
     last = ""
     while time.monotonic() < deadline:
         state = _inspect(
@@ -151,7 +147,7 @@ def _wait_for_recovery(env: dict[str, str], started_before: str) -> float:
             last = state
         time.sleep(3)
     pytest.fail(
-        f"{CONTAINER} did not come back within {GATEWAY_RECOVERY_TIMEOUT_S}s; "
+        f"{CONTAINER} did not come back within {sandbox_mod.GATEWAY_SERVE_TIMEOUT_S}s; "
         f"last state: {last}",
         pytrace=False,
     )
