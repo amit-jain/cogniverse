@@ -377,6 +377,7 @@ def test_malformed_agent_observation_is_rejected(
         ("ERROR", "", "error_summary must be a non-empty str"),
         ("ERROR", "x" * 513, "error_summary cannot exceed 512 characters"),
     ],
+    ids=["not-error-status", "empty-summary", "summary-over-512"],
 )
 def test_failed_span_requires_error_status_and_bounded_summary(
     status_code,

@@ -185,6 +185,7 @@ def test_remote_encode_hits_v1_embeddings():
             _repeat_to_length("中文測試漢字かなカナ、。！？；：『』「」", 2048),
         ),
     ],
+    ids=["code-punctuation", "cjk"],
 )
 def test_remote_encode_truncates_token_dense_inputs_to_denseon_budget(
     label, content, denseon_overflow_server, caplog
