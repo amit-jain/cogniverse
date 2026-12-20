@@ -22,6 +22,7 @@ from cogniverse_runtime.admin import tenant_manager
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.backend import VespaBackend
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from cogniverse_vespa.json_schema_parser import JsonSchemaParser
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
@@ -1337,7 +1338,6 @@ def test_batch_registration_failure_reserves_every_definition(
 
 
 def test_single_schema_tenant_preserves_definition_bytes(recovery_backend, monkeypatch):
-    import hashlib
     import io
     import json
     import zipfile
@@ -1365,13 +1365,13 @@ def test_single_schema_tenant_preserves_definition_bytes(recovery_backend, monke
     assert _mine(activations, {"wiki_pages_tenantbatch_single"}) == [
         {"wiki_pages_tenantbatch_single"}
     ], activations
-    assert len(packages) == 1
-    digest = hashlib.sha256(packages[0]).hexdigest()
-    print(f"TENANTBATCH single_schema_sha256={digest}", flush=True)
-    assert digest == "70e22c48268190122d0e03ea2aa3d8c2eff5643cf86c3595152505dadcedac61"
-    [info] = backend.schema_registry.get_tenant_schemas("tenantbatch:single")
     definition = backend.schema_registry._schema_loader.load_schema("wiki_pages")
     definition["name"] = name
+    assert len(packages) == 1
+    assert packages[0] == (
+        JsonSchemaParser().parse_schema(definition).schema_to_text.encode()
+    )
+    [info] = backend.schema_registry.get_tenant_schemas("tenantbatch:single")
     assert info.schema_definition == json.dumps(definition)
     assert (
         info.tenant_id,
