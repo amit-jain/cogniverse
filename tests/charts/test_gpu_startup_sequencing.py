@@ -91,6 +91,10 @@ def test_rocm_chain_gates_each_model_on_its_predecessor():
         "denseon": ("http://cogniverse-vllm-asr:8000/health", "3600"),
         "colbert_pylate": ("http://cogniverse-denseon:8000/health", "4200"),
         "code_colbert_pylate": ("http://cogniverse-colbert-pylate:8000/health", "4800"),
+        "pplx_page_embed": (
+            "http://cogniverse-code-colbert-pylate:8000/health",
+            "5400",
+        ),
     }
 
 
@@ -122,6 +126,7 @@ def test_gated_deployments_extend_the_rollout_progress_deadline():
         "denseon": 4500,
         "colbert_pylate": 5100,
         "code_colbert_pylate": 5700,
+        "pplx_page_embed": 6300,
     }
 
 
@@ -166,6 +171,7 @@ def test_gating_leaves_the_readiness_contract_untouched():
         "denseon": (0, 90),
         "colbert_pylate": (0, 120),
         "code_colbert_pylate": (0, 60),
+        "pplx_page_embed": (0, 60),
         "clap_embed": (0, 30),
         "gliner": (0, 60),
     }
@@ -198,6 +204,7 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
         "denseon": "http://cogniverse-vllm-asr:8000/health",
         "colbert_pylate": "http://cogniverse-denseon:8000/health",
         "code_colbert_pylate": "http://cogniverse-colbert-pylate:8000/health",
+        "pplx_page_embed": "http://cogniverse-code-colbert-pylate:8000/health",
     }
     assert _gate(deployments["vllm_llm_teacher"]) is None
 
@@ -254,6 +261,7 @@ def test_consecutive_disabled_entries_are_all_skipped():
         "vllm_omni_embed": "http://cogniverse-vllm-llm-pro:8000/health",
         "colbert_pylate": "http://cogniverse-vllm-omni-embed:8000/health",
         "code_colbert_pylate": "http://cogniverse-colbert-pylate:8000/health",
+        "pplx_page_embed": "http://cogniverse-code-colbert-pylate:8000/health",
     }
 
 
@@ -369,6 +377,7 @@ def test_the_release_check_covers_gated_model_pods():
             "code_colbert_pylate",
             "colbert_pylate",
             "denseon",
+            "pplx_page_embed",
             "vllm_asr",
             "vllm_llm_student",
             "vllm_omni_embed",
@@ -377,6 +386,7 @@ def test_the_release_check_covers_gated_model_pods():
             "code_colbert_pylate",
             "colbert_pylate",
             "denseon",
+            "pplx_page_embed",
             "vllm_asr",
             "vllm_llm_student",
             "vllm_omni_embed",
@@ -385,6 +395,7 @@ def test_the_release_check_covers_gated_model_pods():
             "code_colbert_pylate",
             "colbert_pylate",
             "denseon",
+            "pplx_page_embed",
             "vllm_asr",
             "vllm_omni_embed",
         ],
@@ -461,6 +472,7 @@ def test_the_gate_runs_from_the_curl_image_the_jobs_already_pull():
             "denseon",
             "colbert_pylate",
             "code_colbert_pylate",
+            "pplx_page_embed",
         )
     }
 

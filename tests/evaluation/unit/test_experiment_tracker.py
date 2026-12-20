@@ -179,6 +179,14 @@ class TestExperimentTracker:
                 ],
             },
             {
+                "profile": "document_pplx_page_mv",
+                "strategies": [
+                    ("bm25_only", "Text Only"),
+                    ("binary_binary", "Binary"),
+                    ("float_binary", "Float-Binary"),
+                ],
+            },
+            {
                 "profile": "lateon_mv",
                 "strategies": [
                     ("float_float", "Float"),
@@ -299,6 +307,7 @@ class TestExperimentTracker:
             "document_text_semantic",
             "document_visual_colpali",
             "document_embeddinggemma2_sv",
+            "document_pplx_page_mv",
             "lateon_mv",
             "document_text_pplx",
             "video_colqwen_omni_mv_chunk_30s",

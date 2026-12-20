@@ -5913,6 +5913,7 @@ class TestProfileSelectionOptimization:
             "document_text_semantic": "document_title",
             "document_visual_colpali": "document_title",
             "document_embeddinggemma2_sv": "document_title",
+            "document_pplx_page_mv": "document_title",
             "lateon_mv": "title",
             "document_text_pplx": "document_title",
             "video_colqwen_omni_mv_chunk_30s": "video_title",

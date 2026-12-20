@@ -1186,7 +1186,7 @@ class TestModalitySearchDispatchSerialization:
         # The tenant's deployed document schemas are read once each and handed
         # to the agent, which narrows its search strategy to them.
         assert schema_calls == [
-            ("document_embeddinggemma2_sv", "acme:prod"),
+            ("document_pplx_page_mv", "acme:prod"),
             ("document_text", "acme:prod"),
         ]
         deps = captured["deps"]
@@ -1194,11 +1194,11 @@ class TestModalitySearchDispatchSerialization:
         assert deps.tenant_id == "acme:prod"
         assert deps.vespa_endpoint == "http://vespa"
         assert (deps.visual_profile, deps.text_profile) == (
-            "document_embeddinggemma2_sv",
+            "document_pplx_page_mv",
             "document_text_semantic",
         )
         assert deps.deployed_document_schemas == (
-            "document_embeddinggemma2_sv",
+            "document_pplx_page_mv",
             "document_text",
         )
         assert deps.schema_loader is dispatcher._schema_loader
@@ -1246,7 +1246,7 @@ class TestModalitySearchDispatchSerialization:
         )
 
         assert backend.schema_exists.call_args_list == [
-            call("document_embeddinggemma2_sv", "acme:prod"),
+            call("document_pplx_page_mv", "acme:prod"),
             call("document_text", "acme:prod"),
         ]
         assert captured["deps"].deployed_document_schemas == ("document_text",)
@@ -1287,7 +1287,7 @@ class TestModalitySearchDispatchSerialization:
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
 
         assert backend.schema_exists.call_args_list == [
-            call("document_embeddinggemma2_sv", "acme:prod")
+            call("document_pplx_page_mv", "acme:prod")
         ]
 
     @pytest.mark.asyncio
@@ -1332,7 +1332,7 @@ class TestModalitySearchDispatchSerialization:
         with pytest.raises(VespaSearchDegraded, match="code 12"):
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
         assert backend.schema_exists.call_args_list == [
-            call("document_embeddinggemma2_sv", "acme:prod"),
+            call("document_pplx_page_mv", "acme:prod"),
             call("document_text", "acme:prod"),
         ]
 
@@ -1625,9 +1625,9 @@ class TestStreamingAgentConstruction:
                 agent._text_profile,
                 sorted(agent._deployed_document_schemas),
             ) == (
-                "document_embeddinggemma2_sv",
+                "document_pplx_page_mv",
                 "document_text_semantic",
-                ["document_embeddinggemma2_sv", "document_text"],
+                ["document_pplx_page_mv", "document_text"],
             )
         if capability == "query_enhancement":
             # Interactive callers carry no sampled source; the input is built

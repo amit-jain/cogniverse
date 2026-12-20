@@ -38,6 +38,7 @@ PAUSED = [
     ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
     ("cogniverse-code-colbert-pylate", "1"),
+    ("cogniverse-pplx-page-embed", "1"),
     ("cogniverse-ingestor", "2"),
 ]
 WORKFLOW_ARGUMENTS = [
@@ -88,6 +89,7 @@ SELECTORS = [
         "inference-vllm_omni_embed",
         "inference-vllm_asr",
         "inference-code_colbert_pylate",
+        "inference-pplx_page_embed",
         "ingestor",
     )
 ]
@@ -403,7 +405,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_llm_pro,vllm_omni_embed,vllm_asr,code_colbert_pylate",
+            "vllm_llm_pro,vllm_omni_embed,vllm_asr,code_colbert_pylate,pplx_page_embed",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -473,11 +475,13 @@ def test_the_restore_counts_follow_the_chart_replica_counts():
             "cogniverse-code-colbert-pylate",
             "1",
         ),
+        _scale("start-cogniverse-pplx-page-embed", "cogniverse-pplx-page-embed", "1"),
     ]
     assert [s["name"] for s in templates["restore-serving"]["steps"][3]] == [
         "wait-cogniverse-vllm-llm-pro",
         "wait-cogniverse-vllm-asr",
         "wait-cogniverse-code-colbert-pylate",
+        "wait-cogniverse-pplx-page-embed",
     ]
     assert templates["restore-serving"]["steps"][4] == [
         _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),

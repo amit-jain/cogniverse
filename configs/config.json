@@ -1526,7 +1526,7 @@
         "profile": "audio_clap_semantic"
       },
       "document": {
-        "profile": "document_embeddinggemma2_sv",
+        "profile": "document_pplx_page_mv",
         "beside": [
           "document_text_semantic"
         ]

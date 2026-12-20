@@ -21,6 +21,7 @@ inferenceStartup:
     - denseon
     - colbert_pylate
     - code_colbert_pylate
+    - pplx_page_embed
     - pplx_embed
 
 inference:
@@ -255,10 +256,20 @@ inference:
   gliclass:
     device: rocm
 
-  # When enabled, the page embedder runs on the GPU, in the image built on
-  # the vLLM ROCm image.
+  # Embeds each document page as 8 bands for the default document profile,
+  # on the GPU, in the image built on the vLLM ROCm image. Measured: 4.7 GiB
+  # peak at load, 3.7 GiB after 1,360 pages, 2.5 GiB on the GPU; 2.3 cores
+  # while embedding pages back to back, near none at idle.
   pplx_page_embed:
+    enabled: true
     device: rocm
+    resources:
+      limits:
+        cpu: "4"
+        memory: "6Gi"
+      requests:
+        cpu: "500m"
+        memory: "6Gi"
 
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device
@@ -426,7 +437,7 @@ config:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_embeddinggemma2_sv
     audio: audio_clap_semantic
-    document: document_embeddinggemma2_sv
+    document: document_pplx_page_mv
   defaultProfilesBeside:
     document:
       - document_text_semantic
