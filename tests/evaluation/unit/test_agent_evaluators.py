@@ -427,7 +427,7 @@ class TestProfileSelectionEvaluator:
 
     def test_confident_selection_on_ok_span_scores_confidence(self):
         entry = get_agent_evaluator("profile_selection")
-        span = self._span("video_colpali_smol500_mv_frame", 0.9)
+        span = self._span("video_embeddinggemma2_sv_chunk_30s", 0.9)
 
         results = {r.evaluator_name: r for r in entry.structural_evaluations(span)}
         cal = results["profile_confidence_calibration"]

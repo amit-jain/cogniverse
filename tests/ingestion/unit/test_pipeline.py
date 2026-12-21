@@ -759,11 +759,11 @@ class TestPipelineSettingsOfAProfile:
         pipeline_builder.create_pipeline().with_tenant_id(
             "acme:dev"
         ).with_config_manager(object()).with_app_config(_SHIPPED).with_schema(
-            "image_colpali_mv"
+            "image_embeddinggemma2_sv"
         ).with_max_frames(12).build()
 
         assert (
             _flags(handed["config"]),
             handed["config"].max_frames_per_video,
             handed["schema_name"],
-        ) == ((True, False, False, True), 12, "image_colpali_mv")
+        ) == ((True, False, False, True), 12, "image_embeddinggemma2_sv")

@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 _SCRIPT = Path(__file__).parents[2] / "scripts" / "export_backend_embeddings.py"
-SCHEMA = "video_colpali_smol500_mv_frame"
-PROFILE = "video_colpali_smol500_mv_frame"
+SCHEMA = "video_embeddinggemma2_sv_chunk_6s"
+PROFILE = "video_embeddinggemma2_sv_chunk_6s"
 DIMENSIONS = 16
 
 RIVERS = [f"rivers_canyon.mp4 frame {n}" for n in range(1, 5)]

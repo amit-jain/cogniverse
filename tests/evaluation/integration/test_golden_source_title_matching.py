@@ -4,8 +4,8 @@ Golden sets name each expected video by its original filename stem. The hash
 tenant stores three videos under sha256 source ids, as multipart uploads are;
 the filename tenant stores the same videos under their filename stems. Both are
 served by the runtime search route over a real socket against real Vespa, and
-the query embeddings come from a deterministic stand-in for the ColPali
-inference sidecar, so every golden query's ranking is fixed and known. Every
+the query embeddings come from a deterministic stand-in for the EmbeddingGemma 2
+service, so every golden query's ranking is fixed and known. Every
 golden consumer must score the two tenants identically.
 """
 
@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import http.server
 import json
 import math
-import threading
 import uuid
 from pathlib import Path
 
@@ -38,27 +36,26 @@ from cogniverse_foundation.telemetry.context import serialize_search_results
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
 from cogniverse_runtime.quality_monitor import QualityMonitor
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
+from tests.utils.omni_stand_in import DIMENSIONS, serve_omni, sign_bits
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     make_config_manager,
-    schema_tensor_dim,
     serve_search_route,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast, pytest.mark.requires_docker]
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ][BASE_SCHEMA]
 ENCODER_SERVICE = SHIPPED_PROFILE["inference_services"]["embedding"]
 PROFILE = "golden_frames"
-PHOTO_SCHEMA = "image_colpali_mv"
+PHOTO_SCHEMA = "image_embeddinggemma2_sv"
 SHIPPED_PHOTO_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ][PHOTO_SCHEMA]
 PHOTO_PROFILE = "golden_photos"
-DIM = schema_tensor_dim(BASE_SCHEMA, "embedding")
 BLOCK = 32
 RUN = uuid.uuid4().hex[:8]
 HASH_TENANT = f"goldhash{RUN}:prod"
@@ -148,44 +145,22 @@ def _block(stem: str) -> slice:
     return slice(start, start + BLOCK)
 
 
-def _query_vector(query: str) -> list[float]:
+def _query_vector(query: str) -> np.ndarray:
     """Positive on the first video's block and half the second's, so both the
     binary first phase and the float second phase rank first > second > third.
     """
     first, second, _ = ALL_RANKINGS[query]
-    vector = np.zeros(DIM, dtype=np.float32)
+    vector = np.zeros(DIMENSIONS, dtype=np.float32)
     vector[_block(first)] = 3.0
     second_block = _block(second)
     vector[second_block.start : second_block.start + BLOCK // 2] = 2.0
-    return vector.tolist()
+    return vector
 
 
-def _document_tensors(stem: str) -> tuple[dict, dict]:
-    vector = np.zeros(DIM, dtype=np.float32)
+def _document_bits(stem: str) -> dict:
+    vector = np.zeros(DIMENSIONS, dtype=np.float32)
     vector[_block(stem)] = 1.0
-    binary = np.packbits((vector > 0).astype(np.uint8)).astype(np.int8)
-    return {"0": vector.tolist()}, {"0": binary.tolist()}
-
-
-class _PoolingStandIn(http.server.BaseHTTPRequestHandler):
-    """Answers vLLM ``/pooling`` with the fixed vector of the query text."""
-
-    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        text = body["messages"][0]["content"][0]["text"]
-        if self.path != "/pooling" or text not in ALL_RANKINGS:
-            self.send_response(500)
-            self.end_headers()
-            return
-        payload = json.dumps({"data": [{"data": [_query_vector(text)]}]}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *args):
-        return
+    return {"values": sign_bits(vector)}
 
 
 @pytest.fixture(autouse=True)
@@ -206,17 +181,13 @@ def _telemetry_disabled():
 
 @pytest.fixture(scope="module")
 def encoder_url():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PoolingStandIn)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
-    thread.join(timeout=5)
+    with serve_omni(
+        lambda query: _query_vector(query) if query in ALL_RANKINGS else None
+    ) as url:
+        yield url
 
 
 def _feed_photo(shared_vespa, schema: str, stem: str, title: str):
-    embedding, binary = _document_tensors(stem)
     response = requests.post(
         f"http://localhost:{shared_vespa['http_port']}/document/v1/"
         f"content/{schema}/docid/{stem}",
@@ -224,8 +195,7 @@ def _feed_photo(shared_vespa, schema: str, stem: str, title: str):
             "fields": {
                 "image_id": stem,
                 "image_title": title,
-                "embedding": embedding,
-                "embedding_binary": binary,
+                "embedding_binary": _document_bits(stem),
                 "source_url": f"s3://cogniverse-ingest/tenant/{title}",
             }
         },
@@ -235,12 +205,10 @@ def _feed_photo(shared_vespa, schema: str, stem: str, title: str):
 
 
 def _feed(shared_vespa, schema: str, video_id: str, stem: str, title: str | None):
-    embedding, binary = _document_tensors(stem)
     fields = {
         "video_id": video_id,
         "segment_id": 0,
-        "embedding": embedding,
-        "embedding_binary": binary,
+        "embedding_binary": _document_bits(stem),
         "source_url": f"s3://cogniverse-ingest/tenant/{video_id}.mp4",
     }
     if title is not None:

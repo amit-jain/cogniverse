@@ -1527,7 +1527,6 @@ class TestProfileSelectionTrainingExamples:
     async def test_profile_pairs_use_recorded_pool_and_live_fallback(self):
         from cogniverse_foundation.config.manager import ConfigManager
         from cogniverse_foundation.config.unified_config import (
-            BackendProfileConfig,
             SystemConfig,
             profile_embedding_service,
         )
@@ -1540,22 +1539,19 @@ class TestProfileSelectionTrainingExamples:
             register_deployed_schema,
         )
 
-        frame_profile = shipped_profile(
-            profile_type="video", embedding_type="multi_vector", extract_keyframes=True
+        long_chunks = shipped_profile(
+            profile_type="video", embedding_type="single_vector", modalities=("video",)
         )
-        chunk_profile = shipped_profile(
+        short_chunks = shipped_profile(
             profile_type="video",
-            embedding_type="multi_vector",
-            process_type="video_chunks",
+            embedding_type="single_vector",
+            modalities=("video", "audio"),
         )
-        unavailable_profile = BackendProfileConfig.from_dict(
-            "unavailable_video_profile",
-            shipped_profile(
-                profile_type="video",
-                embedding_type="single_vector",
-                model_loader="embeddinggemma2",
-                modalities=("video", "audio"),
-            ).to_dict(),
+        # Embeds on the page service, which this deployment does not serve.
+        unavailable_profile = shipped_profile(
+            profile_type="document",
+            embedding_type="multi_vector",
+            model_loader="pplx_page",
         )
         config_manager = ConfigManager(store=InMemoryConfigStore())
         config_manager.set_system_config(
@@ -1564,17 +1560,17 @@ class TestProfileSelectionTrainingExamples:
                     profile_embedding_service(
                         profile.to_dict()
                     ): "http://localhost:8000"
-                    for profile in (frame_profile, chunk_profile)
+                    for profile in (long_chunks, short_chunks)
                 }
             )
         )
-        for profile in (frame_profile, chunk_profile, unavailable_profile):
+        for profile in (long_chunks, short_chunks, unavailable_profile):
             config_manager.add_backend_profile(profile, tenant_id="acme:docs")
             # All three schemas are deployed, so the embedding service is the
             # only thing that holds the unavailable profile back.
             register_deployed_schema(config_manager, "acme:docs", profile.schema_name)
 
-        expected_live = [frame_profile.profile_name, chunk_profile.profile_name]
+        expected_live = [long_chunks.profile_name, short_chunks.profile_name]
         recorded_pool = ", ".join(reversed(expected_live))
         assert tenant_usable_profile_names(config_manager, "acme:docs") == (
             expected_live
@@ -1588,7 +1584,7 @@ class TestProfileSelectionTrainingExamples:
                     "attributes.input.value": "find a clip about transformer architecture",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": chunk_profile.profile_name,
+                            "selected_profile": short_chunks.profile_name,
                             "modality": "video",
                             "complexity": "medium",
                             "intent": "video_search",
@@ -1602,7 +1598,7 @@ class TestProfileSelectionTrainingExamples:
                     "attributes.input.value": "find a clip about transformer architecture",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": frame_profile.profile_name,
+                            "selected_profile": long_chunks.profile_name,
                             "modality": "video",
                             "complexity": "medium",
                             "intent": "video_search",
@@ -1621,7 +1617,7 @@ class TestProfileSelectionTrainingExamples:
             {
                 "query": "find a clip about transformer architecture",
                 "available_profiles": recorded_pool,
-                "selected_profile": chunk_profile.profile_name,
+                "selected_profile": short_chunks.profile_name,
                 "modality": "video",
                 "complexity": "medium",
                 "intent": "video_search",
@@ -1631,7 +1627,7 @@ class TestProfileSelectionTrainingExamples:
             {
                 "query": "find a clip about transformer architecture",
                 "available_profiles": ", ".join(expected_live),
-                "selected_profile": frame_profile.profile_name,
+                "selected_profile": long_chunks.profile_name,
                 "modality": "video",
                 "complexity": "medium",
                 "intent": "video_search",

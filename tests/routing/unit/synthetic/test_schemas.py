@@ -88,7 +88,7 @@ pytestmark = [pytest.mark.unit]
                 "optimizer": "routing",
                 "schema_name": "RoutingExperienceSchema",
                 "count": 1,
-                "selected_profiles": ["video_colpali_smol500_mv_frame"],
+                "selected_profiles": ["video_embeddinggemma2_sv_chunk_30s"],
                 "profile_selection_reasoning": "The profile serves video content.",
                 "data": [],
                 "metadata": {"backend_type": "vespa"},
@@ -241,7 +241,7 @@ class _StrategyProbeService(SyntheticDataService):
                     "source_profile": BackendProfileConfig(
                         profile_name="source_profile",
                         type="video",
-                        schema_name="video_colpali_smol500_mv_frame",
+                        schema_name="video_embeddinggemma2_sv_chunk_30s",
                         embedding_type="multi_vector",
                     )
                 },
@@ -304,8 +304,8 @@ class TestProfileSelectionExampleSchema:
     def test_valid_profile_selection_example(self):
         example = ProfileSelectionExampleSchema(
             query="find a clip about machine learning",
-            available_profiles="video_colpali_smol500_mv_frame,video_colqwen_omni_mv_chunk_30s",
-            selected_profile="video_colqwen_omni_mv_chunk_30s",
+            available_profiles="video_embeddinggemma2_sv_chunk_30s,video_embeddinggemma2_sv_chunk_6s",
+            selected_profile="video_embeddinggemma2_sv_chunk_6s",
             reasoning="Chunk-based profile fits clip-style queries",
             query_intent="video_search",
             modality="video",
@@ -313,7 +313,7 @@ class TestProfileSelectionExampleSchema:
         )
 
         assert example.query == "find a clip about machine learning"
-        assert example.selected_profile == "video_colqwen_omni_mv_chunk_30s"
+        assert example.selected_profile == "video_embeddinggemma2_sv_chunk_6s"
         assert example.modality == "video"
         assert "confidence" not in example.model_dump()
 

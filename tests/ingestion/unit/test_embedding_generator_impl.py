@@ -25,6 +25,7 @@ from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_gener
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
     EmbeddingGeneratorImpl,
 )
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES, COLPALI_SCHEMAS
 
 _SAMPLE_VIDEO = (
     Path(__file__).resolve().parents[2] / "system/resources/videos/v_-6dz6tBH77I.mp4"
@@ -981,15 +982,8 @@ class TestEmbeddingGeneratorImpl:
         assert result.shape == (10, 320)
         assert result.dtype == np.float32
 
-    @pytest.mark.parametrize(
-        "profile_name",
-        [
-            "video_colpali_smol500_mv_frame",
-            "image_colpali_mv",
-            "document_visual_colpali",
-            "video_colqwen_omni_mv_chunk_30s",
-        ],
-    )
+    @pytest.mark.colpali
+    @pytest.mark.parametrize("profile_name", sorted(COLPALI_PROFILES))
     def test_shipped_profiles_store_every_document_token(
         self, profile_name, mock_logger, mock_backend_client, tmp_path
     ):
@@ -1239,9 +1233,8 @@ class TestEmbeddingGeneratorImpl:
         ColQwen/ColPali defer loading past __init__ (``_should_load_model``);
         the chunk path uses ``self.model``/``self.processor``, so it must trigger
         ``_load_model`` on first use. Without the guard ``self.model`` stays
-        ``None`` → ``process_images`` on ``None`` → the shipped
-        ``video_colqwen_omni_mv_chunk_30s`` profile feeds zero documents and
-        every video is marked failed. This differs from
+        ``None`` → ``process_images`` on ``None`` → a ColQwen chunk profile
+        feeds zero documents and every video is marked failed. This differs from
         ``test_generate_chunk_embeddings_colqwen``, which pre-sets the model and
         so cannot catch a missing load. Here the model is left unloaded and the
         guard is what populates it.
@@ -2538,10 +2531,14 @@ def _colpali_pooling_server(fail):
         thread.join(timeout=5)
 
 
+# The ColPali service's video-chunk schema.
+(_COLQWEN_CHUNK_SCHEMA,) = {s for s in COLPALI_SCHEMAS if "chunk" in s}
+
+
 def _colqwen_generator(url: str, backend) -> EmbeddingGeneratorImpl:
     return EmbeddingGeneratorImpl(
         {
-            "schema_name": "video_colqwen_omni_mv_chunk_30s",
+            "schema_name": _COLQWEN_CHUNK_SCHEMA,
             "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
             "embedding_type": "multi_vector",
             "model_loader": "colqwen",
@@ -2572,6 +2569,7 @@ def _one_second_chunk(tmp_path: Path) -> Path:
     return chunk
 
 
+@pytest.mark.colpali
 @pytest.mark.requires_ffmpeg
 class TestColPaliSegmentAttempts:
     """A ColPali-served segment is attempted at most twice; frame batches

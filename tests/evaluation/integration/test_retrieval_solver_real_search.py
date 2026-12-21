@@ -23,11 +23,12 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.solvers import create_retrieval_solver
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_runtime.routers import search
+from tests.utils.omni_stand_in import serve_omni, sign_bits, unit_vector
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, make_config_manager
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 SCHEMAS_DIR = Path("configs/schemas")
 SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
@@ -40,11 +41,13 @@ SEGMENTS = {
         "video_title": "clip one",
         "segment_description": "a red kayak drifts down the river",
         "audio_transcript": "hello there",
+        "embedding_binary": {"values": sign_bits(unit_vector(slice(0, 200)))},
     },
     "vid_spoken": {
         "video_title": "clip two",
         "segment_description": "a person talks to the camera",
         "audio_transcript": "we packed the kayak for the trip",
+        "embedding_binary": {"values": sign_bits(unit_vector([]))},
     },
 }
 
@@ -72,17 +75,21 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def runtime_url(shared_vespa):
+def encoder_url():
+    """The query's vector is the spoken clip's, while its words describe the
+    other one, so the text and the visual ranking disagree on which is first."""
+    with serve_omni({QUERY: unit_vector([])}.get) as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def runtime_url(shared_vespa, encoder_url):
     import requests
 
-    # The profile's query encoder points at a closed port: text strategies
-    # never encode, so any configuration that reached a visual strategy fails.
     config_manager = make_config_manager(
         shared_vespa,
         inference_service_urls={
-            SHIPPED_PROFILE["inference_services"]["embedding"]: (
-                f"http://127.0.0.1:{_free_port()}"
-            )
+            SHIPPED_PROFILE["inference_services"]["embedding"]: encoder_url
         },
     )
     config_manager.add_backend_profile(
@@ -145,7 +152,7 @@ class _State:
 async def test_each_configuration_is_served_by_its_own_strategy(runtime_url):
     solver = create_retrieval_solver(
         profiles=[PROFILE],
-        strategies=["bm25_only", "bm25_no_description"],
+        strategies=["bm25_only", "binary_binary"],
         config={"runtime_url": runtime_url, "tenant_id": TENANT, "top_k": 10},
     )
 
@@ -154,12 +161,13 @@ async def test_each_configuration_is_served_by_its_own_strategy(runtime_url):
     configs = state.metadata["search_results"]
     assert {key: config["success"] for key, config in configs.items()} == {
         f"{PROFILE}_bm25_only": True,
-        f"{PROFILE}_bm25_no_description": True,
+        f"{PROFILE}_binary_binary": True,
     }
     assert [r["video_id"] for r in configs[f"{PROFILE}_bm25_only"]["results"]] == [
         "vid_described",
         "vid_spoken",
     ]
-    assert [
-        r["video_id"] for r in configs[f"{PROFILE}_bm25_no_description"]["results"]
-    ] == ["vid_spoken", "vid_described"]
+    assert [r["video_id"] for r in configs[f"{PROFILE}_binary_binary"]["results"]] == [
+        "vid_spoken",
+        "vid_described",
+    ]

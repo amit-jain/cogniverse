@@ -59,23 +59,23 @@ SERVING_PROFILE_CONFIGS = {
         "pipeline_config": {},
         "inference_services": {"embedding": "document_text_embedding"},
     },
-    "document_visual_colpali": {
+    "document_pplx_page_mv": {
         "type": "document",
-        "schema_name": "document_visual_colpali",
+        "schema_name": "document_pplx_page_mv",
         "embedding_type": "single_vector",
         "pipeline_config": {},
         "inference_services": {"embedding": "document_visual_embedding"},
     },
-    "image_colpali_mv": {
+    "image_embeddinggemma2_sv": {
         "type": "image",
-        "schema_name": "image_colpali_mv",
+        "schema_name": "image_embeddinggemma2_sv",
         "embedding_type": "single_vector",
         "pipeline_config": {},
         "inference_services": {"embedding": "image_embedding"},
     },
-    "video_colpali_smol500_mv_frame": {
+    "video_embeddinggemma2_sv_chunk_30s": {
         "type": "video",
-        "schema_name": "video_colpali_smol500_mv_frame",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "embedding_type": "single_vector",
         "pipeline_config": {"extract_keyframes": True},
         "inference_services": {"embedding": "video_embedding"},
@@ -171,10 +171,10 @@ class TestProfileGeneratorTenantPool:
         expected_pool = tenant_usable_profile_names(config_manager, TENANT_ID)
         expected_available_profiles = ",".join(expected_pool)
         assert expected_pool == [
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "document_pplx_page_mv",
             "document_text_semantic",
-            "document_visual_colpali",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "audio_clap_semantic",
         ]
 
@@ -182,10 +182,10 @@ class TestProfileGeneratorTenantPool:
             selected_profile = {
                 "find curie lecture in an audio transcript": "audio_clap_semantic",
                 "find radium notes in document content": "document_text_semantic",
-                "find visual diagram in document content": "document_visual_colpali",
-                "find image content about microscope image": "image_colpali_mv",
+                "find visual diagram in document content": "document_pplx_page_mv",
+                "find image content about microscope image": "image_embeddinggemma2_sv",
                 "find a video frame showing launch footage": (
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                 ),
                 "find wiki content about orphaned wiki": "audio_clap_semantic",
             }[query]
@@ -218,15 +218,15 @@ class TestProfileGeneratorTenantPool:
                     },
                     {
                         "title": "visual diagram",
-                        "schema_name": "document_visual_colpali",
+                        "schema_name": "document_pplx_page_mv",
                     },
                     {
                         "title": "microscope image",
-                        "schema_name": "image_colpali_mv",
+                        "schema_name": "image_embeddinggemma2_sv",
                     },
                     {
                         "title": "launch footage",
-                        "schema_name": "video_colpali_smol500_mv_frame",
+                        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                     },
                 ],
                 target_count=5,
@@ -251,20 +251,20 @@ class TestProfileGeneratorTenantPool:
             _profile_selection_example(
                 "find visual diagram in document content",
                 expected_available_profiles,
-                "document_visual_colpali",
-                "Selected document_visual_colpali.",
+                "document_pplx_page_mv",
+                "Selected document_pplx_page_mv.",
             ),
             _profile_selection_example(
                 "find image content about microscope image",
                 expected_available_profiles,
-                "image_colpali_mv",
-                "Selected image_colpali_mv.",
+                "image_embeddinggemma2_sv",
+                "Selected image_embeddinggemma2_sv.",
             ),
             _profile_selection_example(
                 "find a video frame showing launch footage",
                 expected_available_profiles,
-                "video_colpali_smol500_mv_frame",
-                "Selected video_colpali_smol500_mv_frame.",
+                "video_embeddinggemma2_sv_chunk_30s",
+                "Selected video_embeddinggemma2_sv_chunk_30s.",
             ),
         ]
         assert [

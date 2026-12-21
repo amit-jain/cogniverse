@@ -166,7 +166,7 @@ def create_test_backend_config() -> BackendConfig:
             "video_frames": BackendProfileConfig(
                 profile_name="video_frames",
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
                 embedding_type="multi_vector",
                 pipeline_config={
                     "extract_keyframes": True,
@@ -795,7 +795,7 @@ class TestSyntheticDataService:
                         "video_frames": BackendProfileConfig(
                             profile_name="video_frames",
                             type="video",
-                            schema_name="video_colpali_smol500_mv_frame",
+                            schema_name="video_embeddinggemma2_sv_chunk_30s",
                             embedding_type="multi_vector",
                         )
                     },
@@ -849,7 +849,7 @@ class TestSyntheticDataService:
                         "video_frames": BackendProfileConfig(
                             profile_name="video_frames",
                             type="video",
-                            schema_name="video_colpali_smol500_mv_frame",
+                            schema_name="video_embeddinggemma2_sv_chunk_30s",
                             embedding_type="multi_vector",
                         )
                     },
@@ -1476,7 +1476,7 @@ class TestServiceWithBackendConfig:
     async def test_profile_examples_use_the_configured_profile_universe(self):
         configured_profiles = {
             name: _shipped_backend_profile(name)
-            for name in ("document_visual_colpali", "document_text_semantic")
+            for name in ("document_pplx_page_mv", "document_text_semantic")
         }
         service = SyntheticDataService(
             backend_resolver=lambda: _attach_profile_config_manager(
@@ -1508,7 +1508,7 @@ class TestServiceWithBackendConfig:
         assert response.count == 1
         assert response.selected_profiles == ["document_text_semantic"]
         assert {item["available_profiles"] for item in response.data} == {
-            "document_text_semantic,document_visual_colpali"
+            "document_pplx_page_mv,document_text_semantic"
         }
         assert {item["selected_profile"] for item in response.data} == {
             "document_text_semantic"
@@ -1528,7 +1528,7 @@ class TestServiceWithBackendConfig:
         backend = _GroundabilityBackend()
         profiles = {
             name: _shipped_backend_profile(name)
-            for name in ("document_visual_colpali", "document_text_semantic")
+            for name in ("document_pplx_page_mv", "document_text_semantic")
         }
         service = SyntheticDataService(
             backend_resolver=lambda: backend,
@@ -1599,9 +1599,7 @@ class TestServiceWithBackendConfig:
     ):
         backend = _GroundabilityBackend()
         profiles = {
-            "document_visual_colpali": _shipped_backend_profile(
-                "document_visual_colpali"
-            )
+            "document_pplx_page_mv": _shipped_backend_profile("document_pplx_page_mv")
         }
         service = SyntheticDataService(
             backend_resolver=lambda: backend,
@@ -1625,7 +1623,7 @@ class TestServiceWithBackendConfig:
         assert str(error.value) == (
             "Synthetic generation requires at least one groundable backend "
             "profile for tenant 'test:unit'; considered profiles: "
-            "document_visual_colpali"
+            "document_pplx_page_mv"
         )
 
     @pytest.mark.asyncio
@@ -1814,17 +1812,17 @@ class TestServiceWithBackendConfig:
     @pytest.mark.asyncio
     async def test_cross_modal_selection_uses_distinct_configured_modalities(self):
         profiles = {
-            "video_colpali": BackendProfileConfig(
-                profile_name="video_colpali",
+            "video_long": BackendProfileConfig(
+                profile_name="video_long",
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
                 embedding_type="multi_vector",
                 pipeline_config={"transcribe_audio": True},
             ),
-            "video_colqwen": BackendProfileConfig(
-                profile_name="video_colqwen",
+            "video_short": BackendProfileConfig(
+                profile_name="video_short",
                 type="video",
-                schema_name="video_colqwen_omni_mv_chunk_30s",
+                schema_name="video_embeddinggemma2_sv_chunk_6s",
                 embedding_type="multi_vector",
                 pipeline_config={"transcribe_audio": True},
             ),
@@ -1861,15 +1859,15 @@ class TestServiceWithBackendConfig:
             )
         )
 
-        assert response.selected_profiles == ["video_colpali", "audio_semantic"]
+        assert response.selected_profiles == ["video_long", "audio_semantic"]
         assert response.count == 2
         assert [item["selected_profile"] for item in response.data] == [
-            "video_colpali",
-            "video_colpali",
+            "video_long",
+            "video_long",
         ]
         assert [item["modality"] for item in response.data] == ["video", "video"]
         assert all(
-            item["available_profiles"] == "video_colpali,video_colqwen,audio_semantic"
+            item["available_profiles"] == "video_long,video_short,audio_semantic"
             for item in response.data
         )
 
@@ -1932,7 +1930,7 @@ def _tenant_profile_service(backend) -> SyntheticDataService:
 async def test_live_backend_samples_a_deployed_configured_profile_schema():
     tenant_id = "acme:media"
     profile_name = "video_frames"
-    schema_name = "video_colpali_smol500_mv_frame"
+    schema_name = "video_embeddinggemma2_sv_chunk_30s"
     backend = _TenantProfileBackend({tenant_id: {schema_name}})
     profiles = {
         profile_name: BackendProfileConfig(

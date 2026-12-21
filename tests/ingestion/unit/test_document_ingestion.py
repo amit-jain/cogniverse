@@ -225,7 +225,7 @@ class TestStrategyFactoryDocumentProfile:
     def test_factory_creates_document_visual_strategy_set(self):
         with open("configs/config.json") as f:
             profile_config = json.load(f)["backend"]["profiles"][
-                "document_visual_colpali"
+                "document_pplx_page_mv"
             ]
 
         strategy_set = StrategyFactory.create_from_profile_config(profile_config)

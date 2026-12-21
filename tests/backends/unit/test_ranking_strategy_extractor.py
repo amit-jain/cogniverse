@@ -1369,12 +1369,13 @@ def _write_budget_schema(folder: Path, name: str, budgets: dict) -> Path:
 @pytest.mark.parametrize(
     ("schema", "ranking", "budget_s"),
     [
-        ("document_visual", "phased", 5.0),
+        ("document_pplx_page_mv", "default", 2.0),
         ("document_text", "hybrid_float_bm25", 2.0),
-        ("image_colpali_mv", "phased", 5.0),
-        ("video_colpali_smol500_mv_frame", "default", 10.0),
-        ("video_colpali_smol500_mv_frame", "phased", 10.0),
-        ("video_colpali_smol500_mv_frame", "binary_binary", 2.0),
+        ("image_embeddinggemma2_sv", "default", 2.0),
+        ("image_embeddinggemma2_sv", "phased", 5.0),
+        ("video_embeddinggemma2_sv_chunk_30s", "default", 2.0),
+        ("video_embeddinggemma2_sv_chunk_30s", "phased", 5.0),
+        ("video_embeddinggemma2_sv_chunk_30s", "binary_binary", 2.0),
         ("audio_content", "acoustic_similarity", 2.0),
         ("audio_embeddinggemma2", "acoustic_similarity", 2.0),
     ],
@@ -1382,6 +1383,28 @@ def _write_budget_schema(folder: Path, name: str, budgets: dict) -> Path:
 def test_a_shipped_rank_profile_has_the_budget_its_schema_declares(
     schema, ranking, budget_s
 ):
+    _assert_shipped_budget(schema, ranking, budget_s)
+
+
+@pytest.mark.unit
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    ("schema", "ranking", "budget_s"),
+    [
+        ("document_visual", "phased", 5.0),
+        ("image_colpali_mv", "phased", 5.0),
+        ("video_colpali_smol500_mv_frame", "default", 10.0),
+        ("video_colpali_smol500_mv_frame", "phased", 10.0),
+        ("video_colpali_smol500_mv_frame", "binary_binary", 2.0),
+    ],
+)
+def test_a_colpali_rank_profile_has_the_budget_its_schema_declares(
+    schema, ranking, budget_s
+):
+    _assert_shipped_budget(schema, ranking, budget_s)
+
+
+def _assert_shipped_budget(schema: str, ranking: str, budget_s: float) -> None:
     from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
 
     budget = rank_profile_timeout_s(_REPO_ROOT / "configs" / "schemas", schema, ranking)

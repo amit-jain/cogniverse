@@ -523,7 +523,7 @@ class TestSelectTypeProfile:
     PROFILES = {
         "audio_clap_semantic": {"type": "audio"},
         "audio_embeddinggemma2": {"type": "audio"},
-        "video_colpali_smol500_mv_frame": {"type": "video"},
+        "video_embeddinggemma2_sv_chunk_30s": {"type": "video"},
     }
 
     def test_the_only_profile_of_a_type_is_selected(self):
@@ -565,12 +565,12 @@ class TestSelectTypeProfile:
         with pytest.raises(ValueError) as caught:
             select_type_profile(
                 self.PROFILES,
-                {"audio": {"profile": "video_colpali_smol500_mv_frame"}},
+                {"audio": {"profile": "video_embeddinggemma2_sv_chunk_30s"}},
                 "audio",
             )
 
         assert str(caught.value) == (
-            "Default profile 'video_colpali_smol500_mv_frame' for type 'audio' not "
+            "Default profile 'video_embeddinggemma2_sv_chunk_30s' for type 'audio' not "
             "found in available profiles: ['audio_clap_semantic', "
             "'audio_embeddinggemma2']"
         )

@@ -28,14 +28,14 @@ eval_logger = logging.getLogger(__name__)
 
 # Path to schema JSON files
 EVAL_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "configs" / "schemas"
-EVAL_COLPALI_MODEL = "TomoroAI/tomoro-colqwen3-embed-4b"
+EVAL_VIDEO_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 # Schema name MUST match what ``VespaSearchBackend`` constructs from the
 # tenant_id used in tests. The runtime builds
 # ``f"{base_schema_name}_{tenant_id.replace(':', '_')}"`` (see
 # search_backend.py:682). All eval e2e tests use ``tenant_id="test:unit"``,
 # which normalizes to ``test_unit`` — leaving the suffix ``default`` here
 # would silently 500 every search ("Could not resolve source ref ...").
-EVAL_TENANT_SCHEMA = "video_colpali_smol500_mv_frame_test_unit"
+EVAL_TENANT_SCHEMA = f"{EVAL_VIDEO_SCHEMA}_test_unit"
 
 
 @pytest.fixture(scope="function")
@@ -468,7 +468,7 @@ def reset_singletons():
 def eval_vespa_instance(shared_vespa):  # noqa: F811
     """Compatibility shim: yields the dict shape evaluation tests expect,
     backed by the project-wide ``shared_vespa``. Deploys
-    ``video_colpali_smol500_mv_frame`` for tenant ``test_unit`` via
+    ``EVAL_VIDEO_SCHEMA`` for tenant ``test_unit`` via
     SchemaRegistry (merge-safe).
     """
     import cogniverse_vespa  # noqa: F401
@@ -483,7 +483,7 @@ def eval_vespa_instance(shared_vespa):  # noqa: F811
     deploy_tenant_schema(
         shared_vespa,
         tenant_id="test:unit",
-        base_schema_name="video_colpali_smol500_mv_frame",
+        base_schema_name=EVAL_VIDEO_SCHEMA,
     )
 
     BackendRegistry._backend_instances.clear()
@@ -505,37 +505,29 @@ def eval_vespa_instance(shared_vespa):  # noqa: F811
 
 
 @pytest.fixture(scope="module")
-def eval_colpali_url(remote_inference):
-    """Serve the production Tomoro embedding model through a real vLLM sidecar."""
+def eval_embed_url(remote_inference):
+    """The served EmbeddingGemma 2 endpoint."""
     from cogniverse_core.query.encoders import QueryEncoderFactory
 
-    url = remote_inference.resolve("vllm_colpali").base_url
+    url = remote_inference.resolve("vllm_omni_embed").base_url
     QueryEncoderFactory._encoder_cache.clear()
     yield url
     QueryEncoderFactory._encoder_cache.clear()
 
 
 @pytest.fixture(scope="module")
-def eval_colpali_client(eval_colpali_url):
-    """Load the production remote ColPali client against the test sidecar."""
-    from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
+def eval_encoder(eval_embed_url):
+    """The production encoder of queries and photos on the served model."""
+    from cogniverse_core.query.encoders import EmbeddingGemma2QueryEncoder
 
-    loader = RemoteColPaliLoader(
-        model_name=EVAL_COLPALI_MODEL,
-        config={"remote_inference_url": eval_colpali_url},
-        logger=eval_logger,
-    )
-    client, processor = loader.load_model()
-    assert client is processor, (
-        "RemoteColPaliLoader must expose the same remote client for model and "
-        "processor calls"
-    )
-    return client
+    encoder = EmbeddingGemma2QueryEncoder(eval_embed_url)
+    assert encoder.get_embedding_dim() == 768
+    return encoder
 
 
 @pytest.fixture(scope="module")
-def eval_seeded_documents(eval_vespa_instance, eval_colpali_client):
-    """Feed real ColPali-embedded documents into Vespa for evaluation tests.
+def eval_seeded_documents(eval_vespa_instance, eval_encoder):
+    """Feed documents embedded by the served model into Vespa for evaluation tests.
 
     Documents are mapped through the production ingestion path
     (``VespaPyClient.process``) with a populated ``source_url`` pointing at the
@@ -581,7 +573,7 @@ def eval_seeded_documents(eval_vespa_instance, eval_colpali_client):
     ingest_client = VespaPyClient(
         {
             "schema_name": EVAL_TENANT_SCHEMA,
-            "base_schema_name": "video_colpali_smol500_mv_frame",
+            "base_schema_name": EVAL_VIDEO_SCHEMA,
             "url": "http://localhost",
             "port": http_port,
             "schema_loader": FilesystemSchemaLoader(EVAL_SCHEMAS_DIR),
@@ -590,21 +582,10 @@ def eval_seeded_documents(eval_vespa_instance, eval_colpali_client):
 
     for i, doc_info in enumerate(test_docs):
         img = Image.new("RGB", (224, 224), color=doc_info["color"])
-        result = eval_colpali_client.process_images(
-            [img], model_name=EVAL_COLPALI_MODEL
-        )
-        embeddings_np = np.asarray(result["embeddings"], dtype=np.float32)
-        assert embeddings_np.ndim == 2, (
-            "Tomoro document embeddings must be a two-dimensional token matrix; "
-            f"got {embeddings_np.shape}"
-        )
-        assert embeddings_np.shape[1] == 320, (
-            "Tomoro document embeddings must match the deployed 320-dimensional "
-            f"schema; got {embeddings_np.shape[1]}"
-        )
-        assert embeddings_np.shape[0] > 0, (
-            "Tomoro document embeddings must include at least one patch token"
-        )
+        embeddings_np = eval_encoder.encode_image(img)
+        assert embeddings_np.ndim == 1
+        assert embeddings_np.shape == (768,)
+        assert np.isfinite(embeddings_np).all()
         assert embeddings_np.dtype == np.float32
 
         # Cycle through the available test videos so each seeded doc has a
@@ -662,12 +643,12 @@ def eval_seeded_documents(eval_vespa_instance, eval_colpali_client):
 def eval_search_client(
     eval_vespa_instance,
     eval_seeded_documents,
-    eval_colpali_url,
+    eval_embed_url,
     phoenix_container,
 ):
     """FastAPI TestClient with real search router wired to test Vespa.
 
-    Provides a TestClient that can execute real searches using ColPali encoder
+    Provides a TestClient that can execute real searches using the served encoder
     against the test Vespa instance with seeded documents.
     """
     from fastapi import FastAPI
@@ -694,8 +675,8 @@ def eval_search_client(
             backend_url="http://localhost",
             backend_port=eval_vespa_instance["http_port"],
             inference_service_urls={
-                "tomoro_embedding": eval_colpali_url,
-                "vllm_colpali": eval_colpali_url,
+                "test_embedding": eval_embed_url,
+                "vllm_omni_embed": eval_embed_url,
             },
         )
     )
@@ -705,13 +686,14 @@ def eval_search_client(
     # profile under "test:unit" and find nothing.
     cm.add_backend_profile(
         BackendProfileConfig(
-            profile_name="test_colpali",
+            profile_name="test_chunks",
             type="video",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_model=EVAL_COLPALI_MODEL,
-            model_loader="colpali",
+            schema_name=EVAL_VIDEO_SCHEMA,
+            embedding_model="google/embeddinggemma-2",
+            embedding_type="single_vector",
+            model_loader="embeddinggemma2",
             extra_config={
-                "inference_services": {"embedding": "tomoro_embedding"},
+                "inference_services": {"embedding": "test_embedding"},
                 "default_ranking": "default",
             },
         ),
@@ -719,21 +701,13 @@ def eval_search_client(
     )
 
     query_encoder = QueryEncoderFactory.create_encoder(
-        "test_colpali",
+        "test_chunks",
         config=get_config(tenant_id="test:unit", config_manager=cm),
     )
     query_embeddings = query_encoder.encode("sunset landscape mountains")
-    assert query_embeddings.ndim == 2, (
-        "Tomoro query embeddings must be a two-dimensional token matrix; "
-        f"got {query_embeddings.shape}"
-    )
-    assert query_embeddings.shape[1] == 320, (
-        "Tomoro query embeddings must match the deployed 320-dimensional schema; "
-        f"got {query_embeddings.shape[1]}"
-    )
-    assert query_embeddings.shape[0] > 0, (
-        "Tomoro query embeddings must include at least one query token"
-    )
+    assert query_embeddings.ndim == 1
+    assert query_embeddings.shape == (768,)
+    assert np.isfinite(query_embeddings).all()
     assert query_embeddings.dtype == np.float32
 
     schema_loader = FilesystemSchemaLoader(EVAL_SCHEMAS_DIR)
