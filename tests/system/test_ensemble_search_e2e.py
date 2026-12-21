@@ -27,9 +27,9 @@ from cogniverse_agents.search_agent import SearchInput
 logger = logging.getLogger(__name__)
 
 # Ingestion embeds through the profile's inference_services.embedding
-# service; the tomoro model these profiles pin is served only by vLLM, so
+# service; EmbeddingGemma 2, which these profiles pin, is served only there, so
 # the endpoint must be provisioned or every document fails to embed.
-pytestmark = [pytest.mark.requires_inference("vllm_colpali")]
+pytestmark = [pytest.mark.requires_inference("vllm_omni_embed")]
 
 
 @pytest.fixture(scope="module")
@@ -133,7 +133,7 @@ def _create_test_documents():
             "id": f"test_video_{i}",
             "title": f"Test Video {i}",
             "description": f"Test description for video {i}",
-            "embeddings": np.random.rand(320).tolist(),  # Fake embeddings
+            "embeddings": np.random.rand(768).tolist(),  # Fake embeddings
         }
         docs.append(doc)
 
@@ -218,11 +218,7 @@ class TestEnsembleSearchEndToEnd:
         def mock_create_encoder(profile_name, model_name, config=None):
             """Mock encoder but with realistic behavior"""
             encoder = Mock()
-            # Return embeddings that match the expected dimension
-            if "embeddinggemma" in model_name.lower():
-                encoder.encode = Mock(return_value=np.random.rand(768))
-            else:
-                encoder.encode = Mock(return_value=np.random.rand(320))
+            encoder.encode = Mock(return_value=np.random.rand(768))
             return encoder
 
         agent._get_backend().search = mock_search_with_profile_mapping
@@ -324,9 +320,7 @@ class TestEnsembleSearchEndToEnd:
             def encode_with_timing(query):
                 """Simulate encoding latency (real models take 10-50ms)"""
                 time.sleep(0.01)  # 10ms encoding time
-                if "embeddinggemma" in model_name.lower():
-                    return np.random.rand(768)
-                return np.random.rand(320)
+                return np.random.rand(768)
 
             encoder.encode = encode_with_timing
             return encoder
@@ -406,9 +400,9 @@ class TestEnsembleSearchEndToEnd:
             elif profile == second_profile:
                 return _create_mock_search_results(
                     [
-                        ("test_video_1", 0.92),  # Overlap with colpali
+                        ("test_video_1", 0.92),  # Overlap with the first
                         ("test_video_3", 0.88),
-                        ("test_video_0", 0.80),  # Overlap with colpali
+                        ("test_video_0", 0.80),  # Overlap with the first
                     ]
                 )
             else:  # third profile
@@ -424,7 +418,7 @@ class TestEnsembleSearchEndToEnd:
 
         def mock_create_encoder(profile_name, model_name, config=None):
             encoder = Mock()
-            encoder.encode = Mock(return_value=np.random.rand(320))
+            encoder.encode = Mock(return_value=np.random.rand(768))
             return encoder
 
         try:
@@ -515,7 +509,7 @@ class TestEnsembleSearchEndToEnd:
 
         def mock_create_encoder(profile_name, model_name, config=None):
             encoder = Mock()
-            encoder.encode = Mock(return_value=np.random.rand(320))
+            encoder.encode = Mock(return_value=np.random.rand(768))
             return encoder
 
         try:

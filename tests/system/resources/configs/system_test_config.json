@@ -7,26 +7,24 @@
     "url": "http://localhost",
     "port": 8081,
     "profiles": {
-      "video_colpali_smol500_mv_frame": {
+      "video_embeddinggemma2_sv_chunk_30s": {
         "type": "video",
-        "description": "Frame-based ColPali for patch-level visual search with multi-vector embeddings. Extracts keyframes and generates 320-dim patch embeddings for fine-grained matching.",
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits.",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "embedding_model": "google/embeddinggemma-2",
         "pipeline_config": {
-          "extract_keyframes": true,
+          "extract_keyframes": false,
           "transcribe_audio": false,
           "generate_descriptions": false,
-          "generate_embeddings": true,
-          "keyframe_strategy": "fps",
-          "keyframe_fps": 1.0
+          "generate_embeddings": true
         },
         "strategies": {
           "segmentation": {
-            "class": "FrameSegmentationStrategy",
+            "class": "SingleVectorSegmentationStrategy",
             "params": {
-              "fps": 1.0,
-              "threshold": 0.999,
-              "max_frames": 1
+              "strategy": "chunks",
+              "segment_duration": 30.0,
+              "segment_overlap": 1.0
             }
           },
           "transcription": {
@@ -38,61 +36,70 @@
             "params": {}
           },
           "embedding": {
-            "class": "MultiVectorEmbeddingStrategy",
+            "class": "SingleVectorEmbeddingStrategy",
             "params": {}
           }
         },
-        "embedding_type": "multi_vector",
-        "model_loader": "colpali",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
+        "model_specific": {
+          "chunk_duration": 30.0
+        },
         "schema_config": {
-          "schema_name": "video_colpali_smol500_mv_frame",
-          "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-          "num_patches": 1024,
-          "embedding_dim": 320,
-          "binary_dim": 40
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
         },
         "inference_services": {
-          "embedding": "vllm_colpali",
+          "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
           "voice_detection": "clap_embed"
         }
       },
-      "video_tomoro_alias_mv_chunk_30s": {
+      "video_first_alias_sv_chunk_30s": {
         "type": "video",
-        "description": "Test alias backed by the deployed colpali schema. Ensemble RRF tests need three distinct profile names against the same backing schema.",
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-        "embedding_type": "multi_vector",
-        "model_loader": "colpali",
+        "description": "Test alias backed by the deployed video schema. Ensemble RRF tests need three distinct profile names against the same backing schema.",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
         "schema_config": {
-          "schema_name": "video_colpali_smol500_mv_frame",
-          "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-          "num_patches": 1024,
-          "embedding_dim": 320,
-          "binary_dim": 40
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
         },
         "inference_services": {
-          "embedding": "vllm_colpali",
+          "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
           "voice_detection": "clap_embed"
         }
       },
-      "video_colqwen_omni_mv_chunk_30s": {
+      "video_second_alias_sv_chunk_30s": {
         "type": "video",
-        "description": "Test alias backed by the deployed colpali schema. See note on video_tomoro_alias_mv_chunk_30s.",
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-        "embedding_type": "multi_vector",
-        "model_loader": "colpali",
+        "description": "Test alias backed by the deployed video schema. See note on video_first_alias_sv_chunk_30s.",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
         "schema_config": {
-          "schema_name": "video_colpali_smol500_mv_frame",
-          "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-          "num_patches": 1024,
-          "embedding_dim": 320,
-          "binary_dim": 40
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
         },
         "inference_services": {
-          "embedding": "vllm_colpali",
+          "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
           "voice_detection": "clap_embed"
         }
@@ -100,7 +107,7 @@
     },
     "default_profiles": {
       "video": {
-        "profile": "video_colpali_smol500_mv_frame",
+        "profile": "video_embeddinggemma2_sv_chunk_30s",
         "strategy": "segmentation"
       }
     }

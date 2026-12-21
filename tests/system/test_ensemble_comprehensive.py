@@ -2,8 +2,9 @@
 COMPREHENSIVE END-TO-END TEST for Ensemble Search with REAL Profiles.
 
 This test validates the ensemble search pipeline with:
-1. REAL existing profiles with production Tomoro and EmbeddingGemma 2 models
-2. Each profile has its own schema with different embedding dimensions
+1. REAL existing profiles with the production EmbeddingGemma 2 model, and the
+   ColPali profiles beside it where ColPali is enabled
+2. Each profile has its own schema with its own embedding fields
 3. Real Vespa deployment and real searches
 4. Real parallel execution and RRF fusion
 5. Production-realistic latency measurement
@@ -20,11 +21,14 @@ import pytest
 
 from cogniverse_foundation.config.unified_config import BackendConfig
 from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
-from tests.utils.vespa_test_helpers import load_raw_schema_json, shipped_profile
+from tests.utils.vespa_test_helpers import shipped_profile
 
 logger = logging.getLogger(__name__)
 
 
+LONG_CHUNK_PROFILE = shipped_profile(
+    profile_type="video", embedding_type="single_vector", modalities=("video",)
+)
 FRAME_PROFILE = shipped_profile(
     profile_type="video", embedding_type="multi_vector", extract_keyframes=True
 )
@@ -37,46 +41,31 @@ SINGLE_VECTOR_PROFILE = shipped_profile(
     model_loader="embeddinggemma2",
     modalities=("video", "audio"),
 )
-REAL_PROFILES = {
-    profile.profile_name: profile
-    for profile in (FRAME_PROFILE, CHUNK_PROFILE, SINGLE_VECTOR_PROFILE)
-}
 
 
-def test_visual_profiles_use_the_deployed_encoder_contract():
-    assert (
-        FRAME_PROFILE.embedding_model,
-        FRAME_PROFILE.schema_config["embedding_dim"],
-        FRAME_PROFILE.schema_config["binary_dim"],
-    ) == ("TomoroAI/tomoro-colqwen3-embed-4b", 320, 40)
-    assert (
-        CHUNK_PROFILE.embedding_model,
-        CHUNK_PROFILE.schema_config["embedding_dim"],
-        CHUNK_PROFILE.schema_config["binary_dim"],
-    ) == ("TomoroAI/tomoro-colqwen3-embed-4b", 320, 40)
-    assert (
-        SINGLE_VECTOR_PROFILE.embedding_model,
-        SINGLE_VECTOR_PROFILE.schema_config["embedding_dim"],
-        SINGLE_VECTOR_PROFILE.schema_config["binary_dim"],
-    ) == ("google/embeddinggemma-2", 768, 96)
-    for profile in REAL_PROFILES.values():
-        schema = load_raw_schema_json(profile.schema_name)
-        assert schema["name"] == profile.schema_name
-    assert (CHUNK_PROFILE.profile_name, FRAME_PROFILE.profile_name) == (
-        "video_colqwen_omni_mv_chunk_30s",
-        "video_colpali_smol500_mv_frame",
-    )
-    assert {
-        profile.profile_name: profile.extra_config["inference_services"]["embedding"]
-        for profile in (FRAME_PROFILE, CHUNK_PROFILE)
-    } == {
-        "video_colqwen_omni_mv_chunk_30s": "vllm_colpali",
-        "video_colpali_smol500_mv_frame": "vllm_colpali",
-    }
+def _by_name(*profiles) -> dict:
+    return {profile.profile_name: profile for profile in profiles}
 
 
-@pytest.fixture(scope="module")
-def comprehensive_ensemble_setup():
+SERVED_PROFILES = _by_name(LONG_CHUNK_PROFILE, SINGLE_VECTOR_PROFILE)
+PROFILES_WITH_COLPALI = _by_name(FRAME_PROFILE, CHUNK_PROFILE, SINGLE_VECTOR_PROFILE)
+
+
+@pytest.fixture(
+    scope="module",
+    params=[
+        pytest.param(SERVED_PROFILES, id="embeddinggemma2"),
+        pytest.param(
+            PROFILES_WITH_COLPALI,
+            id="with-colpali",
+            marks=[
+                pytest.mark.colpali,
+                pytest.mark.requires_inference("vllm_colpali"),
+            ],
+        ),
+    ],
+)
+def comprehensive_ensemble_setup(request):
     """
     Module-scoped setup for comprehensive ensemble test with REAL profiles.
     """
@@ -89,6 +78,8 @@ def comprehensive_ensemble_setup():
     )
     from tests.system.vespa_test_manager import VespaTestManager
     from tests.utils.async_polling import wait_for_vespa_indexing
+
+    real_profiles = request.param
 
     # Clear singletons
     registry = get_backend_registry()
@@ -119,7 +110,7 @@ def comprehensive_ensemble_setup():
             backend_type="vespa",
             url="http://localhost",
             port=http_port,
-            profiles=REAL_PROFILES,
+            profiles=real_profiles,
         )
         manager.config_manager.set_backend_config(backend_config)
         schema_loader = FilesystemSchemaLoader(base_path=Path("configs/schemas"))
@@ -128,7 +119,7 @@ def comprehensive_ensemble_setup():
         }
         video_files = sorted(manager.test_videos_dir.glob("*.mp4"))
         assert len(video_files) == manager.ingested_videos
-        for profile in REAL_PROFILES.values():
+        for profile in real_profiles.values():
             if profile.profile_name == manager.default_test_schema:
                 continue
             pipeline_config = (
@@ -170,14 +161,14 @@ def comprehensive_ensemble_setup():
         # half of servability; every configured profile is now usable.
         assert tenant_usable_profile_names(
             manager.config_manager, "test_tenant"
-        ) == sorted(REAL_PROFILES)
+        ) == sorted(real_profiles)
 
         yield {
             "http_port": http_port,
             "config_port": config_port,
             "base_url": f"http://localhost:{http_port}",
             "manager": manager,
-            "profiles": REAL_PROFILES,
+            "profiles": real_profiles,
             "config_manager": manager.config_manager,
             "schema_loader": schema_loader,
         }
@@ -211,14 +202,13 @@ def _create_test_documents_with_embeddings():
             "id": f"test_video_{i}",
             "title": f"Test Video {i}",
             "description": f"Test description for video {i}",
-            "embeddings": np.random.default_rng(i).random(320).tolist(),
+            "embeddings": np.random.default_rng(i).random(768).tolist(),
         }
         docs.append(doc)
 
     return docs
 
 
-@pytest.mark.requires_inference("vllm_colpali")
 @pytest.mark.requires_inference("vllm_omni_embed")
 @pytest.mark.requires_inference("vllm_asr")
 @pytest.mark.system
@@ -232,15 +222,16 @@ class TestComprehensiveEnsembleSearch:
         self, comprehensive_ensemble_setup
     ):
         """
-        COMPREHENSIVE TEST: Validate ensemble works with profiles using different embedding dimensions.
+        COMPREHENSIVE TEST: Validate ensemble works with profiles holding different embedding fields.
 
         Real profiles:
-        - Frame and chunk multi-vector embeddings: 320-dim → 40 bytes
-        - Chunk single-vector embeddings: 768-dim → 96 bytes
+        - 30-second chunks: 768 sign bits (96 bytes) alone
+        - 6-second chunks: 768 floats beside their sign bits
+        - with ColPali: 320-dim multi-vector frames and chunks (40 bytes)
 
         Validates:
         - Different profiles with different schemas work together
-        - Different embedding dimensions handled correctly
+        - Different embedding fields and dimensions handled correctly
         - RRF fusion works across heterogeneous profiles
         """
 
@@ -274,7 +265,7 @@ class TestComprehensiveEnsembleSearch:
         )
 
         # NO MOCKING - use REAL query encoders and REAL Vespa!
-        logger.info("🔄 Loading REAL query encoders (ColPali model ~2GB)")
+        logger.info("🔄 Loading REAL query encoders")
 
         try:
             result = await agent._process_impl(
@@ -402,7 +393,7 @@ class TestComprehensiveEnsembleSearch:
             )
 
             # VALIDATE: Reasonable latency with REAL encoders and REAL Vespa
-            # Target: <60000ms (60s) for real ColPali encoder (~2GB model) + real Vespa
+            # Target: <60000ms (60s) for real query encoders + real Vespa
             # First run includes model loading time
             assert elapsed_ms < 60000, (
                 f"Latency {elapsed_ms:.2f}ms exceeds 60s threshold"
