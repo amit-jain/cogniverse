@@ -45,7 +45,11 @@ from pydantic import BaseModel, Field
 
 from cogniverse_agents._coercion import coerce_float
 from cogniverse_agents._confidence import parse_confidence
-from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_agents.memory_aware_mixin import (
+    LEARN_CONTEXT_KEY,
+    MemoryAwareMixin,
+    request_learns,
+)
 from cogniverse_agents.orchestrator.sufficient_context_signature import (
     SufficientContextSignature,
 )
@@ -476,11 +480,14 @@ ORCHESTRATION_STEP_CONTEXT_KEY = "orchestration_step"
 
 
 def step_context(tenant_id: str, session_id: Optional[str] = None) -> Dict[str, Any]:
-    """The context of a dispatch the orchestrator makes as part of a run."""
+    """The context of a dispatch the orchestrator makes as part of a run. A
+    step of a run that does not learn does not either."""
     context: Dict[str, Any] = {
         "tenant_id": tenant_id,
         ORCHESTRATION_STEP_CONTEXT_KEY: True,
     }
+    if not request_learns():
+        context[LEARN_CONTEXT_KEY] = False
     if session_id:
         context["session_id"] = session_id
     return context
@@ -1599,7 +1606,7 @@ class OrchestratorAgent(
             await self._emit_orchestration_outcome(telemetry_state)
 
             # Record execution for workflow intelligence
-            if self.workflow_intelligence:
+            if self.workflow_intelligence and request_learns():
                 try:
                     from datetime import datetime, timedelta, timezone
 

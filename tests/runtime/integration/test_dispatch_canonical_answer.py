@@ -536,6 +536,91 @@ class TestAnOrchestratedRunIsFiledOnce:
         assert result["answer"] == RUN_ANSWER
         assert (resolved, backend.fed, support_service["seen"]) == ([], [], [])
 
+    async def test_a_report_that_must_not_be_learned_from_files_nothing(
+        self, monkeypatch, support_service
+    ):
+        backend, resolved = _wiki_on(monkeypatch)
+        dispatcher = self._report_dispatcher(monkeypatch, support_service)
+
+        learned = await self._post_step(dispatcher, {"tenant_id": TENANT})
+        filed = list(backend.fed)
+        unlearned = await self._post_step(
+            dispatcher, {"tenant_id": TENANT, "learn": False}
+        )
+
+        assert unlearned == learned
+        assert (resolved, backend.fed) == ([TENANT], filed)
+        assert len(support_service["seen"]) == 1
+
+    async def test_a_learn_option_that_is_not_a_boolean_is_refused(
+        self, monkeypatch, support_service
+    ):
+        backend, resolved = _wiki_on(monkeypatch)
+        dispatcher = self._report_dispatcher(monkeypatch, support_service)
+
+        with pytest.raises(ValueError) as refused:
+            await dispatcher.dispatch(
+                "detailed_report_agent",
+                RUN_QUERY,
+                context={"tenant_id": TENANT, "learn": "false"},
+            )
+
+        assert (
+            str(refused.value) == "context['learn'] must be true or false, got 'false'"
+        )
+        assert (resolved, backend.fed) == ([], [])
+
+    async def test_concurrent_requests_are_filed_by_their_own_learn_option(
+        self, monkeypatch, support_service
+    ):
+        """Four learning and four non-learning requests in flight together on
+        one dispatcher: the four learning questions are filed. A request made
+        inside a non-learning one does not learn either, and the option ends
+        with its request."""
+        from cogniverse_agents.memory_aware_mixin import request_learns
+
+        backend, _ = _wiki_on(monkeypatch)
+        dispatcher = self._report_dispatcher(monkeypatch, support_service)
+        execute = dispatcher._execute_detailed_report_task
+        together = asyncio.Barrier(8)
+        seen: Dict[str, bool] = {}
+
+        async def held(query, tenant_id, context=None):
+            seen[query] = request_learns()
+            if not query.startswith("nested"):
+                await together.wait()
+            if query == "quiet 0":
+                await dispatcher.dispatch(
+                    "detailed_report_agent", "nested", context={"tenant_id": TENANT}
+                )
+            return await execute(query, tenant_id, context)
+
+        dispatcher._execute_detailed_report_task = held
+        await asyncio.gather(
+            *(
+                dispatcher.dispatch(
+                    "detailed_report_agent",
+                    f"{name} {i}",
+                    context={"tenant_id": TENANT, "learn": learn},
+                )
+                for i in range(4)
+                for name, learn in (("loud", True), ("quiet", False))
+            )
+        )
+        await _drain_background(dispatcher)
+
+        assert seen == {
+            **{f"loud {i}": True for i in range(4)},
+            **{f"quiet {i}": False for i in range(4)},
+            "nested": False,
+        }
+        assert sorted(
+            page["title"]
+            for page in _fed_pages(backend)
+            if page["page_type"] == "session"
+        ) == [f"Session — loud {i}" for i in range(4)]
+        assert request_learns() is True
+
     async def _dispatch_run(self, monkeypatch, support, status: str, missing=""):
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()

@@ -550,3 +550,84 @@ class TestSharedAgentMemoryInitFailure:
         assert manager_b.initialize.call_count == 1
         assert agent.is_memory_enabled() is True
         assert agent.memory_manager is manager_a
+
+
+class _RememberingStreamAgent(MemoryAwareMixin):
+    """Queues one memory write mid-stream, once every stream has started."""
+
+    def __init__(self, together):
+        super().__init__()
+        self.together = together
+        self.remembered = []
+
+    async def process(self, typed_input, stream=True):
+        async def events():
+            await self.together.wait()
+            yield {"stream": typed_input}
+            self.write_memory_in_background(self.remembered.append, typed_input)
+
+        return events()
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestAStreamLearnsAsItsRequestAsks:
+    @pytest.mark.asyncio
+    async def test_concurrent_streams_on_one_agent_keep_their_own_learn_option(
+        self, mock_dispatcher
+    ):
+        import asyncio
+
+        from cogniverse_agents.background_memory_writes import (
+            drain_background_memory_writes,
+        )
+        from cogniverse_agents.memory_aware_mixin import request_learns
+        from cogniverse_runtime.a2a_executor import stream_agent_events
+
+        agent = _RememberingStreamAgent(asyncio.Barrier(3))
+
+        async def shared_agent(agent_name, query, tenant_id, context=None):
+            return agent, query
+
+        mock_dispatcher.create_streaming_agent = shared_agent
+        mock_dispatcher._bind_graph_manager = lambda _agent, _tenant: None
+        mock_dispatcher._init_agent_memory = lambda *_args, **_kwargs: None
+
+        async def run(stream, context):
+            events = [
+                event
+                async for event in stream_agent_events(
+                    mock_dispatcher, "search_agent", stream, "acme:prod", context
+                )
+            ]
+            return events, request_learns()
+
+        answered = await asyncio.wait_for(
+            asyncio.gather(
+                run("unsaid", {}),
+                run("loud", {"learn": True}),
+                run("quiet", {"learn": False}),
+            ),
+            timeout=10,
+        )
+
+        assert answered == [
+            ([{"stream": name}], True) for name in ("unsaid", "loud", "quiet")
+        ]
+        assert await drain_background_memory_writes(10.0) is True
+        assert sorted(agent.remembered) == ["loud", "unsaid"]
+
+    @pytest.mark.asyncio
+    async def test_a_stream_whose_learn_option_is_not_a_boolean_is_refused(
+        self, mock_dispatcher
+    ):
+        from cogniverse_runtime.a2a_executor import stream_agent_events
+
+        with pytest.raises(ValueError) as refused:
+            await anext(
+                stream_agent_events(
+                    mock_dispatcher, "search_agent", "q", "acme:prod", {"learn": 0}
+                )
+            )
+
+        assert str(refused.value) == "context['learn'] must be true or false, got 0"

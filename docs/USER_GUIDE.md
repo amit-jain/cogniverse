@@ -927,6 +927,8 @@ The page holds the answer and the ids of the items it cites. A question has one 
 
 The dispatches the orchestrator makes for its steps carry `orchestration_step` in their context and file nothing.
 
+A request with `"learn": false` in its context (its metadata over A2A) is answered as any other and keeps nothing it teaches: no wiki page, no agent memory of how it went, no workflow record. What the tenant already learned is still read. A run passes it on to its steps. Use it for test questions and measurements, so that one run does not change the next.
+
 Auto-filing is fire-and-forget (non-blocking). Failures are logged but never surfaced to the user; when the router service cannot be reached nothing is filed.
 
 #### Auto-Filing Flow
