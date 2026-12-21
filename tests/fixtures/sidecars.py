@@ -1,10 +1,7 @@
 """Sidecar fixtures and the session's sidecar report, shared by every subsuite.
 
-``tests/conftest.py`` registers this plugin through ``pytest_plugins``.
-``tests/ingestion/pytest.ini`` makes ``tests/ingestion`` the rootdir, which
-leaves ``tests/conftest.py`` out of such a session, so
-``tests/ingestion/conftest.py`` registers it from ``pytest_configure``.
-Either way it is registered once and its hooks run once per session:
+``tests/conftest.py`` registers this plugin through ``pytest_plugins``; its
+hooks run once per session:
 
 - ``pytest_sessionstart`` removes containers whose owning pytest process died
   without teardown, before collection, so a session that never provisions a

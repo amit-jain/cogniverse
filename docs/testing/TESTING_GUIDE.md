@@ -301,8 +301,8 @@ integration and end-to-end run has finished.
 ### Test Markers
 
 Static markers are registered in the root `pytest.ini` (`--strict-markers`
-rejects any unregistered marker) plus a per-package override in
-`tests/ingestion/pytest.ini`. Exact inference markers are registered by
+rejects any unregistered marker), the only one in the repository. Exact
+inference markers are registered by
 `tests/fixtures/inference.py`. The commonly used ones:
 
 - `colpali` — tests of ColPali itself, an opt-in service. They are deselected
@@ -1069,9 +1069,7 @@ uv run pytest tests/ \
 
 Coverage is not configured in `pyproject.toml` or the root `pytest.ini` — it's
 specified per invocation via `--cov=<path>` flags, either on the command line
-or in a workflow's test step. The per-package `tests/ingestion/pytest.ini`
-explicitly notes this in its `addopts` comment ("no coverage here — handled
-by CI/Make targets").
+or in a workflow's test step.
 
 ### Coverage Targets
 
