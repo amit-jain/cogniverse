@@ -30,7 +30,7 @@ import requests
 from vespa.exceptions import VespaError
 
 from cogniverse_core.common.utils.retry import RetryConfig, retry_with_backoff
-from cogniverse_core.query.encoders import encoder_outage_errors
+from cogniverse_core.query.encoders import encoder_outage_errors, query_encoder_service
 from cogniverse_sdk.document import (
     ALLOWED_RESULT_GRANULARITIES,
     ContentType,
@@ -1287,9 +1287,6 @@ class VespaSearchBackend(SearchBackend):
             view[key] = tenant_config.get(key)
         return resolve_default_profile(view, modality)
 
-    def _encoder_service(self, profile_config):
-        return (profile_config.get("inference_services") or {}).get("embedding")
-
     def _profile_inference_url(self, profile_name, profile_config, tenant_id):
         """The sidecar URL the profile's ``inference_services.embedding`` names.
 
@@ -1344,7 +1341,7 @@ class VespaSearchBackend(SearchBackend):
         return EncoderUnavailableError(
             profile=profile_name,
             service=(
-                self._encoder_service(profile_config) or getattr(exc, "service", None)
+                query_encoder_service(profile_config) or getattr(exc, "service", None)
             ),
             endpoint=self._encoder_endpoint(profile_name, profile_config, tenant_id),
             detail=f"{type(exc).__name__}: {exc}",

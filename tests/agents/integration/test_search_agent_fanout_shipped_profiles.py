@@ -495,8 +495,12 @@ def test_a_dense_encoder_outage_degrades_only_the_dense_legs(deployment, agent):
 
 
 PAUSED_SERVICE = "vllm_omni_embed"
+# The profiles whose default search asks the paused service. The shipped audio
+# profile is not one: it searches by sound unless a strategy says otherwise.
 PAUSED_PROFILES = sorted(
-    p for p, body in SHIPPED_PROFILES.items() if _encode_service(body) == PAUSED_SERVICE
+    p
+    for p, body in SHIPPED_PROFILES.items()
+    if PAUSED_SERVICE in {service for service, _ in _default_encodes(body)}
 )
 
 
@@ -601,17 +605,20 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
     assert read_back == ServingPause(run=run, services=("vllm_asr", PAUSED_SERVICE))
     assert PAUSED_PROFILES == [
         "audio_embeddinggemma2",
+        "code_embeddinggemma2_sv",
         "document_embeddinggemma2_sv",
+        "document_text_embeddinggemma2_sv",
         "image_embeddinggemma2_sv",
         "video_embeddinggemma2_sv_chunk_30s",
         "video_embeddinggemma2_sv_chunk_6s",
+        "wiki_semantic",
     ]
     assert (paused.searched, paused.degraded) == (
         others,
         tuple((leg, "paused_for_optimization") for leg in _leg_keys(PAUSED_PROFILES)),
     )
     # Every failed leg is judged against one read of the pause record.
-    assert (len(_leg_keys(PAUSED_PROFILES)), reads_by_the_paused_fan_out) == (5, 1)
+    assert (len(_leg_keys(PAUSED_PROFILES)), reads_by_the_paused_fan_out) == (8, 1)
     assert (resumed, cleared) == ({"status": "success", "paused": []}, None)
     assert (outage.searched, outage.degraded) == (
         others,

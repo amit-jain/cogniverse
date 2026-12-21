@@ -62,6 +62,7 @@ from cogniverse_core.query.encoders import (
     SharedQueryEncoder,
     build_query_encoder,
     query_encoder_identity,
+    query_encoder_service,
 )
 from cogniverse_core.query.serving_pause import (
     ServingPause,
@@ -1246,8 +1247,7 @@ class SearchAgent(
         """The inference service ``profile_name`` encodes queries with."""
         profiles = self.search_config.get("backend", {}).get("profiles", {})
         profile = profiles.get(profile_name) if isinstance(profiles, dict) else None
-        services = (profile or {}).get("inference_services") or {}
-        return services.get("embedding")
+        return query_encoder_service(profile or {})
 
     def _get_backend(self):
         """Resolve the shared search backend from the registry.

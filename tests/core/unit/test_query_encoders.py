@@ -741,3 +741,27 @@ class TestProfileQueryEncoderResolution:
             "endpoint is configured: set COGNIVERSE_SEMANTIC_EMBED_URL or the "
             "INFERENCE_SERVICE_URLS entry of the service that serves embedding_model"
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("profile", "service"),
+    [
+        ({"inference_services": {"embedding": "pplx_page_embed"}}, "pplx_page_embed"),
+        (
+            {"encoder": "semantic", "embedding_model": "google/embeddinggemma-2"},
+            "vllm_omni_embed",
+        ),
+        (
+            {"embedding_type": "dense", "embedding_model": "lightonai/DenseOn"},
+            "denseon",
+        ),
+        ({"embedding_model": "vidore/colpali-v1.3"}, None),
+    ],
+)
+def test_a_profiles_query_service_is_declared_or_its_text_models(profile, service):
+    """A search whose service is stopped is reported by this name, so a profile
+    on the shared text embedder has one although it declares none."""
+    from cogniverse_core.query.encoders import query_encoder_service
+
+    assert query_encoder_service(profile) == service
