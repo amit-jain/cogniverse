@@ -54,6 +54,7 @@ from cogniverse_foundation.inference_specs import (
 from cogniverse_runtime.admin.profile_models import SchemaDeploymentResponse
 from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
 from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -762,6 +763,7 @@ def test_disabling_colbert_pylate_drops_service_and_url():
     assert "colbert_pylate" not in _service_urls(docs)
 
 
+@pytest.mark.colpali
 def test_vllm_colpali_serves_tomoro_token_embed():
     docs = _render("inference.vllm_colpali.enabled=true")
     dep = _inference_deployments(docs)["vllm_colpali"]
@@ -1073,6 +1075,7 @@ def test_chart_config_profiles_match_local_config():
     )
 
 
+@pytest.mark.colpali
 def test_chart_visual_profiles_serve_tomoro():
     """Every col* visual profile in the deployed config must bind vllm_colpali
     to Tomoro ColQwen3 — the model the chart actually serves."""
@@ -1098,14 +1101,10 @@ def test_chart_visual_profiles_serve_tomoro():
 # still lost MRR (-0.028, -0.030). The chunk corpus (34 documents) was level
 # with its binary strategies trending the same way, and the image and
 # document-visual profiles have no evaluation corpus.
-SHIPPED_TOKEN_POOL_FACTORS = {
-    "video_colpali_smol500_mv_frame": 1,
-    "video_colqwen_omni_mv_chunk_30s": 1,
-    "image_colpali_mv": 1,
-    "document_visual_colpali": 1,
-}
+SHIPPED_TOKEN_POOL_FACTORS = dict.fromkeys(sorted(COLPALI_PROFILES), 1)
 
 
+@pytest.mark.colpali
 def test_shipped_visual_profiles_declare_their_token_pool_factor():
     local = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
     example = json.loads(
@@ -1130,6 +1129,7 @@ def test_shipped_visual_profiles_declare_their_token_pool_factor():
     assert set(SHIPPED_TOKEN_POOL_FACTORS) <= set(chart["backend"]["profiles"])
 
 
+@pytest.mark.colpali
 def test_shipped_video_chunk_profile_has_one_exact_colqwen3_contract():
     profile_name = "video_colqwen_omni_mv_chunk_30s"
     local = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
@@ -1168,7 +1168,7 @@ def test_shipped_video_chunk_profile_has_one_exact_colqwen3_contract():
 _DEFAULT_VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 # Keyframes embedded by ColPali, each described by VLMDescriptionStrategy at the
 # student endpoint.
-_FRAME_VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+(_FRAME_VIDEO_PROFILE,) = {p for p in COLPALI_PROFILES if p.endswith("_mv_frame")}
 # On ROCm, ColPali holds the pool share vllm_llm_pro holds by default.
 _COLPALI_IN_PLACE_OF_PRO = (
     "inference.vllm_colpali.enabled=true",
@@ -1379,6 +1379,7 @@ def test_rocm_composition_with_the_external_student_serves_its_default_video_pro
     }
 
 
+@pytest.mark.colpali
 @_ROCM_MODAL_STACKS
 def test_rocm_composition_with_the_external_student_serves_the_selected_frame_profile(
     values: tuple[str, ...],
@@ -1577,55 +1578,87 @@ def test_cuda_composition_defaults_to_profiles_served_without_colpali(
     assert "vllm_colpali" not in _service_urls(docs)
 
 
-def test_fully_external_composition_renders_without_local_model_pods():
+@pytest.mark.parametrize(
+    ("profile", "external"),
+    [
+        (
+            _DEFAULT_VIDEO_PROFILE,
+            {
+                "vllm_omni_embed": "https://omni.example.com",
+                "vllm_llm_pro": "https://pro.example.com",
+                "vllm_asr": "https://asr.example.com",
+                "clap_embed": "https://voice.example.com",
+            },
+        ),
+        pytest.param(
+            _FRAME_VIDEO_PROFILE,
+            {
+                "vllm_colpali": "https://colpali.example.com",
+                "vllm_asr": "https://asr.example.com",
+                "clap_embed": "https://voice.example.com",
+            },
+            marks=pytest.mark.colpali,
+        ),
+    ],
+    ids=["chunk-profile", "frame-profile"],
+)
+def test_fully_external_composition_renders_without_local_model_pods(
+    profile: str, external: dict[str, str]
+):
     """The CLI's existing-cluster composition with every selected key
     off-cluster and its ``--llm external`` overrides: no local Deployment
     serves any of them."""
     docs = _render(
         *_PROD_SECRETS,
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE}",
-        "inference.vllm_colpali.externalUrl=https://colpali.example.com",
+        f"config.defaultProfiles.video={profile}",
+        *(f"inference.{key}.externalUrl={url}" for key, url in external.items()),
         "inference.vllm_asr.enabled=false",
-        "inference.vllm_asr.externalUrl=https://asr.example.com",
-        "inference.clap_embed.externalUrl=https://voice.example.com",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
         "inference.vllm_llm_student.enabled=false",
         values=_cli_values_stack(None, use_k3d=False),
     )
     config = _chart_config(docs)
-    bound = config["backend"]["profiles"][_FRAME_VIDEO_PROFILE]["inference_services"]
+    bound = config["backend"]["profiles"][profile]["inference_services"]
 
-    assert resolve_default_profile(config) == _FRAME_VIDEO_PROFILE
-    assert {key: _service_urls(docs)[key] for key in bound.values()} == {
-        "vllm_colpali": "https://colpali.example.com",
-        "vllm_asr": "https://asr.example.com",
-        "clap_embed": "https://voice.example.com",
-    }
-    assert (_VISUAL_SERVICES | {"clap_embed"}) & set(
+    assert resolve_default_profile(config) == profile
+    assert {key: _service_urls(docs)[key] for key in bound.values()} == external
+    assert (_VISUAL_SERVICES | set(external)) & set(
         _inference_deployments(docs)
     ) == set()
-    assert _description_endpoint(config, _FRAME_VIDEO_PROFILE) == _STUDENT_API_BASE
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), _STUDENT_API_BASE
+    )
 
 
 @pytest.mark.parametrize(
     ("set_args", "role", "key"),
     [
-        ((), "embedding", "vllm_colpali"),
+        ((), "description", "vllm_llm_pro"),
+        (("inference.vllm_llm_pro.enabled=true",), "embedding", "vllm_omni_embed"),
         (
             (
-                "inference.vllm_colpali.enabled=true",
+                "inference.vllm_llm_pro.enabled=true",
+                "inference.vllm_omni_embed.enabled=true",
                 "inference.vllm_asr.enabled=false",
             ),
             "transcription",
             "vllm_asr",
         ),
         (
-            ("inference.vllm_colpali.enabled=true",),
+            (
+                "inference.vllm_llm_pro.enabled=true",
+                "inference.vllm_omni_embed.enabled=true",
+            ),
             "voice_detection",
             "clap_embed",
         ),
     ],
-    ids=["colpali-disabled", "asr-disabled", "voice-detector-disabled"],
+    ids=[
+        "describer-disabled",
+        "embedder-disabled",
+        "asr-disabled",
+        "voice-detector-disabled",
+    ],
 )
 def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
     set_args: tuple[str, ...], role: str, key: str
@@ -1633,13 +1666,13 @@ def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
     stderr = _composition_failure(
         _cli_values_stack(None, use_k3d=False),
         *_PROD_SECRETS,
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE}",
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE}",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
         *set_args,
     )
 
     assert stderr == (
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE} binds "
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE} binds "
         f"inference_services.{role} to {key}: set inference.{key}.enabled=true "
         f"or inference.{key}.externalUrl"
     ), stderr
@@ -1648,13 +1681,12 @@ def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
 def test_a_selected_profile_bound_to_an_undefined_service_is_refused():
     stderr = _composition_failure(
         ("values.rocm.yaml",),
-        *_FRAME_PROFILE_ON_ROCM,
-        "inference.vllm_colpali=null",
+        "inference.vllm_omni_embed=null",
     )
 
     assert stderr == (
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE} binds "
-        "inference_services.embedding to vllm_colpali, which is not a service "
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE} binds "
+        "inference_services.embedding to vllm_omni_embed, which is not a service "
         "under inference"
     ), stderr
 
@@ -1671,14 +1703,36 @@ def test_an_unknown_selected_profile_is_refused():
 
 
 def test_an_image_default_bound_to_an_undeployed_service_is_refused():
-    """The ROCm overlay leaves ColPali off, so the ColPali image profile has
-    no embedder there."""
+    """The base values enable no visual embedder, so the image profile has
+    none there."""
     stderr = _composition_failure(
-        ("values.rocm.yaml",), "config.defaultProfiles.image=image_colpali_mv"
+        (), "config.defaultProfiles.image=image_embeddinggemma2_sv"
     )
 
     assert stderr == (
-        "config.defaultProfiles.image=image_colpali_mv binds "
+        "config.defaultProfiles.image=image_embeddinggemma2_sv binds "
+        "inference_services.embedding to vllm_omni_embed: set "
+        "inference.vllm_omni_embed.enabled=true or "
+        "inference.vllm_omni_embed.externalUrl"
+    ), stderr
+
+
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    ("content", "profile"),
+    [("image", "image_colpali_mv"), ("document", "document_visual_colpali")],
+)
+def test_a_colpali_default_is_refused_where_the_service_is_off(
+    content: str, profile: str
+):
+    """The ROCm overlay leaves ColPali off, so its profiles have no embedder
+    there."""
+    stderr = _composition_failure(
+        ("values.rocm.yaml",), f"config.defaultProfiles.{content}={profile}"
+    )
+
+    assert stderr == (
+        f"config.defaultProfiles.{content}={profile} binds "
         "inference_services.embedding to vllm_colpali: set "
         "inference.vllm_colpali.enabled=true or inference.vllm_colpali.externalUrl"
     ), stderr
@@ -1696,17 +1750,17 @@ def test_an_image_default_naming_a_video_profile_is_refused():
 
 
 def test_a_document_default_bound_to_an_undeployed_service_is_refused():
-    """The ROCm overlay leaves ColPali off, so the ColPali page profile has no
-    embedder there."""
+    """The ROCm overlay leaves ``pplx_embed`` off, so the pplx text profile has
+    no embedder there."""
     stderr = _composition_failure(
         ("values.rocm.yaml",),
-        "config.defaultProfiles.document=document_visual_colpali",
+        "config.defaultProfiles.document=document_text_pplx",
     )
 
     assert stderr == (
-        "config.defaultProfiles.document=document_visual_colpali binds "
-        "inference_services.embedding to vllm_colpali: set "
-        "inference.vllm_colpali.enabled=true or inference.vllm_colpali.externalUrl"
+        "config.defaultProfiles.document=document_text_pplx binds "
+        "inference_services.embedding to pplx_embed: set "
+        "inference.pplx_embed.enabled=true or inference.pplx_embed.externalUrl"
     ), stderr
 
 
@@ -1864,10 +1918,13 @@ def test_an_api_base_naming_the_undeployed_student_is_refused(api_base: str):
     "composition",
     [
         (),
-        _FRAME_PROFILE_ON_ROCM,
-        (
-            "inference.vllm_colpali.enabled=true",
-            "config.defaultProfiles.image=image_colpali_mv",
+        pytest.param(_FRAME_PROFILE_ON_ROCM, marks=pytest.mark.colpali),
+        pytest.param(
+            (
+                "inference.vllm_colpali.enabled=true",
+                "config.defaultProfiles.image=image_colpali_mv",
+            ),
+            marks=pytest.mark.colpali,
         ),
     ],
     ids=["shipped-defaults", "frame-video-default", "colpali-image-default"],
@@ -1907,9 +1964,17 @@ def test_an_api_base_naming_another_endpoint_renders_without_the_student(
         )
     )
 
-    assert _description_endpoint(config, _FRAME_VIDEO_PROFILE) == api_base
-    assert _description_endpoint(config, "image_colpali_mv") == api_base
-    assert _description_endpoint(config, "image_embeddinggemma2_sv") == api_base
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), api_base
+    )
+    assert "image_embeddinggemma2_sv" in _described_profiles(config)
+
+
+def _description_endpoints(config: dict) -> dict[str, str]:
+    return {
+        name: _description_endpoint(config, name)
+        for name in _described_profiles(config)
+    }
 
 
 def _described_profiles(config: dict) -> set[str]:
@@ -1926,15 +1991,22 @@ def test_every_description_step_renders_the_in_cluster_chat_model(values: str):
     config = _chart_config(_render(values=values))
     student = "http://cogniverse-vllm-llm-student:8000/v1"
 
-    assert _described_profiles(config) == {
-        _FRAME_VIDEO_PROFILE,
-        "image_colpali_mv",
-        "image_embeddinggemma2_sv",
+    assert _described_profiles(config) - COLPALI_PROFILES == {
+        "image_embeddinggemma2_sv"
     }
-    assert {
-        name: _description_endpoint(config, name)
-        for name in _described_profiles(config)
-    } == dict.fromkeys(_described_profiles(config), student)
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), student
+    )
+
+
+@pytest.mark.colpali
+def test_the_frame_and_colpali_image_profiles_describe_at_the_chat_model():
+    config = _chart_config(_render(values="values.rocm.yaml"))
+
+    assert _described_profiles(config) & COLPALI_PROFILES == {
+        "video_colpali_smol500_mv_frame",
+        "image_colpali_mv",
+    }
 
 
 def _schema_deployment_calls(docs: list[dict]) -> list[tuple[str, str]]:
@@ -1997,21 +2069,29 @@ def test_schema_deployment_job_registers_every_chart_tenant(values: tuple[str, .
         ),
         (
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
+            ("config.defaultProfiles.video=video_embeddinggemma2_sv_chunk_6s",),
+            [("video_embeddinggemma2_sv_chunk_6s", "default")],
+        ),
+        pytest.param(
+            _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             _FRAME_PROFILE_ON_ROCM,
             [(_FRAME_VIDEO_PROFILE, "default")],
+            marks=pytest.mark.colpali,
         ),
-        (
+        pytest.param(
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             (
                 *_COLPALI_IN_PLACE_OF_PRO,
                 "config.defaultProfiles.video=video_colqwen_omni_mv_chunk_30s",
             ),
             [("video_colqwen_omni_mv_chunk_30s", "default")],
+            marks=pytest.mark.colpali,
         ),
     ],
     ids=[
         "cli-k3d-cpu",
         "cli-k3d-rocm-modal",
+        "cli-k3d-rocm-modal-6s-chunk-profile",
         "cli-k3d-rocm-modal-frame-profile",
         "cli-k3d-rocm-modal-colqwen-chunk-profile",
     ],
@@ -2035,7 +2115,7 @@ def test_the_removed_schema_deployment_profiles_key_fails_the_render():
             "--set",
             "runtime.qualityMonitor.tenantId=test-tenant",
             "--set",
-            "initJobs.schemaDeployment.profiles[0]=image_colpali_mv",
+            "initJobs.schemaDeployment.profiles[0]=image_embeddinggemma2_sv",
         ],
         capture_output=True,
         text=True,
@@ -2531,6 +2611,10 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     for key, dep in deps.items():
         if not _is_rocm(dep):
             assert not (set(_inference_env(deps, key)) & _TUNABLEOP_VARS), key
+
+
+@pytest.mark.colpali
+def test_colpali_rocm_pod_reuses_its_tuning_and_never_tunes():
     colpali = _inference_env(
         _inference_deployments(
             _render(*_FRAME_PROFILE_ON_ROCM, values="values.rocm.yaml")
@@ -2677,6 +2761,7 @@ def test_chart_model_pins_match_inference_service_specs():
     }
 
 
+@pytest.mark.colpali
 def test_vllm_token_embed_serve_args_pin_the_revision():
     """vllm_colpali serves the pinned ColQwen3 artifact, so /v1/models reports
     the revision the identity gate demands."""

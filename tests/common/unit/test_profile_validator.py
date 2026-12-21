@@ -22,6 +22,7 @@ from cogniverse_core.validation.profile_validator import ProfileValidator
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_foundation.config.utils import ConfigUtils
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.utils.memory_store import InMemoryConfigStore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -359,7 +360,7 @@ class TestModelLoaderValidation:
     ):
         """Mutating the shipped config moves the requirement with it."""
         config = json.loads(SHIPPED_CONFIG_PATH.read_text())
-        config["backend"]["profiles"]["video_colpali_smol500_mv_frame"].pop(
+        config["backend"]["profiles"]["video_embeddinggemma2_sv_chunk_30s"].pop(
             "model_loader"
         )
         mutated = tmp_path / "config.json"
@@ -546,7 +547,9 @@ class TestModelLoaderValidation:
 
         assert described == {
             "config.json": {"video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"},
-            "config.example.json": {},
+            "config.example.json": {
+                "video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"
+            },
         }
 
     def test_search_filters_hold_a_field_to_one_value(
@@ -879,7 +882,7 @@ class TestImageModality:
                 "image_embeddinggemma2_sv": ["image"],
                 "document_embeddinggemma2_sv": ["image"],
             },
-            "config.example.json": {},
+            "config.example.json": {"image_embeddinggemma2_sv": ["image"]},
         }
 
 
@@ -1502,19 +1505,16 @@ class TestRankingValidation:
                 profile.extra_config.get("search_strategies"),
             )
             for name, profile in ranked.items()
+            if name not in COLPALI_PROFILES
         } == {
-            "video_colpali_smol500_mv_frame": ("default", None),
-            "image_colpali_mv": ("phased", None),
             "image_embeddinggemma2_sv": ("default", None),
             "audio_clap_semantic": ("acoustic_similarity", None),
             "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),
-            "document_visual_colpali": ("phased", None),
             "document_embeddinggemma2_sv": ("default", None),
             "document_pplx_page_mv": ("default", None),
             "document_text_pplx": ("int8_int8", None),
             "lateon_mv": ("default", None),
-            "video_colqwen_omni_mv_chunk_30s": ("default", None),
             "video_embeddinggemma2_sv_chunk_6s": ("default", None),
             "video_embeddinggemma2_sv_chunk_30s": ("default", None),
             "code_lateon_mv": ("float_float", None),
@@ -1524,3 +1524,15 @@ class TestRankingValidation:
             name: validator._validate_rankings(profile)
             for name, profile in ranked.items()
         } == {name: [] for name in ranked}
+
+    @pytest.mark.colpali
+    def test_the_colpali_profiles_rank_in_two_phases(self):
+        shipped = json.loads(SHIPPED_CONFIG_PATH.read_text())["backend"]["profiles"]
+        assert {
+            name: shipped[name]["default_ranking"] for name in COLPALI_PROFILES
+        } == {
+            "video_colpali_smol500_mv_frame": "default",
+            "image_colpali_mv": "phased",
+            "document_visual_colpali": "phased",
+            "video_colqwen_omni_mv_chunk_30s": "default",
+        }

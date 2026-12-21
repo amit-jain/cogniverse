@@ -3,8 +3,8 @@
 A copy of a shipped schema under ``tests/`` is a restatement: the served path
 reads ``configs/schemas/``, nobody edits the copy, and a field added to the
 shipped definition never reaches the test. That is how the ensemble suite came
-to load a ``video_colpali_smol500_mv_frame`` with no ``document_mapping`` while
-production shipped one declaring ``id: video_id``.
+to load a video schema with no ``document_mapping`` while production shipped one
+declaring ``id: video_id``.
 
 Tests point their schema loader at ``configs/schemas``; a test-owned schema is
 allowed only for a name the shipped corpus does not define.
@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 
 import pytest
+
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -56,15 +58,16 @@ def _shipped_names() -> set[str]:
 
 def test_shipped_corpus_defines_the_video_profile_under_test():
     shipped = _shipped_names()
-    assert "video_colpali_smol500_mv_frame_schema.json" in shipped
-    assert "image_colpali_mv_schema.json" in shipped
-    assert "video_colqwen_omni_mv_chunk_30s_schema.json" in shipped
+    assert "video_embeddinggemma2_sv_chunk_30s_schema.json" in shipped
+    assert "image_embeddinggemma2_sv_schema.json" in shipped
+    assert "video_embeddinggemma2_sv_chunk_6s_schema.json" in shipped
+    assert {f"{schema}_schema.json" for schema in COLPALI_SCHEMAS} <= shipped
 
 
 def test_shipped_video_profile_declares_its_source_identity_field():
     """The field whose absence from the copy broke every ensemble search."""
     schema = json.loads(
-        (_SHIPPED / "video_colpali_smol500_mv_frame_schema.json").read_text()
+        (_SHIPPED / "video_embeddinggemma2_sv_chunk_30s_schema.json").read_text()
     )
     assert schema["document_mapping"]["id"] == "video_id"
 
@@ -82,7 +85,7 @@ def test_shipped_video_profile_resolves_a_source_identity_at_the_search_path():
     from cogniverse_vespa.search_backend import _schema_source_identity_field
 
     loader = FilesystemSchemaLoader(_SHIPPED)
-    name = "video_colpali_smol500_mv_frame"
+    name = "video_embeddinggemma2_sv_chunk_30s"
     assert (
         _schema_source_identity_field(
             loader.load_schema(name), schema_name=name, required=True
