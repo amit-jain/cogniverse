@@ -199,7 +199,7 @@ async def _local_path_failure_processor(job: IngestJob) -> dict:
             "Required transcription failed: [Errno 1094995529] Invalid data "
             f"found when processing input: '{LOCAL_COPY}' (Context: "
             f"content_path={LOCAL_COPY}, stage=transcription, "
-            "profile=video_colpali_smol500_mv_frame)"
+            "profile=video_embeddinggemma2_sv_chunk_30s)"
         ),
         "errors": [
             {
@@ -279,7 +279,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/fake.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             assert result.state == "queued"
@@ -307,7 +307,7 @@ class TestEnqueueAndWorker:
             kwargs = dict(
                 filename=UPLOAD_NAME,
                 source_url="s3://bucket/idem.mp4",
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             first = await enqueue_ingestion(
@@ -339,7 +339,7 @@ class TestEnqueueAndWorker:
             kwargs = dict(
                 filename=UPLOAD_NAME,
                 source_url="s3://bucket/force.mp4",
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             first = await enqueue_ingestion(
@@ -367,7 +367,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/bad.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             final = await _wait_for_state(env_redis, result.ingest_id, "failed")
@@ -403,7 +403,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/oom.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             final = await _wait_for_state(env_redis, result.ingest_id, "failed")
@@ -431,7 +431,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/oom.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             assert second.existing is False
@@ -452,7 +452,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/missing-generator.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
                 wait=True,
                 wait_timeout=10,
@@ -503,7 +503,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url=f"s3://bucket/acme:main/{LOCAL_NAME}",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme:main",
                 wait=True,
                 wait_timeout=10,
@@ -516,7 +516,7 @@ class TestEnqueueAndWorker:
                     "Required transcription failed: [Errno 1094995529] Invalid "
                     f"data found when processing input: '{LOCAL_NAME}' (Context: "
                     f"content_path={LOCAL_NAME}, stage=transcription, "
-                    "profile=video_colpali_smol500_mv_frame) "
+                    "profile=video_embeddinggemma2_sv_chunk_30s) "
                     f"[{submission.ingest_id}_seg_0: CalledProcessError: "
                     f"ffmpeg could not open {LOCAL_NAME}]"
                 ),
@@ -539,7 +539,7 @@ class TestEnqueueAndWorker:
             task_events=TaskEventStore(env_redis),
             source_url=f"s3://bucket/acme:main/{LOCAL_NAME}",
             filename=UPLOAD_NAME,
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             tenant_id="acme:main",
         )
 
@@ -552,7 +552,7 @@ class TestEnqueueAndWorker:
                 "ingest_id": submission.ingest_id,
                 "source_url": f"s3://bucket/acme:main/{LOCAL_NAME}",
                 "filename": UPLOAD_NAME,
-                "profile": "video_colpali_smol500_mv_frame",
+                "profile": "video_embeddinggemma2_sv_chunk_30s",
                 "tenant_id": "acme:main",
             }
         ]
@@ -568,7 +568,7 @@ class TestEnqueueAndWorker:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/sync.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
                 wait=True,
                 wait_timeout=10,
@@ -596,7 +596,7 @@ class TestBackpressure:
                 task_events=TaskEventStore(env_redis),
                 source_url=f"s3://bucket/{i}.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
 
@@ -606,7 +606,7 @@ class TestBackpressure:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/over.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
         assert exc.value.rejection.axis == "tenant"
@@ -619,7 +619,7 @@ class TestBackpressure:
             task_events=TaskEventStore(env_redis),
             source_url="s3://bucket/other.mp4",
             filename=UPLOAD_NAME,
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             tenant_id="other",
         )
         assert other.state == "queued"
@@ -633,7 +633,7 @@ class TestBackpressure:
                 task_events=TaskEventStore(env_redis),
                 source_url=f"s3://bucket/{i}.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id=f"t{i}",
             )
 
@@ -643,7 +643,7 @@ class TestBackpressure:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/over.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="t4",
             )
         assert exc.value.rejection.axis == "cluster"
@@ -847,7 +847,7 @@ class TestWaitTimeoutRendering:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/graph-stalls.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
                 wait=True,
                 # The wait always lapses here: retrying is not terminal, so no
@@ -896,7 +896,7 @@ class TestWaitTimeoutRendering:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/slow.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
                 wait=True,
                 wait_timeout=2,
@@ -927,7 +927,7 @@ class TestWaitTimeoutRendering:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/fast.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
                 wait=True,
                 wait_timeout=10,
@@ -1004,7 +1004,7 @@ class TestTerminalRecordOutlivesStatusStream:
     """An ingest's outcome stays readable for as long as its done marker
     dedupes resubmits, not only for the status stream's TTL."""
 
-    PROFILE = "video_colpali_smol500_mv_frame"
+    PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 
     async def _run_then_expire_stream(
         self, env_redis, redis_container, processor, source_url, terminal_state
@@ -1266,7 +1266,7 @@ class TestTerminalRecordFaults:
                 task_events=TaskEventStore(env_redis),
                 source_url="s3://bucket/refused-record.mp4",
                 filename=UPLOAD_NAME,
-                profile="video_colpali_smol500_mv_frame",
+                profile="video_embeddinggemma2_sv_chunk_30s",
                 tenant_id="acme",
             )
             [job] = await queue.claim(

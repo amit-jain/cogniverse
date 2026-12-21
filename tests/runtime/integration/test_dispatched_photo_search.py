@@ -47,7 +47,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
 REPO = Path(__file__).resolve().parents[3]
 SCHEMAS_DIR = REPO / "configs" / "schemas"
 GEMMA_PHOTOS = "image_embeddinggemma2_sv"
-COLPALI_PHOTOS = "image_colpali_mv"
 DIM = get_inference_service_spec("vllm_omni_embed").output_dimension
 
 # name -> (colour of the photo, dimensions its vector negates)
@@ -167,8 +166,8 @@ def _feed_photos(shared_vespa, tenant: str, prefix: str) -> None:
         assert response.status_code == 200, response.text[:300]
 
 
-def _feed_colpali_photo(shared_vespa, tenant: str) -> None:
-    full = schema_full_name(COLPALI_PHOTOS, tenant)
+def _feed_colpali_photo(shared_vespa, schema: str, tenant: str) -> None:
+    full = schema_full_name(schema, tenant)
     response = requests.post(
         f"http://localhost:{shared_vespa['http_port']}/document/v1/image/"
         f"{full}/docid/colpali_only",
@@ -230,12 +229,12 @@ def _telemetry_disabled():
 
 @pytest.fixture(scope="module")
 def stack(shared_vespa):
-    """Three tenants: photos on EmbeddingGemma 2 only, photos on both ColPali
-    and EmbeddingGemma 2, and no photos at all."""
+    """Three tenants: two with photos on EmbeddingGemma 2, and one with no
+    photos at all."""
     suffix = uuid.uuid4().hex[:8]
     tenants = {
         "gemma": f"photogemma{suffix}:unit",
-        "both": f"photoboth{suffix}:unit",
+        "other": f"photoother{suffix}:unit",
         "none": f"photonone{suffix}:unit",
     }
     omni = _Omni()
@@ -248,34 +247,21 @@ def stack(shared_vespa):
     BackendRegistry._backend_instances.clear()
     QueryEncoderFactory._encoder_cache.clear()
     try:
-        deploy_tenant_schema(
-            shared_vespa,
-            tenant_id=tenants["gemma"],
-            base_schema_name=GEMMA_PHOTOS,
-            config_manager=config_manager,
-        )
-        for schema in (COLPALI_PHOTOS, GEMMA_PHOTOS):
+        for name, prefix in (("gemma", ""), ("other", "other_")):
             deploy_tenant_schema(
                 shared_vespa,
-                tenant_id=tenants["both"],
-                base_schema_name=schema,
+                tenant_id=tenants[name],
+                base_schema_name=GEMMA_PHOTOS,
                 config_manager=config_manager,
             )
-        _feed_photos(shared_vespa, tenants["gemma"], "")
-        _feed_photos(shared_vespa, tenants["both"], "both_")
-        _feed_colpali_photo(shared_vespa, tenants["both"])
-        _wait_for_photos(
-            shared_vespa, schema_full_name(GEMMA_PHOTOS, tenants["gemma"]), 3
-        )
-        _wait_for_photos(
-            shared_vespa, schema_full_name(GEMMA_PHOTOS, tenants["both"]), 3
-        )
-        _wait_for_photos(
-            shared_vespa, schema_full_name(COLPALI_PHOTOS, tenants["both"]), 1
-        )
+            _feed_photos(shared_vespa, tenants[name], prefix)
+            _wait_for_photos(
+                shared_vespa, schema_full_name(GEMMA_PHOTOS, tenants[name]), 3
+            )
         yield {
             "tenants": tenants,
             "omni": omni,
+            "config_manager": config_manager,
             "dispatcher": _dispatcher(config_manager),
             "shared_vespa": shared_vespa,
         }
@@ -330,10 +316,27 @@ def test_a_photo_finds_itself_first_on_gemma2_photos(stack):
     assert stack["omni"].requests[sent:] == [("photo", "tram")]
 
 
+@pytest.mark.colpali
 def test_a_tenant_with_colpali_and_gemma2_photos_is_searched_on_its_default(stack):
+    shared_vespa, tenant = (
+        stack["shared_vespa"],
+        f"photoboth{uuid.uuid4().hex[:8]}:unit",
+    )
+    for schema in ("image_colpali_mv", GEMMA_PHOTOS):
+        deploy_tenant_schema(
+            shared_vespa,
+            tenant_id=tenant,
+            base_schema_name=schema,
+            config_manager=stack["config_manager"],
+        )
+    _feed_photos(shared_vespa, tenant, "both_")
+    _feed_colpali_photo(shared_vespa, "image_colpali_mv", tenant)
+    _wait_for_photos(shared_vespa, schema_full_name(GEMMA_PHOTOS, tenant), 3)
+    _wait_for_photos(shared_vespa, schema_full_name("image_colpali_mv", tenant), 1)
+
     answer = asyncio.run(
         stack["dispatcher"]._execute_image_search_task(
-            "a lighthouse at dusk", stack["tenants"]["both"], 5
+            "a lighthouse at dusk", tenant, 5
         )
     )
 
@@ -368,17 +371,17 @@ def test_two_tenants_searched_together_each_get_their_own_photos(stack):
                 "a red tram on a hill", tenants["gemma"], 5
             ),
             dispatcher._execute_image_search_task(
-                "a lighthouse at dusk", tenants["both"], 5
+                "a lighthouse at dusk", tenants["other"], 5
             ),
         )
 
     try:
-        gemma, both = asyncio.run(both())
+        gemma, other = asyncio.run(both())
     finally:
         stack["omni"].gate = None
 
     assert _found(gemma) == ["tram", "lighthouse", "orchard"]
-    assert _found(both) == ["both_lighthouse", "both_tram", "both_orchard"]
+    assert _found(other) == ["other_lighthouse", "other_tram", "other_orchard"]
 
 
 def test_a_down_embedding_service_fails_the_search_naming_it(stack):

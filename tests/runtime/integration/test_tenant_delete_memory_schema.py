@@ -1828,8 +1828,8 @@ async def _create_tenant_with_state(tenant_id: str, base_url: str) -> list[str]:
         BackendProfileConfig(
             profile_name="state_profile",
             type="video",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
+            embedding_model="google/embeddinggemma-2",
         ),
         tenant_id=tenant_id,
     )

@@ -382,8 +382,11 @@ def _response(optimizer: str, data: list[dict]) -> SyntheticDataResponse:
         optimizer=optimizer,
         schema_name="QueryEnhancementExampleSchema",
         count=len(data),
-        selected_profiles=["video_colpali_smol500_mv_frame", "document_text_semantic"],
-        profile_selection_reasoning="Frame and text profiles cover the tutorials",
+        selected_profiles=[
+            "video_embeddinggemma2_sv_chunk_30s",
+            "document_text_semantic",
+        ],
+        profile_selection_reasoning="Video and text profiles cover the tutorials",
         data=data,
         metadata={"generation_time_ms": 1250},
     )
@@ -480,14 +483,14 @@ class TestSyntheticRun:
         expect(_fact(outcome, "Pending review")).to_have_text("2")
         expect(_fact(outcome, "Average confidence")).to_have_text("0.00")
         expect(outcome.locator("p", has_text="Profile selection:")).to_have_text(
-            "Profile selection: Frame and text profiles cover the tutorials"
+            "Profile selection: Video and text profiles cover the tutorials"
         )
         expect(_fact(outcome, "Schema")).to_have_text("QueryEnhancementExampleSchema")
         expect(_fact(outcome, "Generation time")).to_have_text("1250ms")
         expect(_fact(outcome, "Profiles used")).to_have_text("2")
         expect(
             outcome.get_by_role("list", name="Selected profiles").locator("li")
-        ).to_have_text(["video_colpali_smol500_mv_frame", "document_text_semantic"])
+        ).to_have_text(["video_embeddinggemma2_sv_chunk_30s", "document_text_semantic"])
         sample = outcome.get_by_role("table", name="Sample generated examples")
         expect(sample.get_by_role("columnheader")).to_have_text(list(ENHANCEMENTS[0]))
         assert _cells(sample) == [
@@ -527,10 +530,10 @@ class TestSyntheticRun:
             "schema_name": "QueryEnhancementExampleSchema",
             "count": 2,
             "selected_profiles": [
-                "video_colpali_smol500_mv_frame",
+                "video_embeddinggemma2_sv_chunk_30s",
                 "document_text_semantic",
             ],
-            "profile_selection_reasoning": "Frame and text profiles cover the tutorials",
+            "profile_selection_reasoning": "Video and text profiles cover the tutorials",
             "data": ENHANCEMENTS,
         }
         assert {k: v for k, v in exported["metadata"].items() if k != "batch_id"} == {

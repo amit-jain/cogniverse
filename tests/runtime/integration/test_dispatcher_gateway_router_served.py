@@ -59,9 +59,9 @@ _SERVICE_URLS = {
     for service in [(data.get("inference_services") or {}).get("embedding")]
     if service
 }
-VIDEO_SCHEMA = "video_colpali_smol500_mv_frame"
+VIDEO_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 # One profile per remaining router index, so each tenant serves all four.
-PROFILES = ("image_colpali_mv", "audio_clap_semantic", "document_text_semantic")
+PROFILES = ("image_embeddinggemma2_sv", "audio_clap_semantic", "document_text_semantic")
 QUERIES = [text.removeprefix(ROUTER_QUERY_PREFIX) for text in REFERENCE["texts"]]
 THRESHOLDS = {
     "bind": 0.9,

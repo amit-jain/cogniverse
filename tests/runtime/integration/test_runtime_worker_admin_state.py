@@ -292,10 +292,10 @@ class TestProfilesAcrossWorkers:
                     "profile_name": name,
                     "tenant_id": tenant,
                     "type": "video",
-                    "schema_name": "video_colpali_smol500_mv_frame",
-                    "embedding_model": "vidore/colsmol-500m",
-                    "embedding_type": "multi_vector",
-                    "model_loader": "colpali",
+                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
+                    "model_loader": "embeddinggemma2",
                     "extra_config": {"default_ranking": "default"},
                     "deploy_schema": False,
                 },
@@ -541,7 +541,7 @@ class TestTenantDeleteAcrossWorkers:
             refused = _request(
                 pinned[second][0],
                 "POST",
-                "/admin/profiles/video_colpali_smol500_mv_frame/deploy",
+                "/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy",
                 {"tenant_id": tenant, "force": True},
             )
         finally:
@@ -562,7 +562,7 @@ class TestTenantDeleteAcrossWorkers:
                     "again.",
                     "failure": "TenantDeletedError",
                     "tenant_id": tenant,
-                    "profile_name": "video_colpali_smol500_mv_frame",
+                    "profile_name": "video_embeddinggemma2_sv_chunk_30s",
                 }
             },
         )
@@ -744,10 +744,10 @@ class TestProfileRecreateAcrossWorkers:
             "profile_name": "recreated_profile",
             "tenant_id": tenant,
             "type": "video",
-            "schema_name": "video_colpali_smol500_mv_frame",
-            "embedding_model": "vidore/colsmol-500m",
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+            "embedding_model": "google/embeddinggemma-2",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
             "extra_config": {"default_ranking": "default"},
             "deploy_schema": False,
         }
@@ -791,10 +791,10 @@ def _profile_body(tenant: str, name: str) -> dict:
         "profile_name": name,
         "tenant_id": tenant,
         "type": "video",
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "embedding_model": "vidore/colsmol-500m",
-        "embedding_type": "multi_vector",
-        "model_loader": "colpali",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
         "extra_config": {"default_ranking": "default"},
         "deploy_schema": False,
     }
@@ -994,7 +994,7 @@ def _served_strategies() -> list[str]:
 
     schemas = Path(__file__).resolve().parents[3] / "configs" / "schemas"
     return sorted(
-        extract_all_ranking_strategies(schemas)["video_colpali_smol500_mv_frame"]
+        extract_all_ranking_strategies(schemas)["video_embeddinggemma2_sv_chunk_30s"]
     )
 
 

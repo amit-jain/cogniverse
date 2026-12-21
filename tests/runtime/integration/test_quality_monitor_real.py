@@ -5,7 +5,7 @@ Full round-trip: golden query → real /search → real Vespa with real data
 → real MRR/nDCG scoring → store baseline in real Phoenix → detect degradation.
 
 Uses fixture-owned Vespa and Phoenix with a separate tenant per evaluation.
-ColPali model generates real embeddings for test documents.
+The served EmbeddingGemma 2 model embeds the test documents.
 """
 
 import asyncio
@@ -19,7 +19,6 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
-import numpy as np
 import pytest
 from fastapi import FastAPI
 from PIL import Image
@@ -32,8 +31,9 @@ from cogniverse_agents.optimizer.golden_set_ground_truth import (
     GoldenSetGroundTruthStoreUnavailableError,
 )
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
-from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
-from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.query.encoders import (
+    EmbeddingGemma2QueryEncoder,
+)
 from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetNotFoundError,
@@ -59,13 +59,14 @@ from cogniverse_runtime.quality_trigger_hold import (
 from cogniverse_sdk.document import Document, SearchResult
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.runtime.integration.conftest import EMBEDDING_MODEL, VIDEO_SCHEMA
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 from tests.utils.llm_endpoint_stub import serve_llm_endpoint
+from tests.utils.omni_stand_in import sign_bits
 
 logger = logging.getLogger(__name__)
 
-COLPALI_MODEL_NAME = "TomoroAI/tomoro-colqwen3-embed-4b"
-SEARCH_PROFILE = "video_colpali_smol500_mv_frame"
+SEARCH_PROFILE = VIDEO_SCHEMA
 GOLDEN_QUERIES = [
     {
         "query": "a solid red square",
@@ -97,72 +98,22 @@ GOLDEN_QUERIES = [
 ]
 
 
-def _embeddings_to_vespa_tensors(embeddings: np.ndarray):
-    """Convert embeddings to Vespa tensor format."""
-    float_dict = {str(idx): vector.tolist() for idx, vector in enumerate(embeddings)}
-    binarized = np.packbits(
-        np.where(embeddings > 0, 1, 0).astype(np.uint8), axis=1
-    ).astype(np.int8)
-    binary_dict = {str(idx): vector.tolist() for idx, vector in enumerate(binarized)}
-    return float_dict, binary_dict
-
-
-@pytest.fixture(scope="module")
-def vllm_colpali_url(remote_inference, config_manager):
-    """Resolve the cluster's ColPali vLLM service and register its URL under the
-    ``vllm_colpali`` service name. The /search/ route resolves the query
-    encoder through QueryEncoderFactory → SystemConfig.inference_service_urls
-    (the tenant's ``video_colpali_smol500_mv_frame`` profile declares
-    ``inference_services.embedding='vllm_colpali'``), so without this
-    registration every golden query 400s. Mirrors the ``tomoro_search_url``
-    wiring in conftest.py; the module-scoped ``config_manager`` re-seeds
-    SystemConfig per module, so the URL does not leak past this module.
-    """
-    url = remote_inference.resolve("vllm_colpali").base_url
-    sys_cfg = config_manager.get_system_config()
-    sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["vllm_colpali"] = url
-    config_manager.set_system_config(sys_cfg)
-    # Drop any encoder cached before the URL existed (would be a local encoder).
-    QueryEncoderFactory._encoder_cache.clear()
-    yield url
-    QueryEncoderFactory._encoder_cache.clear()
-
-
-@pytest.fixture(scope="module")
-def colpali_client(vllm_colpali_url):
-    loader = RemoteColPaliLoader(
-        model_name=COLPALI_MODEL_NAME,
-        config={"remote_inference_url": vllm_colpali_url},
-        logger=logger,
-    )
-    client, _ = loader.load_model()
-    yield client
-    QueryEncoderFactory._encoder_cache.clear()
-
-
 @pytest.fixture
 def qm_tenant():
     return f"qm:{uuid.uuid4().hex}"
 
 
 @pytest.fixture(scope="module")
-def embedded_documents(colpali_client):
+def embedded_documents(video_search_url):
     """Embed the three color images once; each test feeds its own tenant."""
+    encoder = EmbeddingGemma2QueryEncoder(video_search_url)
     documents = []
     for name, color in [
         ("red", (255, 0, 0)),
         ("blue", (0, 0, 255)),
         ("green", (0, 128, 0)),
     ]:
-        result = colpali_client.process_images(
-            [Image.new("RGB", (224, 224), color=color)],
-            model_name=COLPALI_MODEL_NAME,
-        )
-        embeddings = np.asarray(
-            result.get("embeddings") if isinstance(result, dict) else result
-        ).astype(np.float32)
-        float_dict, binary_dict = _embeddings_to_vespa_tensors(embeddings)
+        photo = Image.new("RGB", (224, 224), color=color)
         documents.append(
             {
                 "id": name,
@@ -174,8 +125,9 @@ def embedded_documents(colpali_client):
                     "end_time": 5.0,
                     "segment_description": f"A solid {name} square",
                     "audio_transcript": "",
-                    "embedding": float_dict,
-                    "embedding_binary": binary_dict,
+                    "embedding_binary": {
+                        "values": sign_bits(encoder.encode_image(photo))
+                    },
                 },
             }
         )
@@ -200,9 +152,10 @@ def seeded_vespa(
             profile_name=SEARCH_PROFILE,
             type="video",
             schema_name=SEARCH_PROFILE,
-            embedding_model=COLPALI_MODEL_NAME,
-            model_loader="colpali",
-            extra_config={"inference_services": {"embedding": "vllm_colpali"}},
+            embedding_model=EMBEDDING_MODEL,
+            embedding_type="single_vector",
+            model_loader="embeddinggemma2",
+            extra_config={"inference_services": {"embedding": "vllm_omni_embed"}},
         ),
         tenant_id=qm_tenant,
     )

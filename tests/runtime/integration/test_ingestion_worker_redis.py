@@ -990,7 +990,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-expired.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1045,7 +1045,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-live.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1094,7 +1094,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-race.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1156,7 +1156,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-fault.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -2280,7 +2280,7 @@ class TestGraphStageDurability:
         ingest_id = f"ing-graph-{uuid.uuid4().hex[:8]}"
         sha = f"sha-{uuid.uuid4().hex[:8]}"
         doc_id = f"curie-{uuid.uuid4().hex[:8]}_seg_0"
-        schema = "video_colpali_smol500_mv_frame_test_unit"
+        schema = "video_embeddinggemma2_sv_chunk_30s_test_unit"
         app = make_vespa_app(
             url="http://localhost",
             port=vespa_instance["http_port"],
@@ -2365,7 +2365,7 @@ class TestGraphStageDurability:
             redis,
             ingest_id=ingest_id,
             source_url=fields["source_url"],
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             tenant_id=tenant,
             sha=sha,
         )

@@ -1,7 +1,7 @@
 """``POST /search`` builds a query encoder only for strategies that encode.
 
 The runtime search route is served over a real socket against real Vespa. The
-profile names the shipped ColPali inference service; each test sets whether
+profile names the shipped EmbeddingGemma 2 service; each test sets whether
 that service has no URL in this deployment or points at a closed port, so the
 outcome shows whether the request ever built or called the encoder, and how an
 encoder failure is answered.
@@ -30,7 +30,7 @@ from tests.utils.vespa_test_helpers import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ][BASE_SCHEMA]
@@ -39,7 +39,7 @@ PROFILE = "encres_frames"
 TENANT = f"encres{uuid.uuid4().hex[:8]}:unit"
 QUERY = "red kayak river"
 TEXT_STRATEGY = "bm25_only"
-EMBEDDING_STRATEGY = "float_float"
+EMBEDDING_STRATEGY = "binary_binary"
 SEGMENTS = {
     "vid_described": {
         "video_title": "clip one",
@@ -236,7 +236,9 @@ class TestEncoderFailuresAreTyped:
 
         assert response.status_code == 503, response.text
         assert response.headers["retry-after"] == "15"
-        assert response.json() == {"detail": _unavailable_body("ConnectionError")}
+        assert response.json() == {
+            "detail": _unavailable_body("InferenceServiceUnavailableError")
+        }
         assert "127.0.0.1" not in response.text
 
     def test_concurrent_requests_against_a_down_encoder_are_each_a_typed_503(
@@ -268,7 +270,7 @@ class TestEncoderFailuresAreTyped:
         assert len(outcomes) == threads_count
         for status, retry_after, body in outcomes:
             failure = body["detail"]["failure"]
-            assert failure in ("ConnectionError", "CircuitOpenError")
+            assert failure in ("InferenceServiceUnavailableError", "CircuitOpenError")
             assert (status, retry_after, body) == (
                 503,
                 "15",

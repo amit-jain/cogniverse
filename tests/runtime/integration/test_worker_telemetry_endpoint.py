@@ -121,7 +121,7 @@ async def _orphan_a_job(redis_url: str, tenant_id: str) -> str:
             redis,
             ingest_id,
             "s3://cogniverse-ingest/clip.mp4",
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
             tenant_id,
             f"sha-{ingest_id}",
         )

@@ -237,10 +237,10 @@ class TestAtlas:
             "Documents must be a whole number above 0."
         )
         form.get_by_label("Documents").fill("10")
-        form.get_by_label("Profile").select_option("image_colpali_mv")
+        form.get_by_label("Profile").select_option("image_embeddinggemma2_sv")
         form.get_by_role("button", name="Show map").click()
         expect(form.get_by_role("alert")).to_have_text(
-            f"Schema 'image_colpali_mv' of profile 'image_colpali_mv' is not "
+            f"Schema 'image_embeddinggemma2_sv' of profile 'image_embeddinggemma2_sv' is not "
             f"deployed for tenant '{tenant}'"
         )
         expect(page.get_by_role("figure")).to_have_count(0)

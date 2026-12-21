@@ -166,7 +166,7 @@ def _tenant(
     tenant_id = f"router_{uuid.uuid4().hex[:8]}"
     for source in sources:
         if source == "video":
-            schema = "video_colpali_smol500_mv_frame"
+            schema = "video_embeddinggemma2_sv_chunk_30s"
         else:
             name = PROFILE_OF_SOURCE[source]
             data = _SHIPPED["backend"]["profiles"][name]

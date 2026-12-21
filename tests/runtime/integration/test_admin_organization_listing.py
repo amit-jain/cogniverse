@@ -22,7 +22,7 @@ from tests.utils.http_fault_proxy import InterceptFaultProxy
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 CREATED_AT = 1757000000000
-SEEDED_SCHEMAS = ["video_colpali_smol500_mv_frame"]
+SEEDED_SCHEMAS = ["video_embeddinggemma2_sv_chunk_30s"]
 
 # Vespa's answer to a query that ran out of its time budget.
 VESPA_TIMEOUT = (

@@ -40,7 +40,7 @@ from tests.utils.vespa_docker import VespaDockerManager
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.no_shared_vespa,
-    pytest.mark.requires_inference("vllm_colpali"),
+    pytest.mark.requires_inference("vllm_omni_embed"),
     pytest.mark.requires_inference("colbert_pylate"),
     pytest.mark.requires_inference("code_colbert_pylate"),
     pytest.mark.requires_inference("clap_embed"),
@@ -58,7 +58,7 @@ TENANT = "answer_content:t1"
 # it, and the hit an answer agent must be handed for it.
 SOURCES = {
     "video_frame": {
-        "profile": "video_colpali_smol500_mv_frame",
+        "profile": "video_embeddinggemma2_sv_chunk_30s",
         "ranking": "bm25_only",
         "query": "tugboat barge lighthouse",
         "documents": [
@@ -97,7 +97,7 @@ SOURCES = {
         ),
     },
     "video_chunk": {
-        "profile": "video_colqwen_omni_mv_chunk_30s",
+        "profile": "video_embeddinggemma2_sv_chunk_6s",
         "ranking": "bm25_only",
         "query": "orchard ladder apples",
         "documents": [
@@ -432,7 +432,7 @@ def content_config_manager(content_vespa, resolved_inference_endpoints):
             inference_service_urls={
                 service: resolved_inference_endpoints[service].base_url
                 for service in (
-                    "vllm_colpali",
+                    "vllm_omni_embed",
                     "colbert_pylate",
                     "code_colbert_pylate",
                     "clap_embed",

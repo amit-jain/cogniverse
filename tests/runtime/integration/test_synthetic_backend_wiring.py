@@ -160,11 +160,12 @@ class TestLifespanWiresSyntheticBackend:
             assert service is not None, "lifespan did not configure the service"
             assert type(service.resolve_backend()) is VespaBackend
             assert service.backend_config.backend_type == "vespa"
-            profile = service.backend_config.profiles["video_colpali_smol500_mv_frame"]
+            name = "video_embeddinggemma2_sv_chunk_30s"
+            profile = service.backend_config.profiles[name]
             assert profile.type == "video"
-            assert profile.schema_name == "video_colpali_smol500_mv_frame"
-            assert profile.embedding_type == "multi_vector"
-            assert profile.pipeline_config["extract_keyframes"] is True
+            assert profile.schema_name == name
+            assert profile.embedding_type == "single_vector"
+            assert profile.pipeline_config["extract_keyframes"] is False
             modality_config = service.generator_config.optimizer_configs["modality"]
             assert {
                 mapping.modality: mapping.agent_name

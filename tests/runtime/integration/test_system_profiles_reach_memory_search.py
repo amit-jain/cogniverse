@@ -92,7 +92,7 @@ async def _memory_search_schemas(
                 config={
                     "url": "http://localhost",
                     "port": http_port,
-                    "schema_name": "video_colpali_smol500_mv_frame",
+                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                     "backend": shipped,
                     "profiles": shipped["profiles"],
                     "default_profiles": shipped.get("default_profiles", {}),

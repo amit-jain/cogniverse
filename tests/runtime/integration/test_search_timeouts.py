@@ -48,11 +48,11 @@ from cogniverse_agents.document_agent import (
 )
 from cogniverse_agents.search.service import SearchService
 from cogniverse_agents.search.vespa_query import (
-    MAXSIM_RANKING_INPUTS,
     vespa_search_post,
 )
 from cogniverse_agents.wiki.wiki_manager import WikiManager
 from cogniverse_core.agents.base import AgentConfigurationError
+from cogniverse_core.common.models.model_loaders import OMNI_EMBED_SERVICE
 from cogniverse_core.common.utils.circuit_breaker import CircuitOpenError
 from cogniverse_core.query.encoders import QueryEncoder
 from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -64,6 +64,7 @@ from cogniverse_vespa.ranking_strategy_extractor import (
 )
 from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.omni_stand_in import serve_omni, sign_bits, unit_vector
 from tests.utils.vespa_test_helpers import (
     NON_IDEAL_STATE_ANSWER,
     SOFT_TIMEOUT_ANSWER,
@@ -78,8 +79,8 @@ from tests.utils.vespa_test_helpers import (
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 CONFIG = json.loads(Path("configs/config.json").read_text())
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
-PROFILE = "timeout_frames"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
+PROFILE = "timeout_chunks"
 RUN = uuid.uuid4().hex[:8]
 SLOW_TENANT = f"tmo{RUN}:slow"
 OTHER_TENANT = f"tmo{RUN}:other"
@@ -87,20 +88,22 @@ SLOW_SCHEMA = schema_full_name(BASE_SCHEMA, SLOW_TENANT)
 OTHER_SCHEMA = schema_full_name(BASE_SCHEMA, OTHER_TENANT)
 QUERY = "red kayak river"
 OUT_OF_TIME = "bm25_only"
-IN_TIME = "bm25_no_description"
+IN_TIME = "binary_binary"
 BUDGET_S = 0.001
-# bm25_no_description scores the title and transcript: the spoken clip holds
-# every query word there, the described clip none (score 0).
+# The query encodes to the spoken clip's vector, 200 sign bits away from the
+# described clip's.
 SEGMENTS = {
     "clip_spoken": {
         "video_title": "clip two",
         "segment_description": "a person talks to the camera",
         "audio_transcript": "we paddled the red kayak down the river",
+        "embedding_binary": {"values": sign_bits(unit_vector([]))},
     },
     "clip_described": {
         "video_title": "clip one",
         "segment_description": "a red kayak drifts down the river",
         "audio_transcript": "hello there",
+        "embedding_binary": {"values": sign_bits(unit_vector(slice(0, 200)))},
     },
 }
 OTHER_RANKING = ["clip_spoken", "clip_described"]
@@ -113,13 +116,19 @@ TIMED_OUT_BODY = {
     "timeout_s": BUDGET_S,
 }
 BREAKER_RESET_S = 15.0
-PAGES_SCHEMA = "document_visual"
-PAGES_PROFILE = "document_visual_colpali"
+PAGES_SCHEMA = "document_pplx_page_mv"
+PAGES_PROFILE = "document_pplx_page_mv"
 PAGES_TENANT_SCHEMA = schema_full_name(PAGES_SCHEMA, SLOW_TENANT)
-PAGES_RANKING = "phased"
+PAGES_RANKING = "default"
 PAGE_QUERY = "quarterly revenue chart"
-PAGE_DIM = schema_tensor_dim(PAGES_SCHEMA, "colpali_embedding")
-PAGE_BYTES = schema_tensor_dim(PAGES_SCHEMA, "colpali_embedding_binary")
+PAGE_BYTES = schema_tensor_dim(PAGES_SCHEMA, "embedding_binary")
+PAGE_DIM = PAGE_BYTES * 8
+PAGE_RANKINGS = [
+    profile["name"]
+    for profile in json.loads(
+        Path(f"configs/schemas/{PAGES_SCHEMA}_schema.json").read_text()
+    )["rank_profiles"]
+]
 TEXT_SCHEMA = "document_text"
 TEXT_PROFILE = "document_text_semantic"
 TEXT_TENANT_SCHEMA = schema_full_name(TEXT_SCHEMA, SLOW_TENANT)
@@ -128,19 +137,17 @@ TEXT_DIM = schema_tensor_dim(TEXT_SCHEMA, "embedding")
 # "chart" sends a search to the pages alone; without it both stores are
 # searched.
 BOTH_QUERY = "quarterly revenue"
-# Each document is one page and one text window of one token. The chart's
-# token is the one every query encodes to, the cover's its opposite, so every
+# Each document is one page of one band and one text window of one token. The
+# chart's is the one every query encodes to, the cover's its opposite, so every
 # ranking that reads an embedding puts the chart first.
 PAGES = {
     "revenue_chart": {
         "document_title": "Quarterly Revenue Chart",
-        "colpali_embedding": {"blocks": {"0": [0.1] * PAGE_DIM}},
-        "colpali_embedding_binary": {"blocks": {"0": [-1] * PAGE_BYTES}},
+        "embedding_binary": {"blocks": {"0": [-1] * PAGE_BYTES}},
     },
     "blank_cover": {
         "document_title": "Empty Cover Page",
-        "colpali_embedding": {"blocks": {"0": [-0.1] * PAGE_DIM}},
-        "colpali_embedding_binary": {"blocks": {"0": [0] * PAGE_BYTES}},
+        "embedding_binary": {"blocks": {"0": [0] * PAGE_BYTES}},
     },
 }
 TEXTS = {
@@ -198,7 +205,7 @@ def _closed_port() -> int:
 
 def _schemas_with_short_budget(root: Path) -> Path:
     """The shipped schema folder with ``bm25_only`` of the video schema and
-    ``phased`` of the pages schema given a 1 ms budget."""
+    ``default`` of the pages schema given a 1 ms budget."""
     return schemas_with_budgets(
         root,
         {
@@ -208,9 +215,12 @@ def _schemas_with_short_budget(root: Path) -> Path:
     )
 
 
-def _routed_config_manager(shared_vespa, port: int):
-    """Profiles stored in the real Vespa; searches sent to ``port``."""
-    config_manager = make_config_manager(shared_vespa)
+def _routed_config_manager(shared_vespa, port: int, encoder_url: str):
+    """Profiles stored in the real Vespa; searches sent to ``port`` and query
+    encodes to ``encoder_url``."""
+    config_manager = make_config_manager(
+        shared_vespa, inference_service_urls={OMNI_EMBED_SERVICE: encoder_url}
+    )
     config_manager.set_system_config(
         dataclasses.replace(
             config_manager.get_system_config(),
@@ -234,8 +244,11 @@ def stack(shared_vespa, tmp_path_factory):
     search_backend_module._RANKING_STRATEGIES_CACHE = None
     schemas = _schemas_with_short_budget(tmp_path_factory.mktemp("timeouts"))
     vespa_url = f"http://localhost:{shared_vespa['http_port']}"
-    with InterceptFaultProxy(vespa_url) as proxy:
-        config_manager = _routed_config_manager(shared_vespa, proxy.port)
+    with (
+        InterceptFaultProxy(vespa_url) as proxy,
+        serve_omni({QUERY: unit_vector([])}.get) as encoder_url,
+    ):
+        config_manager = _routed_config_manager(shared_vespa, proxy.port, encoder_url)
         for tenant in (SLOW_TENANT, OTHER_TENANT):
             schema = deploy_tenant_schema(
                 shared_vespa,
@@ -287,6 +300,7 @@ def stack(shared_vespa, tmp_path_factory):
                 "schemas": schemas,
                 "service": SearchService(CONFIG, config_manager, loader),
                 "shared_vespa": shared_vespa,
+                "encoder_url": encoder_url,
                 "config_manager": config_manager,
                 "loader": loader,
             }
@@ -552,12 +566,11 @@ async def test_an_agent_query_carries_the_budget_its_schema_declares(stack):
     assert (body["model.restrict"], body["ranking.profile"], body["timeout"]) == (
         PAGES_TENANT_SCHEMA,
         PAGES_RANKING,
-        "5.0s",
+        "2.0s",
     )
     assert sorted(body) == [
         "grouping.globalMaxGroups",
         "hits",
-        "input.query(qt)",
         "input.query(qtb)",
         "model.restrict",
         "ranking.profile",
@@ -569,13 +582,13 @@ async def test_an_agent_query_carries_the_budget_its_schema_declares(stack):
 async def test_a_search_of_pages_and_text_gives_each_query_its_own_schemas_budget(
     stack, tmp_path
 ):
-    """Both schemas declare both rankings, each at a budget no other holds, so
+    """Each schema declares two rankings, each at a budget no other holds, so
     a query on the other schema's budget or the other ranking's would show."""
     proxy = stack["proxy"]
     schemas = schemas_with_budgets(
         tmp_path,
         {
-            PAGES_SCHEMA: {PAGES_RANKING: 3.5, TEXT_RANKING: 4.5},
+            PAGES_SCHEMA: {PAGES_RANKING: 3.5, "bm25_only": 4.5},
             TEXT_SCHEMA: {PAGES_RANKING: 2.5, TEXT_RANKING: 1.5},
         },
     )
@@ -607,11 +620,11 @@ async def test_a_search_of_pages_and_text_gives_each_query_its_own_schemas_budge
 def test_concurrent_agent_searches_each_carry_their_own_rankings_budget(
     stack, tmp_path
 ):
-    """Eight searches released together, one per rank profile of the pages
+    """Searches released together, one per rank profile of the pages
     schema, through the one schema loader a dispatcher shares between its
     agents: each query reaches Vespa on its own ranking's budget."""
     proxy = stack["proxy"]
-    budgets = {ranking: 3.0 + n / 4 for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)}
+    budgets = {ranking: 3.0 + n / 4 for n, ranking in enumerate(PAGE_RANKINGS)}
     loader = FilesystemSchemaLoader(
         schemas_with_budgets(tmp_path, {PAGES_SCHEMA: budgets})
     )
@@ -662,16 +675,16 @@ async def _refused_unsent(stack, schema_loader) -> tuple[type, str]:
 async def test_a_schema_folder_without_the_schema_refuses_the_search_unsent(
     stack, tmp_path
 ):
-    for name in ("document_text", "image_colpali_mv"):
+    for name in ("document_text", "image_embeddinggemma2_sv"):
         shutil.copy(f"configs/schemas/{name}_schema.json", tmp_path)
 
     refused = await _refused_unsent(stack, FilesystemSchemaLoader(tmp_path))
 
     assert refused == (
         RankProfileNotDeclaredError,
-        f"Schema 'document_visual' is not declared in {tmp_path}, so ranking "
-        "'phased' has no time budget. Declared schemas: ['document_text', "
-        "'image_colpali_mv']",
+        f"Schema '{PAGES_SCHEMA}' is not declared in {tmp_path}, so ranking "
+        f"'{PAGES_RANKING}' has no time budget. Declared schemas: ['document_text', "
+        "'image_embeddinggemma2_sv']",
     )
 
 
@@ -688,10 +701,9 @@ async def test_a_schema_without_the_ranking_refuses_the_search_unsent(stack, tmp
 
     assert refused == (
         RankProfileNotDeclaredError,
-        "Schema 'document_visual' declares no rank profile 'phased', so it has "
-        "no time budget. Declared rank profiles: ['default', 'bm25_only', "
-        "'float_float', 'binary_binary', 'float_binary', 'hybrid_float_bm25', "
-        "'hybrid_binary_bm25']",
+        f"Schema '{PAGES_SCHEMA}' declares no rank profile '{PAGES_RANKING}', so "
+        "it has no time budget. Declared rank profiles: ['bm25_only', "
+        "'binary_binary', 'float_binary']",
     )
 
 
@@ -700,8 +712,8 @@ async def test_an_agent_without_a_schema_folder_refuses_the_search_unsent(stack)
 
     assert refused == (
         AgentConfigurationError,
-        "The time budget of ranking 'phased' of schema 'document_visual' is read "
-        "from the schema folder of a FilesystemSchemaLoader; the agent's "
+        f"The time budget of ranking '{PAGES_RANKING}' of schema '{PAGES_SCHEMA}' "
+        "is read from the schema folder of a FilesystemSchemaLoader; the agent's "
         "schema_loader is a NoneType",
     )
 
@@ -791,8 +803,7 @@ def test_a_partial_answer_out_of_time_raises_once_and_leaves_others_served(
             "detail": {
                 "error": "search_timed_out",
                 "message": (
-                    "Ranking 'bm25_no_description' ran out of its 2 s budget for "
-                    "this query."
+                    f"Ranking '{IN_TIME}' ran out of its 2 s budget for this query."
                 ),
                 "failure": "SearchTimedOut",
                 "profile": PROFILE,
@@ -836,7 +847,9 @@ def test_the_agent_path_raises_a_partial_answer_out_of_time_once(
 def dead_endpoint(stack):
     """Searches sent to a closed port; the stored system config, which every
     config manager on this Vespa reads, is put back afterwards."""
-    config_manager = _routed_config_manager(stack["shared_vespa"], _closed_port())
+    config_manager = _routed_config_manager(
+        stack["shared_vespa"], _closed_port(), stack["encoder_url"]
+    )
     stack_config = dataclasses.replace(
         config_manager.get_system_config(), backend_port=stack["proxy"].port
     )

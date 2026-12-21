@@ -319,7 +319,7 @@ class TestOutcomeWrite:
         )
         request = ing.IngestionRequest(
             video_dir=str(tmp_path),
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             tenant_id="acme:acme",
             content_type="video",
         )

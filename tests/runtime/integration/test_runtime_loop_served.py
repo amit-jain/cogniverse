@@ -34,8 +34,8 @@ from tests.runtime.integration.test_runtime_worker_processes import (
 
 pytestmark = pytest.mark.integration
 
-SERVICES = ("gliner", "vllm_colpali", "denseon")
-PROFILE = "video_colpali_smol500_mv_frame"
+SERVICES = ("gliner", "vllm_omni_embed", "denseon")
+PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 QUERY = "search for animal videos"
 RESEARCH_QUERY = "What visual patterns appear in outdoor activity videos?"
 RLM_TIMEOUT_SECONDS = next(
@@ -82,7 +82,7 @@ def runtime(
                 "/admin/profiles",
                 dict(
                     _profile_body(tenant, PROFILE),
-                    embedding_model=endpoints["vllm_colpali"].model_id,
+                    embedding_model=endpoints["vllm_omni_embed"].model_id,
                     deploy_schema=True,
                 ),
             )

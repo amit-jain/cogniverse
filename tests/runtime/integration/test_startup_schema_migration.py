@@ -17,7 +17,6 @@ import json
 import logging
 import multiprocessing
 import queue
-import re
 import socket
 import threading
 import time
@@ -45,36 +44,23 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.ingestion_client import document_namespace
 from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.omni_stand_in import unit_vector
 
 pytestmark = pytest.mark.integration
 
 SCHEMAS_DIR = Path("configs/schemas")
-FRAME = "video_colpali_smol500_mv_frame"
-VISUAL = "document_visual"
+FRAME = "video_embeddinggemma2_sv_chunk_30s"
+VISUAL = "document_embeddinggemma2_sv"
 TEXT = "document_text"
 SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ]
-DIM = 320
-
-# A query token's binary MaxSim against its nearest patch as the ColQwen3
-# schemas ship it, 1-2h/320, and as they shipped it before, 1/(1+h). A rank
-# profile sums it over the query tokens or averages it (the fused hybrids).
-SHIPPED_BINARY_MAXSIM = re.compile(
-    r"1 - 2 \* reduce\(sum\(hamming\(query\(qtb\), attribute\((\w+)\)\), v\), "
-    r"min, patch\) / 320"
-)
-OLDER_BINARY_MAXSIM = (
-    r"reduce(1/(1+ sum(hamming(query(qtb), attribute(\1)), v)), max, patch)"
-)
-SHIPPED_FRAME_EXPRESSION = (
-    "1 - 2 * reduce(sum(hamming(query(qtb), attribute(embedding_binary)), v), "
-    "min, patch) / 320"
-)
-OLDER_FRAME_EXPRESSION = (
-    "reduce(1/(1+ sum(hamming(query(qtb), attribute(embedding_binary)), v)), "
-    "max, patch)"
-)
+# The binary first phase as the single-vector schemas ship it, and as an older
+# release of the tests' own ranked by it: by the distance, furthest first.
+SHIPPED_EXPRESSION = "closeness(field, embedding_binary)"
+OLDER_EXPRESSION = "-1 / (1 + distance(field, embedding_binary))"
+# The rank profiles that open with it: default, binary_binary and phased.
+RANKED_BY_IT = 3
 CONFIG_SERVER_SCHEMAS = (
     "/application/v2/tenant/default/application/default/environment/prod/region/"
     "default/instance/default/content/schemas/"
@@ -86,12 +72,10 @@ def _shipped(base: str) -> dict:
 
 
 def _older_rank_profiles(definition: dict) -> dict:
-    """The definition with its binary MaxSim as it shipped before the change."""
-    text, count = SHIPPED_BINARY_MAXSIM.subn(
-        OLDER_BINARY_MAXSIM, json.dumps(definition)
-    )
-    assert count > 0, f"{definition['name']} carries no binary MaxSim to revert"
-    return json.loads(text)
+    """The definition with its binary first phase as the older release had it."""
+    text = json.dumps(definition)
+    assert text.count(SHIPPED_EXPRESSION) == RANKED_BY_IT, definition["name"]
+    return json.loads(text.replace(SHIPPED_EXPRESSION, OLDER_EXPRESSION))
 
 
 def _chunk_index_as_string(definition: dict) -> dict:
@@ -215,10 +199,10 @@ def _recorded_refusals(manager, names) -> dict:
     }
 
 
-def test_the_older_frame_definition_differs_only_in_its_binary_maxsim():
-    """The fixture's older release differs from the shipped frame schema in
-    the per-token binary MaxSim of the seven rank profiles that score it, and
-    nothing else."""
+def test_the_older_frame_definition_differs_only_in_its_binary_first_phase():
+    """The fixture's older release differs from the shipped video schema in
+    the first phase of the three rank profiles that open with the binary
+    vector, and nothing else."""
     shipped = _shipped(FRAME)
     older = _older_rank_profiles(_shipped(FRAME))
 
@@ -228,17 +212,9 @@ def test_the_older_frame_definition_differs_only_in_its_binary_maxsim():
         for old, new in zip(older["rank_profiles"], shipped["rank_profiles"])
         if old != new
     ]
-    assert changed == [
-        "default",
-        "binary_binary",
-        "phased",
-        "hybrid_binary_bm25",
-        "hybrid_bm25_binary",
-        "hybrid_binary_bm25_no_description",
-        "hybrid_bm25_binary_no_description",
-    ]
-    assert json.dumps(older).count(OLDER_FRAME_EXPRESSION) == 7
-    assert SHIPPED_FRAME_EXPRESSION not in json.dumps(older)
+    assert changed == ["default", "binary_binary", "phased"]
+    assert json.dumps(older).count(OLDER_EXPRESSION) == RANKED_BY_IT
+    assert SHIPPED_EXPRESSION not in json.dumps(older)
 
 
 @pytest.fixture
@@ -324,35 +300,25 @@ def _ours(caplog, names) -> list[tuple[str, str]]:
     ]
 
 
-# Two frames scored against a two-token query. Frame A matches token 0
-# bit-for-bit and sits 160 bits from token 1; frame B sits 32 bits from both.
-# 1/(1+h) per token ranks A first (1 + 1/161 against 2/33); 1 - 2h/320 ranks
-# B first (2 x 0.8 = 1.6 against 1 + 0 = 1.0).
-QUERY = np.full((2, DIM), 0.05, dtype=np.float32)
-QUERY[1, DIM // 2 :] = -0.05
-FRAME_A = np.full((1, DIM), 0.05, dtype=np.float32)
-FRAME_B = QUERY.copy()
-FRAME_B[0, :32] = -0.05
-FRAME_B[1, DIM // 2 : DIM // 2 + 32] = 0.05
-_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.int32)
+# Two clips 32 and 160 bits from the query: the shipped ranking scores a clip
+# 1/(1+h), so clip A leads; the older one -1/(1+h), so clip B does.
+QUERY = unit_vector([])
+CLIP_A = unit_vector(slice(0, 32))
+CLIP_B = unit_vector(slice(0, 160))
 
 
-def _min_hamming(query: np.ndarray, patches: np.ndarray) -> list[int]:
-    def bits(vectors):
-        return np.packbits((vectors > 0).astype(np.uint8), axis=1)
-
-    xor = np.bitwise_xor(bits(query)[:, None, :], bits(patches)[None])
-    return _POPCOUNT[xor].sum(-1).min(axis=1).tolist()
+def _hamming(first: np.ndarray, second: np.ndarray) -> int:
+    return int(np.count_nonzero((first > 0) != (second > 0)))
 
 
-def _frame(doc_id: str, patches: np.ndarray, video_id: str) -> Document:
+def _clip(doc_id: str, vector: np.ndarray, video_id: str) -> Document:
     document = Document(
         id=doc_id,
         content_type=ContentType.VIDEO,
         content_id=video_id,
         status=ProcessingStatus.COMPLETED,
     )
-    document.add_embedding("embedding", patches, {"type": "float", "raw": True})
+    document.add_embedding("embedding", vector, {"type": "float", "raw": True})
     document.add_metadata("video_id", video_id)
     document.add_metadata("video_title", f"{video_id}.mp4")
     document.add_metadata("segment_index", 0)
@@ -396,9 +362,9 @@ def _binary_ranking(manager, ports, tenant_id: str) -> list[tuple[str, float]]:
 async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
     migration_vespa, caplog
 ):
-    """A tenant whose frame schema was registered before the binary MaxSim
+    """A tenant whose video schema was registered before the binary ranking
     changed is redeployed at startup: the live rank profile becomes the
-    shipped one, and the tenant's frames stay present and searchable."""
+    shipped one, and the tenant's clips stay present and searchable."""
     from cogniverse_runtime import main as runtime_main
 
     connect, manager, ports = migration_vespa
@@ -407,12 +373,12 @@ async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
     owner = connect(tenant, older)
     schema = owner.schema_registry.deploy_schema(tenant, FRAME)
     try:
-        assert _min_hamming(QUERY, FRAME_A) == [0, 160]
-        assert _min_hamming(QUERY, FRAME_B) == [32, 32]
+        assert _hamming(QUERY, CLIP_A) == 32
+        assert _hamming(QUERY, CLIP_B) == 160
         fed = owner.ingest_documents(
             [
-                _frame("frame_a", FRAME_A, "video_a"),
-                _frame("frame_b", FRAME_B, "video_b"),
+                _clip("clip_a", CLIP_A, "video_a"),
+                _clip("clip_b", CLIP_B, "video_b"),
             ],
             FRAME,
         )
@@ -423,11 +389,11 @@ async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
             "total_documents": 2,
         }
         before = _binary_ranking(manager, ports, tenant)
-        assert [video for video, _ in before] == ["video_a", "video_b"]
+        assert [video for video, _ in before] == ["video_b", "video_a"]
         assert [score for _, score in before] == pytest.approx(
-            [1 + 1 / 161, 2 / 33], abs=1e-6
+            [-1 / 161, -1 / 33], abs=1e-6
         )
-        assert _live_sd(ports, schema).count(OLDER_FRAME_EXPRESSION) == 7
+        assert _live_sd(ports, schema).count(OLDER_EXPRESSION) == RANKED_BY_IT
         registry = connect(tenant).schema_registry
         caplog.set_level("INFO", logger=runtime_main.logger.name)
 
@@ -439,11 +405,13 @@ async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
             _shipped(FRAME), schema
         )
         live = _live_sd(ports, schema)
-        assert live.count(SHIPPED_FRAME_EXPRESSION) == 7
-        assert OLDER_FRAME_EXPRESSION not in live
+        assert live.count(SHIPPED_EXPRESSION) == RANKED_BY_IT
+        assert OLDER_EXPRESSION not in live
         after = _binary_ranking(manager, ports, tenant)
-        assert [video for video, _ in after] == ["video_b", "video_a"]
-        assert [score for _, score in after] == pytest.approx([1.6, 1.0], abs=1e-6)
+        assert [video for video, _ in after] == ["video_a", "video_b"]
+        assert [score for _, score in after] == pytest.approx(
+            [1 / 33, 1 / 161], abs=1e-6
+        )
         stored = {
             doc_id: {
                 key: owner.get_document_fields(
@@ -451,16 +419,16 @@ async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
                 )[key]
                 for key in ("video_id", "video_title", "start_time", "end_time")
             }
-            for doc_id in ("frame_a", "frame_b")
+            for doc_id in ("clip_a", "clip_b")
         }
         assert stored == {
-            "frame_a": {
+            "clip_a": {
                 "video_id": "video_a",
                 "video_title": "video_a.mp4",
                 "start_time": 1.5,
                 "end_time": 2.5,
             },
-            "frame_b": {
+            "clip_b": {
                 "video_id": "video_b",
                 "video_title": "video_b.mp4",
                 "start_time": 1.5,
@@ -574,7 +542,7 @@ async def test_a_change_vespa_refuses_is_reported_and_left_unapplied(
         assert _registered_definition(manager, tenant, FRAME) == _named(
             _shipped(FRAME), frame_schema
         )
-        assert _live_sd(ports, frame_schema).count(SHIPPED_FRAME_EXPRESSION) == 7
+        assert _live_sd(ports, frame_schema).count(SHIPPED_EXPRESSION) == RANKED_BY_IT
 
         listed = [
             entry
@@ -683,8 +651,8 @@ async def test_a_tenant_marked_deleted_is_left_undeployed_and_the_rest_migrate(
         assert _registered_definition(manager, gone, FRAME) == _named(
             _older_rank_profiles(_shipped(FRAME)), schemas[gone]
         )
-        assert _live_sd(ports, schemas[kept]).count(SHIPPED_FRAME_EXPRESSION) == 7
-        assert _live_sd(ports, schemas[gone]).count(OLDER_FRAME_EXPRESSION) == 7
+        assert _live_sd(ports, schemas[kept]).count(SHIPPED_EXPRESSION) == RANKED_BY_IT
+        assert _live_sd(ports, schemas[gone]).count(OLDER_EXPRESSION) == RANKED_BY_IT
         assert [
             record.getMessage()
             for record in caplog.records
@@ -727,7 +695,7 @@ async def test_the_migration_changes_only_the_drifted_definitions(migration_vesp
         rows = {key: _row(manager, *key).version for key in kept}
         live = {name: _live_sd(ports, name) for name in kept.values()}
         assert "rank-profile acme_title_first" in live[own_schema]
-        assert live[neighbour_schema].count(SHIPPED_FRAME_EXPRESSION) == 7
+        assert live[neighbour_schema].count(SHIPPED_EXPRESSION) == RANKED_BY_IT
         migrator = connect(tenant)
         packages = []
         deploy = migrator.deploy_schemas
@@ -758,7 +726,7 @@ async def test_the_migration_changes_only_the_drifted_definitions(migration_vesp
             _shipped(FRAME), frame_schema
         )
         assert frame_row["config"] == {"profile": "acme_frames"}
-        assert _live_sd(ports, frame_schema).count(SHIPPED_FRAME_EXPRESSION) == 7
+        assert _live_sd(ports, frame_schema).count(SHIPPED_EXPRESSION) == RANKED_BY_IT
         assert {key: _row(manager, *key).version for key in kept} == rows
         assert {name: _live_sd(ports, name) for name in kept.values()} == live
     finally:
@@ -1099,7 +1067,7 @@ async def test_with_the_config_server_down_the_migration_retries_until_it_return
         assert _registered_definition(manager, tenant, FRAME) == _named(
             _shipped(FRAME), schema
         )
-        assert _live_sd(ports, schema).count(SHIPPED_FRAME_EXPRESSION) == 7
+        assert _live_sd(ports, schema).count(SHIPPED_EXPRESSION) == RANKED_BY_IT
         assert [
             (record.levelname, record.getMessage())
             for record in caplog.records

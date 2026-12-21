@@ -3,7 +3,7 @@ Integration test configuration for runtime integration tests.
 
 Provides shared Vespa Docker instance with metadata schemas deployed,
 plus ConfigManager, SchemaLoader, and FastAPI TestClient fixtures
-wired with real dependencies including real ColPali query encoder.
+wired with real dependencies including the served query encoder.
 """
 
 import dataclasses
@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
+VIDEO_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
+EMBEDDING_MODEL = "google/embeddinggemma-2"
+
 # The peer tenant seeded with one profile of its own. Named here so a
 # tenant-scoping test pins the whole advertised set from what was seeded
 # rather than restating it.
@@ -63,8 +66,8 @@ TENANT_B = "tenant_b"
 TENANT_B_PROFILE = BackendProfileConfig(
     profile_name="tenant_b_profile",
     type="video",
-    schema_name="video_colpali_smol500_mv_frame",
-    embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+    schema_name=VIDEO_SCHEMA,
+    embedding_model=EMBEDDING_MODEL,
     extra_config={"default_ranking": "default"},
 )
 
@@ -77,7 +80,7 @@ def vespa_instance(shared_vespa):  # noqa: F811
 
     Deploys two baseline schemas under tenant ``test:unit`` (which
     canonicalizes to itself, sanitising to the ``test_unit`` schema
-    suffix runtime tests query): ``video_colpali_smol500_mv_frame_test_unit``
+    suffix runtime tests query): ``{VIDEO_SCHEMA}_test_unit``
     and ``agent_memories_test_unit``. Goes through SchemaRegistry so the
     deploy merges with any other tenants' schemas already on
     shared_vespa instead of full-replacing them.
@@ -94,7 +97,7 @@ def vespa_instance(shared_vespa):  # noqa: F811
     deploy_tenant_schema(
         shared_vespa,
         tenant_id="test:unit",
-        base_schema_name="video_colpali_smol500_mv_frame",
+        base_schema_name=VIDEO_SCHEMA,
     )
     deploy_tenant_schema(
         shared_vespa,
@@ -124,21 +127,18 @@ def vespa_instance(shared_vespa):  # noqa: F811
 
 
 @pytest.fixture(scope="module")
-def tomoro_search_url(config_manager, remote_inference):
-    """Resolve the cluster's ColQwen3/Tomoro vLLM service and register its URL under the
-    embedding service names the ColPali profiles reference. The SearchAgent
-    resolves its encoder from the SYSTEM_TENANT_ID config, whose
-    ``video_colpali_smol500_mv_frame`` profile (from config.json) names
-    ``vllm_colpali``; the ``test_colpali`` profile names ``tomoro_embedding``.
-    Register both to the one sidecar. ColQwen3 is remote-only, so the
-    SearchAgent's eager encoder build needs this URL or it falls back to an
-    unsupported local load and raises. Tests that dispatch the search agent
+def video_search_url(config_manager, remote_inference):
+    """Resolve the cluster's EmbeddingGemma 2 service and register its URL under
+    the embedding service names the video profiles reference: the shipped ones
+    name ``vllm_omni_embed`` and the ``test_chunks`` profile names
+    ``test_embedding``. The model is served only remotely, so the SearchAgent's
+    eager encoder build needs this URL. Tests that dispatch the search agent
     depend on this."""
-    url = remote_inference.resolve("vllm_colpali").base_url
+    url = remote_inference.resolve("vllm_omni_embed").base_url
     sys_cfg = config_manager.get_system_config()
     sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["vllm_colpali"] = url
-    sys_cfg.inference_service_urls["tomoro_embedding"] = url
+    sys_cfg.inference_service_urls["vllm_omni_embed"] = url
+    sys_cfg.inference_service_urls["test_embedding"] = url
     config_manager.set_system_config(sys_cfg)
     QueryEncoderFactory._encoder_cache.clear()
     yield url
@@ -168,17 +168,17 @@ def config_manager(vespa_instance):
 
     cm.add_backend_profile(
         BackendProfileConfig(
-            profile_name="test_colpali",
+            profile_name="test_chunks",
             type="video",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
-            model_loader="colpali",
-            # Tomoro (qwen3_vl) is remote-only — route the query encoder
-            # through the vLLM sidecar. The URL for this service name is
-            # injected into SystemConfig.inference_service_urls by the
-            # search test once the service is resolved (tomoro_search_url).
+            schema_name=VIDEO_SCHEMA,
+            embedding_model=EMBEDDING_MODEL,
+            embedding_type="single_vector",
+            model_loader="embeddinggemma2",
+            # The URL for this service name is injected into
+            # SystemConfig.inference_service_urls by the search test once the
+            # service is resolved (video_search_url).
             extra_config={
-                "inference_services": {"embedding": "tomoro_embedding"},
+                "inference_services": {"embedding": "test_embedding"},
                 "default_ranking": "default",
             },
         ),
@@ -197,7 +197,7 @@ def config_manager(vespa_instance):
 
     # Tests under this module use per-test tenant_ids to isolate Mem0 /
     # Phoenix / config state between cases. Each needs the production default
-    # "video_colpali_smol500_mv_frame" profile registered under its own
+    # video profile registered under its own
     # tenant so the search router can resolve the profile. The list is
     # test-ergonomics only — it has nothing to do with schema deployment,
     # which VespaBackend.deploy_schemas now discovers from Vespa directly.
@@ -212,10 +212,10 @@ def config_manager(vespa_instance):
     for _tenant in _per_test_tenants:
         cm.add_backend_profile(
             BackendProfileConfig(
-                profile_name="video_colpali_smol500_mv_frame",
+                profile_name=VIDEO_SCHEMA,
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
-                embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+                schema_name=VIDEO_SCHEMA,
+                embedding_model=EMBEDDING_MODEL,
                 extra_config={"default_ranking": "default"},
             ),
             tenant_id=_tenant,
@@ -236,7 +236,7 @@ def config_manager(vespa_instance):
     # Seed SchemaRegistry with the baseline schemas the vespa_instance
     # fixture pre-deployed directly to Vespa. Without these entries, the
     # SchemaRegistry cache has no record of "agent_memories_test_unit" /
-    # "video_colpali_smol500_mv_frame_test_unit", so when a test-time
+    # "{VIDEO_SCHEMA}_test_unit", so when a test-time
     # deploy_schemas() call discovers them in the live cluster, the backend
     # has no schema definition to reconstruct and (correctly) refuses to
     # silently drop them. We register each (tenant_id, base_schema) pair
@@ -253,7 +253,7 @@ def config_manager(vespa_instance):
     # Every tenant above also needs the registry row for its profile's schema:
     # a profile whose tenant schema is not deployed is not servable and the
     # search router never advertises or searches it.
-    video_schema = "video_colpali_smol500_mv_frame"
+    video_schema = VIDEO_SCHEMA
     baseline_schemas = [
         (seed_tenant, base_name, f"{base_name}_schema.json")
         for seed_tenant, base_name in (

@@ -25,7 +25,7 @@ from tests.utils.vespa_test_helpers import make_config_manager, serve_search_rou
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-PROFILE = "video_colpali_smol500_mv_frame"
+PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 TENANT = f"failbody{uuid.uuid4().hex[:8]}:unit"
 
 

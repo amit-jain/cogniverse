@@ -99,7 +99,7 @@ def _profile_selection_generator_setup(tenant_id: str):
     )
     from tests.utils.memory_store import InMemoryConfigStore, register_deployed_schema
 
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     profile_config = {
         "type": "video",
         "schema_name": profile_name,
