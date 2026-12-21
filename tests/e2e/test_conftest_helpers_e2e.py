@@ -1057,7 +1057,13 @@ class TestSharedClusterOwnership:
             def json(self):
                 return body
 
-        monkeypatch.setattr(e2e_conftest.httpx, "post", lambda *a, **k: _Resp())
+        sent = []
+
+        def post(url, *, json, timeout):
+            sent.append((url, json))
+            return _Resp()
+
+        monkeypatch.setattr(e2e_conftest.httpx, "post", post)
         matches, error = e2e_conftest._search_sample_content(
             content_id=content_id,
             tenant_id=e2e_conftest.TENANT_ID,
@@ -1067,6 +1073,53 @@ class TestSharedClusterOwnership:
         )
         assert matches == [expected]
         assert error is None
+        assert sent == [
+            (
+                f"{e2e_conftest.RUNTIME}/search/",
+                {
+                    "query": content_id,
+                    "profile": PROFILE,
+                    "top_k": 1000,
+                    "tenant_id": e2e_conftest.TENANT_ID,
+                    "result_granularity": "segment",
+                },
+            )
+        ]
+
+    def test_a_document_is_matched_under_its_profiles_own_ranking(self):
+        profile = "document_text_embeddinggemma2_sv"
+        content_id = "a" * 64
+        hit = {
+            "document_id": f"{content_id}_{content_id}_w0000",
+            "source_id": content_id,
+            "metadata": {
+                "document_id": content_id,
+                "document_path": (
+                    f"/cache/{e2e_conftest.TENANT_ID.replace(':', '/')}/media/"
+                    f"3e/3e13/{content_id}.txt"
+                ),
+            },
+        }
+
+        def matches(strategy):
+            return e2e_conftest._matching_sample_results(
+                {
+                    "query": content_id,
+                    "profile": profile,
+                    "strategy": strategy,
+                    "results_count": 1,
+                    "results": [hit],
+                },
+                content_id=content_id,
+                tenant_id=e2e_conftest.TENANT_ID,
+                profile=profile,
+                suffix=".txt",
+                media_type="text/plain",
+            )
+
+        assert matches("hybrid_float_bm25") == [hit]
+        with pytest.raises(AssertionError):
+            matches("default")
 
     def test_completed_ingestion_result_requires_exact_identity_and_counts(self):
         content_id = e2e_conftest.SAMPLE_VIDEO_CONTENT_ID

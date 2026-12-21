@@ -907,6 +907,12 @@ def _sample_source_location_matches(
     )
 
 
+def _shipped_default_ranking(profile: str) -> str:
+    """The rank profile a search of ``profile`` that names none runs with."""
+    config = json.loads((DATA_ROOT.parent / "configs" / "config.json").read_text())
+    return config["backend"]["profiles"][profile]["default_ranking"]
+
+
 def _matching_sample_results(
     search_body: dict,
     *,
@@ -919,7 +925,7 @@ def _matching_sample_results(
     """Return only hits that prove the exact tenant-scoped fixture identity."""
     assert search_body.get("query") == content_id, search_body
     assert search_body.get("profile") == profile, search_body
-    assert search_body.get("strategy") == "default", search_body
+    assert search_body.get("strategy") == _shipped_default_ranking(profile), search_body
     results = search_body.get("results")
     assert isinstance(results, list), search_body
     assert search_body.get("results_count") == len(results), search_body
@@ -1000,6 +1006,8 @@ def _search_sample_content(
     Asks for segment granularity explicitly: the caller counts persisted
     DOCUMENTS against documents_fed, and video profiles default to source
     granularity, which collapses every frame of a video into one result.
+    Names no strategy, so each profile ranks with its own ``default_ranking``:
+    no rank profile is common to every shipped schema.
     """
     try:
         response = httpx.post(
@@ -1007,7 +1015,6 @@ def _search_sample_content(
             json={
                 "query": content_id,
                 "profile": profile,
-                "strategy": "default",
                 "top_k": 1000,
                 "tenant_id": tenant_id,
                 "result_granularity": "segment",
