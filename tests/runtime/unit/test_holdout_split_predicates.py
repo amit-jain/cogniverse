@@ -16,7 +16,7 @@ def _served_record(index: int, query: str, example_id: str) -> dict[str, object]
         "query": query,
         "source_text": f"served text {index}",
         "grounding_context": f"served context {index}",
-        "selected_profile": "video_colpali_smol500_mv_frame",
+        "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
         "example_id": example_id,
     }
 
@@ -95,7 +95,7 @@ def test_unknown_example_id_family_raises(splitter, scoreable_predicate) -> None
         "query": "shadow query",
         "source_text": "shadow text",
         "grounding_context": "shadow context",
-        "selected_profile": "video_colpali_smol500_mv_frame",
+        "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
         "entities": [{"text": "shadow", "type": "CONCEPT"}],
         "example_id": "shadow:0",
     }

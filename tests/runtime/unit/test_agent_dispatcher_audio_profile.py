@@ -78,7 +78,9 @@ def test_a_tenant_with_only_the_omni_schema_searches_it_despite_the_default():
 
 def test_a_tenant_with_no_audio_schema_has_no_target():
     assert (
-        audio_search_target(SHIPPED, URLS, _deployed("video_colpali_smol500_mv_frame"))
+        audio_search_target(
+            SHIPPED, URLS, _deployed("video_embeddinggemma2_sv_chunk_30s")
+        )
         is None
     )
 

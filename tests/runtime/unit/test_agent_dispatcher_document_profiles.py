@@ -67,15 +67,18 @@ def test_only_the_default_profiles_schemas_the_tenant_deployed_are_searched(
 def test_a_tenants_own_document_defaults_are_followed():
     target = document_search_target(
         _backend(
-            {"profile": "document_text_pplx", "beside": ["document_visual_colpali"]}
+            {"profile": "document_text_pplx", "beside": ["document_embeddinggemma2_sv"]}
         ),
         lambda schema: True,
     )
 
     assert target == {
-        "visual_profile": "document_visual_colpali",
+        "visual_profile": "document_embeddinggemma2_sv",
         "text_profile": "document_text_pplx",
-        "deployed_document_schemas": ("document_visual", "document_text_pplx"),
+        "deployed_document_schemas": (
+            "document_embeddinggemma2_sv",
+            "document_text_pplx",
+        ),
     }
 
 
@@ -112,10 +115,10 @@ def test_no_document_default_searches_nothing():
         (
             {
                 "profile": "document_embeddinggemma2_sv",
-                "beside": ["document_visual_colpali"],
+                "beside": ["document_pplx_page_mv"],
             },
             "backend.default_profiles.document names two page profiles "
-            "('document_embeddinggemma2_sv', 'document_visual_colpali'); a "
+            "('document_embeddinggemma2_sv', 'document_pplx_page_mv'); a "
             "document search reads one page profile and one text profile",
         ),
         (

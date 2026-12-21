@@ -28,7 +28,7 @@ def _make_result(doc_id: str, source_id: str, score: float) -> SearchResult:
 def test_schema_temporal_field_names_are_derived_per_schema():
     schema_dir = Path(__file__).resolve().parents[3] / "configs" / "schemas"
     video_schema = json.loads(
-        (schema_dir / "video_colpali_smol500_mv_frame_schema.json").read_text()
+        (schema_dir / "video_embeddinggemma2_sv_chunk_30s_schema.json").read_text()
     )
     audio_schema = json.loads((schema_dir / "audio_content_schema.json").read_text())
 

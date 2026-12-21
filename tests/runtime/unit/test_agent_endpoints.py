@@ -86,6 +86,16 @@ def dispatcher():
     return _dispatcher_over(MagicMock())
 
 
+# The dispatcher asks which of these the tenant has deployed, in this order.
+_SHIPPED_PHOTO_SCHEMAS = [
+    profile["schema_name"]
+    for profile in json.loads(Path("configs/config.json").read_text())["backend"][
+        "profiles"
+    ].values()
+    if profile["type"] == "image"
+]
+
+
 def _distinct_budgets(schema_name: str) -> dict[str, float]:
     """A time budget for each rank profile the shipped ``schema_name``
     declares, no two alike."""
@@ -325,7 +335,7 @@ class TestGatewayOrchestrationHandoff:
                 {"document_id": "v2", "metadata": {"video_title": "cats_2.mp4"}},
                 {"document_id": "v3", "metadata": {"video_title": "cats_3.mp4"}},
             ],
-            "profile": "video_colpali_smol500_mv_frame",
+            "profile": "video_embeddinggemma2_sv_chunk_30s",
             "profiles": [],
             "degraded_profiles": [],
             "query_rewrite": {
@@ -788,12 +798,12 @@ class TestModalitySearchDispatchSerialization:
             "image_embeddinggemma2_sv",
         )
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod"),
-            call("image_embeddinggemma2_sv", "acme:prod"),
+            call(schema, "acme:prod") for schema in _SHIPPED_PHOTO_SCHEMAS
         ]
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
+    @pytest.mark.colpali
     async def test_a_dispatched_image_search_runs_on_its_schema_folders_budget(
         self, tmp_path, monkeypatch
     ):
@@ -918,8 +928,7 @@ class TestModalitySearchDispatchSerialization:
         result = await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
 
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod"),
-            call("image_embeddinggemma2_sv", "acme:prod"),
+            call(schema, "acme:prod") for schema in _SHIPPED_PHOTO_SCHEMAS
         ]
         assert result == {
             "status": "success",

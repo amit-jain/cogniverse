@@ -84,7 +84,7 @@ def monitor(golden_dataset):
     """
     m = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://localhost:28000",
         phoenix_http_endpoint="http://localhost:6006",
         llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -116,7 +116,7 @@ class TestSpanEvaluatorEndpoint:
         the default endpoint is unreachable and every span query fails."""
         monitor = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://cogniverse-phoenix:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -162,7 +162,7 @@ class TestGoldenDatasetLoading:
         )
         m = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://localhost:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -486,7 +486,7 @@ class TestArgoSubmission:
 
         monitor = QualityMonitor(
             tenant_id="acme",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://runtime:8000",
             phoenix_http_endpoint="http://phoenix:6006",
             llm_base_url="http://llm:8000/v1",
@@ -2397,7 +2397,7 @@ class TestGoldenScoringRobustness:
         )
         monitor = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://localhost:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -2682,7 +2682,7 @@ class TestRunLoop:
 
         present = QualityMonitor(
             tenant_id="second:tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url=monitor.runtime_url,
             phoenix_http_endpoint=monitor.phoenix_http_endpoint,
             llm_base_url=monitor.llm_base_url,

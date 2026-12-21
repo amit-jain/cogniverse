@@ -301,7 +301,7 @@ async def test_the_schema_migration_waits_out_a_held_lease_off_the_loop(
             DriftedSchemaRedeploy(
                 redeployed=[
                     "provenance_acme_acme",
-                    "video_colpali_smol500_mv_frame_acme_acme",
+                    "video_embeddinggemma2_sv_chunk_30s_acme_acme",
                 ],
                 refused=[
                     _refusal(
@@ -333,7 +333,7 @@ async def test_the_schema_migration_waits_out_a_held_lease_off_the_loop(
         (
             "INFO",
             "Migration of drifted schemas redeployed ['provenance_acme_acme', "
-            "'video_colpali_smol500_mv_frame_acme_acme']",
+            "'video_embeddinggemma2_sv_chunk_30s_acme_acme']",
         ),
         (
             "ERROR",
@@ -590,7 +590,7 @@ async def test_a_migration_reports_the_schemas_of_tenants_marked_deleted(caplog)
             DriftedSchemaRedeploy(
                 redeployed=["provenance_acme_acme"],
                 refused=[],
-                deleted=["video_colpali_smol500_mv_frame_globex_globex"],
+                deleted=["video_embeddinggemma2_sv_chunk_30s_globex_globex"],
             )
         ]
     )
@@ -606,7 +606,7 @@ async def test_a_migration_reports_the_schemas_of_tenants_marked_deleted(caplog)
     ] == [
         "Migration of drifted schemas redeployed ['provenance_acme_acme']",
         "Migration of drifted schemas left "
-        "['video_colpali_smol500_mv_frame_globex_globex'] undeployed: their "
+        "['video_embeddinggemma2_sv_chunk_30s_globex_globex'] undeployed: their "
         "tenant is marked deleted",
     ]
 
@@ -621,7 +621,7 @@ async def test_a_stopped_migration_reports_the_schemas_it_left(caplog):
             DriftedSchemaRedeploy(
                 redeployed=["provenance_acme_acme"],
                 refused=[],
-                skipped=["video_colpali_smol500_mv_frame_globex_globex"],
+                skipped=["video_embeddinggemma2_sv_chunk_30s_globex_globex"],
             )
         ]
     )
@@ -637,6 +637,6 @@ async def test_a_stopped_migration_reports_the_schemas_it_left(caplog):
     ] == [
         "Migration of drifted schemas redeployed ['provenance_acme_acme']",
         "Migration of drifted schemas stopped before redeploying "
-        "['video_colpali_smol500_mv_frame_globex_globex']; the next runtime "
+        "['video_embeddinggemma2_sv_chunk_30s_globex_globex']; the next runtime "
         "start redeploys them",
     ]

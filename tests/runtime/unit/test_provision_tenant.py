@@ -160,8 +160,8 @@ def _run_cli(*args, env=None):
 @pytest.mark.parametrize(
     "step,args",
     [
-        ("schemas", ("--profiles", "video_colpali_smol500_mv_frame")),
-        ("verify", ("--profiles", "video_colpali_smol500_mv_frame")),
+        ("schemas", ("--profiles", "video_embeddinggemma2_sv_chunk_30s")),
+        ("verify", ("--profiles", "video_embeddinggemma2_sv_chunk_30s")),
         ("telemetry", ()),
         ("memory", ()),
         ("tier", ("--tier", "pro")),

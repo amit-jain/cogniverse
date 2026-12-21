@@ -27,7 +27,7 @@ from tests.evaluation.fakes import InMemoryDatasetStore, StubTelemetryProvider
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 TENANT = "acme:stages"
-PROFILES = ["video_colpali_smol500_mv_frame", "video_colqwen_omni_mv_chunk_30s"]
+PROFILES = ["video_embeddinggemma2_sv_chunk_30s", "video_embeddinggemma2_sv_chunk_6s"]
 UPLOADED_ROWS = [
     {"query": "robot welding a seam", "expected_videos": ["v_weld_01"]},
     {"query": "kite surfer jumping", "expected_videos": ["v_kite_02"]},

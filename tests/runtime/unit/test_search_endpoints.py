@@ -67,7 +67,7 @@ _CATALOG_WITHOUT_A_DEFAULT = {
     "backend": {
         "default_profiles": {},
         "profiles": {
-            "video_colpali_smol500_mv_frame": {
+            "video_embeddinggemma2_sv_chunk_30s": {
                 "type": "video",
                 "strategies": {"segmentation": {}},
             },
@@ -178,18 +178,18 @@ class TestListStrategies:
 
         with patch(
             "cogniverse_runtime.routers.search.get_config",
-            return_value={"active_video_profile": "video_colpali_smol500_mv_frame"},
+            return_value={"active_video_profile": "video_embeddinggemma2_sv_chunk_30s"},
         ):
             resp = search_client.get("/search/strategies?tenant_id=acme:acme")
 
         assert resp.status_code == 200
         data = resp.json()
         assert data["tenant_id"] == "acme:acme"
-        assert data["profile"] == "video_colpali_smol500_mv_frame"
+        assert data["profile"] == "video_embeddinggemma2_sv_chunk_30s"
         assert data["strategies"] == ["bm25_only", "default", "float_float"]
         assert data["count"] == 3
         mock_instance.get_available_strategies.assert_called_once_with(
-            "video_colpali_smol500_mv_frame", "acme:acme"
+            "video_embeddinggemma2_sv_chunk_30s", "acme:acme"
         )
 
     @patch("cogniverse_runtime.routers.search.SearchService")
@@ -423,7 +423,7 @@ class TestListProfilesRequiresADeployedSchema:
         config_manager.set_system_config(system_config)
 
         for profile_name, schema_name, model in (
-            ("deployed_video", "video_colpali_smol500_mv_frame", "deployed/model"),
+            ("deployed_video", "video_embeddinggemma2_sv_chunk_30s", "deployed/model"),
             (
                 "undeployed_video",
                 "video_embeddinggemma2_sv_chunk_6s",
@@ -443,7 +443,7 @@ class TestListProfilesRequiresADeployedSchema:
                 tenant_id=tenant_id,
             )
         register_deployed_schema(
-            config_manager, tenant_id, "video_colpali_smol500_mv_frame"
+            config_manager, tenant_id, "video_embeddinggemma2_sv_chunk_30s"
         )
 
         with _search_app_context(config_manager=config_manager) as test_app:
@@ -501,7 +501,7 @@ class TestListProfilesRequiresADeployedSchema:
                 BackendProfileConfig(
                     profile_name="shared_video",
                     type="video",
-                    schema_name="video_colpali_smol500_mv_frame",
+                    schema_name="video_embeddinggemma2_sv_chunk_30s",
                     embedding_model="shared/model",
                     extra_config={
                         "inference_services": {"embedding": "live_embedding"}
@@ -510,7 +510,7 @@ class TestListProfilesRequiresADeployedSchema:
                 tenant_id=tenant_id,
             )
         register_deployed_schema(
-            config_manager, "rival:two", "video_colpali_smol500_mv_frame"
+            config_manager, "rival:two", "video_embeddinggemma2_sv_chunk_30s"
         )
 
         with _search_app_context(config_manager=config_manager) as test_app:
@@ -607,7 +607,7 @@ class TestSearchEndpoint:
 
         with_profile = MagicMock()
         with_profile.get.side_effect = lambda k, d=None: {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "backend": {},
         }.get(k, d)
 
@@ -638,7 +638,7 @@ class TestSearchEndpoint:
                     "the search."
                 ),
                 "failure": "VespaSearchDegraded",
-                "profile": "video_colpali_smol500_mv_frame",
+                "profile": "video_embeddinggemma2_sv_chunk_30s",
                 "strategy": None,
             }
         }
@@ -652,7 +652,7 @@ class TestSearchEndpoint:
 
         with_profile = MagicMock()
         with_profile.get.side_effect = lambda k, d=None: {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "backend": {},
         }.get(k, d)
 
@@ -697,13 +697,13 @@ class TestSearchEndpoint:
                 patch(
                     "cogniverse_runtime.routers.search.get_config",
                     return_value={
-                        "active_video_profile": "video_colpali_smol500_mv_frame",
+                        "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
                         "backend": {
                             "profiles": {
-                                "video_colpali_smol500_mv_frame": {
+                                "video_embeddinggemma2_sv_chunk_30s": {
                                     "type": "video",
-                                    "schema_name": "video_colpali_smol500_mv_frame",
-                                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+                                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                                    "embedding_model": "google/embeddinggemma-2",
                                     "result_granularity": "source",
                                 }
                             }
@@ -723,7 +723,7 @@ class TestSearchEndpoint:
                         "/search/",
                         json={
                             "query": "find sunset scenes",
-                            "profile": "video_colpali_smol500_mv_frame",
+                            "profile": "video_embeddinggemma2_sv_chunk_30s",
                             "tenant_id": "test:unit",
                             "result_granularity": "segment",
                         },
@@ -742,13 +742,13 @@ class TestSearchEndpoint:
                 patch(
                     "cogniverse_runtime.routers.search.get_config",
                     return_value={
-                        "active_video_profile": "video_colpali_smol500_mv_frame",
+                        "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
                         "backend": {
                             "profiles": {
-                                "video_colpali_smol500_mv_frame": {
+                                "video_embeddinggemma2_sv_chunk_30s": {
                                     "type": "video",
-                                    "schema_name": "video_colpali_smol500_mv_frame",
-                                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+                                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                                    "embedding_model": "google/embeddinggemma-2",
                                     "result_granularity": "source",
                                 }
                             }
@@ -932,8 +932,8 @@ class TestSearchEndpoint:
         [
             ({"strategy": None}, "Search"),
             (
-                {"profile": "video_colpali_smol500_mv_frame", "strategy": None},
-                "Search with profile 'video_colpali_smol500_mv_frame'",
+                {"profile": "video_embeddinggemma2_sv_chunk_30s", "strategy": None},
+                "Search with profile 'video_embeddinggemma2_sv_chunk_30s'",
             ),
             ({"strategy": "bm25_only"}, "Search with strategy 'bm25_only'"),
         ],

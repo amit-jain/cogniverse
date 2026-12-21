@@ -55,7 +55,7 @@ async def test_dataset_store_comes_from_telemetry_provider_identity():
     provider = StubTelemetryProvider(store)
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -147,7 +147,7 @@ async def test_missing_blob_returns_status_without_opening_shipped_file(monkeypa
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -186,7 +186,7 @@ async def test_store_unavailable_propagates_chained(monkeypatch):
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -224,7 +224,7 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",

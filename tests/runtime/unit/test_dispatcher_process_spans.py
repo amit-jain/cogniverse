@@ -99,7 +99,7 @@ class SearchAgent(RealSearchAgent):
         return SearchOutput(
             query=input_data.query,
             results=[{"id": "doc-1", "score": 1.0}],
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             search_mode="single_profile",
         )
 
@@ -232,7 +232,7 @@ async def test_search_dispatch_roots_process_and_children(monkeypatch):
 
     def _get(key, default=None):
         if key == "active_video_profile":
-            return "video_colpali_smol500_mv_frame"
+            return "video_embeddinggemma2_sv_chunk_30s"
         if key == GROUNDING_SEARCH_TIMEOUT_KEY:
             return _SHIPPED_GROUNDING_BUDGET_S
         return default

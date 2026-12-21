@@ -185,7 +185,7 @@ def test_schema_deployment_sends_every_profiles_schema_as_one_package():
     class _Backend:
         schema_registry = _Registry()
 
-    profile_names = ["audio_clap_semantic", "video_colpali_smol500_mv_frame"]
+    profile_names = ["audio_clap_semantic", "video_embeddinggemma2_sv_chunk_30s"]
     expected = [_shipped_schema_name(name) for name in profile_names]
     original = provision_tenant._resolve
     provision_tenant._resolve = lambda tenant_id, profiles: (
@@ -212,7 +212,7 @@ def test_profiles_resolve_from_the_shipped_catalog_when_the_tenant_has_no_rows()
     that cannot see it cannot search its own memories."""
     from cogniverse_runtime import provision_tenant
 
-    profile_names = ["audio_clap_semantic", "video_colpali_smol500_mv_frame"]
+    profile_names = ["audio_clap_semantic", "video_embeddinggemma2_sv_chunk_30s"]
     manager = _TenantWithoutRows()
 
     with patch.dict(os.environ, {"COGNIVERSE_CONFIG": str(CONFIG)}):
