@@ -35,7 +35,7 @@ pytestmark = [
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS_DIR = REPO_ROOT / "configs" / "schemas"
 VIDEOS = REPO_ROOT / "tests/system/resources/videos"
-BASE_PROFILE = "video_colpali_smol500_mv_frame"
+BASE_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 PROFILE = f"{BASE_PROFILE}_faces"
 
 
@@ -127,9 +127,23 @@ def worker_env(shared_vespa, inference_endpoints, monkeypatch, tmp_path, request
         )
     )
     profile = json.loads(json.dumps(config_blob["backend"]["profiles"][BASE_PROFILE]))
-    profile["pipeline_config"]["generate_descriptions"] = False
-    profile["pipeline_config"]["generate_embeddings"] = False
+    # The shipped video profile, cut into keyframes at 0.5 fps instead of chunks:
+    # faces are read off keyframes, and nothing here is described or embedded.
+    profile["process_type"] = "frame_based"
+    profile["embedding_type"] = "multi_vector"
+    profile["pipeline_config"].update(
+        extract_keyframes=True,
+        keyframe_strategy="fps",
+        keyframe_fps=0.5,
+        generate_descriptions=False,
+        generate_embeddings=False,
+    )
     profile["inference_services"].pop("embedding")
+    profile["inference_services"].pop("description")
+    profile["strategies"]["segmentation"] = {
+        "class": "FrameSegmentationStrategy",
+        "params": {"fps": 0.5, "threshold": 0.999, "max_frames": 3000},
+    }
     profile["strategies"].pop("embedding")
     profile["strategies"].pop("description")
     tenant_id = request.param

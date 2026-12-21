@@ -3,7 +3,7 @@
 The ingestor pod's memory limit pays for the worker process and the ffmpeg
 it runs. The worker's production processor ingests the tracked 18 s,
 1280x720 clip on the 30 s chunk profile in a fresh process, against the
-cluster's Whisper, ColPali, GLiNER and ColBERT services, the Modal chat LLM
+cluster's Whisper, embedding, GLiNER and ColBERT services, the Modal chat LLM
 and a local Vespa, and reports the worker's resident peak and its children's.
 """
 
@@ -21,14 +21,12 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.slow,
     pytest.mark.requires_inference("vllm_asr"),
-    pytest.mark.requires_inference("vllm_colpali"),
     pytest.mark.requires_inference("gliner"),
     pytest.mark.requires_inference("colbert_pylate"),
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CLIP = REPO_ROOT / "tests/system/resources/videos/v_-D1gdv_gQyw.mp4"
-PROFILE = "video_colqwen_omni_mv_chunk_30s"
 
 _WORKER_SCRIPT = """
 import asyncio, json, os, sys, threading, time
@@ -128,10 +126,31 @@ def worker_config(shared_vespa, tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize(
+    "profile",
+    [
+        pytest.param(
+            "video_embeddinggemma2_sv_chunk_30s",
+            marks=[
+                pytest.mark.requires_inference("vllm_omni_embed"),
+                pytest.mark.requires_inference("vllm_llm_pro"),
+            ],
+            id="embeddinggemma2",
+        ),
+        pytest.param(
+            "video_colqwen_omni_mv_chunk_30s",
+            marks=[
+                pytest.mark.colpali,
+                pytest.mark.requires_inference("vllm_colpali"),
+            ],
+            id="colqwen",
+        ),
+    ],
+)
 def test_a_chunk_ingest_of_a_720p_clip_peaks_under_700_mib(
-    worker_config, shared_vespa, inference_endpoints
+    worker_config, shared_vespa, inference_endpoints, profile, request
 ):
-    """Ingesting the clip peaked at 612 MiB in the worker plus 253 MiB in
+    """Ingesting the clip on ColQwen peaked at 612 MiB in the worker plus 253 MiB in
     ffmpeg: the ten frames' embeddings were held as 2.8 million Python
     floats, then as an object array of them, and ffmpeg sized its threads
     from the host's 32 cores. Held as float32 and with ffmpeg on 4 threads
@@ -142,8 +161,8 @@ def test_a_chunk_ingest_of_a_720p_clip_peaks_under_700_mib(
             service: endpoint.base_url
             for service, endpoint in inference_endpoints.items()
         },
-        "tenant": "ingestmemory:chunk",
-        "profile": PROFILE,
+        "tenant": f"ingestmemory:{request.node.callspec.id}",
+        "profile": profile,
         "clip": str(CLIP),
         "schemas_dir": str(REPO_ROOT / "configs" / "schemas"),
     }

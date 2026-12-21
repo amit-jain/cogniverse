@@ -19,7 +19,7 @@ import requests
 
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 TENANT_ID = "test:backfill_url"
 SCHEMA = schema_full_name(BASE_SCHEMA, TENANT_ID)
 

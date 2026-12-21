@@ -1439,8 +1439,20 @@ def test_ingestion_collection_uses_exact_marker_without_mutating_other_markers(
     assert item.parent.own_markers == [unrelated_skip]
 
 
+@pytest.mark.parametrize(
+    ("case", "services"),
+    [
+        # The 30-second vllm_omni_embed profile also has vllm_llm_pro describe
+        # each chunk.
+        (
+            "embeddinggemma2",
+            {"clap_embed", "vllm_asr", "vllm_llm_pro", "vllm_omni_embed"},
+        ),
+        ("colpali", {"clap_embed", "vllm_asr", "vllm_colpali"}),
+    ],
+)
 def test_isolated_multi_profile_collection_requests_every_profile_service(
-    monkeypatch,
+    monkeypatch, case, services
 ):
     import tests.ingestion.integration.conftest as ingestion_conftest
     from tests.ingestion.integration.test_backend_ingestion import (
@@ -1448,9 +1460,14 @@ def test_isolated_multi_profile_collection_requests_every_profile_service(
     )
 
     method = TestComprehensiveIngestion.test_multi_profile_ingestion
+    [cases] = [mark.args[1] for mark in method.pytestmark if mark.name == "parametrize"]
+    [collected] = [param for param in cases if param.id == case]
 
     class Item:
-        own_markers = list(method.pytestmark)
+        own_markers = [
+            *(mark for mark in method.pytestmark if mark.name != "parametrize"),
+            *(mark.mark for mark in collected.marks),
+        ]
         keywords = {marker.name: True for marker in own_markers}
 
         def add_marker(self, marker):
@@ -1478,15 +1495,7 @@ def test_isolated_multi_profile_collection_requests_every_profile_service(
     ingestion_conftest.pytest_collection_modifyitems(config, [item])
     inference_plugin.pytest_collection_modifyitems(config, [item])
 
-    # The 30-second vllm_omni_embed profile also has vllm_llm_pro describe
-    # each chunk.
-    assert config._cogniverse_required_inference_services == {
-        "clap_embed",
-        "vllm_asr",
-        "vllm_colpali",
-        "vllm_llm_pro",
-        "vllm_omni_embed",
-    }
+    assert config._cogniverse_required_inference_services == services
 
 
 def test_ingestion_partial_resolution_closes_provider_once():

@@ -198,7 +198,7 @@ class TestVespaBackendIngestion:
         return videos
 
     @pytest.mark.slow
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_lightweight_vespa_ingestion(
         self, vespa_backend, vespa_test_videos, tmp_path
@@ -228,7 +228,7 @@ class TestVespaBackendIngestion:
             config=config,
             config_manager=config_manager,
             schema_loader=schema_loader,
-            schema_name="video_colpali_smol500_mv_frame",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
         )
 
         # Process just one video
@@ -240,6 +240,7 @@ class TestVespaBackendIngestion:
         assert "error" not in result, f"ingestion errored: {result}"
         assert result["video_id"] == vespa_test_videos[0].stem
 
+    @pytest.mark.colpali
     @pytest.mark.local_only
     @pytest.mark.requires_inference("vllm_colpali")
     @skip_heavy_models_in_ci
@@ -498,6 +499,7 @@ class TestVespaBackendIngestion:
         assert src0.endswith(v0.name), f"{v0.stem} carries wrong source_url {src0!r}"
         assert src1.endswith(v1.name), f"{v1.stem} carries wrong source_url {src1!r}"
 
+    @pytest.mark.colpali
     @pytest.mark.local_only
     @pytest.mark.requires_inference("vllm_colpali")
     @skip_heavy_models_in_ci
@@ -581,7 +583,7 @@ class TestVespaIngestionViaMinio:
             "pipeline_cache": {"enabled": False},
             "backend": {
                 "profiles": {
-                    "video_colpali_smol500_mv_frame": {
+                    "video_embeddinggemma2_sv_chunk_30s": {
                         "strategies": {
                             "segmentation": {
                                 "class": "FrameSegmentationStrategy",
@@ -668,24 +670,37 @@ class TestComprehensiveIngestion:
 
     @pytest.mark.slow
     @pytest.mark.requires_vespa
-    @pytest.mark.requires_inference("vllm_omni_embed")
-    @pytest.mark.requires_inference("vllm_colpali")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "profiles_to_test",
+        [
+            pytest.param(
+                [
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
+                ],
+                marks=pytest.mark.requires_inference("vllm_omni_embed"),
+                id="embeddinggemma2",
+            ),
+            pytest.param(
+                ["video_colpali_smol500_mv_frame", "video_colqwen_omni_mv_chunk_30s"],
+                marks=[
+                    pytest.mark.colpali,
+                    pytest.mark.requires_inference("vllm_colpali"),
+                ],
+                id="colpali",
+            ),
+        ],
+    )
     async def test_multi_profile_ingestion(
-        self, ingestion_vespa_backend, all_test_videos, tmp_path
+        self, ingestion_vespa_backend, all_test_videos, tmp_path, profiles_to_test
     ):
         """Test ingestion with multiple profiles.
 
-        Gated on both exact embedding services because ``profiles_to_test``
-        includes ColPali, EmbeddingGemma 2, and ColQwen profiles. The pipeline
-        raises at initialization when either declared service URL is absent.
+        Gated on the embedding service the profiles name: the pipeline raises
+        at initialization when its URL is absent.
         """
-        profiles_to_test = [
-            "video_colpali_smol500_mv_frame",
-            "video_embeddinggemma2_sv_chunk_6s",
-            "video_colqwen_omni_mv_chunk_30s",
-        ]
 
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_runtime.ingestion.pipeline import (
@@ -725,7 +740,7 @@ class TestComprehensiveIngestion:
 
     @pytest.mark.benchmark
     @pytest.mark.requires_vespa
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.asyncio
     async def test_ingestion_performance(
@@ -755,7 +770,7 @@ class TestComprehensiveIngestion:
             config=config,
             config_manager=config_manager,
             schema_loader=schema_loader,
-            schema_name="video_colpali_smol500_mv_frame",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
         )
 
         start_time = time.time()
@@ -766,7 +781,7 @@ class TestComprehensiveIngestion:
         print(f"Processing time: {processing_time:.2f} seconds")
 
         assert result is not None
-        assert processing_time < 7200  # ColPali + Whisper on CPU takes ~1.5h per video
+        assert processing_time < 7200
 
 
 @pytest.mark.integration
@@ -832,18 +847,18 @@ class TestProfileConfigPropagation:
 
         # Store a tenant profile WITHOUT model_loader (mimics admin API)
         tenant_profile = BackendProfileConfig(
-            profile_name="video_colpali_smol500_mv_frame",
+            profile_name="video_embeddinggemma2_sv_chunk_30s",
             type="video",
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
-            embedding_type="multi_vector",
-            schema_name="video_colpali_smol500_mv_frame",
-            strategies={"float_float": {}},
+            embedding_model="google/embeddinggemma-2",
+            embedding_type="single_vector",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
+            strategies={"float_binary": {}},
         )
         assert tenant_profile.model_loader == ""  # Empty by default
 
         tenant_backend = BackendConfig(
             tenant_id="merge_test_tenant",
-            profiles={"video_colpali_smol500_mv_frame": tenant_profile},
+            profiles={"video_embeddinggemma2_sv_chunk_30s": tenant_profile},
         )
         config_manager.set_backend_config(tenant_backend, tenant_id="merge_test_tenant")
 
@@ -854,9 +869,11 @@ class TestProfileConfigPropagation:
             tenant_id="merge_test_tenant", config_manager=config_manager
         )
         backend = config.get("backend")
-        merged = backend.get("profiles", {}).get("video_colpali_smol500_mv_frame", {})
+        merged = backend.get("profiles", {}).get(
+            "video_embeddinggemma2_sv_chunk_30s", {}
+        )
 
-        assert merged.get("model_loader") == "colpali", (
+        assert merged.get("model_loader") == "embeddinggemma2", (
             f"model_loader lost after tenant merge: got {merged.get('model_loader')!r}. "
             f"ConfigUtils._ensure_backend_config must merge, not replace profiles."
         )

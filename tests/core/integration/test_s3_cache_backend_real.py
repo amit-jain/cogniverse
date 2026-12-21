@@ -250,10 +250,10 @@ class TestS3CacheBackendReal:
         assert rules[0]["Filter"]["Prefix"] == "pipeline/"
 
 
-# Exact logical key the ingestor builds for VLM descriptions (from the live
-# pipeline: profile + video digest + artifact params, model = VLM endpoint URL).
+# The logical key the ingestor builds for VLM descriptions: profile, video
+# digest and artifact params, model = VLM endpoint URL.
 URL_BEARING_KEY = (
-    "video_colpali_smol500_mv_frame:video:5888308d42343af3:descriptions"
+    "video_embeddinggemma2_sv_chunk_30s:video:5888308d42343af3:descriptions"
     ":batch_size=500:model=http://cogniverse-vllm-llm-student:8000/v1"
 )
 

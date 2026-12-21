@@ -18,11 +18,11 @@ Asserts on the OUTPUT, not just structural shape:
     matching ingest_id.
   - Idempotency: re-submit hits the done set, no new Vespa documents.
 
-Profile choice: ``video_colqwen_omni_mv_chunk_30s`` routes through the
-production remote ColQwen loader to the exact session-owned ColQwen
-(``vllm_colpali``) service and sends the real audio track to the exact ASR
-service; neither model loads inside the ingestion worker. It is multi-vector,
-so each 30-second chunk is stored as its own document.
+Profile choice: ``video_embeddinggemma2_sv_chunk_30s``, the shipped default
+video profile, sends each chunk's frames to the EmbeddingGemma 2
+(``vllm_omni_embed``) service, its description request to ``vllm_llm_pro`` and
+the real audio track to the exact ASR service; no model loads inside the
+ingestion worker. Each 30-second chunk is stored as its own document.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from tests.utils.docker_utils import start_docker_container_with_port_retry
 from tests.utils.vllm_sidecar import OWNER_LABEL
 
 TENANT_ID = "test_upload_queue"
-PROFILE = "video_colqwen_omni_mv_chunk_30s"
+PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 SOURCE_VIDEO_PATH = Path("tests/system/resources/videos/v_-D1gdv_gQyw.mp4")
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 UPLOAD_FILENAME = "repeated-real-video.mp4"
@@ -645,7 +645,7 @@ async def real_stack(
             telemetry_url=phoenix_container["http_endpoint"],
             telemetry_collector_endpoint=phoenix_container["otlp_endpoint"],
             # The embedding factory and the worker's GraphManager factory
-            # both resolve endpoints from this dict (vllm_colpali at
+            # both resolve endpoints from this dict (vllm_omni_embed at
             # embedding-generator build time; gliner/colbert_pylate at graph
             # extraction). Seed every endpoint this test declared so
             # KG-enabled profiles reach the real sidecars.
@@ -1488,7 +1488,7 @@ class TestUploadRealStack:
     Vespa + worker + pipeline + actual video bytes."""
 
     @pytest.mark.parametrize("claim_lm_required", [False], indirect=True)
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
@@ -1508,13 +1508,18 @@ class TestUploadRealStack:
         from cogniverse_foundation.config.utils import create_default_config_manager
 
         tenant = f"{TENANT_ID}:{TENANT_ID}"
-        selected_profile = f"{PROFILE}_no_transcription"
+        selected_profile = f"{PROFILE}_no_text"
         profile_data = json.loads(Path("configs/config.json").read_text())["backend"][
             "profiles"
         ][PROFILE]
         profile_data["pipeline_config"]["transcribe_audio"] = False
+        profile_data["pipeline_config"]["generate_descriptions"] = False
         profile_data["strategies"]["transcription"] = {
             "class": "NoTranscriptionStrategy",
+            "params": {},
+        }
+        profile_data["strategies"]["description"] = {
+            "class": "NoDescriptionStrategy",
             "params": {},
         }
         profile_override = BackendProfileConfig.from_dict(
@@ -1584,7 +1589,8 @@ class TestUploadRealStack:
             == video_bytes
         )
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("colbert_pylate")
@@ -1866,7 +1872,8 @@ class TestUploadRealStack:
             f"{vespa_doc_count}, now {vespa_doc_count_2}"
         )
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
@@ -1919,7 +1926,8 @@ class TestUploadRealStack:
         assert result.ingest_id == first_id
         # No new ingest_id was minted, no new pipeline run.
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("colbert_pylate")
@@ -2592,7 +2600,8 @@ class TestDeleteItem:
     """``DELETE /ingestion/items/{item_id}`` against real Redis, MinIO, Vespa."""
 
     @pytest.mark.slow
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("colbert_pylate")

@@ -28,6 +28,7 @@ from cogniverse_runtime.ingestion.processors.embedding_generator.token_pooling i
 )
 
 pytestmark = [
+    pytest.mark.colpali,
     pytest.mark.requires_docker,
     pytest.mark.requires_models,
     pytest.mark.slow,
