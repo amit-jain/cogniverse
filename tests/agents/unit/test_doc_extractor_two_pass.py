@@ -16,7 +16,7 @@ from typing import List
 
 import pytest
 
-from cogniverse_agents.graph.doc_extractor import DocExtractor
+from cogniverse_agents.graph.doc_extractor import DocExtractor, split_text
 from cogniverse_agents.graph.graph_schema import (
     CODE_MODALITY,
     DOCUMENT_MODALITY,
@@ -89,7 +89,7 @@ def _anchor(modality: str = DOCUMENT_MODALITY) -> Mention:
 
 def _two_chunk_text() -> str:
     # Two paragraphs each ~1200 chars; combined > _MAX_CHARS_PER_CHUNK (2000),
-    # so _chunk_text yields exactly two chunks, one carrying 'Alpha', one 'Beta'.
+    # so split_text yields exactly two chunks, one carrying 'Alpha', one 'Beta'.
     para1 = "Alpha " + ("filler " * 200)
     para2 = "Beta " + ("padding " * 200)
     return f"{para1}\n\n{para2}"
@@ -99,6 +99,27 @@ def _extractor(claims) -> DocExtractor:
     ext = DocExtractor(claim_extractor=claims)
     ext._gliner = _StubGliner()  # inject; skip the sidecar/local load
     return ext
+
+
+def test_splitting_keeps_all_text_and_a_piece_splits_to_itself():
+    """Extracting piece by piece sends the same requests as extracting whole:
+    short paragraphs share a piece, a long one is cut, blank ones vanish."""
+    text = (
+        f"  Intro line.\n \n\nSecond line.\n\n{'x' * 1990}\n\n   \n\n"
+        f"{'word ' * 800}\n\nTail."
+    )
+
+    pieces = split_text(text)
+
+    assert pieces == [
+        "Intro line.\n\nSecond line.",
+        "x" * 1990,
+        ("word " * 400).strip(),
+        ("word " * 400).strip(),
+        "Tail.",
+    ]
+    assert [split_text(piece) for piece in pieces] == [[piece] for piece in pieces]
+    assert split_text(" \n\n \n") == []
 
 
 def test_entity_pass_yields_per_chunk_entities():

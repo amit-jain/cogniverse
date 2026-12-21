@@ -20,7 +20,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from cogniverse_agents.graph.doc_extractor import ClaimExtractionResult
+from cogniverse_agents.graph.doc_extractor import split_text
 from cogniverse_agents.graph.graph_schema import (
     CLAIM_SEGMENT_MODALITIES,
     DOCUMENT_MODALITY,
@@ -64,10 +64,12 @@ router = APIRouter()
 MAX_UPLOAD_BYTES = 5 * 1024**3  # 5 GiB
 _UPLOAD_CHUNK = 8 * 1024 * 1024  # 8 MiB
 
-# Per-segment KG extraction fans GLiNER (pass 1) and the DSPy claim LLM (pass 2)
-# across segments. Bound the in-flight count so a long video's hundreds of
-# segments don't flood the sidecar / LM with unbounded concurrent requests.
-_KG_EXTRACT_CONCURRENCY = 8
+# How many text pieces each KG pass has in flight. The claim model batches, so
+# eight pieces finish six times as many a minute as one (37 against 6). The
+# name service runs one model on CPU and finishes fewer the more it is sent at
+# once (57 a minute one by one, 35 at eight).
+_KG_NAMES_CONCURRENCY = 1
+_KG_CLAIMS_CONCURRENCY = 8
 
 # Wraps the whole per-segment KG pass. Every span the claim extractor emits
 # below it — including the promoted recursive-LM run — hangs off this one.
@@ -1477,21 +1479,58 @@ def _prune_failed_backrefs(
     return failed_bare
 
 
+async def _extract_pieces(
+    extract: Callable[..., Any],
+    pieces: List[Dict[str, Any]],
+    *,
+    concurrency: int,
+    on_progress: Callable[[], None],
+) -> List[Any]:
+    """``extract(**piece)`` for every piece off the loop, results in order.
+
+    ``on_progress`` is called after each finished piece. The first failure is
+    raised once the pieces already running have ended; a failure or a
+    cancellation starts no further piece.
+    """
+    sem = asyncio.Semaphore(concurrency)
+    failures: List[Exception] = []
+
+    async def _one(piece: Dict[str, Any]) -> Any:
+        async with sem:
+            if failures:
+                return None
+            try:
+                result = await asyncio.to_thread(extract, **piece)
+            except Exception as exc:
+                failures.append(exc)
+                return None
+        on_progress()
+        return result
+
+    results = await asyncio.gather(*(_one(piece) for piece in pieces))
+    if failures:
+        raise failures[0]
+    return results
+
+
 async def _extract_graph_per_segment(
     processing_results: Dict[str, Any],
     source_doc_id: str,
     tenant_id: str,
     config_manager: ConfigManager,
+    on_progress: Callable[[], None] = lambda: None,
 ) -> Dict[str, Any]:
     """Run per-segment KG extraction, cross-modal linking, and upsert.
 
-    For every ``SegmentRecord`` yielded by ``_iter_segments_for_graph``,
-    invoke ``DocExtractor.extract_from_text(..., segment_anchor=...)`` and
-    accumulate the resulting nodes and edges into a single
+    Every ``SegmentRecord`` yielded by ``_iter_segments_for_graph`` is split
+    into text pieces, names are extracted from every piece and then claims,
+    and the nodes and edges accumulate in text order into a single
     ``ExtractionResult``. ``CrossModalLinker.link`` then adds ``same_as``
     edges across modalities. Finally, ``GraphManager.upsert`` persists the
     full result and per-segment back-refs are PATCHed onto the
     corresponding content documents in Vespa.
+
+    ``on_progress`` is called each time a pass finishes a piece.
     """
     import time as _time
 
@@ -1540,6 +1579,7 @@ async def _extract_graph_per_segment(
                 CrossModalLinker=CrossModalLinker,
                 ExtractionResult=ExtractionResult,
                 graph_router=graph_router,
+                on_progress=on_progress,
             )
             return result
         finally:
@@ -1570,6 +1610,7 @@ async def _extract_graph_per_segment_inner(
     CrossModalLinker,
     ExtractionResult,
     graph_router,
+    on_progress: Callable[[], None] = lambda: None,
 ) -> Dict[str, Any]:
     """Inner implementation — wrapped by ``_extract_graph_per_segment``
     in a Phoenix span. Split out so the outer function's span lifetime
@@ -1635,92 +1676,96 @@ async def _extract_graph_per_segment_inner(
         if isinstance(processing_results.get("keyframes"), dict)
         else type(processing_results.get("keyframes")).__name__,
     )
-    # Two-pass extraction so the per-segment GLiNER + DSPy claim calls
-    # parallelise instead of running one segment at a time. Pass 1 (entities)
-    # has no cross-segment dependency; pass 2 (claims) needs the coreference
-    # prior pool, which is reconstructed from pass 1 in segment order — so the
-    # claim hints, and the extracted graph, are identical to the serial path.
-    sem = asyncio.Semaphore(_KG_EXTRACT_CONCURRENCY)
+    # Two passes over the text pieces of every segment. Pass 1 (names) has no
+    # dependency between pieces; pass 2 (claims) needs the coreference prior
+    # pool, reconstructed from pass 1 in segment order — so the claim hints, and
+    # the extracted graph, are identical to extracting one segment at a time.
+    pieces = [
+        (index, piece)
+        for index, record in enumerate(segments_list)
+        for piece in split_text(record.text)
+    ]
 
-    async def _entities(record):
-        # GLiNER HTTP (up to 240s/call) is blocking — run in a worker thread so
-        # the worker's SIGTERM handling / Redis claim keeps breathing.
-        async with sem:
-            return await asyncio.to_thread(
-                doc_ext.extract_entities_from_text,
-                text=record.text,
-                tenant_id=tenant_id,
-                source_doc_id=source_doc_id,
-                segment_anchor=record.segment_anchor,
-            )
+    def _call(index: int, piece: str) -> Dict[str, Any]:
+        return {
+            "text": piece,
+            "tenant_id": tenant_id,
+            "source_doc_id": source_doc_id,
+            "segment_anchor": segments_list[index].segment_anchor,
+        }
 
-    segment_entities = await asyncio.gather(
-        *(_entities(record) for record in segments_list),
-        return_exceptions=True,
+    piece_entities = await _extract_pieces(
+        doc_ext.extract_entities_from_text,
+        [_call(index, piece) for index, piece in pieces],
+        concurrency=_KG_NAMES_CONCURRENCY,
+        on_progress=on_progress,
     )
-    # Settle every segment before propagating — a bare gather raises the first
-    # segment's failure (e.g. a total GLiNER outage) while sibling to_thread KG
-    # calls keep running detached in the shared executor, wasting sidecar work
-    # and, under a hung sidecar, throttling unrelated offloads process-wide.
-    for ents in segment_entities:
-        if isinstance(ents, BaseException):
-            raise ents
+
+    # A name found in several pieces of a segment is one node, the first one's.
+    segment_nodes: List[List[Any]] = [[] for _ in segments_list]
+    segment_names: List[set[str]] = [set() for _ in segments_list]
+    for (index, _), ents in zip(pieces, piece_entities):
+        for node in ents.nodes:
+            if node.name.lower() not in segment_names[index]:
+                segment_names[index].add(node.name.lower())
+                segment_nodes[index].append(node)
 
     # Reconstruct each segment's prior-entity pool IN ORDER: segment N sees the
     # deduped union of entity names from segments 0..N-1, exactly the serial
     # entity_pool state when that segment was processed — so coreference (``She``
     # → ``Marie Curie`` from an earlier segment) resolves identically.
     priors: List[List[str]] = []
-    for ents in segment_entities:
+    for nodes in segment_nodes:
         priors.append(list(entity_pool))
-        for n in ents.nodes:
+        for n in nodes:
             if n.name.lower() not in entity_pool_seen:
                 entity_pool.append(n.name)
                 entity_pool_seen.add(n.name.lower())
 
-    async def _claims(record, ents, prior):
-        if not _should_extract_claims_for_modality(record.segment_anchor.modality):
-            return ClaimExtractionResult()
-        # The DSPy claim LLM call is blocking — same off-loop treatment.
-        async with sem:
-            return await asyncio.to_thread(
-                doc_ext.extract_claims_from_text,
-                text=record.text,
-                segment_entities=ents,
-                prior_entities=prior,
-                tenant_id=tenant_id,
-                source_doc_id=source_doc_id,
-                segment_anchor=record.segment_anchor,
-            )
-
-    segment_edges = await asyncio.gather(
-        *(
-            _claims(record, ents, prior)
-            for record, ents, prior in zip(segments_list, segment_entities, priors)
-        ),
-        return_exceptions=True,
+    claim_pieces = [
+        (index, piece, ents)
+        for (index, piece), ents in zip(pieces, piece_entities)
+        if _should_extract_claims_for_modality(
+            segments_list[index].segment_anchor.modality
+        )
+    ]
+    piece_claims = await _extract_pieces(
+        doc_ext.extract_claims_from_text,
+        [
+            {
+                **_call(index, piece),
+                "segment_entities": ents,
+                "prior_entities": priors[index],
+            }
+            for index, piece, ents in claim_pieces
+        ],
+        concurrency=_KG_CLAIMS_CONCURRENCY,
+        on_progress=on_progress,
     )
-    # Settle every segment before propagating, same as the entity pass above.
-    for edges in segment_edges:
-        if isinstance(edges, BaseException):
-            raise edges
-
-    def _claim_edges_and_failures(result: ClaimExtractionResult) -> tuple[list, int]:
-        return list(result.edges), result.claim_segments_failed
+    segment_edges: List[List[Any]] = [[] for _ in segments_list]
+    failed_pieces = [0] * len(segments_list)
+    for (index, _, _), claims in zip(claim_pieces, piece_claims):
+        segment_edges[index].extend(claims.edges)
+        failed_pieces[index] += claims.claim_segments_failed
+    if any(failed_pieces):
+        logger.warning(
+            "Claims missing from %d of %d text pieces of source %r",
+            sum(failed_pieces),
+            len(claim_pieces),
+            source_doc_id,
+        )
 
     # Accumulate in segment order — identical ordering to the serial path.
-    claim_segments_failed = 0
-    for record, ents, edges in zip(segments_list, segment_entities, segment_edges):
-        claim_edges, failed = _claim_edges_and_failures(edges)
-        claim_segments_failed += failed
-        accumulated_nodes.extend(ents.nodes)
+    claim_segments_failed = sum(1 for failed in failed_pieces if failed)
+    for record, nodes, claim_edges in zip(segments_list, segment_nodes, segment_edges):
+        accumulated_nodes.extend(nodes)
         accumulated_edges.extend(claim_edges)
 
         bucket = backrefs_by_segment.setdefault(
             record.segment_anchor.segment_id,
             {"entity_ids": [], "relation_ids": [], "claim_ids": []},
         )
-        for node in ents.nodes:
+        for node in nodes:
             if node.node_id not in bucket["entity_ids"]:
                 bucket["entity_ids"].append(node.node_id)
         for edge in claim_edges:

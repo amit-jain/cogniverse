@@ -25,6 +25,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2174,9 +2175,10 @@ class TestGraphStageDurability:
             )
             assert await idempotency.get_done_ingest_id(redis, job.sha) is None
 
-    @pytest.mark.asyncio
-    @pytest.mark.no_shared_vespa
-    async def test_hung_graph_is_cancelled_after_its_deadline(self, monkeypatch):
+    @pytest.fixture
+    def run_graph_stage(self, monkeypatch):
+        """Runs the default processor over a stub pipeline with ``graph`` as
+        its extraction, bounded by a ``limit_s`` graph limit."""
         from cogniverse_runtime.ingestion_worker import worker
 
         class Pipeline:
@@ -2189,9 +2191,9 @@ class TestGraphStageDurability:
             async def process_video_async(self, path, source_uri=None):
                 return {
                     "status": "success",
-                    "video_id": "video-hung-graph",
+                    "video_id": "video-graph-limit",
                     "results": {
-                        "video_id": "video-hung-graph",
+                        "video_id": "video-graph-limit",
                         "embeddings": {"documents_fed": 1},
                     },
                 }
@@ -2201,63 +2203,122 @@ class TestGraphStageDurability:
                 pass
 
             def localize(self, url):
-                return "/tmp/video-hung-graph.mp4"
-
-        graph_started = asyncio.Event()
-        graph_cancelled = asyncio.Event()
-        marked = []
-
-        async def hung_graph(**kwargs):
-            assert marked == [("0-graph-hung", "ing-graph-hung")]
-            graph_started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                graph_cancelled.set()
-
-        async def mark_graph_pending(job):
-            marked.append((job.message_id, job.ingest_id))
+                return "/tmp/video-graph-limit.mp4"
 
         monkeypatch.setattr(
             "cogniverse_runtime.ingestion.pipeline.VideoIngestionPipeline", Pipeline
         )
         monkeypatch.setattr("cogniverse_core.common.media.MediaLocator", Locator)
         monkeypatch.setattr(
-            "cogniverse_runtime.routers.ingestion._extract_graph_per_segment",
-            hung_graph,
-        )
-        monkeypatch.setattr(
             worker,
             "_prepare_job_context",
             lambda service_urls, *, schemas_dir: (object(), object()),
         )
-        job = queue.IngestJob(
-            message_id="0-graph-hung",
-            ingest_id="ing-graph-hung",
-            source_url="s3://media/video-hung-graph.mp4",
-            profile="video",
-            tenant_id="acme:hung",
-            sha="sha-graph-hung",
-        )
+        marked: list = []
 
-        with pytest.raises(
-            worker.GraphStageIncomplete,
-            match="graph extraction exceeded the 0.05s deadline",
-        ):
-            await asyncio.wait_for(
+        async def mark_graph_pending(job):
+            marked.append((job.message_id, job.ingest_id))
+
+        async def _run(graph, *, limit_s):
+            monkeypatch.setattr(
+                "cogniverse_runtime.routers.ingestion._extract_graph_per_segment",
+                graph,
+            )
+            return await asyncio.wait_for(
                 worker._default_processor(
-                    job,
+                    queue.IngestJob(
+                        message_id="0-graph-limit",
+                        ingest_id="ing-graph-limit",
+                        source_url="s3://media/video-graph-limit.mp4",
+                        profile="video",
+                        tenant_id="acme:limit",
+                        sha="sha-graph-limit",
+                    ),
                     service_urls=None,
                     mark_graph_pending=mark_graph_pending,
-                    graph_deadline_s=0.05,
+                    graph_deadline_s=limit_s,
                     schemas_dir=SCHEMAS_DIR,
                 ),
-                timeout=1,
+                timeout=5,
             )
 
-        assert graph_started.is_set()
+        return SimpleNamespace(run=_run, marked=marked)
+
+    @pytest.mark.asyncio
+    @pytest.mark.no_shared_vespa
+    @pytest.mark.parametrize("pieces_before_hanging", [0, 3])
+    async def test_hung_graph_is_cancelled_after_its_deadline(
+        self, run_graph_stage, pieces_before_hanging
+    ):
+        from cogniverse_runtime.ingestion_worker import worker
+
+        graph_cancelled = asyncio.Event()
+        finished = []
+
+        async def hung_graph(*, on_progress, **kwargs):
+            assert run_graph_stage.marked == [("0-graph-limit", "ing-graph-limit")]
+            for _ in range(pieces_before_hanging):
+                await asyncio.sleep(0.01)
+                on_progress()
+                finished.append(1)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                graph_cancelled.set()
+
+        with pytest.raises(worker.GraphStageIncomplete) as failure:
+            await run_graph_stage.run(hung_graph, limit_s=0.05)
+
+        assert str(failure.value) == (
+            "graph extraction made no progress for 0.05s for ingest ing-graph-limit"
+        )
         assert graph_cancelled.is_set()
-        assert marked == [("0-graph-hung", "ing-graph-hung")]
+        assert len(finished) == pieces_before_hanging
+        assert run_graph_stage.marked == [("0-graph-limit", "ing-graph-limit")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.no_shared_vespa
+    async def test_a_graph_that_keeps_finishing_pieces_outlives_the_limit(
+        self, run_graph_stage
+    ):
+        """Twelve pieces at a quarter of the limit each take three limits in
+        all: a long document completes as long as it advances."""
+        elapsed = []
+
+        async def long_graph(*, on_progress, **kwargs):
+            started = time.monotonic()
+            for _ in range(12):
+                await asyncio.sleep(0.05)
+                on_progress()
+            elapsed.append(time.monotonic() - started)
+            return {"nodes_upserted": 24, "edges_upserted": 12, "graph_failed": 0}
+
+        result = await run_graph_stage.run(long_graph, limit_s=0.2)
+
+        assert elapsed[0] >= 0.6
+        assert {key: result[key] for key in result if key.startswith("graph_")} == {
+            "graph_nodes": 24,
+            "graph_edges": 12,
+            "graph_failed": 0,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.no_shared_vespa
+    async def test_a_timeout_inside_the_graph_stage_is_named_as_its_cause(
+        self, run_graph_stage
+    ):
+        from cogniverse_runtime.ingestion_worker import worker
+
+        async def store_times_out(**kwargs):
+            raise TimeoutError("graph feed timed out after 30s")
+
+        with pytest.raises(worker.GraphStageIncomplete) as failure:
+            await run_graph_stage.run(store_times_out, limit_s=5)
+
+        assert str(failure.value) == (
+            "graph extraction failed for ingest ing-graph-limit: "
+            "TimeoutError: graph feed timed out after 30s"
+        )
 
     @pytest.mark.asyncio
     async def test_real_vespa_content_survives_retry_and_completes_with_graph(

@@ -9,7 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from cogniverse_agents.graph.code_extractor import CodeExtractor
-from cogniverse_agents.graph.doc_extractor import DocExtractor, _is_blocked_entity
+from cogniverse_agents.graph.doc_extractor import (
+    DocExtractor,
+    _is_blocked_entity,
+    split_text,
+)
 from cogniverse_agents.graph.graph_schema import (
     Edge,
     Node,
@@ -364,9 +368,7 @@ class TestDocExtractor:
             )
 
     def test_chunks_long_text(self):
-        extractor = DocExtractor()
-        chunks = extractor._chunk_text("A" * 5000)
-        assert len(chunks) >= 2
+        assert split_text("A" * 5000) == ["A" * 2000, "A" * 2000, "A" * 1000]
 
     def test_extract_from_text_emits_no_edges_without_claim_extractor(self):
         """Without a ClaimExtractor wired in, DocExtractor produces nodes only.

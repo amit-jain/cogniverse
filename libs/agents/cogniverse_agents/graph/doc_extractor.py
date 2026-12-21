@@ -222,6 +222,35 @@ def supported_extensions() -> Set[str]:
     return _TEXT_EXTENSIONS | _PDF_EXTENSIONS
 
 
+def split_text(text: str) -> List[str]:
+    """Split text into paragraph-aware pieces of at most _MAX_CHARS_PER_CHUNK.
+
+    Splitting a piece again returns that piece, so a caller can extract a
+    document piece by piece and get what extracting it whole gives.
+    """
+    pieces: List[str] = []
+    current = ""
+    for para in (p.strip() for p in re.split(r"\n\s*\n", text)):
+        if not para:
+            continue
+        if len(current) + len(para) + 2 <= _MAX_CHARS_PER_CHUNK:
+            current = f"{current}\n\n{para}" if current else para
+            continue
+        if current:
+            pieces.append(current)
+        current = para
+        if len(para) > _MAX_CHARS_PER_CHUNK:
+            cuts = (
+                para[i : i + _MAX_CHARS_PER_CHUNK].strip()
+                for i in range(0, len(para), _MAX_CHARS_PER_CHUNK)
+            )
+            pieces.extend(cut for cut in cuts if cut)
+            current = ""
+    if current:
+        pieces.append(current)
+    return pieces
+
+
 class DocExtractor:
     """Extract entities (and via ClaimExtractor, SPO edges) from text segments."""
 
@@ -438,7 +467,7 @@ class DocExtractor:
         gliner_chunks = 0
         gliner_failures = 0
 
-        for chunk_index, chunk in enumerate(self._chunk_text(text), start=1):
+        for chunk_index, chunk in enumerate(split_text(text), start=1):
             entities_in_chunk: List[Tuple[str, str]] = []
 
             gliner_chunks += 1
@@ -538,7 +567,7 @@ class DocExtractor:
         prior = prior_entities or []
         segment_failed = False
 
-        for chunk_i, chunk in enumerate(self._chunk_text(text)):
+        for chunk_i, chunk in enumerate(split_text(text)):
             chunk_hints = (
                 per_chunk_entity_names[chunk_i]
                 if chunk_i < len(per_chunk_entity_names)
@@ -577,27 +606,6 @@ class DocExtractor:
             edges=edges,
             claim_segments_failed=1 if segment_failed else 0,
         )
-
-    def _chunk_text(self, text: str) -> List[str]:
-        """Split text into paragraph-aware chunks of at most _MAX_CHARS_PER_CHUNK."""
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-        chunks: List[str] = []
-        current = ""
-        for para in paragraphs:
-            if len(current) + len(para) + 2 > _MAX_CHARS_PER_CHUNK:
-                if current:
-                    chunks.append(current)
-                if len(para) > _MAX_CHARS_PER_CHUNK:
-                    for i in range(0, len(para), _MAX_CHARS_PER_CHUNK):
-                        chunks.append(para[i : i + _MAX_CHARS_PER_CHUNK])
-                    current = ""
-                else:
-                    current = para
-            else:
-                current = f"{current}\n\n{para}" if current else para
-        if current:
-            chunks.append(current)
-        return chunks
 
 
 class ClaimExtractorProtocol:
