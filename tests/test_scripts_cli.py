@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import json
 import logging
 import os
 import re
@@ -1051,6 +1052,50 @@ class TestGenerateTabbedHtmlReport:
     def test_format_metric_badge_thresholds(self, mod, mrr, expected):
         assert mod.format_metric_badge(mrr) == expected
 
+    def test_tabs_are_the_profiles_and_strategies_of_the_results(
+        self, mod, monkeypatch, tmp_path
+    ):
+        monkeypatch.chdir(tmp_path)
+        query = {
+            "query": "a red tram",
+            "expected": ["v1"],
+            "results": ["v1"],
+            "metrics": {"mrr": 1.0},
+        }
+        ran = {"queries": [query], "aggregate_metrics": {"mrr": {"mean": 1.0}}}
+        results = tmp_path / "results.json"
+        results.write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "profile": "clips_30s",
+                            "strategies": {
+                                "binary_binary": {"name": "Binary Visual", **ran},
+                                "bm25_only": {"name": "Text Only", **ran},
+                            },
+                        },
+                        {"profile": "clips_6s", "strategies": None, **ran},
+                    ]
+                }
+            )
+        )
+
+        mod.generate_html_report(str(results))
+
+        [report] = (tmp_path / "outputs").rglob("*.html")
+        html = report.read_text()
+        assert re.findall(r"showProfile\('([^']+)'\)\">([^<]+)<", html) == [
+            ("clips_30s", "clips_30s"),
+            ("clips_6s", "clips_6s"),
+        ]
+        assert re.findall(r"showStrategy\('([^']+)', '([^']+)'\)\">([^<]+)<", html) == [
+            ("clips_30s", "binary_binary", "Binary Visual"),
+            ("clips_30s", "bm25_only", "Text Only"),
+            ("clips_6s", "default", "Default"),
+        ]
+        assert html.count("<td>a red tram</td>") == 3
+
 
 _OWNER_PID_LABEL = "cogniverse-test-owner-pid"
 _TINY_IMAGE = "busybox:1.36"
@@ -1412,9 +1457,18 @@ class TestSetupEvaluationScriptContract:
         assert tokens[tokens.index("--strategies") + 1] == "binary_binary"
 
         profile = tokens[tokens.index("--profiles") + 1]
-        assert profile == "video_colpali_smol500_mv_frame"
-        schema = _SCRIPTS.parent / "configs" / "schemas" / f"{profile}_schema.json"
-        assert schema.exists(), schema
+        shipped = json.loads((_SCRIPTS.parent / "configs/config.json").read_text())
+        backend = shipped["backend"]
+        assert profile == backend["default_profiles"]["video"]["profile"]
+        schema = backend["profiles"][profile]["schema_name"]
+        assert "binary_binary" in {
+            rank_profile["name"]
+            for rank_profile in json.loads(
+                (
+                    _SCRIPTS.parent / "configs" / "schemas" / f"{schema}_schema.json"
+                ).read_text()
+            )["rank_profiles"]
+        }
 
 
 def test_release_manifest_imports_only_root_declared_distributions():

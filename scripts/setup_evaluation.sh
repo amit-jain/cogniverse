@@ -149,7 +149,7 @@ echo -e "${GREEN}✓ Sample dataset created${NC}"
 # Step 6: Run quick test
 echo -e "\n${YELLOW}Step 6: Running quick test evaluation...${NC}"
 
-uv run python scripts/run_experiments_with_visualization.py --tenant-id "${TENANT_ID:-acme:acme}" --dataset-name sample_eval --profiles video_colpali_smol500_mv_frame --strategies binary_binary
+uv run python scripts/run_experiments_with_visualization.py --tenant-id "${TENANT_ID:-acme:acme}" --dataset-name sample_eval --profiles video_embeddinggemma2_sv_chunk_30s --strategies binary_binary
 
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}✓ Test evaluation completed successfully${NC}"

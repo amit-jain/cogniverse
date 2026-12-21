@@ -513,7 +513,7 @@ function CreateProfile({
         <div className="inline-form">
           <label>
             Profile name
-            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="custom_colpali" />
+            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="custom_chunks" />
           </label>
           <Choice
             label="Type"
@@ -527,7 +527,7 @@ function CreateProfile({
               required
               value={fields.schemaName}
               onChange={(e) => set('schemaName')(e.target.value)}
-              placeholder="video_colpali_smol500_mv_frame"
+              placeholder="video_embeddinggemma2_sv_chunk_30s"
             />
           </label>
           <label>
@@ -536,7 +536,7 @@ function CreateProfile({
               required
               value={fields.embeddingModel}
               onChange={(e) => set('embeddingModel')(e.target.value)}
-              placeholder="TomoroAI/tomoro-colqwen3-embed-4b"
+              placeholder="google/embeddinggemma-2"
             />
           </label>
           <Choice

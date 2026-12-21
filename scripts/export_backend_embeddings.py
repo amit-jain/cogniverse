@@ -373,7 +373,7 @@ def main():
         "--base-schema",
         required=True,
         help=(
-            "Base schema name (e.g. video_colpali_smol500_mv_frame). "
+            "Base schema name (e.g. video_embeddinggemma2_sv_chunk_30s). "
             "The export targets the tenant-scoped form "
             "``{base_schema}_{sanitised_tenant}``."
         ),
@@ -395,7 +395,7 @@ def main():
     parser.add_argument("--filter-value", help="Filter field value")
     parser.add_argument(
         "--profile",
-        help="Strategy profile used for encoding (e.g., video_colpali_smol500_mv_frame)",
+        help="Strategy profile used for encoding (e.g., video_embeddinggemma2_sv_chunk_30s)",
     )
     parser.add_argument(
         "--reduction-method",

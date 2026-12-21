@@ -125,7 +125,7 @@ describe('goldenSetFromDataset', () => {
           expected_videos: ['harbour_tour'],
           relevance_scores: { harbour_tour: 1 },
           avg_relevance: 0.8,
-          profile: 'image_colpali_mv',
+          profile: 'image_embeddinggemma2_sv',
           modality: 'image',
           timestamp: '2026-10-08T09:06:00+00:00',
         },

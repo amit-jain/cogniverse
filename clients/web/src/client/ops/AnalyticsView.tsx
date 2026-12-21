@@ -638,7 +638,7 @@ function HeatmapSection({ traces }: { traces: Trace[] }) {
       <details className="explainer">
         <summary>About profile and strategy</summary>
         <p>
-          Profile is the processing profile a search ran with (for example video_colpali_smol500_mv_frame), and
+          Profile is the processing profile a search ran with (for example video_embeddinggemma2_sv_chunk_30s), and
           strategy its ranking strategy (for example hybrid or bm25). Only search traces record them; other traces
           read "unknown", as do traces whose attributes were not captured.
         </p>

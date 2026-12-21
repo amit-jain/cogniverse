@@ -3,7 +3,7 @@
     "response_cache_ttl_seconds": 3600,
     "response_cache_max_entries": 1024
   },
-  "active_video_profile": "video_colpali_smol500_mv_frame",
+  "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
   "agents": {
     "search_agent": {
       "url": "http://localhost:8002",
@@ -541,6 +541,113 @@
     "url": "http://localhost",
     "port": 8080,
     "profiles": {
+      "video_embeddinggemma2_sv_chunk_30s": {
+        "type": "video",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Each chunk also stores what is spoken in it and a short description written by the vllm_llm_pro vision chat service. Served by the vllm_omni_embed service.",
+        "default_ranking": "default",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": true,
+          "generate_descriptions": true,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "SingleVectorSegmentationStrategy",
+            "params": {
+              "strategy": "chunks",
+              "segment_duration": 30.0,
+              "segment_overlap": 1.0
+            }
+          },
+          "transcription": {
+            "class": "AudioTranscriptionStrategy",
+            "params": {
+              "model": "openai/whisper-large-v3-turbo"
+            }
+          },
+          "description": {
+            "class": "ChunkDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "SingleVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed",
+          "transcription": "vllm_asr",
+          "description": "vllm_llm_pro",
+          "voice_detection": "clap_embed"
+        },
+        "model_specific": {
+          "chunk_duration": 30.0
+        },
+        "schema_config": {
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
+      "image_embeddinggemma2_sv": {
+        "default_ranking": "default",
+        "type": "image",
+        "description": "EmbeddingGemma 2 single-vector image embeddings, stored as 768 sign bits. Each image is embedded into one space with text, so a text query retrieves images directly. Served by the vllm_omni_embed service.",
+        "schema_name": "image_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": true,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "ImageSegmentationStrategy",
+            "params": {
+              "max_images": 10000
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": ""
+            }
+          },
+          "embedding": {
+            "class": "MultiVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "image"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "image_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "video_colpali_smol500_mv_frame": {
         "type": "video",
         "description": "Frame-based ColPali for patch-level visual search with multi-vector embeddings. Extracts keyframes and generates 320-dim patch embeddings for fine-grained matching.",
@@ -843,7 +950,10 @@
     },
     "default_profiles": {
       "video": {
-        "profile": "video_colpali_smol500_mv_frame"
+        "profile": "video_embeddinggemma2_sv_chunk_30s"
+      },
+      "image": {
+        "profile": "image_embeddinggemma2_sv"
       },
       "code": {
         "profile": "code_lateon_mv"
