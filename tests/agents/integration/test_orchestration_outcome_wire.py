@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
+from cogniverse_agents.memory_aware_mixin import request_learning
 from cogniverse_agents.orchestrator_agent import (
     ORCHESTRATION_STEP_CONTEXT_KEY,
     AccumulatedEvidence,
@@ -341,6 +342,38 @@ async def test_every_step_is_dispatched_as_a_step_of_the_run(runtime):
         {"tenant_id": TENANT, ORCHESTRATION_STEP_CONTEXT_KEY: True},
         {"tenant_id": TENANT, ORCHESTRATION_STEP_CONTEXT_KEY: True},
     ]
+
+
+class _RecordedWorkflows:
+    def __init__(self):
+        self.queries: list[str] = []
+
+    def _find_matching_template(self, query):
+        return None
+
+    async def record_workflow_execution(self, plan):
+        self.queries.append(plan.original_query)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_does_not_learn_leaves_nothing_and_tells_its_steps(runtime):
+    runtime.agent.workflow_intelligence = _RecordedWorkflows()
+
+    learned = await _process(runtime, "fine")
+    with request_learning(False):
+        unlearned = await _process(runtime, "fine")
+        unlearned_empty = await _process(runtime, "empty")
+
+    assert (unlearned["status"], unlearned["answer"]) == (
+        learned["status"],
+        learned["answer"],
+    )
+    assert unlearned_empty["status"] == "success"
+    assert runtime.memory_writes == [("fine", REMEMBERED_PLAN)]
+    assert runtime.failure_writes == []
+    assert runtime.agent.workflow_intelligence.queries == ["fine"]
+    step = {"tenant_id": TENANT, ORCHESTRATION_STEP_CONTEXT_KEY: True}
+    assert runtime.contexts == [step] * 2 + [{**step, "learn": False}] * 4
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ similar request, as the statement the planner's prompt carries.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import uuid
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
+from cogniverse_agents.memory_aware_mixin import request_learning
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -121,4 +123,45 @@ async def test_a_request_that_found_nothing_is_remembered_as_a_failure(planner):
     assert await planner.past_outcomes(query, MEMORY_TENANT_ID) == (
         f"1. FAILURE - Failed attempt: {query}. Error encountered: nothing "
         f"found: document for '{query}' found 0; code for 'lamp timer' found 0"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_does_not_learn_recalls_but_remembers_nothing(planner):
+    """Beside a learning request on the same shared planner, only the learning
+    one is remembered, and both read what was remembered before."""
+    token = uuid.uuid4().hex[:8]
+    known = f"compare the tide tables with the tide code {token}"
+    planner.remember_plan(known, MEMORY_TENANT_ID, [("document", known, 1)])
+    assert await drain_background_memory_writes(60.0) is True
+    remembered = (
+        f"SUCCESS - Successfully answered: {known}. The answer was: "
+        f"document for '{known}' found 1"
+    )
+
+    together = asyncio.Barrier(2)
+
+    async def ask(learn: bool) -> str:
+        with request_learning(learn):
+            recalled = await planner.past_outcomes(known, MEMORY_TENANT_ID)
+            await together.wait()
+            query = f"tide question learn={learn} {token}"
+            planner.remember_plan(query, MEMORY_TENANT_ID, [("code", query, 1)])
+            await together.wait()
+            return recalled
+
+    assert await asyncio.gather(ask(True), ask(False)) == [f"1. {remembered}"] * 2
+    assert await drain_background_memory_writes(60.0) is True
+
+    planner.set_tenant_for_context(MEMORY_TENANT_ID)
+    stored = planner.memory_manager.get_all_memories(
+        tenant_id=MEMORY_TENANT_ID, agent_name=planner._memory_agent_name
+    )
+    learned = f"tide question learn=True {token}"
+    assert sorted(row["memory"] for row in stored) == sorted(
+        [
+            remembered,
+            f"SUCCESS - Successfully answered: {learned}. The answer was: "
+            f"code for '{learned}' found 1",
+        ]
     )

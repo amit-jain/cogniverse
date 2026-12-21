@@ -2043,12 +2043,23 @@ class AgentDispatcher:
         where the adapter knows them, the fields the LM never produced —
         rather than an answer assembled from placeholders.
 
+        ``context["learn"]`` false answers the request and keeps nothing it
+        teaches: no agent memory, no workflow record, no wiki page.
+
         Raises:
-            ValueError: If agent is not found or has no supported execution path.
+            ValueError: If agent is not found or has no supported execution
+                path, or ``context["learn"]`` is not a boolean.
             AgentRegistryUnavailableError: If the shared registry cannot be read.
         """
+        from cogniverse_agents.memory_aware_mixin import (
+            clear_request_tenant,
+            learning_from,
+            request_learning,
+        )
+
         if context is None:
             context = {}
+        learn = learning_from(context)
 
         await self.refresh_agent_registry()
         agent = self._registry.get_agent(agent_name)
@@ -2061,7 +2072,6 @@ class AgentDispatcher:
 
         from dspy.utils.exceptions import AdapterParseError
 
-        from cogniverse_agents.memory_aware_mixin import clear_request_tenant
         from cogniverse_foundation.config.lm_output_budget import (
             bound_output_token_budget,
             output_token_budget_from,
@@ -2075,6 +2085,7 @@ class AgentDispatcher:
                 tenant_span_context(canonical_tenant_id(tenant_id)),
                 tier_degradation_context() as degradation,
                 bound_output_token_budget(output_budget),
+                request_learning(learn),
             ):
                 try:
                     result = await self._dispatch_for_tenant(
@@ -2298,13 +2309,14 @@ class AgentDispatcher:
                 tenant_id, str(context_id), query, result
             )
 
+        from cogniverse_agents.memory_aware_mixin import request_learns
         from cogniverse_agents.orchestrator_agent import (
             ORCHESTRATION_STEP_CONTEXT_KEY,
         )
 
         # A run is one interaction: its steps are filed with it, by the
         # dispatch that started it, never one by one while it is running.
-        if not context.get(ORCHESTRATION_STEP_CONTEXT_KEY):
+        if request_learns() and not context.get(ORCHESTRATION_STEP_CONTEXT_KEY):
             self._spawn_background(
                 self._maybe_auto_file_wiki(query, result, agent_name, tenant_id)
             )

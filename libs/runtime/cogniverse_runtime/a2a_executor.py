@@ -52,43 +52,48 @@ async def stream_agent_events(
     A workflow's final or error event is delivered after its task ended, and
     a workflow that stopped at a cancellation ends with a final event carrying
     the cancelled-workflow result.
+
+    ``context["learn"]`` binds the stream as it does ``AgentDispatcher.dispatch``.
     """
-    events = _agent_events(
-        dispatcher, agent_name, query, tenant_id, context, request_seed
-    )
-    if not dispatcher.is_workflow_agent(agent_name):
-        async with contextlib.aclosing(events):
-            async for event in events:
-                yield event
-        return
-    terminal: Optional[Dict[str, Any]] = None
-    try:
-        async with dispatcher.workflow_run(agent_name, context, tenant_id) as run:
+    from cogniverse_agents.memory_aware_mixin import learning_from, request_learning
+
+    with request_learning(learning_from(context or {})):
+        events = _agent_events(
+            dispatcher, agent_name, query, tenant_id, context, request_seed
+        )
+        if not dispatcher.is_workflow_agent(agent_name):
             async with contextlib.aclosing(events):
                 async for event in events:
-                    event_type = event.get("type")
-                    if (
-                        run is not None
-                        and event_type == "error"
-                        and event.get("error_type") == TaskCancelled.__name__
-                    ):
-                        raise TaskCancelled(
-                            run.workflow_id, run.queue.cancellation_token.reason
-                        )
-                    if event_type in ("final", "error"):
-                        if run is not None and event_type == "error":
-                            run.error = str(event.get("error_type") or "error")
-                        terminal = event
-                        break
                     yield event
-    except TaskCancelled as cancelled:
-        yield {
-            "type": "final",
-            "data": cancelled_workflow_envelope(agent_name, cancelled),
-        }
-        return
-    if terminal is not None:
-        yield terminal
+            return
+        terminal: Optional[Dict[str, Any]] = None
+        try:
+            async with dispatcher.workflow_run(agent_name, context, tenant_id) as run:
+                async with contextlib.aclosing(events):
+                    async for event in events:
+                        event_type = event.get("type")
+                        if (
+                            run is not None
+                            and event_type == "error"
+                            and event.get("error_type") == TaskCancelled.__name__
+                        ):
+                            raise TaskCancelled(
+                                run.workflow_id, run.queue.cancellation_token.reason
+                            )
+                        if event_type in ("final", "error"):
+                            if run is not None and event_type == "error":
+                                run.error = str(event.get("error_type") or "error")
+                            terminal = event
+                            break
+                        yield event
+        except TaskCancelled as cancelled:
+            yield {
+                "type": "final",
+                "data": cancelled_workflow_envelope(agent_name, cancelled),
+            }
+            return
+        if terminal is not None:
+            yield terminal
 
 
 async def _agent_events(
@@ -255,6 +260,9 @@ class CogniverseAgentExecutor(AgentExecutor):
             # one bucket, task_id falls back for one-shot tasks.
             "request_id": context.context_id or context.task_id or "",
         }
+        # As sent: a value that is not a boolean fails the task.
+        if "learn" in metadata:
+            task_context["learn"] = metadata["learn"]
 
         task_id = context.task_id or ""
         context_id = context.context_id or ""

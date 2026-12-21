@@ -1687,7 +1687,8 @@ token budget or the user, or one where a step did not answer, stores nothing.
 Every dispatch the orchestrator makes for a run carries
 `step_context(tenant_id, session_id)` as its context: the tenant, the session
 and `orchestration_step`, which tells the runtime serving it that the dispatch
-is a step of a run and not an interaction to file in the wiki on its own.
+is a step of a run and not an interaction to file in the wiki on its own. A run
+whose request does not learn (`request_learns()`) adds `learn: false`.
 
 ```text
 async def _create_plan(

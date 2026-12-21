@@ -239,6 +239,57 @@ class TestA2AMessageSend:
         assert ctx["request_id"] == "conv-canary-seed"
 
     @pytest.mark.ci_fast
+    @pytest.mark.parametrize(
+        "sent, learn",
+        [
+            ({}, {}),
+            ({"learn": False}, {"learn": False}),
+            ({"learn": "no"}, {"learn": "no"}),
+        ],
+        ids=["absent", "false", "not-a-boolean"],
+    )
+    def test_message_send_hands_the_learn_option_on_as_sent(
+        self, client, mock_dispatcher, sent, learn
+    ):
+        mock_dispatcher.dispatch = AsyncMock(
+            return_value={"status": "success", "agent": "search_agent", "results": []}
+        )
+        agent_ep = MagicMock()
+        agent_ep.capabilities = ["search"]
+        mock_dispatcher._registry.get_agent.return_value = agent_ep
+
+        response = client.post(
+            "/",
+            json={
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "role": "user",
+                        "messageId": "msg-learn",
+                        "contextId": "conv-learn",
+                        "parts": [{"kind": "text", "text": "find videos"}],
+                    },
+                    "metadata": {
+                        "agent_name": "search_agent",
+                        "tenant_id": "test_tenant",
+                        **sent,
+                    },
+                },
+            },
+        )
+
+        assert response.status_code == 200
+        assert mock_dispatcher.dispatch.call_args.kwargs["context"] == {
+            "tenant_id": "test_tenant:test_tenant",
+            "context_id": "conv-learn",
+            "conversation_history": [],
+            "request_id": "conv-learn",
+            **learn,
+        }
+
+    @pytest.mark.ci_fast
     def test_message_send_propagates_trace_context_into_dispatch(
         self, client, mock_dispatcher
     ):

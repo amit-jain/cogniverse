@@ -7,8 +7,19 @@ Handles context retrieval, memory updates, and lifecycle management.
 
 import asyncio
 import logging
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 from opentelemetry import trace as _otel_trace
 
@@ -41,6 +52,45 @@ _MEMORY_SESSION_ID: ContextVar[Optional[str]] = ContextVar(
 _MEMORY_TENANT_ID: ContextVar[Optional[str]] = ContextVar(
     "cogniverse_memory_tenant_id", default=None
 )
+_REQUEST_LEARNS: ContextVar[bool] = ContextVar(
+    "cogniverse_request_learns", default=True
+)
+
+# False in a request's context: answer it, and keep nothing it teaches.
+LEARN_CONTEXT_KEY = "learn"
+
+
+def request_learns() -> bool:
+    """Whether what the current request finds out may be kept: its outcome in
+    agent memory, its workflow, its answer in the wiki."""
+    return _REQUEST_LEARNS.get()
+
+
+@contextmanager
+def request_learning(learn: bool) -> Iterator[None]:
+    """Bind ``request_learns`` for the block."""
+    before = _REQUEST_LEARNS.get()
+    _REQUEST_LEARNS.set(learn)
+    try:
+        yield
+    finally:
+        _REQUEST_LEARNS.set(before)
+
+
+def learning_from(context: Mapping[str, Any]) -> bool:
+    """Whether a request with ``context`` learns: its own ``learn``, else that
+    of the request it is made in. A request made in one that does not learn
+    does not either.
+
+    Raises:
+        ValueError: ``context["learn"]`` is not a boolean.
+    """
+    learn = context.get(LEARN_CONTEXT_KEY, True)
+    if not isinstance(learn, bool):
+        raise ValueError(
+            f"context['{LEARN_CONTEXT_KEY}'] must be true or false, got {learn!r}"
+        )
+    return learn and request_learns()
 
 
 class MemoryBinding(NamedTuple):
@@ -848,9 +898,12 @@ class MemoryAwareMixin(ConfigManagerAware):
         """Queue ``write(*args, **kwargs)`` on the shared background writer.
 
         For memory writes the response does not need, such as
-        ``remember_success``. Returns False when the writer's queue is full
-        and the write was dropped (logged).
+        ``remember_success``. Returns False when the request does not learn
+        (``request_learns``), and when the writer's queue is full and the
+        write was dropped (logged).
         """
+        if not request_learns():
+            return False
         binding = self._request_memory_binding()
 
         def pinned_write() -> Any:
