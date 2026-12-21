@@ -48,7 +48,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.local_only]
 @pytest.fixture(scope="module")
 def qe_service(shared_vespa):
     tenant_id = f"synquery{uuid.uuid4().hex[:8]}:media"
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     title = "transformer attention mechanism"
     description = "encoder decoder architecture improves context windows"
     config_manager = make_config_manager(shared_vespa)
@@ -63,7 +63,7 @@ def qe_service(shared_vespa):
                 profile_name=profile_name,
                 type="video",
                 schema_name=profile_name,
-                embedding_type="multi_vector",
+                embedding_type="single_vector",
             )
         },
     )

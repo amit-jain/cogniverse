@@ -43,7 +43,7 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def profile_service(shared_vespa):
     tenant_id = f"synprofile{uuid.uuid4().hex[:8]}:media"
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     title = "Marie Curie discovered radium"
     description = "Marie Curie isolated radium in a Paris laboratory."
     # The stored profile overrides the shipped one of the same name, so the
@@ -51,7 +51,7 @@ def profile_service(shared_vespa):
     # must resolve for the profile to be servable. Nothing here encodes.
     config_manager = make_config_manager(
         shared_vespa,
-        inference_service_urls={"vllm_colpali": "http://inference.invalid"},
+        inference_service_urls={"vllm_omni_embed": "http://inference.invalid"},
     )
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     profiles = {
@@ -59,7 +59,7 @@ def profile_service(shared_vespa):
             profile_name=profile_name,
             type="video",
             schema_name=profile_name,
-            embedding_type="multi_vector",
+            embedding_type="single_vector",
             pipeline_config={"extract_keyframes": True},
         )
     }

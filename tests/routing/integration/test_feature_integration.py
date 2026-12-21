@@ -414,7 +414,7 @@ class TestOnlineEvaluationAllAgentTypes:
             "cogniverse.profile_selection",
             "find cat videos",
             {
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "modality": "video",
                 "intent": "search",
                 "confidence": 0.9,

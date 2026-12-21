@@ -16,7 +16,7 @@ ITEMS = [
         "description": "An outdoor athletics meet seen through a wire mesh fence. "
         "A thrower in a blue vest spins twice inside the circle and releases a "
         "discus that lands far out on the grass while officials watch.",
-        "profile_name": "video_colpali_smol500_mv_frame",
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
         "profile_type": "video",
     },
     {

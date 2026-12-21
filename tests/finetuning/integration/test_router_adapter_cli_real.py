@@ -176,7 +176,7 @@ async def _tenant(cli_telemetry, phoenix_container, config_manager):
         BackendProfileConfig.from_dict("audio_clap_semantic", audio),
         tenant_id=tenant_id,
     )
-    for schema in ("video_colpali_smol500_mv_frame", audio["schema_name"]):
+    for schema in ("video_embeddinggemma2_sv_chunk_30s", audio["schema_name"]):
         register_deployed_schema(config_manager, tenant_id, schema)
         _REGISTERED.append((tenant_id, schema))
     assert project == f"cogniverse-{tenant_id}"

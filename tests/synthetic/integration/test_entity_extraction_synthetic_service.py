@@ -43,7 +43,7 @@ HASH_VALUE = "dd95bb382700f5aa2f17a1d6a8163ffd6ce4057b3c108e077ed34efb08e67691"
 @pytest.fixture(scope="module")
 def ee_service(shared_vespa, gliner_url):
     tenant_id = f"synentity{uuid.uuid4().hex[:8]}:media"
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     title = "PyTorch was released by Meta AI in Menlo Park"
     description = "PyTorch was released by Meta AI in Menlo Park"
     config_manager = make_config_manager(shared_vespa)
@@ -58,7 +58,7 @@ def ee_service(shared_vespa, gliner_url):
                 profile_name=profile_name,
                 type="video",
                 schema_name=profile_name,
-                embedding_type="multi_vector",
+                embedding_type="single_vector",
                 pipeline_config={"generate_descriptions": True},
             )
         },

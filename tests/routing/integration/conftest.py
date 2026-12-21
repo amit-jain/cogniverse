@@ -60,7 +60,7 @@ def vespa_instance(shared_vespa):
     """Compatibility shim: yields the dict shape routing/integration tests
     expect, backed by the project-wide ``shared_vespa``.
 
-    Deploys ``video_colpali_smol500_mv_frame`` for tenant ``test_unit``
+    Deploys ``video_embeddinggemma2_sv_chunk_30s`` for tenant ``test_unit``
     via SchemaRegistry (merge-safe, doesn't touch other tenants'
     schemas). Sets ``BACKEND_URL`` / ``BACKEND_PORT`` env vars so any
     ``create_default_config_manager()`` call inside tests resolves to
@@ -82,7 +82,7 @@ def vespa_instance(shared_vespa):
     deploy_tenant_schema(
         shared_vespa,
         tenant_id="test:unit",
-        base_schema_name="video_colpali_smol500_mv_frame",
+        base_schema_name="video_embeddinggemma2_sv_chunk_30s",
     )
 
     # Point create_default_config_manager() at the shared container.
@@ -110,10 +110,10 @@ def vespa_instance(shared_vespa):
     )
     cm.add_backend_profile(
         BackendProfileConfig(
-            profile_name="video_colpali_smol500_mv_frame",
+            profile_name="video_embeddinggemma2_sv_chunk_30s",
             type="video",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
+            embedding_model="google/embeddinggemma-2",
             extra_config={"default_ranking": "default"},
         ),
         tenant_id="test:unit",
