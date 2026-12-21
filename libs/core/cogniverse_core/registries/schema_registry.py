@@ -662,7 +662,8 @@ class SchemaRegistry:
         try:
             # Re-deploy previous schema set (removes failed schema implicitly)
             success = self._backend.deploy_schemas(
-                [{**schema, "carried": True} for schema in previous_schemas]
+                [{**schema, "carried": True} for schema in previous_schemas],
+                restoring=True,
             )
             if success:
                 logger.info(

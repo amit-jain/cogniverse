@@ -31,6 +31,7 @@ import requests
 from fastapi import FastAPI
 
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+from cogniverse_core.registries.exceptions import RegistryStorageError
 from cogniverse_core.registries.schema_registry import (
     SCHEMA_REFUSALS_SERVICE,
     SCHEMA_REGISTRY_SERVICE,
@@ -59,6 +60,9 @@ SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"
 # release of the tests' own ranked by it: by the distance, furthest first.
 SHIPPED_EXPRESSION = "closeness(field, embedding_binary)"
 OLDER_EXPRESSION = "-1 / (1 + distance(field, embedding_binary))"
+# The page schema of the opt-in ColPali model, its vectors read from disk.
+PAGES = "document_visual"
+PAGED_VECTORS = 2
 # The rank profiles that open with it: default, binary_binary and phased.
 RANKED_BY_IT = 3
 CONFIG_SERVER_SCHEMAS = (
@@ -84,6 +88,18 @@ def _chunk_index_as_string(definition: dict) -> dict:
     for field in definition["document"]["fields"]:
         if field["name"] == "chunk_index":
             field["type"] = "string"
+    return definition
+
+
+def _in_memory_vectors(definition: dict) -> dict:
+    """The page schema with its vectors held in memory and searchable by
+    index, as the release before they went to disk shipped them."""
+    changed = 0
+    for field in definition["document"]["fields"]:
+        if field.get("attribute") and "paged" in field["attribute"]:
+            field["attribute"] = [a for a in field["attribute"] if a != "paged"]
+            changed += 1
+    assert changed == PAGED_VECTORS, definition["name"]
     return definition
 
 
@@ -449,6 +465,57 @@ async def test_a_tenant_on_the_older_rank_profile_is_ranked_by_the_shipped_one(
         ] == []
     finally:
         owner.schema_manager.delete_schema(tenant, FRAME)
+
+
+def test_a_redeploy_that_cannot_register_puts_the_vectors_back_in_memory(
+    migration_vespa, monkeypatch
+):
+    """The registry write after a redeploy fails, as it does when Vespa blocks
+    feeding. The live schema goes back to the registered definition although
+    Vespa refuses to take ``paged`` off a field unasked, so another tenant's
+    next deploy, built from the registry, is accepted."""
+    connect, manager, ports = migration_vespa
+    run = uuid.uuid4().hex[:10]
+    tenant, neighbour = f"migdisk_{run}:acme", f"mignext_{run}:acme"
+    owner = connect(tenant, _OlderRelease({PAGES: _in_memory_vectors}))
+    schema = owner.schema_registry.deploy_schema(tenant, PAGES)
+    later = connect(tenant)
+    registry = later.schema_registry
+    try:
+        assert _live_sd(ports, schema).count("paged") == 0
+
+        def blocked(**registration):
+            assert _live_sd(ports, schema).count("paged") == PAGED_VECTORS
+            raise RuntimeError("External feed is blocked due to resource exhaustion")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "register_schema", blocked)
+            with pytest.raises(RegistryStorageError) as failed:
+                registry.deploy_schema(tenant, PAGES, force=True)
+
+        assert str(failed.value) == (
+            f"Failed to register schema '{schema}' in ConfigStore: External feed "
+            "is blocked due to resource exhaustion. Existing-schema deployment "
+            "rollback was requested."
+        )
+        assert _live_sd(ports, schema).count("paged") == 0
+        assert _registered_definition(manager, tenant, PAGES) == _named(
+            _in_memory_vectors(_shipped(PAGES)), schema
+        )
+
+        other = connect(neighbour).schema_registry.deploy_schema(neighbour, PAGES)
+        assert _live_sd(ports, other).count("paged") == PAGED_VECTORS
+        assert _live_sd(ports, schema).count("paged") == 0
+
+        assert registry.deploy_schema(tenant, PAGES, force=True) == schema
+        assert _live_sd(ports, schema).count("paged") == PAGED_VECTORS
+        assert _registered_definition(manager, tenant, PAGES) == _named(
+            _shipped(PAGES), schema
+        )
+    finally:
+        owner.schema_manager.delete_schema(tenant, PAGES)
+        if _row(manager, neighbour, PAGES) is not None:
+            owner.schema_manager.delete_schema(neighbour, PAGES)
 
 
 async def _drift_listing(manager) -> httpx.Response:

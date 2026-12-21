@@ -193,7 +193,7 @@ class Backend(IngestionBackend, SearchBackend):
 
     # Schema management (abstract - must implement):
     # deployment_lease() -> ContextManager
-    # deploy_schemas(schema_definitions) -> bool
+    # deploy_schemas(schema_definitions, restoring=False) -> bool
     # delete_schema(schema_name, tenant_id) -> List[str]
     # schema_exists(schema_name, tenant_id) -> bool
     # get_tenant_schema_name(tenant_id, base_schema_name) -> str
@@ -799,7 +799,7 @@ cogniverse_sdk/
 
 - `_initialize_backend(config)`: Abstract backend-specific connection/client setup; concurrent calls on one instance invoke it once after a successful initialization, while a raised exception leaves initialization retryable
 - `deployment_lease()`: Context manager holding the lease that serialises schema deployment across processes; reentrant on the calling thread, so `deploy_schemas` called inside it runs under it and the caller keeps it through the registration that follows
-- `deploy_schemas(schema_definitions)`: Deploy multiple schemas together
+- `deploy_schemas(schema_definitions, restoring=False)`: Deploy multiple schemas together; `restoring=True` puts back the definitions that were live before a deploy being undone, including changes the backend refuses unless asked for
 - `delete_schema(schema_name, tenant_id)`: Delete tenant schema(s); returns `List[str]` of deleted names
 - `schema_exists(schema_name, tenant_id)`: Check if schema exists
 - `get_tenant_schema_name(tenant_id, base_schema_name)`: Get tenant-specific schema name
