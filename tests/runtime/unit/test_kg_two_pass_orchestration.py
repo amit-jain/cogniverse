@@ -10,6 +10,8 @@ reconstruction and the segment-ordered accumulation of nodes and back-refs.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import threading
 import time
 from types import SimpleNamespace
@@ -511,6 +513,7 @@ async def test_entity_pass_failure_settles_siblings(monkeypatch):
         return None
 
     monkeypatch.setattr(ingestion, "_write_backrefs_to_content", _no_backrefs)
+    monkeypatch.setattr(ingestion, "_KG_NAMES_CONCURRENCY", len(records))
 
     sibling_finished = threading.Event()
 
@@ -732,3 +735,250 @@ async def test_span_wrapper_propagates_claim_failure_with_zero_counts(monkeypatc
         "kg.claim_segments_failed": 0,
         "kg.segments_count": 0,
     }
+
+
+# One paragraph per piece: each is over half the 2,000-character piece limit,
+# so no two share a piece.
+LONG_DOCUMENT_PIECES = 24
+
+
+def _long_document() -> str:
+    return "\n\n".join(
+        f"Name{i:02d} {'reports on the survey. ' * 60}".strip()
+        for i in range(LONG_DOCUMENT_PIECES)
+    )
+
+
+class _PieceGliner:
+    """Names each piece by its first word, plus one name every piece shares."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._running = 0
+        self.peak = 0
+
+    def predict_entities(self, chunk, labels, threshold):
+        with self._lock:
+            self._running += 1
+            self.peak = max(self.peak, self._running)
+        time.sleep(0.002)
+        with self._lock:
+            self._running -= 1
+        return [
+            {"text": chunk.split()[0], "label": "Person", "score": 0.9},
+            {"text": "Survey", "label": "Concept", "score": 0.8},
+        ]
+
+
+class _PieceClaims:
+    """One claim per piece; ``before`` runs first, in the piece's own thread."""
+
+    def __init__(self, before=lambda text: None):
+        self._before = before
+        self.started: list[str] = []
+
+    def extract(
+        self,
+        *,
+        text,
+        entity_hints,
+        modality_hint,
+        segment_anchor,
+        tenant_id,
+        source_doc_id,
+    ):
+        self.started.append(text.split()[0])
+        self._before(text)
+        return [
+            Edge(
+                tenant_id=tenant_id,
+                source=entity_hints[0],
+                target=entity_hints[1],
+                relation="studied",
+                evidence_span=text[:40],
+                segment_id=segment_anchor.segment_id,
+                ts_start=segment_anchor.ts_start,
+                ts_end=segment_anchor.ts_end,
+                modality=segment_anchor.modality,
+                source_doc_id=source_doc_id,
+            )
+        ]
+
+
+class _PassThroughLinker:
+    def link(self, combined):
+        return combined
+
+
+@pytest.fixture
+def long_document_stage(monkeypatch):
+    """Runs the graph stage over one long document with the real DocExtractor,
+    and keeps what the graph store was asked to upsert."""
+    monkeypatch.setattr(ingestion, "_lookup_artifact_manager", lambda t, cm: None)
+    monkeypatch.setattr(ingestion, "_resolve_tenant_llm_config", lambda t, cm: None)
+    monkeypatch.setattr(ingestion, "_lookup_face_embed_endpoint", lambda cm: None)
+    monkeypatch.setattr(
+        ingestion, "_lookup_gliner_endpoint", lambda cm: "http://gliner.test:8080"
+    )
+
+    async def _no_backrefs(**kwargs):
+        return None
+
+    monkeypatch.setattr(ingestion, "_write_backrefs_to_content", _no_backrefs)
+    upserted: list = []
+
+    def _run(*, gliner, claims, **kwargs):
+        class PieceDocExtractor(DocExtractor):
+            def __init__(self, **init):
+                super().__init__(**init)
+                self._gliner = gliner
+
+        mgr = _graph_manager_stand_in(backend_resolver=lambda: SimpleNamespace())
+        mgr.upsert.side_effect = lambda linked: (
+            upserted.append(linked)
+            or {
+                "nodes_upserted": len(linked.nodes),
+                "edges_upserted": len(linked.edges),
+                "failed_ids": [],
+            }
+        )
+        return ingestion._extract_graph_per_segment_inner(
+            processing_results={
+                "document_files": [{"extracted_text": _long_document()}]
+            },
+            source_doc_id="report",
+            tenant_id="acme:acme",
+            config_manager=SimpleNamespace(),
+            DocExtractor=PieceDocExtractor,
+            ClaimExtractor=lambda **init: claims,
+            CrossModalLinker=_PassThroughLinker,
+            ExtractionResult=ExtractionResult,
+            graph_router=SimpleNamespace(_graph_manager_factory=lambda t: mgr),
+            **kwargs,
+        )
+
+    return SimpleNamespace(run=_run, upserted=upserted)
+
+
+@pytest.mark.asyncio
+async def test_a_long_document_is_extracted_in_concurrent_pieces_in_order(
+    long_document_stage,
+):
+    """Eight pieces of one document are in the claim model at a time and one in
+    the name service, and the graph is the one the serial extractor builds from
+    the same text."""
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+    wave = threading.Barrier(ingestion._KG_CLAIMS_CONCURRENCY)
+
+    def _in_a_full_wave(text):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        wave.wait(timeout=5)
+        with lock:
+            running -= 1
+
+    claims = _PieceClaims(before=_in_a_full_wave)
+    gliner = _PieceGliner()
+    finished: list[int] = []
+    result = await long_document_stage.run(
+        gliner=gliner,
+        claims=claims,
+        on_progress=lambda: finished.append(1),
+    )
+
+    names = [f"Name{i:02d}" for i in range(LONG_DOCUMENT_PIECES)]
+    assert peak == ingestion._KG_CLAIMS_CONCURRENCY == 8
+    assert gliner.peak == ingestion._KG_NAMES_CONCURRENCY == 1
+    assert sorted(claims.started) == names
+    # Every piece is reported once by each pass.
+    assert len(finished) == 2 * LONG_DOCUMENT_PIECES
+
+    (linked,) = long_document_stage.upserted
+    assert [n.name for n in linked.nodes] == [names[0], "Survey", *names[1:]]
+    assert [(e.source, e.relation, e.target) for e in linked.edges] == [
+        (name, "studied", "Survey") for name in names
+    ]
+    assert result["claim_segments_failed"] == 0
+
+    serial = DocExtractor(claim_extractor=_PieceClaims())
+    serial._gliner = _PieceGliner()
+    (record,) = ingestion._iter_segments_for_graph(
+        {"document_files": [{"extracted_text": _long_document()}]}, "report"
+    )
+    expected = serial.extract_from_text(
+        record.text, "acme:acme", "report", record.segment_anchor
+    )
+
+    def _untimed(items):
+        rows = [dataclasses.asdict(item) for item in items]
+        return [
+            {k: v for k, v in row.items() if k not in ("created_at", "updated_at")}
+            for row in rows
+        ]
+
+    assert _untimed(linked.nodes) == _untimed(expected.nodes)
+    assert _untimed(linked.edges) == _untimed(expected.edges)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_stage_starts_no_further_piece(long_document_stage):
+    """Cancelling the stage ends it after the pieces already in the model: a
+    retry that follows does not share the model with the run it replaces."""
+    release = threading.Event()
+    eight_running = threading.Barrier(ingestion._KG_CLAIMS_CONCURRENCY + 1)
+    done = []
+
+    def _hold(text):
+        if len(done) == 0 and not release.is_set():
+            eight_running.wait(timeout=5)
+        release.wait(timeout=5)
+        done.append(text.split()[0])
+
+    claims = _PieceClaims(before=_hold)
+    stage = asyncio.create_task(
+        long_document_stage.run(gliner=_PieceGliner(), claims=claims)
+    )
+    await asyncio.to_thread(eight_running.wait, 5)
+    stage.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stage
+    release.set()
+    deadline = time.monotonic() + 5
+    while len(done) < ingestion._KG_CLAIMS_CONCURRENCY:
+        assert time.monotonic() < deadline, f"running pieces never ended: {done}"
+        await asyncio.sleep(0.01)
+    # Long enough for a surviving loop over the pieces to start many more.
+    await asyncio.sleep(0.2)
+
+    first_eight = [f"Name{i:02d}" for i in range(ingestion._KG_CLAIMS_CONCURRENCY)]
+    assert sorted(claims.started) == first_eight
+    assert sorted(done) == first_eight
+    assert long_document_stage.upserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_name_piece_stops_the_pieces_behind_it(long_document_stage):
+    """A name-service outage fails the stage on the piece that met it, not
+    after every piece of the document has waited out the same outage."""
+    sent: list[str] = []
+
+    class _DownGliner:
+        def predict_entities(self, chunk, labels, threshold):
+            sent.append(chunk.split()[0])
+            raise ConnectionError("gliner refused the connection")
+
+    claims = _PieceClaims()
+    with pytest.raises(RuntimeError) as failure:
+        await long_document_stage.run(gliner=_DownGliner(), claims=claims)
+
+    assert str(failure.value) == (
+        "GLiNER prediction failed for chunk 1 of source 'report'"
+    )
+    assert str(failure.value.__cause__) == "gliner refused the connection"
+    assert sent == ["Name00"]
+    assert claims.started == []
+    assert long_document_stage.upserted == []

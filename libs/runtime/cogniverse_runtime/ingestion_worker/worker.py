@@ -704,33 +704,30 @@ async def _run_pipeline_and_graph(
 
     # Stable document ids make graph and back-reference writes safe to retry.
     source_doc_id = processing_results.get("video_id") or job.ingest_id
+    loop = asyncio.get_running_loop()
     try:
-        graph_counts = await asyncio.wait_for(
-            _extract_graph_per_segment(
+        # The limit restarts with every finished piece of text: it stops a hung
+        # extraction, not a long document that keeps advancing.
+        async with asyncio.timeout(graph_deadline_s) as limit:
+            graph_counts = await _extract_graph_per_segment(
                 processing_results=processing_results,
                 source_doc_id=source_doc_id,
                 tenant_id=job.tenant_id,
                 config_manager=config_manager,
-            ),
-            timeout=graph_deadline_s,
-        )
-    except LeaseWaitTimeout as exc:
-        # A nested schema deploy waited out a peer's deploy lease; that is a
-        # failed attempt, not this stage's deadline.
-        raise GraphStageIncomplete(
-            f"graph extraction failed for ingest {job.ingest_id}: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
-    except TimeoutError:
-        raise GraphStageIncomplete(
-            f"graph extraction exceeded the {graph_deadline_s:g}s deadline "
-            f"for ingest {job.ingest_id}"
-        ) from None
+                on_progress=lambda: limit.reschedule(loop.time() + graph_deadline_s),
+            )
     except asyncio.CancelledError as exc:
         raise GraphStageIncomplete(
             f"graph extraction was interrupted for ingest {job.ingest_id}"
         ) from exc
     except Exception as exc:
+        # A timeout raised inside the stage, such as a schema deploy waiting
+        # out a peer's lease, is a failed attempt, not this limit.
+        if isinstance(exc, TimeoutError) and limit.expired():
+            raise GraphStageIncomplete(
+                f"graph extraction made no progress for {graph_deadline_s:g}s "
+                f"for ingest {job.ingest_id}"
+            ) from None
         raise GraphStageIncomplete(
             f"graph extraction failed for ingest {job.ingest_id}: "
             f"{type(exc).__name__}: {exc}"
