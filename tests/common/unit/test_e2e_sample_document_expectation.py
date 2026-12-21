@@ -75,6 +75,27 @@ def test_sample_video_under_the_frame_profile_counts_sampled_frames():
     )
 
 
+def test_a_sample_document_counts_one_document_per_piece_of_its_text(tmp_path):
+    profile = "document_text_embeddinggemma2_sv"
+    summary = REPO / "data" / "testset" / "dataset_summary.md"
+    text = summary.read_text(encoding="utf-8").strip()
+    caption = tmp_path / "caption.txt"
+    caption.write_text("A man is washing dishes in a kitchen sink.\n")
+
+    pieces = sample_corpus._document_pieces(summary, summary.name)
+
+    assert [len(piece) for piece in pieces] == [1242, 1232, 1233, 70]
+    assert "".join(pieces) == text
+    assert (
+        sample_corpus._expected_sample_documents_fed(summary, profile, "text/markdown")
+        == 4
+    )
+    assert (
+        sample_corpus._expected_sample_documents_fed(caption, profile, "text/plain")
+        == 1
+    )
+
+
 CORPUS_IDS = (
     "v_-6dz6tBH77I",
     "v_-D1gdv_gQyw",

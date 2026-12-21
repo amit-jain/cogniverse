@@ -76,6 +76,7 @@ from tests.e2e.conftest import (
     _configured_profile_name as _configured_profile_name_from_config,
 )
 from tests.e2e.loop_probe import LoopProbe, assert_loop_served
+from tests.e2e.sample_corpus import _document_pieces
 from tests.e2e.tenants import (
     _deployed_schema_names_strict,
     _tenant_schema_name,
@@ -2944,31 +2945,6 @@ def _window_spans(windows: list[str]) -> list[tuple[int, int]]:
         spans.append((offset, offset + len(window)))
         offset += len(window)
     return spans
-
-
-def _document_pieces(path: Path, title: str) -> list[str]:
-    """The pieces ingestion cuts the document at ``path`` into when it is
-    uploaded as ``title``.
-
-    Each piece is embedded behind its context line (title, heading chain,
-    page) and fits one window of ``OMNI_TEXT_WINDOW_CHARS`` with it.
-    """
-    from cogniverse_runtime.ingestion.document_text import (
-        extract_document_text,
-        piece_context,
-    )
-
-    document = extract_document_text(path)
-    text = document["extracted_text"]
-    pieces: list[str] = []
-    start = 0
-    while start < len(text):
-        context = piece_context(document, title, start)
-        first_end = char_windows(context + text[start:], OMNI_TEXT_WINDOW_CHARS)[0][1]
-        end = start + first_end - len(context)
-        pieces.append(text[start:end])
-        start = end
-    return pieces
 
 
 def _text_over_three_windows(marker: str) -> str:

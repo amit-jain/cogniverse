@@ -59,13 +59,45 @@ def _video_duration_seconds(path: Path) -> float:
     return total_frames / video_fps
 
 
-def _expected_sample_documents_fed(path: Path, profile: str, media_type: str) -> int:
-    if not media_type.startswith("video/"):
-        return 1
+def _document_pieces(path: Path, title: str) -> list[str]:
+    """The pieces ingestion cuts the document at ``path`` into when it is
+    uploaded as ``title``.
 
+    Each piece is embedded behind its context line (title, heading chain,
+    page) and fits one window of ``OMNI_TEXT_WINDOW_CHARS`` with it.
+    """
+    from cogniverse_core.common.models.model_loaders import (
+        OMNI_TEXT_WINDOW_CHARS,
+        char_windows,
+    )
+    from cogniverse_runtime.ingestion.document_text import (
+        extract_document_text,
+        piece_context,
+    )
+
+    document = extract_document_text(path)
+    text = document["extracted_text"]
+    pieces: list[str] = []
+    start = 0
+    while start < len(text):
+        context = piece_context(document, title, start)
+        first_end = char_windows(context + text[start:], OMNI_TEXT_WINDOW_CHARS)[0][1]
+        end = start + first_end - len(context)
+        pieces.append(text[start:end])
+        start = end
+    return pieces
+
+
+def _expected_sample_documents_fed(path: Path, profile: str, media_type: str) -> int:
     config_path = DATA_ROOT.parent / "configs" / "config.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
     profile_def = config.get("backend", {}).get("profiles", {}).get(profile, {})
+    if profile_def.get("schema_name") == "document_text_embeddinggemma2_sv":
+        # One document per piece of the text.
+        return len(_document_pieces(path, path.name))
+    if not media_type.startswith("video/"):
+        return 1
+
     segmentation = profile_def.get("strategies", {}).get("segmentation", {})
     if segmentation.get("class") == "ChunkSegmentationStrategy":
         # Multi-vector chunk profiles feed one document per chunk
