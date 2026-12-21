@@ -2,6 +2,7 @@
 
 pytest_plugins = [
     "tests.fixtures.colpali_opt_in",
+    "tests.fixtures.text_models_opt_in",
     "tests.fixtures.inference",
     "tests.fixtures.instafail",
     "tests.fixtures.llm",

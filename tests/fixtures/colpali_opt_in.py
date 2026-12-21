@@ -40,15 +40,18 @@ COLPALI_PROFILES = frozenset(_SHIPPED)
 COLPALI_SCHEMAS = frozenset(_SHIPPED.values())
 
 
-def colpali_enabled(values_files: Sequence[Path]) -> bool:
-    """``inference.vllm_colpali.enabled`` after ``values_files`` in order, a
-    later file overriding an earlier one as Helm layers them."""
+def service_enabled(service: str, values_files: Sequence[Path]) -> bool:
+    """``inference.<service>.enabled`` after ``values_files`` in order, a later
+    file overriding an earlier one as Helm layers them."""
     enabled = False
     for path in values_files:
         inference = (yaml.safe_load(path.read_text()) or {}).get("inference") or {}
-        service = inference.get(SERVICE) or {}
-        enabled = service.get("enabled", enabled)
+        enabled = (inference.get(service) or {}).get("enabled", enabled)
     return enabled
+
+
+def colpali_enabled(values_files: Sequence[Path]) -> bool:
+    return service_enabled(SERVICE, values_files)
 
 
 def host_values_files(chart: Path = CHART) -> list[Path]:

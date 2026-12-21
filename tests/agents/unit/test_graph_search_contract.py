@@ -12,6 +12,7 @@ query. These pin the raise contract and the wired fallback filter.
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
+import numpy as np
 import pytest
 import requests
 
@@ -110,10 +111,8 @@ def test_search_nodes_encoder_down_fallback_filters_by_query():
     sess = _Session(resp=_Resp({"root": {"children": [{"fields": {"name": "Vespa"}}]}}))
     mgr = _bare_manager(sess)
 
-    def boom(q):
-        raise RuntimeError("encoder sidecar down")
-
-    mgr._encode_query_blocks = boom
+    mgr._encoder = MagicMock()
+    mgr._encoder.encode.side_effect = RuntimeError("encoder sidecar down")
     hits = mgr.search_nodes("Vespa", top_k=5)
     assert hits == [{"name": "Vespa"}]
     assert 'name contains "Vespa"' in sess.calls[0]["yql"]
@@ -124,7 +123,8 @@ def test_search_nodes_query_failure_raises_not_fallback():
     (fallback) query that would mask the degradation as thin results."""
     sess = _Session(resp=_Resp(DEGRADED))
     mgr = _bare_manager(sess)
-    mgr._encode_query_blocks = lambda q: ([], [])
+    mgr._encoder = MagicMock()
+    mgr._encoder.encode.return_value = np.zeros(768)
     with pytest.raises(VespaSearchDegraded):
         mgr.search_nodes("anything", top_k=5)
     assert len(sess.calls) == 1
@@ -134,8 +134,9 @@ def test_search_nodes_returns_empty_when_schema_is_missing():
     sess = _Session(resp=_Resp({"root": {"children": []}}))
     mgr = _bare_manager(sess)
     mgr._resolve_backend().schema_exists.return_value = False
-    mgr._encode_query_blocks = MagicMock(
-        side_effect=AssertionError("encoder should not run without a schema")
+    mgr._encoder = MagicMock()
+    mgr._encoder.encode.side_effect = AssertionError(
+        "encoder should not run without a schema"
     )
 
     assert mgr.search_nodes("anything", top_k=5) == []
@@ -143,7 +144,7 @@ def test_search_nodes_returns_empty_when_schema_is_missing():
     assert mgr._resolve_backend().schema_exists.call_args_list == [
         call("knowledge_graph", tenant_id=TENANT),
     ]
-    mgr._encode_query_blocks.assert_not_called()
+    mgr._encoder.encode.assert_not_called()
 
 
 def test_search_nodes_raises_when_schema_lookup_fails():
@@ -152,8 +153,9 @@ def test_search_nodes_raises_when_schema_lookup_fails():
     mgr._resolve_backend().schema_exists.side_effect = RuntimeError(
         "schema registry unavailable"
     )
-    mgr._encode_query_blocks = MagicMock(
-        side_effect=AssertionError("encoder should not run on lookup failure")
+    mgr._encoder = MagicMock()
+    mgr._encoder.encode.side_effect = AssertionError(
+        "encoder should not run on lookup failure"
     )
 
     with pytest.raises(RuntimeError, match="schema registry unavailable"):
@@ -163,7 +165,7 @@ def test_search_nodes_raises_when_schema_lookup_fails():
     assert mgr._resolve_backend().schema_exists.call_args_list == [
         call("knowledge_graph", tenant_id=TENANT),
     ]
-    mgr._encode_query_blocks.assert_not_called()
+    mgr._encoder.encode.assert_not_called()
 
 
 def test_get_edge_by_id_outage_raises_not_none():

@@ -43,6 +43,13 @@ if TYPE_CHECKING:
 
 _PROFILES_PATH = Path(__file__).resolve().parents[2] / "configs" / "config.json"
 _SCHEMAS_DIR = _PROFILES_PATH.parent / "schemas"
+_BACKEND = json.loads(_PROFILES_PATH.read_text())["backend"]
+_PROFILES = _BACKEND["profiles"]
+
+# The shipped profile that indexes document text, and what it needs.
+TEXT_PROFILE = _BACKEND["default_profiles"]["document"]["beside"][0]
+TEXT_SCHEMA = _PROFILES[TEXT_PROFILE]["schema_name"]
+TEXT_SERVICE = _PROFILES[TEXT_PROFILE]["inference_services"]["embedding"]
 
 
 def shipped_profile(
@@ -226,16 +233,16 @@ def stored_document_ids(http_port: int, schema: str) -> set:
 def feed_text_documents(
     *,
     backend_client,
-    schema_name: str,
     inference_url: str,
-    model_name: str,
     documents: Iterable[Dict[str, str]],
     corpus_id: str,
+    schema_name: str = TEXT_SCHEMA,
 ) -> Any:
     """Feed ``documents`` into ``schema_name`` with real served embeddings.
 
-    Runs the production ``EmbeddingGeneratorImpl`` against the served model at
-    ``inference_url`` and hands the Documents to ``backend_client``, which is
+    Runs the production ``EmbeddingGeneratorImpl`` as the shipped text profile
+    does, against the text embedder at ``inference_url``, and hands the
+    Documents to ``backend_client``, which is
     either a ``VespaBackend`` or an ``IngestionBackendAdapter``. Each entry
     supplies ``id``, ``title`` and ``text``; the document id is the caller's,
     so re-feeding the same corpus overwrites in place rather than accumulating.
@@ -246,11 +253,8 @@ def feed_text_documents(
 
     generator = EmbeddingGeneratorImpl(
         config={
-            "embedding_model": model_name,
-            "embedding_type": "multi_vector",
-            "model_loader": "colbert",
+            **_PROFILES[TEXT_PROFILE],
             "schema_name": schema_name,
-            "inference_services": {"embedding": "colbert_pylate"},
             "remote_inference_url": inference_url,
         },
         backend_client=backend_client,

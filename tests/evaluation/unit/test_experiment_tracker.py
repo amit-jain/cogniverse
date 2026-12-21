@@ -198,6 +198,10 @@ class TestExperimentTracker:
                 "strategies": [("int8_int8", "8-bit"), ("bm25_only", "Text Only")],
             },
             {
+                "profile": "document_text_embeddinggemma2_sv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
+            {
                 "profile": "video_embeddinggemma2_sv_chunk_6s",
                 "strategies": [
                     ("bm25_only", "Text Only"),
@@ -220,6 +224,10 @@ class TestExperimentTracker:
             },
             {
                 "profile": "code_lateon_mv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
+            {
+                "profile": "code_embeddinggemma2_sv",
                 "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
             },
         ]
@@ -320,9 +328,11 @@ class TestExperimentTracker:
             "document_pplx_page_mv",
             "lateon_mv",
             "document_text_pplx",
+            "document_text_embeddinggemma2_sv",
             "video_embeddinggemma2_sv_chunk_6s",
             "video_embeddinggemma2_sv_chunk_30s",
             "code_lateon_mv",
+            "code_embeddinggemma2_sv",
             "tenant_lateon",
         ]
         strategies = {c["profile"]: c["strategies"] for c in configs}

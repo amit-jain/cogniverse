@@ -137,6 +137,12 @@
         "name": "embedding_binary",
         "type": "tensor<int8>(token{}, v[16])",
         "indexing": ["attribute", "index"]
+      },
+      {
+        "name": "text_embedding",
+        "type": "tensor<float>(v[768])",
+        "indexing": ["attribute", "index"],
+        "attribute": ["distance-metric: angular"]
       }
     ]
   },
@@ -147,6 +153,27 @@
     }
   ],
   "rank_profiles": [
+    {
+      "name": "hybrid_text_bm25",
+      "inputs": [
+        {
+          "name": "query(q)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "vector_sim",
+          "expression": "closeness(field, text_embedding)"
+        },
+        {
+          "name": "text_score",
+          "expression": "nativeRank(name, description)"
+        }
+      ],
+      "first_phase": "vector_sim + text_score",
+      "timeout": 2.0
+    },
     {
       "name": "default",
       "inputs": [

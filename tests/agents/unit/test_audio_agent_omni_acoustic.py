@@ -206,7 +206,10 @@ async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
 
 @pytest.mark.parametrize(
     ("mode", "ranking"),
-    [("semantic", "phased_semantic"), ("hybrid", "hybrid_semantic_bm25")],
+    [
+        ("semantic", "'phased_semantic' or 'semantic_float'"),
+        ("hybrid", "'hybrid_semantic_bm25'"),
+    ],
 )
 async def test_a_mode_the_profiles_schema_does_not_rank_is_refused_unsent(
     mode, ranking
@@ -226,7 +229,7 @@ async def test_a_mode_the_profiles_schema_does_not_rank_is_refused_unsent(
             await agent.search_audio("rain on a tin roof", search_mode=mode, limit=3)
 
     assert str(refused.value) == (
-        f"Audio search mode '{mode}' ranks with '{ranking}', which profile "
+        f"Audio search mode '{mode}' ranks with {ranking}, which profile "
         "'audio_embeddinggemma2' (schema 'audio_embeddinggemma2') does not "
         "declare; its modes: ['acoustic', 'transcript']"
     )

@@ -566,5 +566,75 @@ def test_unknown_modalities_are_refused_at_load():
 
     assert str(caught.value) == (
         "embeddinggemma2 modalities must be a non-empty subset of "
-        "['audio', 'image', 'video'], got ['video', 'smell']"
+        "['audio', 'image', 'text', 'video'], got ['video', 'smell']"
     )
+
+
+def _rows(body: dict) -> tuple[int, dict]:
+    """One vector per text, ``(3, 4 * position)`` before normalization, rows out
+    of order as a batching server may return them."""
+    rows = [
+        {"index": i, "embedding": _vector(3.0, 4.0 * (i % 2))}
+        for i, _ in enumerate(body["input"])
+    ]
+    return 200, {"data": rows[::-1]}
+
+
+def test_document_text_is_sent_behind_its_titles_sixteen_a_request():
+    texts = [f"window {n}" for n in range(18)]
+    titles = [f"report.md > Part {n}\n" for n in range(17)] + [None]
+    with _OmniServer(_rows) as server:
+        vectors = _loader(server.url, ["text"]).encode(texts, titles=titles)
+
+    prompted = [
+        f"title: report.md > Part {n} | text: window {n}" for n in range(17)
+    ] + ["title: none | text: window 17"]
+    assert sorted(server.bodies, key=lambda body: body["input"]) == [
+        {"model": "google/embeddinggemma-2", "input": prompted[:16]},
+        {"model": "google/embeddinggemma-2", "input": prompted[16:]},
+    ]
+    assert (vectors.shape, vectors.dtype) == ((18, 768), np.float32)
+    np.testing.assert_allclose(vectors[:, :2], [[1.0, 0.0], [0.6, 0.8]] * 9, atol=1e-6)
+
+
+def test_text_queries_carry_the_query_prompt_and_are_tried_once():
+    with _OmniServer(lambda body: (503, {"error": "busy"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError):
+            _loader(server.url, ["text"]).encode(["a dog barks"], is_query=True)
+
+    assert server.bodies == [
+        {
+            "model": "google/embeddinggemma-2",
+            "input": ["task: search result | query: a dog barks"],
+        }
+    ]
+
+
+def test_document_text_is_retried_past_a_busy_server():
+    answers = iter([(503, {"error": "busy"}), (503, {"error": "busy"})])
+    with _OmniServer(lambda body: next(answers, None) or _rows(body)) as server:
+        vectors = _loader(server.url, ["text"]).encode(["one"])
+
+    assert [body["input"] for body in server.bodies] == [
+        ["title: none | text: one"]
+    ] * 3
+    np.testing.assert_allclose(vectors[0, :2], [1.0, 0.0], atol=1e-6)
+
+
+def test_text_windows_tile_the_text_at_whole_words():
+    text = "word " * 600
+
+    [spans] = _loader("http://omni.test:8000", ["text"]).text_windows([text])
+
+    assert spans == [(0, 1300), (1300, 2600), (2600, 3000)]
+
+
+def test_encoding_no_text_or_unmatched_titles_raises_before_a_request():
+    with _OmniServer(_rows) as server:
+        loader = _loader(server.url, ["text"])
+        with pytest.raises(ValueError, match="needs at least one text"):
+            loader.encode([])
+        with pytest.raises(ValueError):
+            loader.encode(["one", "two"], titles=["only one"])
+
+    assert server.bodies == []

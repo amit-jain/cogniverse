@@ -119,20 +119,23 @@ leave the Redis job failed and eligible for resubmission. A video without an
 audio stream produces an empty transcript successfully.
 
 Text, source code and audio transcripts are embedded in model-sized windows:
-the served ColBERT model reports the character spans it encodes whole (for
-pplx-embed, `document_text_pplx`, the client cuts windows of at most 6,000
-characters), and each span becomes its own document carrying `chunk_index`,
+EmbeddingGemma 2 takes pieces of at most 1,300 characters (a code chunk whole,
+up to 6,000), pplx-embed (`document_text_pplx`) pieces of at most 6,000, both cut
+by the client at whole words, and the served ColBERT model reports the
+character spans it encodes whole. Each span becomes its own document carrying `chunk_index`,
 `chunk_count`, `chunk_start` and `chunk_end` alongside its slice of the text.
 All windows of one source share that source's identity field, and the
-`document_text_semantic`, `document_text_pplx`, `lateon_mv`, `code_lateon_mv`
-and `audio_clap_semantic` profiles resolve results at source granularity, so a
-search returns one hit per source with its matched windows. Each span is re-tokenized on its own and shortened until the encoder
-takes it whole, and a reply whose spans leave a gap, overlap or stop short of
+`document_text_embeddinggemma2_sv`, `document_text_semantic`,
+`document_text_pplx`, `lateon_mv`, `code_embeddinggemma2_sv`, `code_lateon_mv`,
+`audio_clap_embeddinggemma2` and `audio_clap_semantic` profiles resolve results at source granularity, so a
+search returns one hit per source with its matched windows. A ColBERT span is
+re-tokenized on its own and shortened until the encoder takes it whole, and a reply whose spans leave a gap, overlap or stop short of
 the text fails the document.
 
 A document's text pieces also carry where they sit in the document
 (`ingestion/document_text.py`), in the `page_number` and `section_headings`
-fields of the `document_text`, `document_text_pplx` and `lateon_mv` schemas
+fields of the `document_text_embeddinggemma2_sv`, `document_text`, `document_text_pplx`
+and `lateon_mv` schemas
 (`section_headings` is searched with BM25). `page_number` is the 1-based page of the
 piece's first character and `page_count` the document's page count; a text or
 markdown file is one page. `section_headings` is the heading chain in effect
@@ -496,10 +499,10 @@ sequenceDiagram
 **Embedding Processing Types** (selected by which key `video_data` carries, checked in `generate_embeddings()`):
 
 - **Frame/Chunk/Window** (`_process_multi_documents` / `_process_single_document`, default path): ColPali multi-vector per frame, ColQwen multi-vector per chunk, or EmbeddingGemma 2 single-vector per chunk — dispatch is by `storage_mode` (`multi_doc` vs `single_doc`), not a `processing_type` field. A document for a segment with a time range stores as `audio_transcript` the transcript segments that overlap the range (`spoken_between`); a frame's document stores the whole transcript
-- **Document ColBERT** (`document_files` present → `_process_document_segments`): ColBERT 128-dim per-token multi-vector for text documents
+- **Document text** (`document_files` present → `_process_document_segments`): one vector per text piece with EmbeddingGemma 2 (768-dim) or pplx-embed (1,024 8-bit values), or ColBERT 128-dim per-token multi-vector, by the profile's `model_loader`. Each piece is embedded behind its context line (file name and headings): in the title of EmbeddingGemma 2's document prompt, ahead of the text for the others
 - **Document Visual ColPali** (`document_pages` present → `_process_document_visual_segments`): ColPali (Tomoro ColQwen3) 320-dim per-patch multi-vector for PDF pages rendered to images (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`)
-- **Code ColBERT** (`code_files` present → `_process_code_segments`): LateOn-Code-edge 48-dim per-token multi-vector for source-code chunks (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
-- **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector + ColBERT 128-dim semantic multi-vector for audio content. The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no semantic tensor, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
+- **Code** (`code_files` present → `_process_code_segments`): one EmbeddingGemma 2 vector per source-code chunk, embedded behind its file and chunk name, or LateOn-Code-edge 48-dim per-token multi-vector (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
+- **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector, plus one EmbeddingGemma 2 vector (768-dim) or ColBERT 128-dim multi-vector per transcript window. An `embeddinggemma2` profile whose `modalities` include `audio` embeds the sound itself instead (`_process_omni_audio_segments`). The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no `semantic_embedding`, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
 
 Every path feeds through `FeedBatches`: a source's documents go to the backend
 `FEED_BATCH_SIZE` (50) at a time, so a source that becomes many documents (a
@@ -1110,16 +1113,16 @@ ffprobe failures in chunk extraction raise `RuntimeError` with the video path an
 which key is present in `video_data`, checked in this order):
 
 - `_process_document_visual_segments()` - `document_pages` present: ColPali multi-vector page-image embeddings for PDF pages
-- `_process_document_segments()` - `document_files` present: ColBERT 128-dim per-token multi-vector embeddings for text documents
-- `_process_code_segments()` - `code_files` present: LateOn-Code-edge 48-dim per-token multi-vector embeddings for source-code chunks
-- `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic + ColBERT 128-dim semantic dual embeddings for audio
+- `_process_document_segments()` - `document_files` present: one vector per text piece (EmbeddingGemma 2, pplx-embed) or ColBERT per-token multi-vector embeddings
+- `_process_code_segments()` - `code_files` present: one EmbeddingGemma 2 vector or LateOn-Code-edge per-token multi-vector embeddings per source-code chunk
+- `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic plus EmbeddingGemma 2 or ColBERT transcript embeddings for audio
 - `_process_single_document()` / `_process_multi_documents()` - fallback for frame/chunk/window segments, chosen by `storage_mode`
 
 **Required Profile Config Keys** (enforced by `EmbeddingGeneratorImpl.__init__`):
 
 - `embedding_model` - Model identifier for the loader (required, raises `ValueError` if missing)
 - `model_loader` - Selects the loader class in `ModelLoaderFactory` (required, raises `ValueError` if missing)
-- `semantic_model` - Secondary model for the `colbert` model_loader (e.g., `lightonai/LateOn`)
+- `semantic_model` - The transcript model of an audio profile whose `embedding_model` is CLAP (e.g., `google/embeddinggemma-2`)
 
 `embedding_type` is validated separately, at profile-registration time, by
 `ProfileValidator._validate_embedding_type` (`libs/core/cogniverse_core/validation/profile_validator.py`)

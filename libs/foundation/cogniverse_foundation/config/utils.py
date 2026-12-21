@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from cogniverse_foundation.config.config_file import discover_config_file
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendConfig,
@@ -102,39 +103,8 @@ class ConfigUtils:
 
     @staticmethod
     def _discover_config_file() -> Optional[Path]:
-        """
-        Auto-discover config.json from standard locations.
-
-        Search order:
-        1. COGNIVERSE_CONFIG env var (if set)
-        2. configs/config.json (from current directory)
-        3. ../configs/config.json (one level up)
-        4. ../../configs/config.json (two levels up)
-
-        Returns:
-            Path to config.json if found, None otherwise
-        """
-        # Check the COGNIVERSE_CONFIG env var first
-        env_path = os.environ.get("COGNIVERSE_CONFIG")
-        if env_path:
-            path = Path(env_path)
-            if path.exists():
-                logger.debug(f"Found config via COGNIVERSE_CONFIG: {path}")
-                return path
-
-        # Check standard locations
-        search_paths = [
-            Path("configs/config.json"),
-            Path("../configs/config.json"),
-            Path("../../configs/config.json"),
-        ]
-
-        for path in search_paths:
-            if path.exists():
-                logger.debug(f"Found config at: {path.resolve()}")
-                return path.resolve()
-
-        return None
+        """This process's config.json (``discover_config_file``)."""
+        return discover_config_file()
 
     def _load_json_config(self):
         """Load config from auto-discovered JSON file.

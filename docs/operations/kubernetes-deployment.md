@@ -598,15 +598,15 @@ well under 1.0. Summing them to ~1.0 leaves the host with no eviction
 headroom: allocation pressure then drives `svm_range_restore` churn that
 starves the compositor.
 
-The budget after reserving 73.5 GiB for the non-GPU workloads — cluster
+The budget after reserving 82.9 GiB for the non-GPU workloads — cluster
 services (31.5 GiB of memory limits), desktop and daemons, the e2e suite's
-own containers, the pylate pods that allocate from the pool without
-declaring a fraction (6 GiB), GLiNER (6 GiB), and page-cache slack — leaves
-49.96 GiB; the enabled fractions are capped at **0.47** (45.12 GiB). The
-encoders alone sum to 0.35; with the student served locally the resident set
-is 0.57. The teacher is on demand: a teacher run stops ColPali, the
-EmbeddingGemma 2 encoder and transcription, so the student, teacher and
-DenseOn it leaves resident sum to 0.47 (`test_a_teacher_run_keeps_the_pool_within_the_budget`).
+own containers, the page embedder and the opt-in pylate pods that allocate from the pool without
+declaring a fraction (11.25 GiB), GLiNER (6 GiB), GLiClass (4.1 GiB), and
+page-cache slack — leaves 40.6 GiB; the enabled fractions are capped at **0.42**
+(40.32 GiB). The encoders and the pro model sum to 0.29 as shipped, 0.34 with
+DenseOn on. The teacher is on demand: a teacher run stops the pro model, the
+EmbeddingGemma 2 encoder, transcription and the page embedder, and the student
+and teacher it leaves resident fit what that frees (`test_a_teacher_run_keeps_the_pool_within_the_budget`).
 
 Size each fraction from need, not from habit: the weights at their served
 precision plus a KV allowance for the configured `--max-model-len` x
@@ -622,13 +622,15 @@ service's rendered form escapes its parser, so a service cannot drop out of
 the budget silently.
 
 Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
-117.4 GiB with the teacher idle, sized from measured cgroup peaks (Vespa
+110.1 GiB with the teacher idle, sized from measured cgroup peaks (Vespa
 5.85 GiB under 12Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25
 under 2Gi, the code encoder 1.70 under 2Gi, the quality monitor 0.59 under
 1Gi). With the e2e cluster's face service and one 0.75 GiB workflow step
-that is 120.3 GiB of the 123.46 GiB node; a teacher run stops 40 GiB and
-starts 20 GiB, and a GPU run stops the same 40 GiB and runs a 5.7 GiB trainer
-in place of the workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`).
+that is 113.0 GiB of the 123.46 GiB node; a teacher run stops 44 GiB and
+starts 20 GiB, and a GPU run stops the same 44 GiB and runs a 5.7 GiB trainer
+in place of the workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`). Of the
+opt-in text models DenseOn adds 6 GiB, LateOn 3.25 GiB and LateOn-Code 2 GiB:
+any one of them fits, all three with both chat models local do not.
 
 #### Pods that allocate without a fraction
 

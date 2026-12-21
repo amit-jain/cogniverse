@@ -18,8 +18,11 @@ import numpy as np
 from PIL import Image
 
 from cogniverse_core.common.models.model_loaders import (
+    OMNI_CODE_WINDOW_CHARS,
+    OMNI_EMBED_LOADER,
     PPLX_EMBED_LOADER,
     PPLX_PAGE_LOADER,
+    char_windows,
 )
 from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
@@ -38,8 +41,8 @@ from .token_pooling import pool_document_tokens
 # frame, chunk, page or window.
 FEED_BATCH_SIZE = 50
 # Characters of the text ahead sent with a context line when a piece is cut.
-# Several windows of the document models: about 1,300 characters for LateOn,
-# 6,000 for pplx-embed.
+# Several windows of the document models: about 1,300 characters for LateOn and
+# EmbeddingGemma 2, 6,000 for pplx-embed.
 TEXT_WINDOW_LOOKAHEAD_CHARS = 16384
 
 
@@ -208,9 +211,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 self.colbert_model, _ = get_or_load_model(
                     model_name, self.profile_config, self.logger
                 )
-            elif model_loader in ("embeddinggemma2", PPLX_PAGE_LOADER):
+            elif model_loader in (OMNI_EMBED_LOADER, PPLX_PAGE_LOADER):
                 self.segment_loader, _ = get_or_load_model(
-                    self.model_name, self.profile_config, self.logger
+                    self.profile_config.get("semantic_model", self.model_name),
+                    self.profile_config,
+                    self.logger,
                 )
             elif model_loader == PPLX_EMBED_LOADER:
                 self.text_embedder, _ = get_or_load_model(
@@ -600,7 +605,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
     def _text_encoder(self):
         """The model that embeds document and code text: pplx-embed for a
-        ``pplx_embed`` profile (8-bit vectors), else ColBERT (token vectors)."""
+        ``pplx_embed`` profile (8-bit vectors), EmbeddingGemma 2 for an
+        ``embeddinggemma2`` one (one vector), else ColBERT (token vectors)."""
+        if self.profile_config.get("model_loader") == OMNI_EMBED_LOADER:
+            if self.segment_loader is None:
+                self._load_model()
+            return self.segment_loader
         if self.profile_config.get("model_loader") == PPLX_EMBED_LOADER:
             if self.text_embedder is None:
                 self._load_model()
@@ -668,6 +678,17 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             start = end
         return spans
 
+    def _encode_windows(self, encoder, contexts: list[str], windows: list[str]):
+        """Each window's vectors, embedded behind its context line: in the title
+        of EmbeddingGemma 2's document prompt, ahead of the text for a model
+        whose prompt has none."""
+        if self.profile_config.get("model_loader") == OMNI_EMBED_LOADER:
+            return encoder.encode(windows, is_query=False, titles=contexts)
+        return encoder.encode(
+            [context + window for context, window in zip(contexts, windows)],
+            is_query=False,
+        )
+
     def _process_document_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
@@ -701,12 +722,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 spans = self._text_windows(text, context_at)
                 total_documents += len(spans)
                 windows = [text[start:end] for start, end in spans]
-                encoded = encoder.encode(
-                    [
-                        context_at(start) + window
-                        for (start, _), window in zip(spans, windows)
-                    ],
-                    is_query=False,
+                encoded = self._encode_windows(
+                    encoder, [context_at(start) for start, _ in spans], windows
                 )
 
                 self.logger.info(
@@ -869,8 +886,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     def _process_code_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
-        """Process source-code chunks: encode the chunk text with ColBERT, build
-        Documents whose metadata matches the code schema fields, feed to backend.
+        """Process source-code chunks: encode the chunk text with the profile's
+        text model, build Documents whose metadata matches the code schema
+        fields, feed to backend. EmbeddingGemma 2 embeds a chunk behind its file
+        and chunk name.
 
         Each ``segment`` is an AST chunk from CodeSegmentationStrategy carrying
         ``extracted_text`` (the chunk source) plus ``chunk_name``/``chunk_type``/
@@ -879,14 +898,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         language, signature, line_start, line_end, source_code).
         """
         content_id = video_data.get("video_id", "unknown")
-
-        if not self.colbert_model:
-            self._load_model()
-        if not self.colbert_model:
-            raise RuntimeError(
-                f"ColBERT model not loaded for code embedding. "
-                f"Expected embedding_model containing 'colbert', got: {self.model_name!r}"
-            )
+        encoder = self._text_encoder()
+        titled = self.profile_config.get("model_loader") == OMNI_EMBED_LOADER
 
         documents_processed = 0
         errors = []
@@ -902,10 +915,24 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         f"Code chunk {seg.get('document_id', idx)!r} has no source text."
                     )
 
-                spans = self._text_windows(text)
+                spans = (
+                    char_windows(text, OMNI_CODE_WINDOW_CHARS)
+                    if titled
+                    else self._text_windows(text)
+                )
                 total_documents += len(spans)
                 windows = [text[start:end] for start, end in spans]
-                encoded = self.colbert_model.encode(windows, is_query=False)
+                if titled:
+                    file_name = self._resolve_title(
+                        video_data.get("original_filename"),
+                        Path(seg.get("path", "")).name,
+                    )
+                    title = f"{file_name} {seg.get('chunk_name', '')}".strip()
+                    encoded = encoder.encode(
+                        windows, is_query=False, titles=[title] * len(windows)
+                    )
+                else:
+                    encoded = encoder.encode(windows, is_query=False)
 
                 self.logger.info(
                     f"  💻 Code chunk {seg.get('chunk_name', idx)}: "
@@ -995,8 +1022,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     def _process_audio_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
-        """Process audio files: CLAP acoustic + ColBERT semantic embeddings."""
-        if self.profile_config.get("model_loader") == "embeddinggemma2":
+        """Process audio files: CLAP acoustic embeddings, and the transcript's in
+        the profile's text model. A profile whose EmbeddingGemma 2 hears the
+        audio itself goes through ``_process_omni_audio_segments``."""
+        omni = self.profile_config.get("model_loader") == OMNI_EMBED_LOADER
+        if omni and "audio" in (self.profile_config.get("modalities") or []):
             return self._process_omni_audio_segments(video_data, segments)
 
         from cogniverse_core.common.models.audio_embedding_generator import (
@@ -1005,13 +1035,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
         content_id = video_data.get("video_id", "unknown")
 
-        if not self.colbert_model:
-            self._load_model()
-        if not self.colbert_model:
-            raise RuntimeError(
-                "ColBERT model not loaded for audio semantic embedding. "
-                "Ensure 'semantic_model' is set in the audio profile config."
-            )
+        encoder = self._text_encoder()
 
         clap_model_name = self.profile_config.get(
             "embedding_model", "laion/clap-htsat-unfused"
@@ -1037,6 +1061,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         for idx, audio_info in enumerate(segments):
             try:
                 audio_path = Path(audio_info["path"])
+                title = self._resolve_title(
+                    video_data.get("original_filename"),
+                    audio_info.get("filename")
+                    or audio_path.name
+                    or audio_info.get("audio_id", idx),
+                )
 
                 acoustic_emb = self._acoustic_embedding(
                     audio_generator,
@@ -1048,7 +1078,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 if transcript_text.strip():
                     spans = self._text_windows(transcript_text)
                     windows = [transcript_text[start:end] for start, end in spans]
-                    encoded = self.colbert_model.encode(windows, is_query=False)
+                    encoded = (
+                        encoder.encode(
+                            windows, is_query=False, titles=[title] * len(windows)
+                        )
+                        if omni
+                        else encoder.encode(windows, is_query=False)
+                    )
                 elif acoustic_emb is not None:
                     # No speech: the clip is indexed by its sound alone.
                     spans, windows, encoded = [(0, 0)], [""], [None]
@@ -1066,7 +1102,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     f"{len(windows)} transcript window(s)"
                 )
 
-                for window_index, ((start, end), semantic_tokens) in enumerate(
+                for window_index, ((start, end), semantic) in enumerate(
                     zip(spans, encoded)
                 ):
                     # Create Document with dual embeddings
@@ -1080,33 +1116,25 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         status=ProcessingStatus.COMPLETED,
                     )
 
-                    if semantic_tokens is not None:
+                    # A single vector is stored as a pre-formatted Vespa field in
+                    # metadata: the ingestion client maps a metadata key that names
+                    # a schema field onto it. The acoustic embedding describes the
+                    # whole clip, so every transcript window of that clip carries it.
+                    if semantic is not None and omni:
+                        doc.add_metadata("semantic_embedding", semantic.tolist())
+                    elif semantic is not None:
                         doc.add_embedding(
                             "embedding",
-                            np.array(semantic_tokens, dtype=np.float32),
+                            np.array(semantic, dtype=np.float32),
                             {"type": "float", "raw": True},
                         )
-
-                    # Acoustic CLAP embedding stored as pre-formatted Vespa field in
-                    # metadata. The ingestion client's generic metadata→field mapping
-                    # picks this up because 'acoustic_embedding' matches the schema
-                    # field name. It describes the whole clip, so every transcript
-                    # window of that clip carries it.
                     if acoustic_emb is not None:
                         doc.add_metadata("acoustic_embedding", acoustic_emb.tolist())
 
                     doc.add_metadata(
                         "audio_id", audio_info.get("audio_id", audio_path.stem)
                     )
-                    doc.add_metadata(
-                        "audio_title",
-                        self._resolve_title(
-                            video_data.get("original_filename"),
-                            audio_info.get("filename")
-                            or audio_path.name
-                            or audio_info.get("audio_id", idx),
-                        ),
-                    )
+                    doc.add_metadata("audio_title", title)
                     doc.add_metadata("audio_path", str(audio_path))
                     doc.add_metadata("audio_transcript", windows[window_index])
                     doc.add_metadata("chunk_index", window_index)

@@ -28,6 +28,7 @@ from cogniverse_core.common.models.semantic_embedder import RemoteOpenAIEmbedder
 from tests.utils.model_references import load_reference, reference_embedding
 
 pytestmark = [
+    pytest.mark.requires_inference("denseon"),
     pytest.mark.requires_docker,
     pytest.mark.requires_models,
     pytest.mark.slow,

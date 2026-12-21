@@ -1746,7 +1746,7 @@ backend encode the query text, one encoder per input
 against a field that the profile embeds with a service of its own, named under
 the field's name in `inference_services`, takes that service's text encoder:
 `acoustic_query`, scored against `acoustic_embedding`, takes the `clap_embed`
-CLAP text vector on `audio_clap_semantic`. Every other input takes the
+CLAP text vector on `audio_clap_embeddinggemma2` and `audio_clap_semantic`. Every other input takes the
 profile's query encoder, the `int8` inputs packing its float output — except
 on a profile whose encoder returns the model's own 8-bit values
 (`QueryInputEncoding.cell == "int8"`, `document_text_pplx`), where an int8

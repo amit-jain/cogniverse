@@ -864,7 +864,7 @@ class TestImageModality:
             "got ['video']"
         ]
 
-    def test_the_shipped_image_profile_names_the_image_modality(self):
+    def test_the_shipped_image_and_document_profiles_name_what_they_embed(self):
         from tests.fixtures.shipped_config import load_shipped_config
 
         found = {}
@@ -881,6 +881,7 @@ class TestImageModality:
             "config.json": {
                 "image_embeddinggemma2_sv": ["image"],
                 "document_embeddinggemma2_sv": ["image"],
+                "document_text_embeddinggemma2_sv": ["text"],
             },
             "config.example.json": {"image_embeddinggemma2_sv": ["image"]},
         }
@@ -1514,6 +1515,9 @@ class TestRankingValidation:
             "document_embeddinggemma2_sv": ("default", None),
             "document_pplx_page_mv": ("default", None),
             "document_text_pplx": ("int8_int8", None),
+            "document_text_embeddinggemma2_sv": ("hybrid_float_bm25", None),
+            "audio_clap_embeddinggemma2": ("acoustic_similarity", None),
+            "code_embeddinggemma2_sv": ("float_float", None),
             "lateon_mv": ("default", None),
             "video_embeddinggemma2_sv_chunk_6s": ("default", None),
             "video_embeddinggemma2_sv_chunk_30s": ("default", None),

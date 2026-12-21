@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 from tests.charts.test_gpu_memory_budget import RESERVED_GIB, SYSTEM_RAM_GIB
+from tests.fixtures.chart_models import OPT_IN_TEXT_MODELS
 from tests.utils.release_memory import quantity_cores as _quantity_cores
 from tests.utils.release_memory import quantity_gib as _quantity_gib
 from tests.utils.release_memory import scheduled_cores as _scheduled_cores
@@ -343,9 +344,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert total == 95.375, (
+    assert total == 86.125, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 95.375Gi"
+        "not the pinned 86.125Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -366,9 +367,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert local == 119.375, (
+    assert local == 110.125, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 119.375Gi"
+        "not the pinned 110.125Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -452,9 +453,9 @@ K3S_SYSTEM_CORES = 0.2
 NODE_CORES = 32.0
 # What a teacher run stops for room (argo.optimization.teacherRun.pauses at
 # their rocm requests: vllm_llm_pro 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
-# code_colbert_pylate 2Gi, pplx_page_embed 6Gi, two 2Gi ingestors;
-# vllm_colpali is off) and what it starts (the teacher, 20Gi).
-TEACHER_RUN_FREES_GIB = 46.0
+# pplx_page_embed 6Gi, two 2Gi ingestors; vllm_colpali and
+# code_colbert_pylate are off) and what it starts (the teacher, 20Gi).
+TEACHER_RUN_FREES_GIB = 44.0
 TEACHER_GIB = 20.0
 
 
@@ -513,13 +514,45 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     step_gib, _ = _step(documents)
     budget = _host_budget(total, _trainer_gib(documents), step_gib)
 
-    assert (total, _trainer_gib(documents), step_gib) == (119.375, 5813 / 1024, 0.75)
+    assert (total, _trainer_gib(documents), step_gib) == (110.125, 5813 / 1024, 0.75)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 122.262,
-        "teacher run": 96.262,
-        "router run": 81.188,
+        "serving": 113.012,
+        "teacher run": 89.012,
+        "router run": 73.938,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
+
+
+@pytest.mark.parametrize(
+    ("switched_on", "serving_gib", "fits"),
+    [
+        (("denseon",), 119.012, True),
+        (("colbert_pylate",), 116.262, True),
+        (("code_colbert_pylate",), 115.012, True),
+        (OPT_IN_TEXT_MODELS, 124.262, False),
+    ],
+    ids=["denseon", "colbert_pylate", "code_colbert_pylate", "all"],
+)
+def test_this_host_runs_any_one_opt_in_text_model_but_not_all_three(
+    switched_on, serving_gib, fits
+):
+    """With the chat models local, serving plus one workflow step leaves room
+    for one opt-in text model at a time."""
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml",
+        CHART_PATH / "values.rocm.yaml",
+        set_args=tuple(
+            argument
+            for name in switched_on
+            for argument in ("--set", f"inference.{name}.enabled=true")
+        ),
+    )
+    budget = _host_budget(
+        _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
+    )
+
+    assert round(budget["serving"], 3) == serving_gib
+    assert (budget["serving"] <= SYSTEM_RAM_GIB) is fits
 
 
 def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
@@ -533,7 +566,7 @@ def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
     serving = _scheduled_cores(documents) + K3S_SYSTEM_CORES
     _, step_cores = _step(documents)
 
-    assert (round(serving, 2), step_cores) == (30.7, 1.0)
+    assert (round(serving, 2), step_cores) == (27.7, 1.0)
     assert serving + step_cores <= NODE_CORES
 
 
@@ -563,7 +596,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
         _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
     )
 
-    assert round(budget["router run"], 3) == 235.512
+    assert round(budget["router run"], 3) == 228.262
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -587,11 +620,11 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     total = _scheduled_memory_gib(documents)
     budget = _host_budget(total, 12.0, _step(documents)[0])
 
-    assert total == 129.875
+    assert total == 120.625
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 132.762,
-        "teacher run": 106.762,
-        "router run": 98.012,
+        "serving": 123.512,
+        "teacher run": 99.512,
+        "router run": 90.762,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB
 

@@ -856,10 +856,21 @@ class TestModalitySearchDispatchSerialization:
     async def test_a_dispatched_document_search_runs_on_its_schema_folders_budget(
         self, tmp_path, monkeypatch
     ):
-        """The same for a tenant with text documents only: the one query sent
-        is on the text schema, on the budget its folder declares for the
-        ranking the query names."""
+        """The same for a tenant whose text profile holds token vectors: the one
+        query sent is on the text schema, on the budget its folder declares for
+        the ranking the query names."""
         from cogniverse_agents import document_agent
+        from cogniverse_runtime import agent_dispatcher
+
+        monkeypatch.setattr(
+            agent_dispatcher,
+            "document_search_target",
+            lambda backend_config, is_deployed: {
+                "visual_profile": None,
+                "text_profile": "document_text_semantic",
+                "deployed_document_schemas": ("document_text",),
+            },
+        )
 
         budgets = _distinct_budgets("document_text")
         dispatcher = _dispatcher_over(
@@ -976,7 +987,7 @@ class TestModalitySearchDispatchSerialization:
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         backend = MagicMock()
         backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema == "audio_content"
+            side_effect=lambda schema, tenant_id: schema == "audio_clap_embeddinggemma2"
         )
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
@@ -1000,6 +1011,7 @@ class TestModalitySearchDispatchSerialization:
 
         assert backend.schema_exists.call_args_list == [
             call("audio_content", "acme:prod"),
+            call("audio_clap_embeddinggemma2", "acme:prod"),
             call("audio_embeddinggemma2", "acme:prod"),
         ]
         deps = captured["deps"]
@@ -1009,7 +1021,7 @@ class TestModalitySearchDispatchSerialization:
         assert deps.schema_loader is dispatcher._schema_loader
         assert deps.backend_config["url"] == "http://localhost"
         assert deps.backend_config["port"] == 8080
-        assert deps.backend_config["schema_name"] == "audio_content"
+        assert deps.backend_config["schema_name"] == "audio_clap_embeddinggemma2"
         assert "profile" not in deps.backend_config
         assert deps.backend_config["backend"]["type"] == "vespa"
         assert deps.deployed_audio_schema is True
@@ -1073,7 +1085,7 @@ class TestModalitySearchDispatchSerialization:
         self, dispatcher, monkeypatch
     ):
         """Tenant schemas deploy on first ingest; a tenant that never ingested
-        audio has no audio_content schema, and a query for it is a real
+        audio has no audio schema, and a query for it is a real
         no-content answer, not a Vespa error."""
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         backend = MagicMock()
@@ -1094,6 +1106,7 @@ class TestModalitySearchDispatchSerialization:
 
         assert backend.schema_exists.call_args_list == [
             call("audio_content", "acme:prod"),
+            call("audio_clap_embeddinggemma2", "acme:prod"),
             call("audio_embeddinggemma2", "acme:prod"),
         ]
         assert result == {
@@ -1196,7 +1209,7 @@ class TestModalitySearchDispatchSerialization:
         # to the agent, which narrows its search strategy to them.
         assert schema_calls == [
             ("document_pplx_page_mv", "acme:prod"),
-            ("document_text", "acme:prod"),
+            ("document_text_embeddinggemma2_sv", "acme:prod"),
         ]
         deps = captured["deps"]
         assert isinstance(deps, DocumentAgentDeps)
@@ -1204,11 +1217,11 @@ class TestModalitySearchDispatchSerialization:
         assert deps.vespa_endpoint == "http://vespa"
         assert (deps.visual_profile, deps.text_profile) == (
             "document_pplx_page_mv",
-            "document_text_semantic",
+            "document_text_embeddinggemma2_sv",
         )
         assert deps.deployed_document_schemas == (
             "document_pplx_page_mv",
-            "document_text",
+            "document_text_embeddinggemma2_sv",
         )
         assert deps.schema_loader is dispatcher._schema_loader
         assert search_documents.call_args_list == [
@@ -1227,7 +1240,9 @@ class TestModalitySearchDispatchSerialization:
         monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
         backend = MagicMock()
         backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema == "document_text"
+            side_effect=lambda schema, tenant_id: (
+                schema == "document_text_embeddinggemma2_sv"
+            )
         )
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
@@ -1256,9 +1271,11 @@ class TestModalitySearchDispatchSerialization:
 
         assert backend.schema_exists.call_args_list == [
             call("document_pplx_page_mv", "acme:prod"),
-            call("document_text", "acme:prod"),
+            call("document_text_embeddinggemma2_sv", "acme:prod"),
         ]
-        assert captured["deps"].deployed_document_schemas == ("document_text",)
+        assert captured["deps"].deployed_document_schemas == (
+            "document_text_embeddinggemma2_sv",
+        )
         assert result == {
             "status": "success",
             "agent": "document_agent",
@@ -1342,7 +1359,7 @@ class TestModalitySearchDispatchSerialization:
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
         assert backend.schema_exists.call_args_list == [
             call("document_pplx_page_mv", "acme:prod"),
-            call("document_text", "acme:prod"),
+            call("document_text_embeddinggemma2_sv", "acme:prod"),
         ]
 
 
@@ -1621,12 +1638,16 @@ class TestStreamingAgentConstruction:
             )
         if capability == "audio_analysis":
             # Streamed like the dispatched search: on the tenant's audio
-            # profile, here the shipped default among the two deployed.
+            # profile, here the shipped default among those deployed.
             assert (
                 agent._audio_profile,
                 agent._audio_schema,
                 agent._acoustic_service,
-            ) == ("audio_clap_semantic", "audio_content", "clap_embed")
+            ) == (
+                "audio_clap_embeddinggemma2",
+                "audio_clap_embeddinggemma2",
+                "clap_embed",
+            )
         if capability == "document_analysis":
             # On the tenant's document default and the profile beside it.
             assert (
@@ -1635,8 +1656,8 @@ class TestStreamingAgentConstruction:
                 sorted(agent._deployed_document_schemas),
             ) == (
                 "document_pplx_page_mv",
-                "document_text_semantic",
-                ["document_pplx_page_mv", "document_text"],
+                "document_text_embeddinggemma2_sv",
+                ["document_pplx_page_mv", "document_text_embeddinggemma2_sv"],
             )
         if capability == "query_enhancement":
             # Interactive callers carry no sampled source; the input is built
@@ -2243,8 +2264,8 @@ class TestAudioTextSearchBackendContract:
 
         def _speech_default(**kwargs):
             backend = copy.deepcopy(shipped_get_config(**kwargs).get("backend", {}))
-            backend["profiles"]["audio_clap_semantic"]["default_ranking"] = (
-                "phased_semantic"
+            backend["profiles"]["audio_clap_embeddinggemma2"]["default_ranking"] = (
+                "semantic_float"
             )
             return {"backend": backend}
 
@@ -2265,8 +2286,8 @@ class TestAudioTextSearchBackendContract:
             {
                 "query": self.QUERY,
                 "type": "audio",
-                "profile": "audio_clap_semantic",
-                "strategy": "phased_semantic",
+                "profile": "audio_clap_embeddinggemma2",
+                "strategy": "semantic_float",
                 "tenant_id": "acme:prod",
                 "top_k": 3,
             }

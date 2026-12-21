@@ -1146,14 +1146,14 @@ embedder. Any other profile is encoded with `profile_query_model(profile_config)
 `QueryEncoderFactory._create_encoder_instance` resolves the encoder in this
 order: `profile_config["model_loader"]` (authoritative) → model-name substring
 → profile-name substring, raising `ValueError` if none match. When a profile
-carries a second, acoustic embedding (`audio_clap_semantic`), `semantic_model`
-names its ColBERT transcript model, `embedding_model` names the CLAP model,
-and `inference_services` carries `embedding: colbert_pylate`,
+carries a second, acoustic embedding (`audio_clap_embeddinggemma2`), `semantic_model`
+names its transcript model, `embedding_model` names the CLAP model,
+and `inference_services` carries `embedding: vllm_omni_embed`,
 `transcription: vllm_asr`, and `acoustic_embedding: clap_embed`. Missing URLs
 for the declared services raise `ValueError` naming the profile and service
 rather than silently falling back to a local load, so a misconfigured sidecar
 fails loud.
-The profile's query encoder is the ColBERT one; the acoustic input takes
+The profile's query encoder is the transcript model's; the acoustic input takes
 `QueryEncoderFactory.create_service_encoder(profile, "clap_embed", config)`,
 the cached text encoder of the service (`SERVICE_TEXT_ENCODERS`, which maps
 `clap_embed` and `vllm_omni_embed`). `audio_embeddinggemma2` binds both

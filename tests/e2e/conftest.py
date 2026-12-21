@@ -684,7 +684,7 @@ def _configured_audio_profile_name(config: dict) -> str:
 
 
 def _configured_document_profile_name(
-    config: dict, *, schema_name: str = "document_text"
+    config: dict, *, schema_name: str = "document_text_embeddinggemma2_sv"
 ) -> str:
     return _configured_profile_name(
         config, profile_type="document", schema_name=schema_name

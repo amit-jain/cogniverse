@@ -187,7 +187,9 @@ class TestCodingAgentDispatchWiring:
 CODING_GW_NAME = "cogniverse-coding-test-gw"
 CODING_GW_PORT = 19091
 
-CODE_PROFILE = "code_lateon_mv"
+CODE_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
+    "default_profiles"
+]["code"]["profile"]
 CODE_TENANT = "codingctx:codingctx"
 NO_CODE_TENANT = "codingnone:codingnone"
 CONTEXT_QUERY = "validate an email address with a regular expression"
@@ -346,16 +348,14 @@ def _chunk_source(corpus_dir: Path, name: str, chunk: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def code_index(
-    served_code_colbert, vespa_with_schema, code_corpus_dir, tmp_path_factory
-):
+def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_factory):
     """``CODE_TENANT``'s code index built by the code ingestion path, and the
     agent dispatcher whose code search the coding agent runs.
 
     The corpus directory goes through the profile's own segmentation
     (``StrategyFactory`` → the ``code_file`` processor) and its chunks through
-    ``EmbeddingGeneratorImpl`` with the served LateOn-Code-edge, fed by the
-    tenant's ingestion backend into its ``code_lateon_mv`` schema.
+    ``EmbeddingGeneratorImpl`` with the served text embedder, fed by the
+    tenant's ingestion backend into the schema of its default code profile.
     """
     import requests
 
@@ -401,11 +401,10 @@ def code_index(
     ] == CODE_CHUNKS
 
     generator = EmbeddingGeneratorImpl(
-        dict(profile, remote_inference_url=served_code_colbert.endpoint_url),
+        dict(profile, remote_inference_url=text_embedder_url),
         logger,
         backend,
     )
-    generator.colbert_model = served_code_colbert
     result = generator.generate_embeddings(
         {"video_id": code_corpus_dir.name, "code_files": code_files},
         tmp_path_factory.mktemp("code_index_out"),
@@ -439,7 +438,7 @@ def code_index(
     system = config_manager.get_system_config()
     system.inference_service_urls = {
         **system.inference_service_urls,
-        "code_colbert_pylate": served_code_colbert.endpoint_url,
+        "vllm_omni_embed": text_embedder_url,
     }
     config_manager.set_system_config(system)
 
@@ -506,7 +505,8 @@ def _dead_port() -> int:
 
 class TestCodeContextFromIndexedCode:
     """The coding agent's code context comes from the tenant's indexed code
-    through the dispatcher's code search (SearchService over code_lateon_mv),
+    through the dispatcher's code search (SearchService over the
+    default code profile),
     the path production builds the coding agent with."""
 
     @pytest.mark.asyncio
@@ -562,7 +562,7 @@ class TestCodeContextFromIndexedCode:
 
     @pytest.mark.asyncio
     async def test_code_index_down_fails_the_context_search(
-        self, code_index, served_code_colbert
+        self, code_index, text_embedder_url
     ):
         """Vespa unreachable for a tenant whose code schema is deployed: the
         code search raises naming the tenant and profile, and the coding
@@ -589,9 +589,7 @@ class TestCodeContextFromIndexedCode:
             SystemConfig(
                 backend_url="http://localhost",
                 backend_port=dead_port,
-                inference_service_urls={
-                    "code_colbert_pylate": served_code_colbert.endpoint_url
-                },
+                inference_service_urls={"vllm_omni_embed": text_embedder_url},
             )
         )
         register_deployed_schema(config_manager, CODE_TENANT, CODE_PROFILE)

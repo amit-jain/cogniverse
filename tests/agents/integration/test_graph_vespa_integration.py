@@ -3,7 +3,7 @@
 Backed by the project-wide ``shared_memory_vespa`` container; the
 ``graph_vespa`` fixture co-deploys the tenant-scoped knowledge_graph schema
 through the canonical SchemaRegistry pathway and exercises the full
-extract → upsert → query round-trip against real multi-vector embeddings.
+extract → upsert → query round-trip against real embeddings.
 """
 
 import json
@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 import requests
 
@@ -174,7 +175,7 @@ def graph_vespa(shared_memory_vespa):
 
 
 @pytest.fixture(scope="module")
-def graph_manager(graph_vespa, pylate_server):
+def graph_manager(graph_vespa, served_text_embedder):
     """GraphManager wired to the test Vespa via the production VespaBackend
     (BackendRegistry path) and the real PyLate /pooling server."""
     from pathlib import Path
@@ -218,7 +219,7 @@ def graph_manager(graph_vespa, pylate_server):
         backend_resolver=resolve_backend,
         tenant_id=TENANT_ID,
         schema_name=GRAPH_SCHEMA,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
     try:
         yield manager, http_port
@@ -648,12 +649,18 @@ def graph_query_backend(graph_vespa, shared_memory_vespa):
         backend.close()
 
 
+_UNIT_VECTOR = [1.0] + [0.0] * 767
+
+
+class _FixedEncoder:
+    def encode(self, texts, is_query=False, titles=None):
+        return np.asarray(_UNIT_VECTOR, dtype=np.float32)
+
+
 @pytest.mark.integration
 class TestSearchNodesRealVespa:
-    """search_nodes runs its real /search/ MaxSim+bm25 query and returns the
-    node, rather than silently falling back to the substring _visit. Previously
-    this path had only a pylate-sidecar-gated (usually skipped) test plus a unit
-    test asserting the YQL string — nothing proved the real query executes."""
+    """search_nodes runs its real /search/ vector+bm25 query and returns the
+    node, rather than silently falling back to the substring _visit."""
 
     def _feed_node(self, port, doc_id, name, description):
         fields = {
@@ -662,8 +669,7 @@ class TestSearchNodesRealVespa:
             "doc_type": "node",
             "name": name,
             "description": description,
-            "embedding": {"blocks": {"0": [0.1] * 128}},
-            "embedding_binary": {"blocks": {"0": [1] * 16}},
+            "text_embedding": _UNIT_VECTOR,
         }
         r = requests.post(_doc_url(port, doc_id), json={"fields": fields}, timeout=15)
         assert r.status_code in (200, 201), r.text[:300]
@@ -693,13 +699,9 @@ class TestSearchNodesRealVespa:
         # __new__ skips __init__; the /search/ query path needs the session.
         mgr._http = requests.Session()
 
-        # Controlled query blocks bypass the pylate encoder — the encoder
-        # output is exercised elsewhere; here we cover the Vespa query path.
-        monkeypatch.setattr(
-            mgr,
-            "_encode_query_blocks",
-            lambda q: ({"0": [0.1] * 128}, {"0": [1] * 16}),
-        )
+        # A fixed query vector: the encoder is exercised elsewhere; here we
+        # cover the Vespa query path.
+        mgr._encoder = _FixedEncoder()
 
         # The fallback only does substring name matching; "radioactivity" is in
         # the description, not the name, so a fallback would miss it. Asserting
@@ -726,7 +728,8 @@ class TestSearchNodesRealVespa:
     def test_search_nodes_survives_conflicting_query_tensor_schema(
         self, graph_vespa, shared_memory_vespa, graph_query_backend, monkeypatch
     ):
-        """Restrict rank inputs to graph qtb[16] despite the video chunk qtb[96]."""
+        """Rank inputs are read from the graph schema, not from the video chunk
+        schema that ranks with other inputs."""
         from tests.utils.vespa_test_helpers import deploy_tenant_schema
 
         deploy_tenant_schema(
@@ -766,11 +769,7 @@ class TestSearchNodesRealVespa:
         mgr._resolve_backend = lambda: graph_query_backend
         # __new__ skips __init__; the /search/ query path needs the session.
         mgr._http = requests.Session()
-        monkeypatch.setattr(
-            mgr,
-            "_encode_query_blocks",
-            lambda q: ({"0": [0.1] * 128}, {"0": [1] * 16}),
-        )
+        mgr._encoder = _FixedEncoder()
 
         visit_calls = []
         real_visit = mgr._visit
@@ -784,8 +783,8 @@ class TestSearchNodesRealVespa:
         results = mgr.search_nodes("analytical engine program", top_k=10)
 
         assert visit_calls == [], (
-            "search_nodes fell back to _visit — the conflicting query(qtb) "
-            "declaration leaked into the graph query (model.restrict missing)"
+            "search_nodes fell back to _visit — the video chunk schema's query "
+            "inputs leaked into the graph query (model.restrict missing)"
         )
         names = [r.get("name") for r in results]
         assert names == ["Ada Lovelace"]

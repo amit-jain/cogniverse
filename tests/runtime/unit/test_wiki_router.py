@@ -449,17 +449,23 @@ class TestWikiProfileReaffirmation:
             MEMORY_EMBEDDING_DIMS,
             build_memory_profile,
         )
-        from cogniverse_foundation.config.unified_config import BackendProfileConfig
+        from cogniverse_foundation.config.unified_config import (
+            BackendProfileConfig,
+            SystemConfig,
+        )
         from cogniverse_runtime.main import reaffirm_system_profiles
 
         cm = MagicMock()
+        cm.get_system_config.return_value = SystemConfig(
+            embedding_model="lightonai/DenseOn"
+        )
         config = {
             "backend": {
                 "profiles": {
                     "wiki_semantic": {
                         "type": "wiki",
                         "schema_name": "wiki_pages",
-                        "embedding_model": "lightonai/DenseOn",
+                        "embedding_model": "google/embeddinggemma-2",
                         "embedding_type": "single_vector",
                         "schema_config": {"embedding_dims": 768},
                     }
@@ -481,14 +487,17 @@ class TestWikiProfileReaffirmation:
             ("wiki_semantic", "wiki_pages", "__system__", "backend"),
             (MEMORY_BASE_SCHEMA, MEMORY_BASE_SCHEMA, "__system__", "backend"),
         ]
-        # The memory profile is the one build_memory_profile defines, so the
-        # manager reads back exactly what startup registered.
+        # The memory profile is the one build_memory_profile defines for the
+        # deployment's text model, so the manager reads back exactly what
+        # startup registered.
         memory_call = cm.add_backend_profile.call_args_list[1].args[0]
         assert (
             memory_call.to_dict()
             == BackendProfileConfig.from_dict(
                 MEMORY_BASE_SCHEMA,
-                build_memory_profile(MEMORY_BASE_SCHEMA, MEMORY_EMBEDDING_DIMS),
+                build_memory_profile(
+                    MEMORY_BASE_SCHEMA, MEMORY_EMBEDDING_DIMS, "lightonai/DenseOn"
+                ),
             ).to_dict()
         )
 
@@ -509,24 +518,15 @@ class TestWikiProfileReaffirmation:
         import json
         from pathlib import Path
 
+        from tests.fixtures.shipped_config import load_shipped_config
+
         repo = Path(__file__).resolve().parents[3]
         dev = json.loads((repo / "configs/config.json").read_text())["backend"][
             "profiles"
         ]
-        chart_text = (repo / "charts/cogniverse/files/config.json").read_text()
+        chart = load_shipped_config(repo / "charts/cogniverse/files/config.json")
 
-        def chart_profile(name):
-            brace = chart_text.index("{", chart_text.index(f'"{name}"'))
-            depth, end = 0, brace
-            for i, ch in enumerate(chart_text[brace:], brace):
-                depth += ch == "{"
-                depth -= ch == "}"
-                if depth == 0:
-                    end = i + 1
-                    break
-            return json.loads(chart_text[brace:end])
-
-        assert dev["wiki_semantic"] == chart_profile("wiki_semantic"), (
+        assert dev["wiki_semantic"] == chart["backend"]["profiles"]["wiki_semantic"], (
             "chart wiki_semantic profile drifted from configs/config.json"
         )
         assert (dev["wiki_semantic"]["type"], dev["wiki_semantic"]["schema_name"]) == (

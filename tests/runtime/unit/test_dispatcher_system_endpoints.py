@@ -169,6 +169,7 @@ def _deployed_dispatcher(monkeypatch, *, router_enabled=True, policies=None):
         backend_url="http://cogniverse-vespa",
         backend_port=8080,
         inference_service_urls={},
+        embedding_model="google/embeddinggemma-2",
     )
     llm_config = SimpleNamespace(primary=SimpleNamespace(api_base=f"{MODAL_LM}/v1"))
     router = SemanticRouterConfig(

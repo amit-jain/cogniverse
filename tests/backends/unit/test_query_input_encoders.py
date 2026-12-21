@@ -10,7 +10,6 @@ vectors, which no single-vector input can bind.
 
 from __future__ import annotations
 
-import inspect
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cogniverse_agents.graph.graph_manager import _GRAPH_BASE_SCHEMA, GraphManager
+from cogniverse_agents.graph.graph_manager import _GRAPH_BASE_SCHEMA
 from cogniverse_core.memory.manager import (
     MEMORY_BASE_SCHEMA,
     MEMORY_EMBEDDING_DIMS,
@@ -35,6 +34,10 @@ from cogniverse_core.query.encoders import (
 )
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    embedding_service_spec,
+)
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_vespa.query_inputs import (
     QueryInputEncoding,
@@ -59,17 +62,31 @@ def _rank_config(info) -> dict:
     return {"inputs": info.inputs, "input_fields": info.input_fields}
 
 
-def _graph_profile() -> dict:
-    """GraphManager encodes knowledge_graph queries itself, with its default
-    ColBERT model; that model's width is the one a shipped profile declares."""
-    model = inspect.signature(GraphManager.__init__).parameters["colbert_model"].default
-    (width,) = {
-        p["schema_config"]["embedding_dim"]
-        for p in SHIPPED_PROFILES.values()
-        if p.get("model_loader") == "colbert"
-        and (p.get("semantic_model") or p.get("embedding_model")) == model
+# GraphManager encodes knowledge_graph queries itself, with the text embedder,
+# and searches this rank profile. The schema's others rank LateOn token fields.
+GRAPH_RANKING = "hybrid_text_bm25"
+
+
+def _graph_encoders() -> dict[str, dict]:
+    return {
+        "graph": {
+            "embedding_type": "single_vector",
+            "schema_config": {
+                "embedding_dim": embedding_service_spec(
+                    DEFAULT_TEXT_EMBEDDING_MODEL
+                ).output_dimension
+            },
+        },
+        "lateon": SHIPPED_PROFILES["document_text_semantic"],
     }
-    return {"embedding_type": "multi_vector", "schema_config": {"embedding_dim": width}}
+
+
+def _fills(base: str, encoder: str, strategy: str) -> bool:
+    """Whether ``encoder`` fills the inputs of ``strategy`` on schema ``base``:
+    any of a schema's encoders does, except on the graph's two vector fields."""
+    if base != _GRAPH_BASE_SCHEMA:
+        return True
+    return (encoder == "graph") == (strategy == GRAPH_RANKING)
 
 
 def _encoders_by_schema() -> dict[str, dict[str, dict]]:
@@ -81,7 +98,7 @@ def _encoders_by_schema() -> dict[str, dict[str, dict]]:
     by_schema.setdefault(MEMORY_BASE_SCHEMA, {})["memory"] = build_memory_profile(
         MEMORY_BASE_SCHEMA, MEMORY_EMBEDDING_DIMS
     )
-    by_schema.setdefault(_GRAPH_BASE_SCHEMA, {})["graph"] = _graph_profile()
+    by_schema.setdefault(_GRAPH_BASE_SCHEMA, {}).update(_graph_encoders())
     return by_schema
 
 
@@ -107,6 +124,8 @@ class TestEveryQueryInputFitsItsEncoder:
         for base, strategies in _schemas_with_inputs().items():
             for profile_name, profile in encoders[base].items():
                 for strategy, info in strategies.items():
+                    if not _fills(base, profile_name, strategy):
+                        continue
                     encodings = query_input_encodings(profile, _rank_config(info))
                     for input_name, input_type in info.inputs.items():
                         if not encoding_fits(encodings[input_name], input_type):
@@ -122,6 +141,7 @@ class TestEveryQueryInputFitsItsEncoder:
                             )
 
         assert misfits == []
+        assert GRAPH_RANKING in _schemas_with_inputs()[_GRAPH_BASE_SCHEMA]
 
     def test_acoustic_inputs_take_the_clap_text_encoder(self):
         strategies = _schemas_with_inputs()["audio_content"]

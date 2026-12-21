@@ -32,6 +32,10 @@ from pathlib import Path
 import httpx
 import pytest
 
+from cogniverse_core.common.models.model_loaders import (
+    OMNI_TEXT_WINDOW_CHARS,
+    char_windows,
+)
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.unified_config import (
     SyntheticGeneratorConfig,
@@ -72,7 +76,6 @@ from tests.e2e.conftest import (
     _configured_profile_name as _configured_profile_name_from_config,
 )
 from tests.e2e.loop_probe import LoopProbe, assert_loop_served
-from tests.e2e.served_tokenizer import _served_document_tokens
 from tests.e2e.tenants import (
     _deployed_schema_names_strict,
     _tenant_schema_name,
@@ -140,7 +143,9 @@ def _configured_profile_name(
 
 
 IMAGE_PROFILE = _configured_profile_name("image")
-DOCUMENT_PROFILE = _configured_profile_name("document", schema_name="document_text")
+DOCUMENT_PROFILE = _configured_profile_name(
+    "document", schema_name="document_text_embeddinggemma2_sv"
+)
 AUDIO_PROFILE = _configured_profile_name("audio")
 
 
@@ -1492,9 +1497,7 @@ class TestSyntheticDataAPI:
         assert len(data["data"]) == 2
         profile_types = _profile_type_map()
         selected_profiles = data["selected_profiles"]
-        # The shipped rules score a multi-vector profile above a single-vector
-        # one, so the pair is the tenant's two multi-vector text profiles.
-        assert selected_profiles == [AUDIO_PROFILE, DOCUMENT_PROFILE]
+        assert selected_profiles == _cross_modal_pair(expected_available_profiles)
         assert len(set(selected_profiles)) == 2
         assert all(
             profile in expected_available_profiles for profile in selected_profiles
@@ -1502,7 +1505,7 @@ class TestSyntheticDataAPI:
         first_modality, second_modality = (
             profile_types[profile] for profile in selected_profiles
         )
-        assert (first_modality, second_modality) == ("audio", "document")
+        assert first_modality != second_modality
         assert len({profile_types[profile] for profile in selected_profiles}) == 2
         _assert_synthetic_metadata(
             data["metadata"],
@@ -1511,28 +1514,33 @@ class TestSyntheticDataAPI:
             target_count=2,
             vespa_sample_size=2,
         )
-        audio_first_pattern = re.compile(
-            r"^find (?P<audio_topic>.+) in audio content together with "
-            r"(?P<document_topic>.+) in document content$"
-        )
-        document_first_pattern = re.compile(
-            r"^find (?P<document_topic>.+) in document content together with "
-            r"(?P<audio_topic>.+) in audio content$"
-        )
+
+        def pattern(leading: str, following: str) -> re.Pattern:
+            return re.compile(
+                rf"^find (?P<{leading}>.+) in {leading} content together with "
+                rf"(?P<{following}>.+) in {following} content$"
+            )
+
+        patterns = {
+            first_modality: pattern(first_modality, second_modality),
+            second_modality: pattern(second_modality, first_modality),
+        }
         orderings = {}
         for example in data["data"]:
-            audio_first = audio_first_pattern.match(example["query"])
-            document_first = document_first_pattern.match(example["query"])
-            assert (audio_first is None) != (document_first is None), example["query"]
-            match = audio_first or document_first
-            ordering = "audio_first" if audio_first else "document_first"
-            assert ordering not in orderings, example["query"]
-            orderings[ordering] = (match["audio_topic"], match["document_topic"])
-        assert set(orderings) == {"audio_first", "document_first"}
-        audio_topic, document_topic = orderings["audio_first"]
-        assert orderings["document_first"] == (audio_topic, document_topic)
-        assert 1 <= len(audio_topic.split()) <= 20, audio_topic
-        assert 1 <= len(document_topic.split()) <= 20, document_topic
+            matches = {
+                leading: match
+                for leading, form in patterns.items()
+                if (match := form.match(example["query"]))
+            }
+            assert len(matches) == 1, example["query"]
+            [(leading, match)] = matches.items()
+            assert leading not in orderings, example["query"]
+            orderings[leading] = (match[first_modality], match[second_modality])
+        assert set(orderings) == {first_modality, second_modality}
+        first_topic, second_topic = orderings[first_modality]
+        assert orderings[second_modality] == (first_topic, second_topic)
+        assert 1 <= len(first_topic.split()) <= 20, first_topic
+        assert 1 <= len(second_topic.split()) <= 20, second_topic
         profile_fields = {
             "query",
             "available_profiles",
@@ -2368,6 +2376,28 @@ def _expected_artifact_source_url(path: Path, tenant_id: str = TENANT_ID) -> str
     return f"s3://cogniverse-ingest/{partition}/{digest}{path.suffix}"
 
 
+def _cross_modal_pair(available: list[str]) -> list[str]:
+    """The two profiles the shipped rules pick for a cross-modal example, each
+    of another type: 2 for a multi-vector profile, 1.5 for one that transcribes,
+    the earlier of two that score the same."""
+    profiles = json.loads(CONFIG_PATH.read_text())["backend"]["profiles"]
+    ranked = sorted(
+        available,
+        key=lambda name: (
+            2.0 * (profiles[name].get("embedding_type") == "multi_vector")
+            + 1.5
+            * bool(
+                (profiles[name].get("pipeline_config") or {}).get("transcribe_audio")
+            )
+        ),
+        reverse=True,
+    )
+    pair = {}
+    for name in ranked:
+        pair.setdefault(profiles[name]["type"], name)
+    return list(pair.values())[:2]
+
+
 def _expected_available_profile_names(tenant_id: str) -> list[str]:
     """Return the tenant-usable backend profiles offered at serving time."""
     names = tenant_usable_profile_names(create_default_config_manager(), tenant_id)
@@ -2727,19 +2757,19 @@ class TestAudioIngestionAndSearch:
             ordered = [by_index[index] for index in range(window_count)]
             transcript = "".join(row["audio_transcript"] for row in ordered)
 
-            # The split the persisted rows carry is the split the served model
-            # makes of that transcript, at the count its own budget implies.
-            served_windows, window_tokens = _served_document_windows(transcript)
-            assert [row["audio_transcript"] for row in ordered] == served_windows
+            # The persisted rows tile the transcript in the text model's
+            # windows, more than one of them.
+            spans = char_windows(transcript, OMNI_TEXT_WINDOW_CHARS)
+            assert [row["audio_transcript"] for row in ordered] == [
+                transcript[start:end] for start, end in spans
+            ]
             assert [
                 (int(row["chunk_start"]), int(row["chunk_end"])) for row in ordered
-            ] == _window_spans(served_windows)
+            ] == spans
             assert [int(row["chunk_count"]) for row in ordered] == [
                 window_count
             ] * window_count
-            assert window_count == math.ceil(
-                len(_served_document_tokens(transcript)) / window_tokens
-            )
+            assert len(transcript) > OMNI_TEXT_WINDOW_CHARS
             assert [row["doc_id"] for row in ordered] == [
                 f"{audio_id}_{audio_id}_w{index:04d}" for index in range(window_count)
             ]
@@ -2862,46 +2892,6 @@ class TestPDFIngestionAndSearch:
             )
 
 
-def _colbert_endpoint() -> str:
-    from cogniverse_cli.images import detect_torch_backend
-
-    from tests.e2e.inference import e2e_required_health_probes
-
-    return dict(e2e_required_health_probes(detect_torch_backend()))["colbert_pylate"]
-
-
-def _served_document_windows(text: str) -> tuple[list[str], int]:
-    """The deployed service's split of ``text``, with its per-window budget.
-
-    Ingestion asks the served model where its document window falls and
-    indexes one document per slice, so the split comes from that same call
-    against the same sidecar; the budget is what the expected count is
-    derived from.
-    """
-    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
-
-    endpoint = _colbert_endpoint()
-    profile = json.loads(CONFIG_PATH.read_text())["backend"]["profiles"][
-        DOCUMENT_PROFILE
-    ]
-    model, _ = RemoteColBERTLoader(
-        profile["embedding_model"],
-        {"remote_inference_url": endpoint},
-        _resolved_headers={},
-    ).load_model()
-    try:
-        spans = model.text_windows([text])[0]
-    finally:
-        model._close()
-    with httpx.Client(timeout=300.0) as client:
-        response = client.post(
-            f"{endpoint}/windows",
-            json={"input": [text], "model": profile["embedding_model"]},
-        )
-    assert response.status_code == 200, response.text
-    return [text[start:end] for start, end in spans], response.json()["window_tokens"]
-
-
 def _repeated_audio_fixture(source: Path, dest: Path, repeats: int) -> Path:
     """``source``'s frames written back to back ``repeats`` times."""
 
@@ -2956,59 +2946,42 @@ def _window_spans(windows: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
-def _served_document_pieces(path: Path, title: str) -> list[str]:
+def _document_pieces(path: Path, title: str) -> list[str]:
     """The pieces ingestion cuts the document at ``path`` into when it is
     uploaded as ``title``.
 
     Each piece is embedded behind its context line (title, heading chain,
-    page), so it is the served model's first window of that line followed by
-    the text that remains.
+    page) and fits one window of ``OMNI_TEXT_WINDOW_CHARS`` with it.
     """
-    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
     from cogniverse_runtime.ingestion.document_text import (
         extract_document_text,
         piece_context,
     )
 
-    profile = json.loads(CONFIG_PATH.read_text())["backend"]["profiles"][
-        DOCUMENT_PROFILE
-    ]
-    model, _ = RemoteColBERTLoader(
-        profile["embedding_model"],
-        {"remote_inference_url": _colbert_endpoint()},
-        _resolved_headers={},
-    ).load_model()
     document = extract_document_text(path)
     text = document["extracted_text"]
     pieces: list[str] = []
     start = 0
-    try:
-        while start < len(text):
-            context = piece_context(document, title, start)
-            first_end = model.text_windows([context + text[start:]])[0][0][1]
-            end = start + first_end - len(context)
-            pieces.append(text[start:end])
-            start = end
-    finally:
-        model._close()
+    while start < len(text):
+        context = piece_context(document, title, start)
+        first_end = char_windows(context + text[start:], OMNI_TEXT_WINDOW_CHARS)[0][1]
+        end = start + first_end - len(context)
+        pieces.append(text[start:end])
+        start = end
     return pieces
 
 
-def _text_over_three_windows(marker: str, window_tokens: int) -> str:
-    """A document whose token count is at least three of the model's windows,
-    carrying ``marker`` only in its final paragraph.
-
-    The paragraph count is derived from the served model's own budget, so the
-    fixture keeps its size when the model or its window changes.
-    """
+def _text_over_three_windows(marker: str) -> str:
+    """A document at least three windows long, carrying ``marker`` only in its
+    final paragraph."""
     paragraph = (
         "Section {index}. The retrieval corpus records how each indexed source "
         "is segmented, embedded and served, and the evaluation harness replays "
         "those segments against the queries an operator registered for the "
         "tenant that owns them."
     )
-    unit_tokens = len(_served_document_tokens(paragraph.format(index=0)))
-    paragraph_count = math.ceil(3 * window_tokens / unit_tokens) + 1
+    unit = len(paragraph.format(index=0))
+    paragraph_count = math.ceil(3 * OMNI_TEXT_WINDOW_CHARS / unit) + 1
     body = "\n\n".join(
         paragraph.format(index=index) for index in range(paragraph_count)
     )
@@ -3020,20 +2993,19 @@ class TestDocumentIngestionAndSearch:
     """Upload tracked dataset_summary.md and retrieve its exact content."""
 
     def test_upload_markdown_processing(self, real_document_path):
-        """Upload tracked markdown → LateOn embedding → filtered retrieval."""
+        """Upload tracked markdown → text embedding → filtered retrieval."""
         assert real_document_path.name == "dataset_summary.md"
         document_text = real_document_path.read_text(encoding="utf-8").strip()
         assert "# Evaluation Dataset" in document_text
         assert "Provides:\n- **500 test videos** from ActivityNet-200" in document_text
-        _, window_tokens = _served_document_windows("probe")
-        windows = _served_document_pieces(real_document_path, real_document_path.name)
-        tokens = _served_document_tokens(document_text)
-        assert len(tokens) == 1408
-        # Each piece shares the model's window with its context line, so the
-        # document takes one piece more than its token count alone fills.
-        assert math.ceil(len(tokens) / window_tokens) == 5
-        expected_windows = 6
+        windows = _document_pieces(real_document_path, real_document_path.name)
+        assert len(document_text) == 3777
+        # Each piece shares its window with its context line, so the document
+        # takes one piece more than its length alone fills.
+        assert math.ceil(len(document_text) / OMNI_TEXT_WINDOW_CHARS) == 3
+        expected_windows = 4
         assert len(windows) == expected_windows
+        assert [len(window) for window in windows] == [1242, 1232, 1233, 70]
         assert "".join(windows) == document_text
         expected_source_url = _expected_artifact_source_url(real_document_path)
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
@@ -3086,16 +3058,12 @@ class TestDocumentIngestionAndSearch:
                 },
             )
             # Source granularity returns the document's best-matching window,
-            # so the hit carries that window's slice. The heading line closes
-            # one piece; the piece after it begins under that heading, is
-            # embedded behind it, and is the one returned.
+            # so the hit carries the slice that holds the heading.
             hit_text = search_resp.json()["results"][0]["metadata"]["full_text"]
             holding = [index for index, window in enumerate(windows) if query in window]
             assert holding == [1], [windows[index] for index in holding]
-            assert hit_text == windows[2]
-            assert hit_text.startswith(
-                "- **Elephants Dream**: https://orange.blender.org/"
-            )
+            assert hit_text == windows[1]
+            assert "- **Elephants Dream**: https://orange.blender.org/" in hit_text
 
     def test_a_document_larger_than_the_window_is_indexed_whole(self, tmp_path):
         """A document several model windows long is indexed as one document per
@@ -3108,20 +3076,20 @@ class TestDocumentIngestionAndSearch:
         """
         tenant_id = unique_id("prode2epipe")
         marker = f"tailmarker-{tenant_id.rsplit('_', 1)[1]}"
-        _, window_tokens = _served_document_windows("probe")
-        document_text = _text_over_three_windows(marker, window_tokens)
+        document_text = _text_over_three_windows(marker)
         # Ingestion windows the extracted text, which is the file stripped of
         # surrounding whitespace; the fixture differs only by its final newline.
         indexed_text = document_text.strip()
         assert document_text == f"{indexed_text}\n"
         document_path = tmp_path / "windowed_corpus.md"
         document_path.write_text(document_text, encoding="utf-8")
-        windows = _served_document_pieces(document_path, document_path.name)
-        tokens = _served_document_tokens(indexed_text)
+        windows = _document_pieces(document_path, document_path.name)
         # Every piece is embedded behind the same line, the file's name, and
-        # gives up that line's tokens of the window.
-        context_tokens = len(_served_document_tokens(f"{document_path.name}\n"))
-        expected_windows = math.ceil(len(tokens) / (window_tokens - context_tokens))
+        # gives up that line's characters of the window.
+        context = f"{document_path.name}\n"
+        expected_windows = math.ceil(
+            len(indexed_text) / (OMNI_TEXT_WINDOW_CHARS - len(context))
+        )
         assert len(windows) == expected_windows
         assert "".join(windows) == indexed_text
         # The whole document in one window is exactly the truncated index this

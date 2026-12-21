@@ -2,7 +2,7 @@
 
 A test-owned Vespa holds the tenants' config, schema registry and adapter
 registry, the document windows fed through each tenant's ingestion backend with
-the served LateOn encoder, and the wiki pages the production WikiManager wrote
+the served text embedder, and the wiki pages the production WikiManager wrote
 with the served text embedder. The router and GLiNER answer from recordings
 through the production clients over HTTP.
 """
@@ -31,12 +31,10 @@ from cogniverse_core.common.models import semantic_embedder
 from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
 from cogniverse_core.conversation import ConversationStore
+from cogniverse_core.query.encoders import EncoderUnavailableError
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from cogniverse_foundation.config.inference_service import (
-    InferenceServiceUnavailableError,
-)
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
@@ -75,7 +73,7 @@ DOCUMENT_PROFILE = document_search_target(_SHIPPED["backend"], lambda schema: Fa
 WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
 DOCUMENT_SCHEMA = _PROFILES[DOCUMENT_PROFILE]["schema_name"]
 WIKI_SCHEMA = _PROFILES[WIKI_PROFILE]["schema_name"]
-COLBERT_MODEL = _PROFILES[DOCUMENT_PROFILE]["embedding_model"]
+DOCUMENT_SERVICE = _PROFILES[DOCUMENT_PROFILE]["inference_services"]["embedding"]
 _SERVICE_URLS = {
     service: "http://inference.invalid"
     for data in _PROFILES.values()
@@ -385,8 +383,7 @@ def _seed_tenant(
     fed = feed_text_documents(
         backend_client=backend,
         schema_name=DOCUMENT_SCHEMA,
-        inference_url=stack_parts["pylate_url"],
-        model_name=COLBERT_MODEL,
+        inference_url=stack_parts["document_embedder_url"],
         documents=documents,
         corpus_id=f"{safe}_corpus",
     )
@@ -427,7 +424,7 @@ def _seed_tenant(
 
 
 @pytest.fixture(scope="module")
-def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
+def stack(beside_vespa, services, text_embedder_url, served_semantic_embedder):
     from cogniverse_core.adapters import AdapterRegistry
     from cogniverse_runtime.main import build_wiki_manager_factory
     from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
@@ -443,7 +440,7 @@ def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
             backend_port=http_port,
             inference_service_urls={
                 **_SERVICE_URLS,
-                "colbert_pylate": pylate_server,
+                DOCUMENT_SERVICE: text_embedder_url,
                 "gliclass": services["router_url"],
                 "gliner": services["gliner_url"],
             },
@@ -470,7 +467,7 @@ def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
         "http_port": http_port,
         "config_manager": config_manager,
         "schema_loader": schema_loader,
-        "pylate_url": pylate_server,
+        "document_embedder_url": text_embedder_url,
         "wiki_managers": build_wiki_manager_factory(
             resolve_wiki_backend,
             get_config(SYSTEM_TENANT_ID, config_manager),
@@ -812,17 +809,18 @@ async def test_a_failed_routed_search_raises_and_cancels_the_wiki_search(stack):
             return await super()._execute_downstream_agent(*args, **kwargs)
 
     dead = f"http://127.0.0.1:{_free_port()}"
-    with _inference_at(stack.config_manager, "colbert_pylate", dead):
+    with _inference_at(stack.config_manager, DOCUMENT_SERVICE, dead):
         dispatcher = _dispatcher(stack, _HeldWikiDispatcher)
         started = time.perf_counter()
-        with pytest.raises(InferenceServiceUnavailableError) as raised:
+        with pytest.raises(EncoderUnavailableError) as raised:
             await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
         elapsed = time.perf_counter() - started
 
     assert (raised.value.service, str(raised.value)) == (
-        "colbert_pooling",
-        f"remote ColBERT pooling sidecar unreachable for model {COLBERT_MODEL!r} "
-        f"at {dead}",
+        DOCUMENT_SERVICE,
+        f"Query encoder for profile '{DOCUMENT_PROFILE}' is unavailable — "
+        f"inference service '{DOCUMENT_SERVICE}' did not serve the request: "
+        "InferenceServiceUnavailableError",
     )
     assert outcomes == ["cancelled"]
     assert elapsed < hold_s

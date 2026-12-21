@@ -118,6 +118,7 @@ def test_system_config_serializes_exactly_its_fields():
         "agent_registry_url",
         "colpali_inference_url",
         "inference_service_urls",
+        "embedding_model",
         "iter_retrieval_max_iter",
         "iter_retrieval_token_budget",
         "iter_retrieval_wall_clock_ms",

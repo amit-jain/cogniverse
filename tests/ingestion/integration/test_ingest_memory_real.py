@@ -3,7 +3,7 @@
 The ingestor pod's memory limit pays for the worker process and the ffmpeg
 it runs. The worker's production processor ingests the tracked 18 s,
 1280x720 clip on the 30 s chunk profile in a fresh process, against the
-cluster's Whisper, embedding, GLiNER and ColBERT services, the Modal chat LLM
+cluster's Whisper, embedding and GLiNER services, the Modal chat LLM
 and a local Vespa, and reports the worker's resident peak and its children's.
 """
 
@@ -22,7 +22,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_inference("vllm_asr"),
     pytest.mark.requires_inference("gliner"),
-    pytest.mark.requires_inference("colbert_pylate"),
+    pytest.mark.requires_inference("vllm_omni_embed"),
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]

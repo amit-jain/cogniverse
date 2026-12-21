@@ -23,6 +23,7 @@ import pytest
 
 from cogniverse_foundation.config.text_embedding import (
     DEFAULT_TEXT_EMBEDDING_MODEL,
+    TextEmbedder,
     embedding_service_spec,
 )
 
@@ -117,6 +118,20 @@ def gliner_url(remote_inference):
     """Base URL of the cluster's GLiNER service, the production entity and
     routing classifier."""
     return remote_inference.resolve("gliner").base_url
+
+
+@pytest.fixture(scope="session")
+def served_text_embedder(remote_inference) -> TextEmbedder:
+    """The model that embeds a deployment's text and the cluster endpoint that
+    serves it, as ``text_embedder`` resolves them from a SystemConfig."""
+    endpoint = remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    )
+    return TextEmbedder(
+        model=endpoint.model_id,
+        service=embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name,
+        url=endpoint.base_url,
+    )
 
 
 @pytest.fixture(scope="module")

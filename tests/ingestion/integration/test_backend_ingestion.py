@@ -383,7 +383,7 @@ class TestVespaBackendIngestion:
 
     @pytest.mark.slow
     @pytest.mark.requires_inference("clap_embed")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.asyncio
     async def test_audio_search_finds_a_clip_by_its_sound_with_or_without_speech(
@@ -395,9 +395,9 @@ class TestVespaBackendIngestion:
         first; its default search, given words of the spoken clip, ranks the
         spoken clip first; the clip without speech carries no transcript."""
         crops = await _ingest_two_audio_clips(
-            "audio_clap_semantic", vespa_backend, vespa_test_videos, tmp_path
+            "audio_clap_embeddinggemma2", vespa_backend, vespa_test_videos, tmp_path
         )
-        agent = _audio_agent("audio_clap_semantic", "clap_embed", vespa_backend)
+        agent = _audio_agent("audio_clap_embeddinggemma2", "clap_embed", vespa_backend)
 
         by_sound = {
             stem: await agent.find_similar_audio(

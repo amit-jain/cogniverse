@@ -1216,7 +1216,9 @@ class TestWikiFailureContract:
         monkeypatch.setattr(
             "cogniverse_core.common.models.semantic_embedder.get_semantic_embedder",
             lambda *a, **k: MagicMock(
-                encode=lambda text, is_query=False: np.zeros(768, np.float32)
+                encode=lambda text, is_query=False, titles=None: np.zeros(
+                    768, np.float32
+                )
             ),
         )
 

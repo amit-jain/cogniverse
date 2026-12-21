@@ -4725,16 +4725,11 @@ async def test_the_worker_graph_store_of_a_recreated_tenant_deploys_its_schema_a
     receive tenant deletes. After the tenant is deleted, which drops its
     knowledge_graph schema from Vespa, and created again, the worker's next
     graph write deploys the schema again instead of feeding a schema that no
-    longer exists. The ColBERT model load is replaced: building a manager
-    loads it, and only the Vespa schema is under test here."""
+    longer exists."""
     from types import SimpleNamespace
 
-    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
     from cogniverse_runtime.ingestion_worker import worker
 
-    monkeypatch.setattr(
-        RemoteColBERTLoader, "load_model", lambda self: (object(), None)
-    )
     tenant_id = _unique_tenant()
     graph_schema = f"knowledge_graph_{tenant_id.replace(':', '_')}"
     factory = worker._build_worker_graph_factory(
@@ -4742,9 +4737,10 @@ async def test_the_worker_graph_store_of_a_recreated_tenant_deploys_its_schema_a
         SimpleNamespace(
             get_system_config=lambda: SimpleNamespace(
                 inference_service_urls={
-                    "colbert_pylate": "http://127.0.0.1:29071",
+                    "vllm_omni_embed": "http://127.0.0.1:29071",
                     "gliner": "http://127.0.0.1:29071",
-                }
+                },
+                embedding_model="google/embeddinggemma-2",
             )
         ),
     )

@@ -8,7 +8,9 @@ the Vespa boundary and assert the quote is escaped via yql_quote.
 """
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from cogniverse_agents.graph.graph_manager import GraphManager
@@ -85,13 +87,12 @@ def test_visit_edges_escapes_tenant_and_node_ids(captured_get):
     assert 'tenant_id contains "ac"me"' not in yql
 
 
-def test_search_nodes_escapes_tenant_quote_in_yql(monkeypatch):
+def test_search_nodes_escapes_tenant_quote_in_yql():
     captured = {}
 
     mgr = _bare_manager(_FakeSession(captured))
-    monkeypatch.setattr(
-        mgr, "_encode_query_blocks", lambda q: ([{"0": "x"}], [{"0": "y"}])
-    )
+    mgr._encoder = MagicMock()
+    mgr._encoder.encode.return_value = np.zeros(768)
     mgr.search_nodes("find things")
 
     yql = captured["json"]["yql"]

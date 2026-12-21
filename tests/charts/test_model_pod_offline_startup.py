@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from scripts.check_offline_model_pods import offline_startup_violations
+from tests.fixtures.chart_models import TEXT_MODELS_ON
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -32,7 +33,7 @@ _ALL_SERVICES_ON = (
     "inference.clap_embed.enabled=true",
     "inference.face_embed.enabled=true",
     "inference.gliclass.enabled=true",
-    "inference.code_colbert_pylate.enabled=true",
+    *TEXT_MODELS_ON,
     "inference.vllm_llm_student.enabled=true",
     "inference.vllm_llm_teacher.enabled=true",
     "inference.vllm_llm_pro.enabled=true",

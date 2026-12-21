@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from cogniverse_foundation.config.text_embedding import embedding_service_spec
+from tests.fixtures.shipped_config import load_shipped_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -46,7 +47,7 @@ EXPECTED_APP_CONTAINERS = frozenset(
 APP_IMAGES = ("cogniverse/runtime",)
 # The service of the text model the chart's own config.json names.
 TEXT_SERVICE = embedding_service_spec(
-    json.loads((CHART_PATH / "files" / "config.json").read_text())["embedding_model"]
+    load_shipped_config(CHART_PATH / "files" / "config.json")["embedding_model"]
 ).name
 
 pytestmark = pytest.mark.skipif(

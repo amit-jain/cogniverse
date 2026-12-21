@@ -39,7 +39,8 @@ from tests.utils.vespa_test_helpers import make_config_manager, serve_search_rou
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-SHIPPED = json.loads(Path("configs/config.json").read_text())["backend"]
+_CONFIG = json.loads(Path("configs/config.json").read_text())
+SHIPPED = _CONFIG["backend"]
 SHIPPED_PROFILES: dict[str, dict] = SHIPPED["profiles"]
 # The shipped audio profile searched as a transcript leg and a sound leg, the
 # several-leg arrangement ``search_strategies`` configures.
@@ -50,7 +51,7 @@ EIGHT_BIT_SERVICES = frozenset({PPLX_PAGE_SERVICE})
 ENSEMBLE_LEGS = ["phased_semantic", "acoustic_similarity"]
 SHIPPED_PROFILES[ENSEMBLE_PROFILE]["search_strategies"] = ENSEMBLE_LEGS
 ACTIVE_PROFILE = SHIPPED["default_profiles"]["video"]["profile"]
-DENSE_SERVICE = embedding_service_spec(SHIPPED["embedding_model"]).name
+DENSE_SERVICE = embedding_service_spec(_CONFIG["embedding_model"]).name
 TENANT = f"fanout{uuid.uuid4().hex[:8]}:unit"
 QUERY = "red kayak river"
 

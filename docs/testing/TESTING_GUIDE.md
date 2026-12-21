@@ -314,6 +314,13 @@ rejects any unregistered marker) plus a per-package override in
   profile name outside a marked test. In CI,
   `.github/workflows/colpali-tests.yml` runs the marked tests that need no
   served model; one that calls a model carries its `requires_inference` marker.
+- Tests of the opt-in text models carry no marker of their own. A test that names
+  `denseon`, `colbert_pylate` or `code_colbert_pylate` with
+  `requires_inference`, or uses the `pylate_server` or `served_code_colbert`
+  fixture, is deselected unless the chart values this host deploys with enable
+  that service, or the session is run with `--text-model <service>`
+  (repeatable; `tests/fixtures/text_models_opt_in.py`). Behaviour other
+  profiles share is tested on a default profile.
 - `unit`, `integration`, `e2e`, `system` — test tier. `unit` and
   `integration` are also applied automatically from the test's location
   (`tests/<pkg>/unit/` or `tests/<pkg>/integration/`) by
@@ -344,7 +351,7 @@ rejects any unregistered marker) plus a per-package override in
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
   `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
-  `vllm_omni_embed` and `colbert_pylate`; `vllm_llm_pro` too for
+  `vllm_omni_embed`; `vllm_llm_pro` too for
   `vllm_omni_embed`). Cluster
   discovery reads `--revision` from rendered workload args: a pinned workload
   is tagged `identity_evidence=DEPLOYMENT`, and an unpinned one stays
@@ -1096,7 +1103,7 @@ and two manual/release workflows not tied to a single module:
 | `agents-tests.yml` | cogniverse-agents | unit + integration | Vespa (ci_fast subset) |
 | `chart-validation.yml` | Helm chart (`charts/cogniverse`) | lint + template + kubeconform | None |
 | `cli-tests.yml` | cogniverse-cli | unit + integration | None |
-| `core-tests.yml` | cogniverse-core (incl. `tests/core/*`, `tests/memory/*` and the `ci_fast` files under `tests/utils/`; the rest of memory integration is local-tier — it needs the cluster's DenseOn service) | unit + integration | Vespa |
+| `core-tests.yml` | cogniverse-core (incl. `tests/core/*`, `tests/memory/*` and the `ci_fast` files under `tests/utils/`; the rest of memory integration is local-tier — it needs the cluster's text embedder) | unit + integration | Vespa |
 | `evaluation-tests.yml` | cogniverse-evaluation | unit + integration | Phoenix |
 | `finetuning-tests.yml` | cogniverse-finetuning | unit + integration | Vespa |
 | `ingestion-tests.yml` | cogniverse-runtime (ingestion) | unit + integration | Vespa |

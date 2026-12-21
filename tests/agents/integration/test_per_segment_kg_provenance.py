@@ -205,7 +205,7 @@ def _marie_curie_reingest_results() -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Vespa + pylate fixtures — replicated from test_graph_vespa_integration.py   #
+# Vespa + embedder fixtures — replicated from test_graph_vespa_integration.py   #
 # (per the brief: replicate inline for isolation).                            #
 # --------------------------------------------------------------------------- #
 
@@ -293,7 +293,7 @@ def graph_vespa(shared_memory_vespa):
 
 
 @pytest.fixture(scope="module")
-def graph_manager(graph_vespa, pylate_server, gliner_url):
+def graph_manager(graph_vespa, served_text_embedder, gliner_url):
     """GraphManager wired to test Vespa + real PyLate sidecar."""
     from cogniverse_core.registries.backend_registry import BackendRegistry
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -343,7 +343,7 @@ def graph_manager(graph_vespa, pylate_server, gliner_url):
         backend_resolver=resolve_backend,
         tenant_id=TENANT_ID,
         schema_name=GRAPH_SCHEMA,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
     try:
         yield manager, http_port, config_manager
@@ -418,8 +418,7 @@ def _strip_volatile(d: Dict[str, Any]) -> Dict[str, Any]:
     drop = {
         "created_at",
         "documentid",
-        "embedding",
-        "embedding_binary",
+        "text_embedding",
         "sddocname",
         "updated_at",
     }
@@ -752,7 +751,7 @@ def _birthplace_document() -> str:
 
 @pytest.mark.asyncio
 async def test_a_document_of_many_pieces_stores_the_fact_of_every_piece(
-    graph_manager, pylate_server, shared_memory_vespa
+    graph_manager, served_text_embedder, shared_memory_vespa
 ):
     """Ten pieces of one document go through the served name and claim models
     concurrently, and the graph store holds each piece's fact, anchored to the
@@ -775,7 +774,7 @@ async def test_a_document_of_many_pieces_stores_the_fact_of_every_piece(
         backend_resolver=shared.backend_resolver,
         tenant_id=LONG_DOCUMENT_TENANT,
         schema_name=schema,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
     document = _birthplace_document()
     assert [piece.split(" was born")[0] for piece in split_text(document)] == list(

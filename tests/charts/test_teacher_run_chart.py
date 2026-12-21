@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.fixtures.chart_models import TEXT_MODELS_ON
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART = REPO_ROOT / "charts" / "cogniverse"
 CLI = REPO_ROOT / "libs/runtime/cogniverse_runtime/optimization_cli.py"
@@ -37,7 +39,6 @@ PAUSED = [
     ("cogniverse-vllm-llm-pro", "1"),
     ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
-    ("cogniverse-code-colbert-pylate", "1"),
     ("cogniverse-pplx-page-embed", "1"),
     ("cogniverse-ingestor", "2"),
 ]
@@ -88,7 +89,6 @@ SELECTORS = [
         "inference-vllm_llm_pro",
         "inference-vllm_omni_embed",
         "inference-vllm_asr",
-        "inference-code_colbert_pylate",
         "inference-pplx_page_embed",
         "ingestor",
     )
@@ -405,7 +405,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_llm_pro,vllm_omni_embed,vllm_asr,code_colbert_pylate,pplx_page_embed",
+            "vllm_llm_pro,vllm_omni_embed,vllm_asr,pplx_page_embed",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -456,9 +456,13 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
 
 
 def test_the_restore_counts_follow_the_chart_replica_counts():
-    # Every default that encodes on vllm_omni_embed goes with it.
+    # A release on the opt-in text models in vllm_omni_embed's place: every
+    # default that encodes on it goes with it.
     docs = _render(
         "ingestor.replicaCount=3",
+        *TEXT_MODELS_ON,
+        "config.embeddingModel=lightonai/DenseOn",
+        "config.defaultProfiles.code=code_lateon_mv",
         "inference.vllm_omni_embed.enabled=false",
         "config.defaultProfiles.video=",
         "config.defaultProfiles.image=",

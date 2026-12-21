@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +17,9 @@ from cogniverse_agents.search.second_pass import (
     maxsim,
     second_pass_settings,
 )
+from tests.fixtures.shipped_config import load_shipped_config
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -346,3 +350,16 @@ def test_a_hit_retrieved_below_the_requested_count_is_promoted_into_it():
 
     assert [texts[i] for i in order][:3] == ["charlie", "delta", "echo"]
     assert [texts[i] for i in range(3)] == ["delta", "echo", "alpha"]
+
+
+def test_the_shipped_second_pass_is_off_and_ready_to_turn_on():
+    config = load_shipped_config(REPO_ROOT / "configs" / "config.json")
+
+    assert second_pass_settings(config) is None
+    config["reranking"]["enabled"] = True
+    assert second_pass_settings(config) == {
+        "sources": ("document",),
+        "profile": "document_text_semantic",
+        "overfetch": 10,
+        "max_candidates": 100,
+    }

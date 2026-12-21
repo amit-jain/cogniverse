@@ -4,8 +4,11 @@ Unit tests for Document Agent
 Tests dual-strategy document search over page images and text embeddings.
 """
 
+import asyncio
 import copy
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -677,6 +680,109 @@ class TestDocumentAgentOnColPaliPages(TestDocumentAgent):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+TEXT_PROFILE = "document_text_embeddinggemma2_sv"
+
+
+def _window_hit(document_id: str, text: str, score: float) -> SimpleNamespace:
+    return SimpleNamespace(
+        score=score,
+        document=SimpleNamespace(
+            metadata={
+                "document_id": document_id,
+                "document_title": f"{document_id}.md",
+                "document_path": f"/docs/{document_id}.md",
+                "document_type": "md",
+                "full_text": text,
+                "section_headings": "Decision",
+            }
+        ),
+    )
+
+
+class TestTextWithOneVectorPerWindow:
+    """A text profile with one vector per window is searched through the shared
+    backend, with the profile's own ranking and encoder."""
+
+    def _agent(self, search) -> DocumentAgent:
+        agent = DocumentAgent(
+            deps=DocumentAgentDeps(
+                text_profile=TEXT_PROFILE,
+                visual_profile="document_pplx_page_mv",
+                tenant_id="test_tenant",
+                vespa_endpoint="http://localhost:8080",
+                deployed_document_schemas=(TEXT_PROFILE,),
+                encoder_config=shipped_profiles_config(),
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            ),
+            port=8007,
+        )
+        agent.bind_config_manager(_memory_config_manager())
+        agent._search_backend = search
+        return agent
+
+    async def test_each_hit_carries_the_window_that_matched(self):
+        asked = []
+
+        def search(query_dict):
+            asked.append(query_dict)
+            return [
+                _window_hit("plan", "Snow " * 60, 0.9),
+                _window_hit("notes", "The wall clip was chosen.", 0.4),
+            ]
+
+        results = await self._agent(search)._search_text("which clip", limit=2)
+
+        assert asked == [
+            {
+                "query": "which clip",
+                "type": "document",
+                "profile": TEXT_PROFILE,
+                "tenant_id": "test_tenant",
+                "top_k": 2,
+            }
+        ]
+        assert [result.model_dump() for result in results] == [
+            DocumentResult(
+                document_id=document_id,
+                document_url=f"/docs/{document_id}.md",
+                title=f"{document_id}.md",
+                document_type="md",
+                content_preview=text[:200],
+                relevance_score=score,
+                strategy_used="text",
+                metadata={"full_text": text, "section_headings": "Decision"},
+            ).model_dump()
+            for document_id, text, score in (
+                ("plan", "Snow " * 60, 0.9),
+                ("notes", "The wall clip was chosen.", 0.4),
+            )
+        ]
+
+    async def test_a_backend_failure_reaches_the_caller(self):
+        def search(query_dict):
+            raise ConnectionError("vespa is down")
+
+        with pytest.raises(ConnectionError, match="vespa is down"):
+            await self._agent(search)._search_text("which clip", limit=2)
+
+    async def test_two_searches_run_together_and_each_keeps_its_hits(self):
+        barrier = threading.Barrier(2)
+
+        def search(query_dict):
+            barrier.wait(timeout=5)
+            return [_window_hit(query_dict["query"], "text", 1.0)]
+
+        agent = self._agent(search)
+        found = await asyncio.gather(
+            agent._search_text("snow", limit=1), agent._search_text("rain", limit=1)
+        )
+
+        assert [[hit.document_id for hit in hits] for hits in found] == [
+            ["snow"],
+            ["rain"],
+        ]
 
 
 class TestSearchDocumentsEventLoop:

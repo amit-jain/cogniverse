@@ -900,6 +900,58 @@
           "voice_detection": "clap_embed"
         }
       },
+      "code_embeddinggemma2_sv": {
+        "type": "code",
+        "description": "Source code semantic search with EmbeddingGemma 2 (one 768-dim vector per code chunk, embedded behind its file and chunk name). Tree-sitter AST chunking by function/class/method.",
+        "default_ranking": "float_float",
+        "schema_name": "code_embeddinggemma2_sv",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "CodeSegmentationStrategy",
+            "params": {
+              "languages": [
+                "python",
+                "typescript",
+                "go",
+                "javascript"
+              ]
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "CodeTextEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "text"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "code_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768
+        }
+      },
       "code_lateon_mv": {
         "type": "code",
         "description": "Source code semantic search with LateOn-Code-edge multi-vector embeddings (48-dim). Tree-sitter AST chunking by function/class/method.",
@@ -956,7 +1008,7 @@
         "profile": "image_embeddinggemma2_sv"
       },
       "code": {
-        "profile": "code_lateon_mv"
+        "profile": "code_embeddinggemma2_sv"
       }
     }
   },

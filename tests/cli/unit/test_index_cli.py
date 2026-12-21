@@ -414,6 +414,32 @@ def test_a_document_names_no_profile_and_every_ingest_it_starts_is_awaited(
     assert b'name="profile"' not in upload
 
 
+def test_a_code_file_names_no_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime indexes code under the tenant's default code profile."""
+    (tmp_path / "store.py").write_text("def save():\n    return 1\n")
+    uploads: list[bytes] = []
+    _mount_httpx(
+        monkeypatch,
+        _fan_out_runtime(
+            {"i-pages": _complete(1, 1), "i-text": _complete(1, 1)}, uploads
+        ),
+    )
+
+    summary = index_cli.index_files(
+        root=tmp_path,
+        content_type="code",
+        tenant_id="acme:acme",
+        runtime_url="http://runtime.test",
+    )
+
+    assert (summary["files_indexed"], summary["errors"]) == (1, 0)
+    [upload] = uploads
+    assert b'filename="store.py"' in upload
+    assert b'name="profile"' not in upload
+
+
 def test_an_explicit_profile_is_sent_with_a_document(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

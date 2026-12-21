@@ -67,14 +67,11 @@ def test_every_gated_service_is_probed():
 
 
 def test_the_gated_set_is_exactly_the_sidecars_sample_ingestion_needs():
-    # video and image embed (omni_embed), chunk descriptions (llm_pro),
-    # transcription (asr), document + text embeddings (colbert_pylate,
-    # denseon), audio embed (clap_embed) and graph extraction (gliner): the
-    # seven the session fixture's own ingest exercises.
+    # video, image and text embed (omni_embed), chunk descriptions (llm_pro),
+    # transcription (asr), audio embed (clap_embed) and graph extraction
+    # (gliner): the five the session fixture's own ingest exercises.
     assert sorted(dict(inference.e2e_required_health_probes("rocm"))) == [
         "clap_embed",
-        "colbert_pylate",
-        "denseon",
         "gliner",
         "vllm_asr",
         "vllm_llm_pro",

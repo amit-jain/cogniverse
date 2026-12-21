@@ -646,8 +646,8 @@ async def real_stack(
             telemetry_collector_endpoint=phoenix_container["otlp_endpoint"],
             # The embedding factory and the worker's GraphManager factory
             # both resolve endpoints from this dict (vllm_omni_embed at
-            # embedding-generator build time; gliner/colbert_pylate at graph
-            # extraction). Seed every endpoint this test declared so
+            # embedding-generator build time and for graph nodes; gliner at
+            # graph extraction). Seed every endpoint this test declared so
             # KG-enabled profiles reach the real sidecars.
             inference_service_urls={
                 service: endpoint.base_url
@@ -1490,7 +1490,6 @@ class TestUploadRealStack:
     @pytest.mark.parametrize("claim_lm_required", [False], indirect=True)
     @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_omitted_tenant_default_runs_pipeline_to_exact_vespa_documents(
         self,
@@ -1593,7 +1592,6 @@ class TestUploadRealStack:
     @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_upload_writes_to_minio_queues_runs_pipeline_and_lands_in_vespa(
         self,
@@ -1875,7 +1873,6 @@ class TestUploadRealStack:
     @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_resubmit_same_source_url_hits_idempotency(
         self, real_stack, worker_task, http_client, upload_video_path
@@ -1930,7 +1927,6 @@ class TestUploadRealStack:
     @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_a_recreated_tenant_ingests_the_same_upload_afresh(
         self,
@@ -2604,7 +2600,6 @@ class TestDeleteItem:
     @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_a_delete_removes_one_item_and_the_same_file_uploads_as_new(
         self,
@@ -2789,7 +2784,7 @@ class TestDeleteItem:
         assert (removed, left, gone) == (2, {200}, {404})
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_edges_of_one_source_are_deleted_and_the_rest_stay(
         self, real_stack, http_client, graph_factory
@@ -2889,7 +2884,7 @@ class TestDeleteItem:
         )
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_a_failed_store_stops_the_delete_and_a_repeat_finishes_it(
         self, real_stack, graph_stub_worker, http_client, graph_factory, monkeypatch
@@ -2953,7 +2948,7 @@ class TestDeleteItem:
         assert (state(), await real_stack["redis"].exists(done_key)) == (set(), 0)
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_concurrent_deletes_of_one_item_remove_it_once(
         self, real_stack, graph_stub_worker, http_client, graph_factory

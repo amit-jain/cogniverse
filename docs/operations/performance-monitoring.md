@@ -217,7 +217,7 @@ selection.
 
 ### Mem0 Operations
 
-> **Note**: Mem0 memory system is implemented and uses Vespa backend. Performance depends on Vespa cluster configuration and embedding model (DenseOn, `lightonai/DenseOn`, 768 dimensions).
+> **Note**: Mem0 memory system is implemented and uses Vespa backend. Performance depends on Vespa cluster configuration and embedding model (EmbeddingGemma 2, `google/embeddinggemma-2`, 768 dimensions).
 
 | Operation | Target | Description |
 |-----------|--------|-------------|

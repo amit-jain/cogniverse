@@ -144,13 +144,14 @@ cogniverse_runtime/
 │   └── idempotency.py
 ```
 
-LateOn (ColBERT) text embeddings are served by the PyLate sidecar
+Text is embedded by EmbeddingGemma 2 (`vllm_omni_embed`, the `vllm_embed`
+engine on the vLLM audio image). LateOn and LateOn-Code, both opt-in, are
+served by the PyLate sidecar
 (`pylate` chart engine, canonical server in
-`cogniverse_cli/modal_inference/servers/pylate.py`) because LateOn needs
+`cogniverse_cli/modal_inference/servers/pylate.py`) because they need
 PyLate's exact query expansion, which stock vLLM's `/pooling` cannot
-reproduce (no attention-mask input). DenseOn dense embeddings stay on
-stock vLLM (`vllm_embed` engine); EmbeddingGemma 2 (`vllm_omni_embed`) runs the
-same engine from the vLLM audio image. See
+reproduce (no attention-mask input). DenseOn, opt-in too, runs on stock vLLM
+(`vllm_embed` engine). See
 `docs/operations/models-and-inference.md` for the serving details.
 
 The face-embed sidecar runs as its own container: `FaceEmbedConfig` is plain

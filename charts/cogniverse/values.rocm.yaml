@@ -278,7 +278,6 @@ inference:
   # Memory peak 2.54 GiB over two days of serving (pod cgroup memory.peak,
   # 2026-11-12); reserved with margin.
   colbert_pylate:
-    enabled: true
     device: rocm
     gpuCount: 1
     resources:
@@ -291,7 +290,6 @@ inference:
 
   # Kernel memory peak 1.70 GiB over a day of serving; reserved with margin.
   code_colbert_pylate:
-    enabled: true
     device: rocm
     gpuCount: 1
     resources:
@@ -330,20 +328,21 @@ inference:
         memory: "2Gi"
 
   denseon:
-    enabled: true
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage
     extraArgs:
       - "--gpu-memory-utilization"
       - "0.05"
+    # The API and engine processes hold 4.0 GiB at the end of a start, so 4Gi
+    # is OOM-killed there.
     resources:
       limits:
         cpu: "4"
-        memory: "4Gi"
+        memory: "6Gi"
       requests:
         cpu: "1"
-        memory: "4Gi"
+        memory: "6Gi"
 
   # Off: the overlay's enabled pods already fill this host. Its GPU settings
   # apply wherever inference.pplx_embed.enabled is set. Helm replaces lists,
@@ -436,11 +435,11 @@ config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_embeddinggemma2_sv
-    audio: audio_clap_semantic
+    audio: audio_clap_embeddinggemma2
     document: document_pplx_page_mv
   defaultProfilesBeside:
     document:
-      - document_text_semantic
+      - document_text_embeddinggemma2_sv
 
 # The GPU trains the router adapters (argo.optimization.gpuRun).
 argo:

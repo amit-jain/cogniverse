@@ -67,10 +67,10 @@ inference:
     device: cuda
     gpuCount: 1
 
-  # The locally built cogniverse/pylate image bakes the host's torch
-  # backend (cuda here) — no per-device image override.
+  # Off with the base values; these settings apply once it is enabled. The
+  # locally built cogniverse/pylate image bakes the host's torch backend (cuda
+  # here) — no per-device image override.
   colbert_pylate:
-    enabled: true
     device: cuda
     gpuCount: 1
     replicaCount: 3
@@ -142,8 +142,8 @@ config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_embeddinggemma2_sv
-    audio: audio_clap_semantic
+    audio: audio_clap_embeddinggemma2
     document: document_pplx_page_mv
   defaultProfilesBeside:
     document:
-      - document_text_semantic
+      - document_text_embeddinggemma2_sv

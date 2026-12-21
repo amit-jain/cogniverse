@@ -34,7 +34,7 @@ from tests.e2e.test_api_e2e import (
     AUDIO_PROFILE,
     DOCUMENT_PROFILE,
     PROFILE,
-    _served_document_pieces,
+    _document_pieces,
 )
 from tests.e2e.web_client import (
     RUN_TIMEOUT_MS,
@@ -310,12 +310,10 @@ class TestMultiProfileIngestion:
             assert data2["documents_fed"] == expected_documents_fed
 
     def test_document_profile(self, real_document_path):
-        """Document profile ingests text via ColBERT embeddings."""
+        """Document profile ingests text via text embeddings."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             _deploy_schema(client, DOCUMENT_PROFILE, TENANT_ID)
-            windows = _served_document_pieces(
-                real_document_path, real_document_path.name
-            )
+            windows = _document_pieces(real_document_path, real_document_path.name)
             assert len(windows) > 1, windows
 
             data = _upload_file(
@@ -333,7 +331,7 @@ class TestMultiProfileIngestion:
             assert data["documents_fed"] == len(windows)
 
     def test_audio_profile(self, extracted_audio_path):
-        """Audio profile ingests wav via CLAP + ColBERT embeddings."""
+        """Audio profile ingests wav via CLAP + text embeddings."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             _deploy_schema(client, AUDIO_PROFILE, TENANT_ID)
 

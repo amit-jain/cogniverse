@@ -31,6 +31,9 @@ from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
+    TEXT_PROFILE,
+    TEXT_SCHEMA,
+    TEXT_SERVICE,
     deploy_tenant_schema,
     make_config_manager,
     schema_full_name,
@@ -46,7 +49,6 @@ SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"
 MV_PROFILE = "lateon_mv"
 ANN_PROFILE = "video_embeddinggemma2_sv_chunk_6s"
 ANN_WIDE_PROFILE = "embeddinggemma2_wide_candidates"
-TEXT_PROFILE = "document_text_semantic"
 SUFFIX = uuid.uuid4().hex[:8]
 MV_TENANT = f"srcgroup{SUFFIX}:mv"
 ANN_TENANT = f"srcgroup{SUFFIX}:ann"
@@ -166,9 +168,9 @@ def _passage_fields(source_id: str, title: str, index: int, embedding, binary) -
 
 
 @pytest.fixture(scope="module")
-def config_manager(vespa_instance, pylate_server):
+def config_manager(vespa_instance, text_embedder_url):
     return make_config_manager(
-        vespa_instance, inference_service_urls={"colbert_pylate": pylate_server}
+        vespa_instance, inference_service_urls={TEXT_SERVICE: text_embedder_url}
     )
 
 
@@ -312,9 +314,11 @@ def ann_corpus(vespa_instance, config_manager):
 
 
 @pytest.fixture(scope="module")
-def text_corpus(vespa_instance, config_manager, pylate_server):
-    """Natural passages embedded by the served LateOn model."""
-    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
+def text_corpus(vespa_instance, config_manager, text_embedder_url):
+    """Natural passages embedded by the served text embedder."""
+    from cogniverse_core.common.models.model_loaders import (
+        RemoteEmbeddingGemma2Loader,
+    )
 
     backend = BackendRegistry.get_instance().get_ingestion_backend(
         name="vespa",
@@ -329,15 +333,17 @@ def text_corpus(vespa_instance, config_manager, pylate_server):
         config_manager=config_manager,
         schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
     )
-    model, _ = RemoteColBERTLoader(
+    model, _ = RemoteEmbeddingGemma2Loader(
         SHIPPED_PROFILES[TEXT_PROFILE]["embedding_model"],
-        {"remote_inference_url": pylate_server},
+        {**SHIPPED_PROFILES[TEXT_PROFILE], "remote_inference_url": text_embedder_url},
         _resolved_headers={},
     ).load_model()
     try:
         documents = []
         for source_id, windows in {**DOMINANT_WINDOWS, **OTHER_WINDOWS}.items():
-            embeddings = model.encode(windows, is_query=False)
+            embeddings = model.encode(
+                windows, is_query=False, titles=[f"{source_id}.md"] * len(windows)
+            )
             for index, (text, embedding) in enumerate(zip(windows, embeddings)):
                 document = Document(
                     id=f"{source_id}_w{index:02d}",
@@ -361,14 +367,14 @@ def text_corpus(vespa_instance, config_manager, pylate_server):
                 documents.append(document)
     finally:
         model._close()
-    outcome = backend.ingest_documents(documents, "document_text")
+    outcome = backend.ingest_documents(documents, TEXT_SCHEMA)
     assert outcome == {
         "success_count": len(documents),
         "failed_count": 0,
         "failed_documents": [],
         "total_documents": len(documents),
     }
-    schema = backend.get_tenant_schema_name(TEXT_TENANT, "document_text")
+    schema = backend.get_tenant_schema_name(TEXT_TENANT, TEXT_SCHEMA)
     _wait_for_count(vespa_instance["http_port"], schema, len(documents))
     return schema
 
@@ -528,12 +534,15 @@ class TestSourceIdentityAttribute:
             if name not in COLPALI_SCHEMAS
         }
         assert served == {
+            "audio_clap_embeddinggemma2": "audio_id",
             "audio_content": "audio_id",
             "audio_embeddinggemma2": "audio_id",
+            "code_embeddinggemma2_sv": "code_id",
             "code_lateon_mv": "code_id",
             "document_embeddinggemma2_sv": "document_id",
             "document_pplx_page_mv": "document_id",
             "document_text": "document_id",
+            "document_text_embeddinggemma2_sv": "document_id",
             "document_text_pplx": "document_id",
             "image_embeddinggemma2_sv": "image_id",
             "lateon_mv": "text_id",

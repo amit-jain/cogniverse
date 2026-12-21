@@ -820,6 +820,24 @@ def test_rerank_count_is_the_second_phases_own_and_none_without_one():
                 schemas / "audio_embeddinggemma2_schema.json"
             )
         },
+        "audio_clap_embeddinggemma2": {
+            "default": None,
+            "transcript_search": None,
+            "acoustic_similarity": None,
+            "semantic_float": None,
+            "hybrid_semantic_bm25": None,
+            "hybrid_acoustic_bm25": None,
+        },
+        "code_embeddinggemma2_sv": {
+            "float_float": None,
+            "bm25_only": None,
+            "hybrid_float_bm25": None,
+        },
+        "document_text_embeddinggemma2_sv": {
+            "float_float": None,
+            "bm25_only": None,
+            "hybrid_float_bm25": None,
+        },
         "image_embeddinggemma2_sv": {
             "default": 100,
             "bm25_only": None,

@@ -1,0 +1,231 @@
+{
+  "name": "document_text_embeddinggemma2_sv",
+  "document": {
+    "name": "document_text_embeddinggemma2_sv",
+    "fields": [
+      {
+        "name": "document_id",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "document_title",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "creation_timestamp",
+        "type": "long",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "document_type",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "document_path",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "page_count",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "page_number",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "full_text",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "section_headings",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "chunk_index",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "chunk_count",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "chunk_start",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "chunk_end",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "embedding",
+        "type": "tensor<float>(v[768])",
+        "indexing": [
+          "attribute",
+          "index"
+        ],
+        "attribute": [
+          "distance-metric: angular"
+        ]
+      },
+      {
+        "name": "entity_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "relation_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "claim_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      }
+    ]
+  },
+  "fieldsets": [
+    {
+      "name": "default",
+      "fields": [
+        "document_title",
+        "full_text",
+        "section_headings"
+      ]
+    }
+  ],
+  "rank_profiles": [
+    {
+      "name": "float_float",
+      "inputs": [
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "first_phase": "closeness(field, embedding)",
+      "timeout": 2.0
+    },
+    {
+      "name": "bm25_only",
+      "first_phase": "bm25(document_title) + bm25(full_text) + bm25(section_headings)",
+      "timeout": 2.0
+    },
+    {
+      "name": "hybrid_float_bm25",
+      "inputs": [
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "vector_sim",
+          "expression": "closeness(field, embedding)"
+        },
+        {
+          "name": "text_score",
+          "expression": "nativeRank(document_title, full_text, section_headings)"
+        }
+      ],
+      "first_phase": "vector_sim + text_score",
+      "timeout": 2.0
+    }
+  ],
+  "document_mapping": {
+    "id": "document_id",
+    "title": "document_title",
+    "text_content": "full_text",
+    "content_type": "document_type",
+    "created_at": "creation_timestamp",
+    "created_at_format": "epoch",
+    "embeddings": {
+      "embedding": "embedding"
+    }
+  }
+}

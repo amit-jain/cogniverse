@@ -92,7 +92,7 @@ def test_semantic_embedding_service_error_raises_instead_of_zero_vector(
         with pytest.raises(EmbeddingGenerationError) as raised:
             gen.generate_semantic_embedding("a dog barks twice")
 
-    assert posted == [["document: a dog barks twice"]]
+    assert posted == [["a dog barks twice"]]
     assert str(raised.value) == (
         "Semantic embedding failed: HTTPError: 503 Server Error: Service "
         f"Unavailable for url: {url}/v1/embeddings (Context: "

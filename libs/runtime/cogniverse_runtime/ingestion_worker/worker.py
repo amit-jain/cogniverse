@@ -47,6 +47,7 @@ from cogniverse_core.ingestion.exceptions import describe_segment_failures
 from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.schema_deploy_lease import LeaseWaitTimeout
 from cogniverse_foundation.config.inference_service import parse_inference_service_urls
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_runtime.cluster_events import (
     CONFIG_EVENT_CHANNEL,
     CONFIG_EVENT_HANDLERS,
@@ -341,14 +342,8 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
                         exc,
                     )
             sys_cfg = config_manager.get_system_config()
-            colbert_url = sys_cfg.inference_service_urls.get("colbert_pylate")
+            embedder = text_embedder(sys_cfg)
             gliner_url = sys_cfg.inference_service_urls.get("gliner")
-            if not colbert_url:
-                raise RuntimeError(
-                    "knowledge_graph requires colbert_pylate in "
-                    "INFERENCE_SERVICE_URLS. Available: "
-                    f"{sorted(sys_cfg.inference_service_urls)}"
-                )
             if not gliner_url:
                 raise RuntimeError(
                     "knowledge_graph requires gliner in INFERENCE_SERVICE_URLS. "
@@ -362,7 +357,7 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
                 backend_resolver=resolve_graph_backend,
                 tenant_id=tenant_id,
                 schema_name=schema_name,
-                colbert_endpoint_url=colbert_url,
+                embedder=embedder,
                 gliner_inference_url=gliner_url,
             )
 

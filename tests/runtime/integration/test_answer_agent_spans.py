@@ -4,19 +4,17 @@ The summarizer, the detailed report and deep research ran without a telemetry
 manager, so no span of theirs reached Phoenix or the analytics built on it; a
 document search ran outside any span, so its hits carried no span id a client
 could rate them against. These tests drive the real dispatcher over a real
-Vespa (the tenant's document corpus fed with the served ColBERT encoder), the
+Vespa (the tenant's document corpus fed with the served text embedder), the
 LM on Modal and a real Phoenix, and read every span back from Phoenix.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import dspy
 import pytest
@@ -33,15 +31,13 @@ from cogniverse_foundation.telemetry.span_contract import (
 )
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import GROUNDING_THREADED, AgentDispatcher
-from tests.utils.vespa_test_helpers import feed_text_documents
+from tests.utils.vespa_test_helpers import (
+    TEXT_SCHEMA,
+    TEXT_SERVICE,
+    feed_text_documents,
+)
 
 pytestmark = pytest.mark.integration
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
-COLBERT_MODEL = _SHIPPED["backend"]["profiles"]["document_text_semantic"][
-    "embedding_model"
-]
 
 TENANT = f"agentspans{uuid.uuid4().hex[:8]}:main"
 CORPUS_ID = "agent_spans_corpus"
@@ -78,9 +74,9 @@ THREADED_HITS = [
 
 
 @pytest.fixture(scope="module")
-def corpus_tenant(vespa_instance, config_manager, schema_loader, pylate_server):
-    """The tenant's document_text schema, fed through its ingestion backend,
-    with the ColBERT encoder served for search."""
+def corpus_tenant(vespa_instance, config_manager, schema_loader, text_embedder_url):
+    """The tenant's text schema, fed through its ingestion backend, with the
+    text embedder served for search."""
     from cogniverse_runtime.ingestion.processors.embedding_generator.backend_factory import (  # noqa: E501
         BackendFactory,
     )
@@ -88,7 +84,7 @@ def corpus_tenant(vespa_instance, config_manager, schema_loader, pylate_server):
     system_config = config_manager.get_system_config()
     system_config.inference_service_urls = {
         **system_config.inference_service_urls,
-        "colbert_pylate": pylate_server,
+        TEXT_SERVICE: text_embedder_url,
     }
     config_manager.set_system_config(system_config)
     tenant_manager.set_config_manager(config_manager)
@@ -100,12 +96,10 @@ def corpus_tenant(vespa_instance, config_manager, schema_loader, pylate_server):
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
-    backend.schema_registry.deploy_schemas(TENANT, ["document_text"])
+    backend.schema_registry.deploy_schemas(TENANT, [TEXT_SCHEMA])
     fed = feed_text_documents(
         backend_client=backend,
-        schema_name="document_text",
-        inference_url=pylate_server,
-        model_name=COLBERT_MODEL,
+        inference_url=text_embedder_url,
         documents=CORPUS,
         corpus_id=CORPUS_ID,
     )

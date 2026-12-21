@@ -28,7 +28,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_inference("vllm_asr"),
     pytest.mark.requires_inference("gliner"),
-    pytest.mark.requires_inference("colbert_pylate"),
+    pytest.mark.requires_inference("vllm_omni_embed"),
     pytest.mark.requires_inference("face_embed"),
 ]
 

@@ -1280,11 +1280,14 @@ class TestDeclaredSchemaMappings:
         assert checked == sorted(
             [f"{schema}_schema.json" for schema in COLPALI_SCHEMAS]
             + [
+                "audio_clap_embeddinggemma2_schema.json",
                 "audio_content_schema.json",
                 "audio_embeddinggemma2_schema.json",
+                "code_embeddinggemma2_sv_schema.json",
                 "code_lateon_mv_schema.json",
                 "document_embeddinggemma2_sv_schema.json",
                 "document_pplx_page_mv_schema.json",
+                "document_text_embeddinggemma2_sv_schema.json",
                 "document_text_pplx_schema.json",
                 "document_text_schema.json",
                 "image_embeddinggemma2_sv_schema.json",

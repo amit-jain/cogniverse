@@ -69,19 +69,19 @@ _SELECTED_VIDEO = {"video": {"profile": "video_embeddinggemma2_sv_chunk_30s"}}
 # Photos on the encoder the 30-second video profile already holds resident.
 _SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
-_CLAP_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
+_CLAP_AUDIO = {"audio": {"profile": "audio_clap_embeddinggemma2"}}
 # A document default; the page profiles index the text profile beside them.
-_TEXT_DOCUMENT = {"document": {"profile": "document_text_semantic"}}
+_TEXT_DOCUMENT = {"document": {"profile": "document_text_embeddinggemma2_sv"}}
 _PAGE_BAND_DOCUMENT = {
     "document": {
         "profile": "document_pplx_page_mv",
-        "beside": ["document_text_semantic"],
+        "beside": ["document_text_embeddinggemma2_sv"],
     }
 }
 # The profiles the code and wiki search agents search.
-_SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
+_SELECTED_CODE = {"code": {"profile": "code_embeddinggemma2_sv"}}
 _SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
-# What the base values select: no visual or acoustic embedder is enabled there.
+# What the base values select: text and code, on the embedder they run.
 _BASE_SOURCES = {**_TEXT_DOCUMENT, **_SELECTED_TEXT}
 # The memory-limited selection: video, photos and document pages on
 # EmbeddingGemma 2, audio on the CLAP encoder that also detects voice.
@@ -175,7 +175,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
                 "inference.clap_embed.externalUrl=https://voice.example.com",
-                "config.defaultProfiles.audio=audio_clap_semantic",
+                "config.defaultProfiles.audio=audio_clap_embeddinggemma2",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
             {**_SELECTED_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},

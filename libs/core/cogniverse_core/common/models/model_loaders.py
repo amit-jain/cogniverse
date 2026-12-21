@@ -319,10 +319,19 @@ def char_windows(text: str, size: int) -> List[Tuple[int, int]]:
 
 
 OMNI_EMBED_SERVICE = "vllm_omni_embed"
+OMNI_EMBED_LOADER = "embeddinggemma2"
 # EmbeddingGemma 2's retrieval query prefix. Video and audio documents are
 # embedded bare: the model takes task prefixes on text only.
 OMNI_QUERY_PROMPT = TEXT_PROMPTS["google/embeddinggemma-2"].query
-OMNI_MODALITIES = frozenset({"video", "audio", "image"})
+OMNI_MODALITIES = frozenset({"video", "audio", "image", "text"})
+# Characters per EmbeddingGemma 2 window of stored text, the size of the windows
+# its document search was measured on; far inside the served 8,192 tokens, so
+# one vector stands for one passage rather than a whole file.
+OMNI_TEXT_WINDOW_CHARS = 1300
+# A code chunk is one function or class and is embedded whole; a longer one is
+# cut where it could pass the served 8,192 tokens.
+OMNI_CODE_WINDOW_CHARS = 6000
+OMNI_TEXT_BATCH = 16
 OMNI_AUDIO_SAMPLE_RATE = 16000
 # Both acoustic embedders see audio in windows of at most this length: CLAP
 # crops anything longer at random, EmbeddingGemma 2 truncates past ~11.2 s.
@@ -1035,7 +1044,7 @@ class RemoteEmbeddingGemma2Loader(ModelLoader):
     One model embeds the query text and the indexed media into the same
     space. The profile's ``modalities`` choose what a video chunk sends: its
     frames, its audio track, or both in one input; ``image`` has each image
-    embedded as it is stored.
+    embedded as it is stored; ``text`` embeds windows of document text.
     """
 
     def __init__(
@@ -1165,6 +1174,55 @@ class _EmbeddingGemma2Remote:
             timeout=self.client.query_encode_timeout_s,
             retried=False,
         )
+
+    def encode(
+        self,
+        texts: Sequence[str],
+        is_query: bool = False,
+        titles: Optional[Sequence[Optional[str]]] = None,
+    ) -> np.ndarray:
+        """One normalized row per text, sent ``OMNI_TEXT_BATCH`` per request.
+
+        A document is embedded behind its entry of ``titles``. A query is one
+        attempt; document text is retried.
+        """
+        texts = list(texts)
+        if not texts:
+            raise ValueError("EmbeddingGemma 2 encode needs at least one text")
+        prompts = TEXT_PROMPTS["google/embeddinggemma-2"]
+        if is_query:
+            prompted = [f"{prompts.query}{text}" for text in texts]
+        else:
+            prompted = [
+                f"{prompts.document_prompt(title)}{text}"
+                for title, text in zip(
+                    titles if titles is not None else [None] * len(texts),
+                    texts,
+                    strict=True,
+                )
+            ]
+        rows = np.concatenate(
+            [
+                self.client.embed_texts(
+                    prompted[start : start + OMNI_TEXT_BATCH],
+                    service=OMNI_EMBED_SERVICE,
+                    timeout=(
+                        self.client.query_encode_timeout_s
+                        if is_query
+                        else DOCUMENT_ENCODE_TIMEOUT_S
+                    ),
+                    retried=not is_query,
+                )
+                for start in range(0, len(prompted), OMNI_TEXT_BATCH)
+            ]
+        )
+        return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+
+    @staticmethod
+    def text_windows(texts: Sequence[str]) -> List[List[Tuple[int, int]]]:
+        """Character spans tiling each text into ``OMNI_TEXT_WINDOW_CHARS``
+        windows."""
+        return [char_windows(text, OMNI_TEXT_WINDOW_CHARS) for text in texts]
 
     @staticmethod
     def _audio_part(media_path: Path, start_time: float, end_time: float) -> dict:

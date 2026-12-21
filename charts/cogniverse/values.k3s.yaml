@@ -24,10 +24,13 @@ devMode:
 # Policy: only enable pods whose key is referenced by at least one
 # profile's ``inference_service`` in configs/config.json. Empty pods
 # burn memory the laptop doesn't have. Current references:
-#   - colbert_pylate   (document_text_semantic, lateon_mv, audio_clap_semantic)
+#   - vllm_omni_embed  (the video, image, audio, document and code defaults,
+#                       and all text)
+#   - colbert_pylate   (document_text_semantic, lateon_mv, audio_clap_semantic —
+#                       off unless one of them is wanted)
 #   - vllm_colpali     (video_colpali_smol500_mv_frame, image_colpali_mv,
 #                       video_colqwen_omni_mv_chunk_30s)
-#   - code_colbert_pylate (code_lateon_mv — keep off unless code search is wanted)
+#   - code_colbert_pylate (code_lateon_mv — off unless it is wanted)
 # k3d bind-mounts the developer's ``~/.cache/huggingface`` into the
 # node at ``/host-hf-cache``; sharing it with every inference pod
 # eliminates docker-cp-the-model dance after a fresh cluster.
@@ -346,7 +349,7 @@ config:
     - id: "default"
       name: "Default Tenant"
   defaultProfiles:
-    audio: audio_clap_semantic
+    audio: audio_clap_embeddinggemma2
 
 initJobs:
   # Post-install hook: registers each config.tenants entry and deploys

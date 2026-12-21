@@ -174,7 +174,7 @@ flowchart TD
 
 *Search & Analysis*:
 - `search_agent.py` — multi-modal Vespa retrieval with query rewriting and RRF ensemble fusion
-- `code_search_agent` / `wiki_search_agent` — `SearchAgent` instances searching the tenant's code (`code_lateon_mv`) and wiki (`wiki_semantic`) profiles
+- `code_search_agent` / `wiki_search_agent` — `SearchAgent` instances searching the tenant's code (`code_embeddinggemma2_sv`) and wiki (`wiki_semantic`) profiles
 - `image_search_agent.py` — ColPali multi-vector image similarity search (semantic/hybrid)
 - `document_agent.py` — ColPali visual + ColBERT/BM25 text document search with auto strategy selection
 - `text_analysis_agent.py` — runtime-configurable DSPy sentiment/summary/entity analysis

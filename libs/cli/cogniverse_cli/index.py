@@ -11,9 +11,9 @@
    and relationships out of each file and upserts them to the graph via
    ``/graph/upsert``. The graph is queryable via ``cogniverse graph``.
 
-The ``docs`` type uploads each file without naming a profile, so the runtime
-indexes it under the tenant's default profiles for its content type, and
-waits for every ingest that starts. Code maps to ``code_lateon_mv``.
+Each file is uploaded without naming a profile, so the runtime indexes it under
+the tenant's default profiles for its content type, and waits for every ingest
+that starts.
 """
 
 import dataclasses
@@ -193,14 +193,6 @@ def collect_files(root: Path, content_type: str) -> List[Path]:
                 files.append(path)
 
     return sorted(files)
-
-
-def _profile_for_file(path: Path, content_type: str) -> Optional[str]:
-    """The profile an upload names: the code profile for code, and none for a
-    document, which the runtime indexes under the tenant's defaults."""
-    if content_type == "code":
-        return "code_lateon_mv"
-    return None
 
 
 def _upload_file(
@@ -448,13 +440,11 @@ def index_files(
                 rel_path = file_path.relative_to(root)
                 progress.update(task, description=f"Indexing {rel_path}")
 
-                file_profile = profile or _profile_for_file(file_path, content_type)
-
                 upload_result = _upload_file(
                     client,
                     file_path,
                     rel_path,
-                    file_profile,
+                    profile,
                     tenant_id,
                 )
 

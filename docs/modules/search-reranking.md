@@ -696,7 +696,9 @@ async def apply_reranking_to_traces(
 ## Second Pass
 
 `reranking.enabled` turns on `reranking.second_pass` for the sources it lists
-(`document` as shipped; `wiki` is the other source it accepts). A search of
+(`document` as shipped; `wiki` is the other source it accepts). It is off as
+shipped: the chart sets it from `config.secondPass`, which needs
+`inference.colbert_pylate`. A search of
 such a source retrieves `overfetch` (10) times the requested count, up to
 `max_candidates` (100) and never fewer than requested, so a request for 3 hits
 retrieves 30. `DocumentAgent` and `SearchAgent` score the retrieved hits that

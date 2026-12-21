@@ -1,0 +1,229 @@
+{
+  "name": "code_embeddinggemma2_sv",
+  "document": {
+    "name": "code_embeddinggemma2_sv",
+    "fields": [
+      {
+        "name": "code_id",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "file_path",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "chunk_name",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "chunk_type",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "signature",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "line_start",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "line_end",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "source_code",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "chunk_index",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "chunk_count",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "chunk_start",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "chunk_end",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "embedding",
+        "type": "tensor<float>(v[768])",
+        "indexing": [
+          "attribute",
+          "index"
+        ],
+        "attribute": [
+          "distance-metric: angular"
+        ]
+      },
+      {
+        "name": "entity_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "relation_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "claim_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      }
+    ]
+  },
+  "fieldsets": [
+    {
+      "name": "default",
+      "fields": [
+        "chunk_name",
+        "signature",
+        "source_code"
+      ]
+    }
+  ],
+  "rank_profiles": [
+    {
+      "name": "float_float",
+      "inputs": [
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "first_phase": "closeness(field, embedding)",
+      "timeout": 2.0
+    },
+    {
+      "name": "bm25_only",
+      "first_phase": "bm25(chunk_name) + bm25(signature) + bm25(source_code)",
+      "timeout": 2.0
+    },
+    {
+      "name": "hybrid_float_bm25",
+      "inputs": [
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "vector_sim",
+          "expression": "closeness(field, embedding)"
+        },
+        {
+          "name": "text_score",
+          "expression": "nativeRank(chunk_name, signature, source_code)"
+        }
+      ],
+      "first_phase": "vector_sim + text_score",
+      "timeout": 2.0
+    }
+  ],
+  "document_mapping": {
+    "id": "code_id",
+    "title": "chunk_name",
+    "text_content": "source_code",
+    "content_path": "file_path",
+    "embeddings": {
+      "embedding": "embedding"
+    }
+  }
+}

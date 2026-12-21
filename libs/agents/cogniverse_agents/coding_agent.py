@@ -1,8 +1,8 @@
 """
 Coding Agent — iterative code generation with semantic code search and sandboxed execution.
 
-Searches code semantically via the code_lateon_mv Vespa profile (LateOn-Code-edge
-multi-vector embeddings with tree-sitter AST chunking), plans implementation via DSPy,
+Searches code semantically on the tenant's default code profile (tree-sitter AST
+chunks), plans implementation via DSPy,
 generates code, executes in an OpenShell sandbox, evaluates output, and iterates.
 Advertised client tools select workspace turns that suspend for tool results.
 """
@@ -617,7 +617,7 @@ class CodingAgent(
 
     async def _search_code_context(self, task: str, tenant_id: str) -> str:
         """The top five code hits for ``task`` as ``# <file_path> :: <chunk>``
-        headers over their source, read from the ``code_lateon_mv`` fields."""
+        headers over their source, read from the code schema's fields."""
         if not self._search_fn:
             logger.info("No search_fn provided, proceeding without code context")
             return ""

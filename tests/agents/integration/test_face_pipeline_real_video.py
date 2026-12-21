@@ -31,7 +31,7 @@ PRE-REQS (the test will fail loudly if any are missing)
 * Docker, used by ``face_embed_container`` to build and start the real
   face-embed sidecar with its pinned model artifact.
 * Session Vespa container (``shared_vespa``) and the vLLM-served LateOn
-  ColBERT endpoint (``pylate_server``) — both self-provisioned.
+  the cluster's text embedder (``served_text_embedder``).
 * ``cv2`` installed (``uv pip install opencv-python-headless``).
 """
 
@@ -166,9 +166,9 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def graph_manager_live(shared_vespa, pylate_server):
+def graph_manager_live(shared_vespa, served_text_embedder):
     """Real GraphManager wired to the session Vespa container + the
-    in-process ColBERT sidecar — no k3d dependency."""
+    cluster's text embedder."""
     vespa_port = shared_vespa["http_port"]
     vespa_config_port = shared_vespa["config_port"]
     from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -244,7 +244,7 @@ def graph_manager_live(shared_vespa, pylate_server):
         backend_resolver=resolve_backend,
         tenant_id=TENANT_ID,
         schema_name=schema_name,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
     try:
         yield manager

@@ -807,7 +807,7 @@ def test_a_text_past_the_served_window_is_cut_to_it_and_the_rest_sent_whole(
     assert second[0] == f"{prefix}short"
     kept = second[1]
     assert first[1].startswith(kept)
-    assert handler.tokens(kept) == 98
+    assert handler.tokens(kept) == 92
     assert handler.tokens(first[1]) == 240
     np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.6, 0.8]], rtol=1e-6)
     (warning,) = [r for r in caplog.records if "input cut from" in r.message]
@@ -816,7 +816,7 @@ def test_a_text_past_the_served_window_is_cut_to_it_and_the_rest_sent_whole(
         len(first[1]),
         240,
         len(kept),
-        98,
+        92,
         100,
     )
 

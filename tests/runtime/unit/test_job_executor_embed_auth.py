@@ -117,6 +117,7 @@ def test_a_modal_embedder_gets_the_environment_bearer(monkeypatch):
 
     (call,) = client._session.post.call_args_list
     assert call.args == (f"{MODAL}/v1/embeddings",)
+    assert call.kwargs["json"]["input"] == ["query: save to wiki"]
     assert dict(call.kwargs["headers"]) == {"Authorization": "Bearer real-bearer"}
 
 

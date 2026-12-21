@@ -14,9 +14,7 @@ content documents in Vespa. This file locks the following:
   doc_id set, sorted.
 
 Tests run against the project-wide shared_memory_vespa container and a
-real ColBERT/pylate sidecar (in-process fallback when
-INFERENCE_SERVICE_URLS is absent). File-level skip fires when neither
-service is reachable.
+the cluster's text embedder.
 """
 
 from __future__ import annotations
@@ -34,6 +32,7 @@ import requests
 
 from cogniverse_agents.graph.graph_manager import GraphManager
 from cogniverse_agents.graph.graph_schema import Edge, normalize_name
+from cogniverse_foundation.config.text_embedding import text_embedder
 from tests.utils.vespa_test_helpers import schema_full_name, shipped_profile
 
 logger = logging.getLogger(__name__)
@@ -96,7 +95,7 @@ def _vespa_running() -> bool:
         return False
 
 
-def _colbert_endpoint_from_env() -> Optional[str]:
+def _text_embedder_url_from_env() -> Optional[str]:
     raw = os.environ.get("INFERENCE_SERVICE_URLS")
     if not raw:
         return None
@@ -106,7 +105,7 @@ def _colbert_endpoint_from_env() -> Optional[str]:
         return None
     if not isinstance(parsed, dict):
         return None
-    url = parsed.get("colbert_pylate")
+    url = parsed.get("vllm_omni_embed")
     if not url:
         return None
     try:
@@ -306,20 +305,19 @@ class _DeterministicClaimExtractor:
 
 
 # --------------------------------------------------------------------- #
-# ColBERT endpoint fixture (LateOn served by vLLM)                       #
+# Text embedder fixture                                                  #
 # --------------------------------------------------------------------- #
 
 
 @pytest.fixture(scope="module")
-def colbert_endpoint(request):
-    """LateOn ``/pooling`` endpoint, served by the session-scoped PyLate
-    sidecar ``pylate_server`` fixture. An explicit ``INFERENCE_SERVICE_URLS``
-    colbert_pylate URL takes precedence when set so CI can point at a
+def text_embedder_url(request):
+    """The cluster's text embedder. An explicit ``INFERENCE_SERVICE_URLS``
+    vllm_omni_embed URL takes precedence when set so CI can point at a
     pre-deployed pod."""
-    env_url = _colbert_endpoint_from_env()
+    env_url = _text_embedder_url_from_env()
     if env_url:
         return env_url
-    return request.getfixturevalue("pylate_server")
+    return request.getfixturevalue("served_text_embedder").url
 
 
 # --------------------------------------------------------------------- #
@@ -328,7 +326,7 @@ def colbert_endpoint(request):
 
 
 @pytest.fixture(scope="module")
-def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
+def content_backref_env(shared_memory_vespa, text_embedder_url, gliner_url):
     """Deploy the KG schema + the content frame schema, wire factories.
 
     Returns a dict with everything the back-ref tests need:
@@ -360,7 +358,7 @@ def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
     prior_inference_urls = os.environ.get("INFERENCE_SERVICE_URLS")
     os.environ["VESPA_URL"] = base_url
     inference_urls = json.loads(prior_inference_urls or "{}")
-    inference_urls["colbert_pylate"] = colbert_endpoint
+    inference_urls["vllm_omni_embed"] = text_embedder_url
     inference_urls["gliner"] = gliner_url
     os.environ["INFERENCE_SERVICE_URLS"] = json.dumps(inference_urls)
 
@@ -415,7 +413,7 @@ def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
             backend_resolver=lambda: backend,
             tenant_id=tenant_id,
             schema_name=schema_full_name(GRAPH_BASE_SCHEMA, tenant_id),
-            colbert_endpoint_url=colbert_endpoint,
+            embedder=text_embedder(cm.get_system_config()),
         )
 
     prior_factory = graph_router._graph_manager_factory

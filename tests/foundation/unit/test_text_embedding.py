@@ -17,6 +17,7 @@ from cogniverse_foundation.config.text_embedding import (
     text_embedder,
 )
 from cogniverse_foundation.config.unified_config import SystemConfig
+from tests.fixtures.shipped_config import load_shipped_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -128,13 +129,13 @@ def test_the_entrypoint_reads_the_model_from_config_and_its_url_from_the_service
 @pytest.mark.parametrize(
     "path",
     [
-        "configs/config.json",
-        "charts/cogniverse/files/config.json",
-        "configs/examples/config.example.json",
+        REPO / "configs/config.json",
+        REPO / "charts/cogniverse/files/config.json",
+        REPO / "configs/examples/config.example.json",
     ],
 )
 def test_shipped_configs_embed_text_with_embeddinggemma_2(path):
-    shipped = json.loads((REPO / path).read_text())
+    shipped = load_shipped_config(path)
     assert shipped["embedding_model"] == DEFAULT_TEXT_EMBEDDING_MODEL
     wiki = shipped["backend"]["profiles"].get("wiki_semantic")
     if wiki is not None:

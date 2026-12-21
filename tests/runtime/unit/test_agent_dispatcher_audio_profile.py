@@ -18,6 +18,12 @@ URLS = {
     "clap_embed": "http://cogniverse-clap-embed:8000",
     "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
 }
+DEFAULT_TARGET = {
+    "audio_profile": "audio_clap_embeddinggemma2",
+    "audio_schema": "audio_clap_embeddinggemma2",
+    "acoustic_service": "clap_embed",
+    "acoustic_endpoint": "http://cogniverse-clap-embed:8000",
+}
 CLAP_TARGET = {
     "audio_profile": "audio_clap_semantic",
     "audio_schema": "audio_content",
@@ -36,13 +42,19 @@ def _deployed(*schemas: str):
     return lambda schema: schema in schemas
 
 
-def test_both_deployed_searches_the_shipped_default_clap_profile():
+def test_several_deployed_searches_the_shipped_default():
     target = audio_search_target(
-        SHIPPED, URLS, _deployed("audio_content", "audio_embeddinggemma2")
+        SHIPPED,
+        URLS,
+        _deployed(
+            "audio_content", "audio_clap_embeddinggemma2", "audio_embeddinggemma2"
+        ),
     )
 
-    assert SHIPPED["default_profiles"]["audio"] == {"profile": "audio_clap_semantic"}
-    assert target == CLAP_TARGET
+    assert SHIPPED["default_profiles"]["audio"] == {
+        "profile": "audio_clap_embeddinggemma2"
+    }
+    assert target == DEFAULT_TARGET
 
 
 def test_a_tenant_defaulting_to_the_omni_profile_searches_it():
@@ -58,15 +70,16 @@ def test_a_tenant_defaulting_to_the_omni_profile_searches_it():
     assert target == OMNI_TARGET
 
 
-def test_a_tenant_with_only_the_clap_schema_searches_it_despite_an_omni_default():
+def test_a_tenant_with_only_the_clap_schema_searches_it_despite_another_default():
     backend = {
         **SHIPPED,
         "default_profiles": {"audio": {"profile": "audio_embeddinggemma2"}},
     }
 
-    assert audio_search_target(backend, URLS, _deployed("audio_content")) == (
-        CLAP_TARGET
-    )
+    assert (
+        audio_search_target(backend, URLS, _deployed("audio_content")),
+        audio_search_target(SHIPPED, URLS, _deployed("audio_content")),
+    ) == (CLAP_TARGET, CLAP_TARGET)
 
 
 def test_a_tenant_with_only_the_omni_schema_searches_it_despite_the_default():

@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.fixtures.chart_models import SET_TEXT_MODELS_ON
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -70,7 +72,7 @@ def _gate_env(deployment: dict) -> dict[str, str]:
 
 
 def test_rocm_chain_gates_each_model_on_its_predecessor():
-    deployments = _inference_deployments(*MODAL_LLM_VALUES)
+    deployments = _inference_deployments(*MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON)
 
     chain = {
         name: (
@@ -110,7 +112,7 @@ def test_chain_head_and_non_sequenced_services_start_immediately():
 
 
 def test_gated_deployments_extend_the_rollout_progress_deadline():
-    deployments = _inference_deployments(*MODAL_LLM_VALUES)
+    deployments = _inference_deployments(*MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON)
 
     deadlines = {
         name: deployment["spec"].get("progressDeadlineSeconds")
@@ -133,6 +135,7 @@ def test_gated_deployments_extend_the_rollout_progress_deadline():
 def test_weight_download_runs_before_the_gate_so_only_gpu_load_serializes():
     deployments = _inference_deployments(
         *MODAL_LLM_VALUES,
+        *SET_TEXT_MODELS_ON,
         "--set",
         "hfCache.enabled=false",
         "--set",
@@ -150,7 +153,7 @@ def test_weight_download_runs_before_the_gate_so_only_gpu_load_serializes():
 
 
 def test_gating_leaves_the_readiness_contract_untouched():
-    deployments = _inference_deployments(*MODAL_LLM_VALUES)
+    deployments = _inference_deployments(*MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON)
 
     probes = {
         name: (
@@ -183,6 +186,7 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
     and reserving GPU memory alongside it. The teacher is resident here so
     the disabled entry has a running predecessor."""
     deployments = _inference_deployments(
+        *SET_TEXT_MODELS_ON,
         "--set",
         "inference.vllm_llm_teacher.replicaCount=1",
         "--set",
@@ -241,6 +245,7 @@ def test_a_resident_teacher_holds_the_chain_head_and_an_on_demand_one_is_skipped
 def test_consecutive_disabled_entries_are_all_skipped():
     deployments = _inference_deployments(
         *MODAL_LLM_VALUES,
+        *SET_TEXT_MODELS_ON,
         "--set",
         "inference.vllm_asr.enabled=false",
         "--set",
@@ -322,6 +327,7 @@ def _render_deployment_texts(stack: str, runtime_tag: str) -> dict[str, tuple]:
         "--set",
         "runtime.backend=rocm",
         *STACKS[stack],
+        *SET_TEXT_MODELS_ON,
     ]
     for key in (
         "runtime.image.tag",
@@ -366,7 +372,9 @@ def test_the_release_check_covers_gated_model_pods():
     gated = {
         stack: sorted(
             name
-            for name, deployment in _inference_deployments(*STACKS[stack]).items()
+            for name, deployment in _inference_deployments(
+                *STACKS[stack], *SET_TEXT_MODELS_ON
+            ).items()
             if _gate(deployment) is not None
         )
         for stack in ("rocm", "k3s+rocm", "k3s+rocm+modal")
@@ -457,7 +465,9 @@ def test_the_gate_runs_from_the_curl_image_the_jobs_already_pull():
     )
     gates = {
         name: (gate["image"], gate["imagePullPolicy"], gate["command"])
-        for name, deployment in _inference_deployments(*MODAL_LLM_VALUES).items()
+        for name, deployment in _inference_deployments(
+            *MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON
+        ).items()
         if (gate := _gate(deployment)) is not None
     }
 
@@ -527,7 +537,7 @@ class _Predecessor(BaseHTTPRequestHandler):
 def _run_gate(gate_url: str, deadline_seconds: int) -> subprocess.CompletedProcess:
     """Run the rendered gate exactly as the kubelet would: its image, its
     command as the entrypoint, its args and its environment."""
-    gate = _gate(_inference_deployments(*MODAL_LLM_VALUES)["denseon"])
+    gate = _gate(_inference_deployments(*MODAL_LLM_VALUES)["vllm_asr"])
     return subprocess.run(
         [
             "docker",

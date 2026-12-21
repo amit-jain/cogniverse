@@ -429,10 +429,10 @@ from cogniverse_foundation.config.unified_config import (
 )
 
 state = profile_servability(
-    "document_text_semantic",
+    "document_text_embeddinggemma2_sv",
     profile.to_dict(),
     system_config.inference_service_urls,
-    deployed_schemas={"document_text"},
+    deployed_schemas={"document_text_embeddinggemma2_sv"},
 )
 assert state == PROFILE_SERVABLE
 ```

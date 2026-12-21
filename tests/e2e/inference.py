@@ -152,18 +152,16 @@ def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
 
 # Sidecars the session fixture's own bootstrap exercises: video and image
 # embedding (omni_embed), chunk descriptions (llm_pro), transcription (asr),
-# document and text embeddings (colbert_pylate, denseon), audio embedding
-# (clap_embed) and graph extraction (gliner). Some do not speak OpenAI's
+# audio embedding (clap_embed) and graph extraction (gliner); omni_embed embeds
+# text too. Some do not speak OpenAI's
 # /v1/models -- on 2026-09-01 a run proceeded with gliner still starting and the
 # seven selected tests ERRORed reporting "ingestion did not complete", which
 # names the symptom rather than the missing model. Every sidecar serves
-# /health, so all seven are gateable.
+# /health, so all five are gateable.
 _E2E_GATED_INFERENCE_SERVICES = (
     "vllm_omni_embed",
     "vllm_llm_pro",
     "vllm_asr",
-    "colbert_pylate",
-    "denseon",
     "clap_embed",
     "gliner",
 )

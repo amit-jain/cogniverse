@@ -185,14 +185,14 @@ cogniverse code --tenant acme --language python --iterations 5 --codebase ./my-r
 # Index a directory of source code into Vespa for agent context search
 cogniverse index ./my-repo --type code --tenant acme
 
-# Override the Vespa profile the runtime ingests with (default: code_lateon_mv for --type code)
-cogniverse index ./my-repo --type code --tenant acme --profile code_lateon_mv
+# Name the Vespa profile the runtime ingests with (default: the tenant's default for the content)
+cogniverse index ./my-repo --type code --tenant acme --profile code_embeddinggemma2_sv
 
 # Point text graph extraction at a GLiNER inference service (default: the URL in system configuration)
 cogniverse index ./docs --type docs --tenant acme --gliner-url http://localhost:29007
 ```
 
-`--type code` and `--type docs` are implemented (`docs` uploads each file without naming a profile, so the runtime indexes it under the tenant's default profiles for its content type, waits for every ingest that starts, and runs markdown/text graph extraction); `video` is accepted but prints a not-yet-implemented notice. Each file is uploaded to `/ingestion/upload` and polled (`libs/cli/cogniverse_cli/index.py`) to a terminal state — `complete`, `partial`, `failed` or `cancelled` — then a knowledge-graph extraction pass runs locally (tree-sitter for code, GLiNER for text) and POSTs the resulting nodes/edges to `/graph/upsert`. Per-file graph-extraction failures are counted and listed in the run summary as graph errors rather than silently producing zero nodes.
+`--type code` and `--type docs` are implemented (each file is uploaded without naming a profile, so the runtime indexes it under the tenant's default profiles for its content type, and every ingest that starts is awaited; `docs` also runs markdown/text graph extraction); `video` is accepted but prints a not-yet-implemented notice. Each file is uploaded to `/ingestion/upload` and polled (`libs/cli/cogniverse_cli/index.py`) to a terminal state — `complete`, `partial`, `failed` or `cancelled` — then a knowledge-graph extraction pass runs locally (tree-sitter for code, GLiNER for text) and POSTs the resulting nodes/edges to `/graph/upsert`. Per-file graph-extraction failures are counted and listed in the run summary as graph errors rather than silently producing zero nodes.
 
 An ingestion job is counted as indexed only when its terminal result reports a
 positive integer `documents_fed`. A terminal `complete` result with zero,

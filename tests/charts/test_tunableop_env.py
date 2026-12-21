@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from tests.charts.test_rocm_startup_budget import COLPALI_IN_PLACE_OF_PRO
+from tests.fixtures.chart_models import SET_TEXT_MODELS_ON
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -59,24 +60,23 @@ def _tunableop_env(*extra: str, rocm: bool = True) -> dict[str, dict[str, str]]:
     return found
 
 
-ENABLE_BOTH_PYLATES = (
+TUNABLEOP_AND_TEXT_MODELS_ON = (
     "--set",
     "runtime.tunableOp=true",
-    "--set",
-    "inference.code_colbert_pylate.enabled=true",
+    *SET_TEXT_MODELS_ON,
 )
 
 
 def test_pylate_services_render_no_tunableop_env():
     """The pylate server faults the GPU while TunableOp tunes an untuned shape."""
-    env = _tunableop_env(*ENABLE_BOTH_PYLATES)
+    env = _tunableop_env(*TUNABLEOP_AND_TEXT_MODELS_ON)
 
     assert env["cogniverse-colbert-pylate"] == {}
     assert env["cogniverse-code-colbert-pylate"] == {}
 
 
 def test_non_pylate_rocm_services_keep_tunableop_env():
-    env = _tunableop_env(*ENABLE_BOTH_PYLATES)
+    env = _tunableop_env(*TUNABLEOP_AND_TEXT_MODELS_ON)
 
     for name in ("cogniverse-vllm-asr", "cogniverse-denseon"):
         assert env[name]["PYTORCH_TUNABLEOP_ENABLED"] == "1", name
@@ -92,7 +92,7 @@ def test_non_pylate_rocm_services_keep_tunableop_env():
     # The Tomoro encoder, served in the pro model's place, keeps applying its
     # tuned shapes but tunes no new ones: its batched step lengths vary, and
     # tuning one stalls the engine.
-    colpali = _tunableop_env(*ENABLE_BOTH_PYLATES, *COLPALI_IN_PLACE_OF_PRO)
+    colpali = _tunableop_env(*TUNABLEOP_AND_TEXT_MODELS_ON, *COLPALI_IN_PLACE_OF_PRO)
     assert colpali["cogniverse-vllm-colpali"] == {
         "PYTORCH_TUNABLEOP_ENABLED": "1",
         "PYTORCH_TUNABLEOP_TUNING": "0",
@@ -103,7 +103,7 @@ def test_non_pylate_rocm_services_keep_tunableop_env():
 def test_explicit_override_re_enables_tunableop_for_a_pylate_service():
     """The engine-derived default is overridable per service."""
     env = _tunableop_env(
-        *ENABLE_BOTH_PYLATES,
+        *TUNABLEOP_AND_TEXT_MODELS_ON,
         "--set",
         "inference.colbert_pylate.tunableOp=true",
     )
@@ -115,7 +115,7 @@ def test_explicit_override_re_enables_tunableop_for_a_pylate_service():
 
 def test_explicit_override_disables_tunableop_for_a_non_pylate_service():
     env = _tunableop_env(
-        *ENABLE_BOTH_PYLATES,
+        *TUNABLEOP_AND_TEXT_MODELS_ON,
         "--set",
         "inference.denseon.tunableOp=false",
     )
@@ -128,8 +128,7 @@ def test_global_toggle_off_renders_no_tunableop_env_anywhere():
     env = _tunableop_env(
         "--set",
         "runtime.tunableOp=false",
-        "--set",
-        "inference.code_colbert_pylate.enabled=true",
+        *SET_TEXT_MODELS_ON,
     )
 
     assert all(values == {} for values in env.values()), {

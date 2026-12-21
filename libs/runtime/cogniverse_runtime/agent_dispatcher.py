@@ -626,9 +626,6 @@ class AnswerGroundingUnavailable(RuntimeError):
         self.profiles = profiles
 
 
-CODE_SEARCH_PROFILE = "code_lateon_mv"
-
-
 class CodeContextUnavailable(RuntimeError):
     """The coding agent's code-context search failed.
 
@@ -637,10 +634,12 @@ class CodeContextUnavailable(RuntimeError):
     plan as if the tenant had no code.
     """
 
-    def __init__(self, tenant_id: str, profile: str, cause: BaseException):
+    def __init__(self, tenant_id: str, profile: Optional[str], cause: BaseException):
+        """``profile`` is None when reading the tenant's config failed."""
+        over = f" over profile {profile}" if profile else ""
         super().__init__(
-            f"Code context for tenant {tenant_id} over profile {profile} is "
-            f"unavailable: {type(cause).__name__}: {cause}"
+            f"Code context for tenant {tenant_id}{over} is unavailable: "
+            f"{type(cause).__name__}: {cause}"
         )
         self.tenant_id = tenant_id
         self.profile = profile
@@ -4087,18 +4086,28 @@ class AgentDispatcher:
             return agent
 
     async def _code_search(self, query: str, tenant_id: str) -> List[Dict[str, Any]]:
-        """Code-context search for the coding agent via ``code_lateon_mv``.
+        """Code-context search for the coding agent on the tenant's default code
+        profile.
 
-        Returns ``[]`` for a tenant with no ``code_lateon_mv`` schema deployed,
-        which has no indexed code. Any other failure raises
+        Returns ``[]`` for a tenant that selects no code profile or has not
+        deployed its schema, which has no indexed code. Any other failure raises
         ``CodeContextUnavailable`` with the cause chained. The SearchService
         build + search (encoder inference + Vespa HTTP) run off the event loop.
         """
         from cogniverse_agents.search.service import SearchService
-        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_foundation.config.utils import (
+            get_config,
+            resolve_default_profile,
+        )
+
+        profile: Optional[str] = None
 
         def _run() -> List[Dict[str, Any]]:
+            nonlocal profile
             cfg = get_config(tenant_id=tenant_id, config_manager=self._config_manager)
+            profile = resolve_default_profile(cfg, "code")
+            if profile is None:
+                return []
             svc = SearchService(
                 config=cfg,
                 config_manager=self._config_manager,
@@ -4108,7 +4117,7 @@ class AgentDispatcher:
                 r.to_dict()
                 for r in svc.search(
                     query=query,
-                    profile=CODE_SEARCH_PROFILE,
+                    profile=profile,
                     tenant_id=tenant_id,
                     top_k=10,
                 )
@@ -4120,7 +4129,7 @@ class AgentDispatcher:
             logger.info("Tenant %s has no indexed code: %s", tenant_id, exc)
             return []
         except Exception as exc:
-            raise CodeContextUnavailable(tenant_id, CODE_SEARCH_PROFILE, exc) from exc
+            raise CodeContextUnavailable(tenant_id, profile, exc) from exc
 
     async def _resolve_history_query(
         self, query: str, conversation_history: Optional[List[Dict[str, str]]]

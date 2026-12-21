@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 
+from cogniverse_foundation.config.config_file import discover_config_file
 from cogniverse_foundation.config.inference_service import (
     parse_inference_service_urls,
 )
@@ -12,7 +13,6 @@ from cogniverse_foundation.config.text_embedding import (
     DEFAULT_TEXT_EMBEDDING_MODEL,
     embedding_service_spec,
 )
-from cogniverse_foundation.config.utils import ConfigUtils
 
 _RLM_PROMOTION_DEFAULT_FRACTION = 0.75
 
@@ -45,7 +45,7 @@ def _resolve_semantic_embed_model() -> str:
     explicit = os.environ.get("COGNIVERSE_SEMANTIC_EMBED_MODEL")
     if explicit:
         return explicit
-    path = ConfigUtils._discover_config_file()
+    path = discover_config_file()
     configured = (
         json.loads(path.read_text()).get("embedding_model")
         if path is not None

@@ -74,7 +74,7 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 12. **TextAnalysisAgent** - Runtime-configurable text analysis with DSPy
 13. **SearchAgent (Refactored)** - Simplified video search with unified service
 14. **QueryEnhancementAgent** - Enhances queries with synonyms, context, and related terms to improve search recall
-15. **CodingAgent** - Iterative code generation with semantic code search (LateOn-Code-edge) and sandboxed execution
+15. **CodingAgent** - Iterative code generation with semantic code search and sandboxed execution
 16. **DeepResearchAgent** - Multi-step research: decomposes queries, dispatches parallel searches, synthesizes a cited report
 
 **Knowledge Management Agents:**
@@ -3093,14 +3093,14 @@ print(output.enhanced_query, output.expansion_terms)
 
 **Location:** `libs/agents/cogniverse_agents/coding_agent.py`
 
-Iterative code generation agent: searches code semantically via the `code_lateon_mv` Vespa profile (LateOn-Code-edge multi-vector embeddings with tree-sitter AST chunking), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
+Iterative code generation agent: searches code semantically with the tenant's default code profile (`code_embeddinggemma2_sv`: one EmbeddingGemma 2 vector per tree-sitter AST chunk), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
 
 Code context comes from `search_fn(query=task, tenant_id=...)`; the runtime
-passes `AgentDispatcher._code_search`, a `SearchService` search of
-`code_lateon_mv` (top 10) with the profile's default ranking. The top five
+passes `AgentDispatcher._code_search`, a `SearchService` search of the
+default code profile (top 10) with the profile's default ranking. The top five
 hits become `# <file_path> :: <chunk_name>` headers over their `source_code`,
-joined by `---`. A tenant with no `code_lateon_mv` schema deployed gets no
-context; any other search failure raises `CodeContextUnavailable` (with
+joined by `---`. A tenant that selects no code profile, or whose code
+profile has no schema deployed, gets no context; any other search failure raises `CodeContextUnavailable` (with
 `tenant_id`, `profile` and the chained cause) and fails the task.
 
 Code generation also yields `file_name`: the file name the task asks for, or a

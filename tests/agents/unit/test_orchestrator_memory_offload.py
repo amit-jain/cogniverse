@@ -118,7 +118,8 @@ def test_ensure_memory_for_tenant_inits_once_under_concurrency(monkeypatch):
     orch._memory_init_lock = threading.Lock()
     orch._config_manager = MagicMock()
     orch._config_manager.get_system_config.return_value = SimpleNamespace(
-        inference_service_urls={"denseon": "http://denseon:1"}
+        inference_service_urls={"vllm_omni_embed": "http://omni:1"},
+        embedding_model="google/embeddinggemma-2",
     )
 
     monkeypatch.setattr(
