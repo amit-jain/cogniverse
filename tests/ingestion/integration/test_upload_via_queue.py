@@ -47,6 +47,7 @@ import pytest_asyncio
 import requests
 from fastapi import FastAPI
 
+from cogniverse_agents.graph.graph_schema import normalize_name
 from tests.system.minio_test_manager import chart_minio_server_image
 from tests.utils.docker_utils import start_docker_container_with_port_retry
 from tests.utils.vllm_sidecar import OWNER_LABEL
@@ -1673,7 +1674,11 @@ class TestUploadRealStack:
             "graph_nodes",
             "graph_edges",
             "transcript_dropped_chunks",
+            "profile",
+            "beside",
         }
+        assert body["profile"] == PROFILE
+        assert body["beside"] == []
         assert body["transcript_dropped_chunks"] == []
         assert body["state"] == "complete"
         assert body["wait_timed_out"] is False
@@ -1703,7 +1708,7 @@ class TestUploadRealStack:
             f"response reports {body['graph_edges']} graph edges but the "
             f"tenant's knowledge_graph schema holds {len(graph_edge_docs)}"
         )
-        graph_node_ids = {n["doc_id"] for n in graph_node_docs}
+        graph_node_ids = {normalize_name(n["name"]) for n in graph_node_docs}
         for edge in graph_edge_docs:
             assert edge["source_node_id"] in graph_node_ids, (
                 f"edge {edge.get('doc_id')!r} references unpersisted source "
@@ -1853,6 +1858,8 @@ class TestUploadRealStack:
             "graph_nodes": body["graph_nodes"],
             "graph_edges": body["graph_edges"],
             "transcript_dropped_chunks": body["transcript_dropped_chunks"],
+            "profile": PROFILE,
+            "beside": [],
         }
         indexed_titles_2 = _vespa_video_titles(
             real_stack["vespa_http_port"], PROFILE, TENANT_ID

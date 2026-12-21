@@ -435,7 +435,8 @@ class TestPerSegmentKGProvenance:
 
     @pytest.mark.asyncio
     async def test_node_set_after_ingestion(self, graph_manager):
-        """Six nodes, names sorted by normalize_name byte-equal the locked set."""
+        """The six names of the text and the prize as its claim names it, whose
+        node the ``won`` edge points at; sorted by normalize_name."""
         manager, _, config_manager = graph_manager
         await _run_extraction(
             manager, config_manager, _marie_curie_processing_results()
@@ -454,11 +455,12 @@ class TestPerSegmentKGProvenance:
             "1898",
             "Marie Curie",
             "Nobel Prize",
+            "Nobel Prize in Physics",
             "Physics",
             "radium",
             "Sorbonne",
         ], f"Node set drift: {names_sorted}"
-        assert len(nodes) == 6, f"Expected 6 nodes, got {len(nodes)}: {names_sorted}"
+        assert len(nodes) == 7, f"Expected 7 nodes, got {len(nodes)}: {names_sorted}"
 
     @pytest.mark.asyncio
     async def test_marie_curie_mentions(self, graph_manager):

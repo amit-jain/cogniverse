@@ -28,6 +28,8 @@ from cogniverse_agents.graph.graph_schema import (
     TRANSCRIPT_MODALITY,
     VLM_MODALITY,
     Mention,
+    Node,
+    normalize_name,
 )
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
@@ -1479,6 +1481,36 @@ def _prune_failed_backrefs(
     return failed_bare
 
 
+def _add_claimed_entities(extraction) -> None:
+    """Add a node for every end of a claim the name pass did not find, anchored
+    where the claim is. The claim model may name an entity of its own, and an
+    edge whose ends the graph does not hold leads a traversal nowhere."""
+    known = {node.node_id for node in extraction.nodes}
+    for edge in extraction.edges:
+        for name in (edge.source, edge.target):
+            node_id = normalize_name(name)
+            if node_id in known:
+                continue
+            known.add(node_id)
+            extraction.nodes.append(
+                Node(
+                    tenant_id=edge.tenant_id,
+                    name=name,
+                    description=f"Concept mentioned in {edge.source_doc_id}",
+                    mentions=[
+                        Mention(
+                            source_doc_id=edge.source_doc_id,
+                            segment_id=edge.segment_id,
+                            ts_start=edge.ts_start,
+                            ts_end=edge.ts_end,
+                            modality=edge.modality,
+                            evidence_span=edge.evidence_span,
+                        )
+                    ],
+                )
+            )
+
+
 async def _extract_pieces(
     extract: Callable[..., Any],
     pieces: List[Dict[str, Any]],
@@ -1792,6 +1824,7 @@ async def _extract_graph_per_segment_inner(
     # runs; cheap.
     linker = CrossModalLinker()
     linked = linker.link(combined)
+    _add_claimed_entities(linked)
 
     # Face pipeline — opt-in via INFERENCE_SERVICE_URLS['face_embed'].
     # Two outputs:
