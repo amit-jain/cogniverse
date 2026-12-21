@@ -67,12 +67,11 @@ class ProfileSelectionExampleSchema(BaseModel):
             "example": {
                 "query": "find a clip about transformer architecture",
                 "available_profiles": (
-                    "video_colpali_smol500_mv_frame,"
-                    "video_colqwen_omni_mv_chunk_30s,"
+                    "video_embeddinggemma2_sv_chunk_30s,"
                     "video_embeddinggemma2_sv_chunk_6s"
                 ),
-                "selected_profile": "video_colqwen_omni_mv_chunk_30s",
-                "reasoning": "Selected chunk-based profile for medium-complexity video search",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
+                "reasoning": "Selected described 30-second chunks for medium-complexity video search",
                 "query_intent": "video_search",
                 "modality": "video",
                 "complexity": "medium",
@@ -180,7 +179,7 @@ class RouterQuerySchema(BaseModel):
                 "kind": "request",
                 "style": "description",
                 "source_item_id": "dd95bb382700f5aa2f17a1d6a8163ffd6ce40",
-                "source_profile": "video_colpali_smol500_mv_frame",
+                "source_profile": "video_embeddinggemma2_sv_chunk_30s",
             }
         },
     )
@@ -413,10 +412,10 @@ class SyntheticDataResponse(BaseModel):
                 "schema_name": "ProfileSelectionExampleSchema",
                 "count": 100,
                 "selected_profiles": [
-                    "video_colpali_smol500_mv_frame",
+                    "video_embeddinggemma2_sv_chunk_30s",
                     "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                "profile_selection_reasoning": "Selected frame-based and chunk-based profiles for content diversity",
+                "profile_selection_reasoning": "Selected long-chunk and short-chunk profiles for content diversity",
                 "data": [],
                 "metadata": {
                     "backend_type": "vespa",
