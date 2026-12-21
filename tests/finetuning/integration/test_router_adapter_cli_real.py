@@ -131,7 +131,7 @@ SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"
 # profile counts among its sources only when its services resolve.
 SOURCE_SERVICES = {
     service: "http://inference.invalid"
-    for service in ("vllm_colpali", "colbert_pylate", "clap_embed")
+    for service in ("vllm_omni_embed", "colbert_pylate", "clap_embed")
 }
 
 

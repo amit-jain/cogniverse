@@ -873,11 +873,19 @@ async def test_a_failed_routed_search_raises_and_cancels_the_other(
         elapsed = time.perf_counter() - started
 
     profile = {NOTES_SERVICE: NOTES_PROFILE, CODE_SERVICE: CODE_PROFILE}[dead_service]
-    assert (raised.value.service, str(raised.value)) == (
+    # The notes query is embedded by the search backend, which says where; what
+    # follows is the HTTP client's own wording of the refused connection.
+    told, _, _ = str(raised.value).partition(": HTTPConnectionPool(")
+    unserved = {
+        NOTES_SERVICE: f" at {dead} did not serve the request: "
+        f"InferenceServiceUnavailableError: {NOTES_SERVICE} at {dead} did not "
+        "answer: ConnectionError",
+        CODE_SERVICE: " did not serve the request: InferenceServiceUnavailableError",
+    }[dead_service]
+    assert (raised.value.service, told) == (
         dead_service,
         f"Query encoder for profile '{profile}' is unavailable — "
-        f"inference service '{dead_service}' did not serve the request: "
-        "InferenceServiceUnavailableError",
+        f"inference service '{dead_service}'{unserved}",
     )
     assert outcomes == ["cancelled"]
     assert elapsed < hold_s
@@ -972,9 +980,30 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
             _tagged(all_code["results"][1], "code", all_code),
         ],
     }
-    assert [reply["results"] for reply in replies] == [
-        merged[tenant_id] for tenant_id in tenants
-    ]
+
+    # A document hit and a code hit each name their score.
+    score_keys = ("relevance_score", "score")
+
+    def _split_scores(replies_hits):
+        """The hits without their scores, and the scores: queries embedded in
+        one batch differ in the last digits of their vectors."""
+        bare = [
+            [{k: v for k, v in hit.items() if k not in score_keys} for hit in hits]
+            for hits in replies_hits
+        ]
+        return bare, [
+            hit[key]
+            for hits in replies_hits
+            for hit in hits
+            for key in score_keys
+            if key in hit
+        ]
+
+    answered, scores = _split_scores([reply["results"] for reply in replies])
+    expected, expected_scores = _split_scores([merged[t] for t in tenants])
+    assert answered == expected
+    assert len(scores) == sum(len(hits) for hits in answered)
+    assert scores == pytest.approx(expected_scores, abs=1e-3)
     assert [_tagged_ids(reply["results"]) for reply in replies] == [
         [
             ("document", "both_port_notes"),

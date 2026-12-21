@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,9 @@ from fastapi import FastAPI
 
 pytestmark = pytest.mark.integration
 
-TENANT = "test:unit"
-MEMORY_SCHEMA = "agent_memories_test_unit"
+# A tenant of its own: other modules store memories for the shared one.
+TENANT = f"sysprofiles{uuid.uuid4().hex[:8]}:unit"
+MEMORY_SCHEMA = f"agent_memories_{TENANT.replace(':', '_')}"
 EMBEDDING_DIMS = 768
 
 
@@ -105,6 +107,21 @@ async def _memory_search_schemas(
         assert _memory_search(resolve_backend) == []
 
     return _schemas_queried(bodies)
+
+
+@pytest.fixture(autouse=True)
+def memory_schema(vespa_instance):
+    from tests.utils.vespa_test_helpers import (
+        deploy_tenant_schema,
+        make_config_manager,
+    )
+
+    deploy_tenant_schema(
+        vespa_instance,
+        tenant_id=TENANT,
+        base_schema_name="agent_memories",
+        config_manager=make_config_manager(vespa_instance),
+    )
 
 
 @pytest.mark.asyncio

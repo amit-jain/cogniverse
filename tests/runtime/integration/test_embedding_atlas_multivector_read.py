@@ -488,10 +488,10 @@ class TestBackendDocumentReads:
         )
         assert {d["id"]: sorted(d) for d in documents} == {
             self._full_id(windows, window_id): [
-                "id",
                 "chunk_index",
                 "document_id",
                 "document_title",
+                "id",
             ]
             for window_id in windows["fields"]
         }

@@ -151,7 +151,7 @@ def _config_manager(info, text_embedder_url: str) -> ConfigManager:
         )
     )
     for tenant_id in (TENANT_PARTIAL, TENANT_NONE, TENANT_REWRITE):
-        for name in (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE):
+        for name in (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE):
             config_manager.add_backend_profile(
                 BackendProfileConfig.from_dict(name, _SHIPPED_PROFILE_DATA[name]),
                 tenant_id=tenant_id,
@@ -240,8 +240,8 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             (row.name, row.state)
             for row in tenant_profile_servability(partially_deployed, TENANT_PARTIAL)
         ] == [
-            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
             (UNDEPLOYED_PROFILE, PROFILE_SCHEMA_NOT_DEPLOYED),
+            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
         ]
         assert [
             name
@@ -277,13 +277,13 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             (row.name, row.state)
             for row in tenant_profile_servability(partially_deployed, TENANT_PARTIAL)
         ] == [
-            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
             (UNDEPLOYED_PROFILE, PROFILE_SERVABLE),
+            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
         ]
 
         plan = await dispatcher._grounding_plan(KILN_QUERY, TENANT_PARTIAL, {}, None)
         assert plan == GroundingPlan(
-            (), (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE), GROUNDING_SEARCHED
+            (), (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE), GROUNDING_SEARCHED
         )
 
         grounding = await dispatcher._resolve_answer_search_results(
@@ -292,7 +292,7 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
         assert grounding.envelope() == {
             "state": GROUNDING_SEARCHED,
             "modalities": [],
-            "profiles": [DEPLOYED_PROFILE, UNDEPLOYED_PROFILE],
+            "profiles": [UNDEPLOYED_PROFILE, DEPLOYED_PROFILE],
             "degraded_profiles": [],
             "degraded_query_rewrite": None,
             "undeployed_profiles": [],
@@ -311,7 +311,7 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             (),
             (),
             GROUNDING_NO_DEPLOYED_SCHEMA_FOR_PROFILE,
-            (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE),
+            (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE),
         )
 
         grounding = await dispatcher._resolve_answer_search_results(
@@ -323,13 +323,13 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             "profiles": [],
             "degraded_profiles": [],
             "degraded_query_rewrite": None,
-            "undeployed_profiles": [DEPLOYED_PROFILE, UNDEPLOYED_PROFILE],
+            "undeployed_profiles": [UNDEPLOYED_PROFILE, DEPLOYED_PROFILE],
             "result_count": 0,
         }
         assert grounding.nothing_to_search is True
         assert grounding.unanswerable_text(TENANT_NONE) == (
             f"Tenant {TENANT_NONE} has no deployed search schema for its "
-            f"profiles ({DEPLOYED_PROFILE}, {UNDEPLOYED_PROFILE}), so there is "
+            f"profiles ({UNDEPLOYED_PROFILE}, {DEPLOYED_PROFILE}), so there is "
             "nothing to search for this request."
         )
 

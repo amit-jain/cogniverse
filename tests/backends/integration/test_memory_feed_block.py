@@ -351,8 +351,12 @@ def test_the_deployed_node_carries_the_memory_feed_block_limit(full_index):
 
 def test_each_refused_document_is_named_with_the_memory_limit(full_index):
     errors: list = []
+    # Feeding embeds nothing: the model endpoint is never asked.
     generator = EmbeddingGeneratorImpl(
-        dict(shipped_profiles_config()["backend"]["profiles"][BASE_SCHEMA]),
+        {
+            **shipped_profiles_config()["backend"]["profiles"][BASE_SCHEMA],
+            "remote_inference_url": "http://127.0.0.1:9",
+        },
         logging.getLogger(__name__),
         full_index["backends"][WRITER],
     )

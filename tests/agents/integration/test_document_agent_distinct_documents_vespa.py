@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import textwrap
 import threading
 import uuid
 from pathlib import Path
 
+import httpr
 import numpy as np
 import pytest
 import requests
@@ -569,7 +571,7 @@ async def test_hybrid_fuses_per_document_rankings(agent, corpus, limit):
     )
     paged = set(VISUAL_ORDER[:limit])
     assert [(r.strategy_used, r.page_number) for r in results] == [
-        ("hybrid", BEST_PAGE[r.document_id] if r.document_id in paged else None)
+        ("hybrid", BEST_PAGE[r.document_id] if r.document_id in paged else 1)
         for r in results
     ]
 
@@ -600,14 +602,17 @@ async def test_concurrent_searches_each_get_their_own_documents(
     text_order = [doc for doc, _ in _best_windows(corpus, agent)]
     # 10 single-strategy + 2 hybrid (a text and a page search each)
     requests_in_flight = 14
-    barrier = threading.Barrier(requests_in_flight, timeout=120)
-    search_backend = agent._search_backend
+    barrier = asyncio.Barrier(requests_in_flight)
 
-    def _search_after_all_arrive(query_dict):
-        barrier.wait()
-        return search_backend(query_dict)
+    def _after_all_arrive(search):
+        async def _search(*args):
+            await asyncio.wait_for(barrier.wait(), timeout=120)
+            return await search(*args)
 
-    monkeypatch.setattr(agent, "_search_backend", _search_after_all_arrive)
+        return _search
+
+    for name in ("_search_text", "_search_visual"):
+        monkeypatch.setattr(agent, name, _after_all_arrive(getattr(agent, name)))
     calls = [("text", limit) for limit in (1, 2, 3, 4, 5)]
     calls += [("visual", limit) for limit in (1, 2, 3, 4, 2)]
     calls += [("hybrid", 3), ("hybrid", 2)]
@@ -632,19 +637,28 @@ async def test_concurrent_searches_each_get_their_own_documents(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("strategy", ["text", "hybrid"])
-async def test_vespa_down_raises_with_the_endpoint(strategy, config_manager):
-    dead_port = 29071
-    agent = _agent(dead_port, config_manager)
+@pytest.mark.parametrize(
+    ("strategy", "refused"),
+    [
+        ("text", httpr.ConnectError),
+        # Whichever of the two searches is refused first.
+        ("hybrid", (httpr.ConnectError, requests.ConnectionError)),
+    ],
+)
+async def test_vespa_down_raises_with_the_endpoint(
+    strategy, refused, corpus, config_manager
+):
+    # The corpus registers the tenant's schemas; the search then finds no Vespa.
+    agent = _agent(29071, config_manager)
 
-    with pytest.raises(requests.ConnectionError) as excinfo:
+    with pytest.raises(refused) as excinfo:
         await agent.search_documents(QUERY, strategy=strategy, limit=3)
 
-    assert f"port={dead_port}" in str(excinfo.value)
+    assert re.search(r"localhost(:|\', port=)29071", str(excinfo.value))
 
 
 @pytest.mark.asyncio
-async def test_vespa_down_fails_a_page_search_with_the_endpoint(config_manager):
+async def test_vespa_down_fails_a_page_search_with_the_endpoint(corpus, config_manager):
     dead_port = 29071
     agent = _agent(dead_port, config_manager)
 

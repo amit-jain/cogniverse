@@ -43,6 +43,7 @@ import uvicorn
 
 from cogniverse_agents.summarizer_agent import SummarizerAgent, SummarizerDeps
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.memory.manager import affirm_memory_profile
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.inference_auth import (
@@ -392,6 +393,8 @@ def dispatcher(stream_vespa, text_embedder_url):
             _tenant_backend(config_manager, tenant_id).schema_registry.deploy_schemas(
                 tenant_id, [GROUNDING_SCHEMA]
             )
+    # As startup does: the text embedder is deployed, so agents open memories.
+    affirm_memory_profile(config_manager)
     registry = AgentRegistry(tenant_id=TENANT_A, config_manager=config_manager)
     for name in (AGENT, REPORT_AGENT):
         shipped = SHIPPED_CONFIG["agents"][name]

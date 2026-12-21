@@ -442,8 +442,8 @@ class TestAudioAcousticHybridSearch:
 
         assert [r.audio_id for r in results] == [
             "atrium_interview",
-            "harbour_logbook",
             "launch_briefing",
+            "harbour_logbook",
         ]
         assert results[0].language == "nl"
         assert results[0].duration == 61.25

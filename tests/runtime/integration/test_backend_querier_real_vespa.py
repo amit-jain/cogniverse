@@ -459,8 +459,8 @@ async def test_service_samples_deployed_configured_profile_from_real_vespa(
     assert response.metadata["sampled_content_count"] == 2
     assert len(response.data) == 2
     expected_queries = [
-        "find a video frame showing Cats playing chess",
-        "find a video frame showing Robots playing soccer",
+        "find video content about Cats playing chess",
+        "find video content about Robots playing soccer",
     ]
     assert sorted(item["query"] for item in response.data) == expected_queries
     assert sorted(response.data, key=lambda item: item["query"]) == [

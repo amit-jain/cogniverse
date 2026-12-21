@@ -256,8 +256,15 @@ def _runtime(
         COGNIVERSE_MEMORY_LIFECYCLE_DISABLED="1",
         LOG_LEVEL="INFO",
         PYTHONUNBUFFERED="1",
-        **embedder_env,
-        **(extra_env or {}),
+        # Stated on every start: a runtime keeps the URLs of its last start in
+        # the store, and another test's embedder is gone by now.
+        **{
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": embedder_env["COGNIVERSE_SEMANTIC_EMBED_URL"]}
+            ),
+            **embedder_env,
+            **(extra_env or {}),
+        },
     )
     log = tmp_path / f"{name}.log"
     with log.open("w") as output:

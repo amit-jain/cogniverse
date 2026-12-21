@@ -752,8 +752,8 @@ async def test_a_failed_wiki_search_is_named_beside_the_routed_hits(stack, caplo
 
     reason = (
         "wiki search failed: EncoderUnavailableError: Query encoder for profile "
-        f"'{WIKI_PROFILE}' is unavailable — local encoder did not serve the "
-        "request: HTTPError"
+        f"'{WIKI_PROFILE}' is unavailable — inference service "
+        f"'{DOCUMENT_SERVICE}' did not serve the request: HTTPError"
     )
     assert reply["wiki"] == {"degraded": reason}
     assert set(reply) == DOCUMENT_REPLY_KEYS | {"wiki"}
@@ -816,11 +816,14 @@ async def test_a_failed_routed_search_raises_and_cancels_the_wiki_search(stack):
             await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
         elapsed = time.perf_counter() - started
 
-    assert (raised.value.service, str(raised.value)) == (
+    # What follows is the HTTP client's own wording of the refused connection.
+    told, _, _ = str(raised.value).partition(": HTTPConnectionPool(")
+    assert (raised.value.service, told) == (
         DOCUMENT_SERVICE,
         f"Query encoder for profile '{DOCUMENT_PROFILE}' is unavailable — "
-        f"inference service '{DOCUMENT_SERVICE}' did not serve the request: "
-        "InferenceServiceUnavailableError",
+        f"inference service '{DOCUMENT_SERVICE}' at {dead} did not serve the "
+        f"request: InferenceServiceUnavailableError: {DOCUMENT_SERVICE} at {dead} "
+        "did not answer: ConnectionError",
     )
     assert outcomes == ["cancelled"]
     assert elapsed < hold_s

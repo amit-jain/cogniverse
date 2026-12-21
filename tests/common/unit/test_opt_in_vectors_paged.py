@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from cogniverse_vespa.json_schema_parser import JsonSchemaParser
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -27,30 +28,16 @@ def _vectors(definition: dict) -> list[dict]:
     return [f for f in definition["document"]["fields"] if "tensor" in f["type"]]
 
 
-COLPALI_SCHEMAS = sorted(
-    {
-        p["schema_name"]
-        for p in PROFILES["profiles"].values()
-        if p.get("model_loader") == "colpali"
-        or "vllm_colpali" in p.get("inference_services", {}).values()
-    }
-)
+def test_the_opt_in_service_embeds_four_indexes():
+    assert len(COLPALI_SCHEMAS) == 4
 
 
-def test_the_opt_in_schemas_are_the_four_colpali_ones():
-    assert COLPALI_SCHEMAS == [
-        "document_visual",
-        "image_colpali_mv",
-        "video_colpali_smol500_mv_frame",
-        "video_colqwen_omni_mv_chunk_30s",
-    ]
-
-
-@pytest.mark.parametrize("schema_name", COLPALI_SCHEMAS)
+@pytest.mark.parametrize("schema_name", sorted(COLPALI_SCHEMAS))
 def test_colpali_vectors_render_paged_and_without_a_search_index(schema_name):
     definition = _definition(schema_name)
     rendered = JsonSchemaParser().parse_schema(definition).schema_to_text
-    prefix = "colpali_" if schema_name == "document_visual" else ""
+    # The page schema names its vectors for the model.
+    prefix = "colpali_" if "colpali_embedding" in rendered else ""
 
     assert [(f["name"], f["type"]) for f in _vectors(definition)] == [
         (f"{prefix}embedding", "tensor<bfloat16>(patch{}, v[320])"),

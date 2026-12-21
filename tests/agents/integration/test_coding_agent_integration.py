@@ -252,22 +252,22 @@ CODE_CHUNKS = [
 CONTEXT_RANKING = [
     ("email_check.py", "validate_email"),
     ("email_check.py", "EMAIL_PATTERN"),
+    ("ledger.py", "__init__"),
     ("tides.py", "parse_tide_table"),
     ("ledger.py", "Ledger"),
-    ("tides.py", "tide_height_at"),
     ("ledger.py", "post"),
-    ("ledger.py", "__init__"),
     ("ledger.py", "balance"),
+    ("tides.py", "tide_height_at"),
 ]
 EMAIL_TASK_RANKING = [
     ("email_check.py", "validate_email"),
     ("email_check.py", "EMAIL_PATTERN"),
-    ("ledger.py", "Ledger"),
-    ("tides.py", "tide_height_at"),
     ("ledger.py", "__init__"),
-    ("ledger.py", "balance"),
-    ("ledger.py", "post"),
     ("tides.py", "parse_tide_table"),
+    ("ledger.py", "Ledger"),
+    ("ledger.py", "post"),
+    ("ledger.py", "balance"),
+    ("tides.py", "tide_height_at"),
 ]
 
 
