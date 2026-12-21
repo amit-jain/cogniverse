@@ -762,9 +762,9 @@ acoustic embedder and select no video, image or audio profile;
 | `values.yaml` | none | none | none | `document_text_semantic` |
 | `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
 | `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_pplx_page_mv` (`document_text_semantic`) |
-| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
+| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_pplx_page_mv` (`document_text_semantic`) |
 
-On the ROCm host video and photos embed with EmbeddingGemma 2
+Under both GPU overlays video and photos embed with EmbeddingGemma 2
 (`vllm_omni_embed`), and document pages with `pplx_page_embed`:
 `document_pplx_page_mv` stores 8 band vectors per rendered PDF page as sign
 bits. `document_embeddinggemma2_sv` (one EmbeddingGemma 2 vector per page) is
@@ -773,9 +773,11 @@ deployed there as the voice detector of the video and audio profiles, and
 `audio_embeddinggemma2` is deployed beside it without being the default.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
-overlays enable. On the ROCm host the pro model takes ColPali's share of the
-unified pool, so photos there default to the EmbeddingGemma 2 profile;
-`image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
+overlays enable. ColPali is opt-in: no values file enables `vllm_colpali` or
+selects one of its profiles (`video_colpali_smol500_mv_frame`,
+`video_colqwen_omni_mv_chunk_30s`, `image_colpali_mv`,
+`document_visual_colpali`). `inference.vllm_colpali.enabled=true` serves it;
+on the ROCm host that takes the pro model's share of the unified pool.
 
 For each of `video`, `image`, `audio` and `document`, and each profile beside
 one of them, the render fails, naming the key, the

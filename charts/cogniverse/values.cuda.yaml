@@ -27,8 +27,9 @@
 # nodeSelector + toleration. Add more replicas to fan out throughput.
 # ---------------------------------------------------------------------------
 inference:
+  # Opt-in: no default profile encodes with it.
   vllm_colpali:
-    enabled: true
+    enabled: false
     model: TomoroAI/tomoro-colqwen3-embed-4b
     device: cuda
     gpuCount: 1
@@ -59,6 +60,12 @@ inference:
       requests:
         cpu: "2"
         memory: "8Gi"
+
+  # Encodes PDF pages and page queries for the document default.
+  pplx_page_embed:
+    enabled: true
+    device: cuda
+    gpuCount: 1
 
   # The locally built cogniverse/pylate image bakes the host's torch
   # backend (cuda here) — no per-device image override.
@@ -127,16 +134,16 @@ inference:
 # ---------------------------------------------------------------------------
 # Runtime — scale beyond a single replica once the ingestion path lives in
 # its own worker pool (Step 5). Until then, keep replicas: 1 to avoid the
-# colpali warm-cache duplication problem.
+# duplicate warm-cache problem.
 # ---------------------------------------------------------------------------
 runtime: {}
 
 config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
-    image: image_colpali_mv
+    image: image_embeddinggemma2_sv
     audio: audio_clap_semantic
-    document: document_visual_colpali
+    document: document_pplx_page_mv
   defaultProfilesBeside:
     document:
       - document_text_semantic

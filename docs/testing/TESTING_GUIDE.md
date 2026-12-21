@@ -305,6 +305,11 @@ rejects any unregistered marker) plus a per-package override in
 `tests/ingestion/pytest.ini`. Exact inference markers are registered by
 `tests/fixtures/inference.py`. The commonly used ones:
 
+- `colpali` — tests of ColPali itself, an opt-in service. They are deselected
+  unless the chart values this host deploys with set
+  `inference.vllm_colpali.enabled: true`, or the session is run with
+  `--colpali` (`tests/fixtures/colpali_opt_in.py`). A test of behaviour other
+  profiles share uses a default profile instead of the marker.
 - `unit`, `integration`, `e2e`, `system` — test tier. `unit` and
   `integration` are also applied automatically from the test's location
   (`tests/<pkg>/unit/` or `tests/<pkg>/integration/`) by

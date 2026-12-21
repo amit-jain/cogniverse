@@ -1520,32 +1520,61 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
 
 
 @_CUDA_STACKS
-def test_cuda_composition_selects_the_colpali_image_profile(
+def test_cuda_composition_defaults_to_profiles_served_without_colpali(
     values: tuple[str, ...],
 ):
-    """Photos default to image_colpali_mv, served by the in-cluster ColPali
-    pod on the model the profile names."""
+    """Photos encode on the omni embedder and pages on the page embedder, each
+    in-cluster on a GPU node and serving the model its profile names; ColPali
+    is not deployed."""
     docs = _render(*_PROD_SECRETS, values=values)
     config = _chart_config(docs)
-    profile = config["backend"]["profiles"]["image_colpali_mv"]
+    profiles = config["backend"]["profiles"]
+    deployments = _inference_deployments(docs)
 
     assert config["backend"]["default_profiles"] == {
         "video": {"profile": _DEFAULT_VIDEO_PROFILE},
-        "image": {"profile": "image_colpali_mv"},
+        "image": {"profile": "image_embeddinggemma2_sv"},
         "audio": {"profile": "audio_clap_semantic"},
         "document": {
-            "profile": "document_visual_colpali",
+            "profile": "document_pplx_page_mv",
             "beside": ["document_text_semantic"],
         },
         "code": {"profile": "code_lateon_mv"},
         "wiki": {"profile": "wiki_semantic"},
     }
-    assert profile["inference_services"] == {"embedding": "vllm_colpali"}
-    assert _service_urls(docs)["vllm_colpali"] == "http://cogniverse-vllm-colpali:8000"
+    assert {
+        name: profiles[name]["inference_services"]["embedding"]
+        for name in ("image_embeddinggemma2_sv", "document_pplx_page_mv")
+    } == {
+        "image_embeddinggemma2_sv": "vllm_omni_embed",
+        "document_pplx_page_mv": "pplx_page_embed",
+    }
+    assert {
+        key: _service_urls(docs)[key] for key in ("vllm_omni_embed", "pplx_page_embed")
+    } == {
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
+        "pplx_page_embed": "http://cogniverse-pplx-page-embed:8080",
+    }
+    pods = {
+        key: deployments[key]["spec"]["template"]["spec"]
+        for key in ("vllm_omni_embed", "pplx_page_embed")
+    }
+    assert [pod["nodeSelector"] for pod in pods.values()] == [
+        {"nvidia.com/gpu.present": "true"}
+    ] * 2
     assert (
-        _served_model_arg(_inference_deployments(docs)["vllm_colpali"])
-        == profile["embedding_model"]
+        _served_model_arg(deployments["vllm_omni_embed"])
+        == profiles["image_embeddinggemma2_sv"]["embedding_model"]
     )
+    page = pods["pplx_page_embed"]["containers"][0]
+    env = {entry["name"]: entry.get("value") for entry in page["env"]}
+    assert (env["MODEL_NAME"], env["DEVICE"]) == (
+        profiles["document_pplx_page_mv"]["embedding_model"],
+        "cuda",
+    )
+    assert page["image"].startswith("cogniverse/pplx-page-embed-cuda:")
+    assert "vllm_colpali" not in deployments
+    assert "vllm_colpali" not in _service_urls(docs)
 
 
 def test_fully_external_composition_renders_without_local_model_pods():

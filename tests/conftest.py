@@ -1,6 +1,7 @@
 """Global pytest configuration for test isolation"""
 
 pytest_plugins = [
+    "tests.fixtures.colpali_opt_in",
     "tests.fixtures.inference",
     "tests.fixtures.instafail",
     "tests.fixtures.llm",

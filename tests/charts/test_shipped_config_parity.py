@@ -79,12 +79,6 @@ _PAGE_BAND_DOCUMENT = {
         "beside": ["document_text_semantic"],
     }
 }
-_COLPALI_DOCUMENT = {
-    "document": {
-        "profile": "document_visual_colpali",
-        "beside": ["document_text_semantic"],
-    }
-}
 # The profiles the code and wiki search agents search.
 _SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
 _SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
@@ -167,13 +161,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "redis.auth.password=test-redis",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {
-                **_SELECTED_VIDEO,
-                "image": {"profile": "image_colpali_mv"},
-                **_CLAP_AUDIO,
-                **_COLPALI_DOCUMENT,
-                **_SELECTED_TEXT,
-            },
+            _SELECTED,
         ),
         (
             ("values.prod.yaml",),
