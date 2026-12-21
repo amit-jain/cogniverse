@@ -87,7 +87,7 @@ def registry():
     reg._full_backends.pop("vespa", None)
     reg.register_ingestion("vespa", SchemaRecordingBackend)
     SchemaRecordingBackend.deployed = {
-        ("image_colpali_mv", "acme:images"),
+        ("image_embeddinggemma2_sv", "acme:images"),
         ("audio_content", "acme:audio"),
     }
     yield reg
@@ -125,8 +125,8 @@ def _image_agent(tenant_id, config_manager, schema_loader):
     return ImageSearchAgent(
         deps=ImageSearchDeps(
             tenant_id=tenant_id,
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile="image_embeddinggemma2_sv",
+            image_schema="image_embeddinggemma2_sv",
             config_manager=config_manager,
             schema_loader=schema_loader,
         )
@@ -158,8 +158,8 @@ def test_image_agent_reads_schema_state_from_the_core_metadata_backend(
     )
     backend = registry.get_metadata_backend(config_manager, schema_loader)
     assert backend.asked == [
-        ("image_colpali_mv", "acme:images"),
-        ("image_colpali_mv", "acme:audio"),
+        ("image_embeddinggemma2_sv", "acme:images"),
+        ("image_embeddinggemma2_sv", "acme:audio"),
     ]
     assert backend.config == {
         "tenant_id": "system",
@@ -198,8 +198,8 @@ def test_image_agent_without_a_config_manager_refuses_the_schema_check(
     agent = ImageSearchAgent(
         deps=ImageSearchDeps(
             tenant_id="acme:images",
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile="image_embeddinggemma2_sv",
+            image_schema="image_embeddinggemma2_sv",
             schema_loader=schema_loader,
         )
     )
@@ -218,8 +218,8 @@ def test_image_agent_without_a_schema_loader_refuses_the_schema_check(
     agent = ImageSearchAgent(
         deps=ImageSearchDeps(
             tenant_id="acme:images",
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile="image_embeddinggemma2_sv",
+            image_schema="image_embeddinggemma2_sv",
             config_manager=config_manager,
         )
     )

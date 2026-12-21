@@ -156,7 +156,7 @@ class _RecordingModule:
     def __call__(self, **kwargs):
         with self._lock:
             self.models.append(dspy.settings.lm.model)
-        return dspy.Prediction(selected_profile="video_colpali_smol500_mv_frame")
+        return dspy.Prediction(selected_profile="video_embeddinggemma2_sv_chunk_30s")
 
 
 @pytest.mark.asyncio
@@ -186,7 +186,7 @@ async def test_concurrent_profile_selections_share_one_off_loop_registry_read(
     await probe
 
     assert [r.selected_profile for r in results] == [
-        "video_colpali_smol500_mv_frame"
+        "video_embeddinggemma2_sv_chunk_30s"
     ] * CONCURRENT_CALLS
     assert [(t, a) for t, a, _ in registry.reads] == [(TENANT, "profile_selection")]
     assert registry.reads[0][2] != threading.get_ident()

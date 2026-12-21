@@ -261,7 +261,7 @@ def _video_payload(searched: str) -> Dict[str, Any]:
         "agent": "search_agent",
         "message": message,
         "results_count": 2,
-        "profile": "video_colpali_smol500_mv_frame",
+        "profile": "video_embeddinggemma2_sv_chunk_30s",
         "modality": "video",
         "results": [
             {

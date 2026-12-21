@@ -57,7 +57,7 @@ PROFILE = resolve_default_profile(
         (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
     )
 )
-OTHER_PROFILE = "video_colqwen_omni_mv_chunk_30s"
+OTHER_PROFILE = "video_embeddinggemma2_sv_chunk_6s"
 
 
 @pytest.fixture

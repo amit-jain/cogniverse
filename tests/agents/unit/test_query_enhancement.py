@@ -1447,9 +1447,9 @@ class TestVideoSearchAgent:
         # Mock encoder config
         mock_encoder_config.return_value = {
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             }
         }
@@ -1472,7 +1472,7 @@ class TestVideoSearchAgent:
             from cogniverse_agents.search_agent import SearchAgentDeps as SearchDeps1
 
             deps = SearchDeps1(
-                tenant_id="test_tenant", profile="video_colpali_smol500_mv_frame"
+                tenant_id="test_tenant", profile="video_embeddinggemma2_sv_chunk_30s"
             )
             agent = SearchAgent(
                 deps=deps,
@@ -1522,9 +1522,9 @@ class TestVideoSearchAgent:
         # Mock encoder config
         mock_encoder_config.return_value = {
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             }
         }
@@ -1544,7 +1544,7 @@ class TestVideoSearchAgent:
             # Mock schema_loader
             mock_schema_loader = Mock()
 
-            deps = SearchAgentDeps(profile="video_colpali_smol500_mv_frame")
+            deps = SearchAgentDeps(profile="video_embeddinggemma2_sv_chunk_30s")
             agent = SearchAgent(
                 deps=deps,
                 schema_loader=mock_schema_loader,

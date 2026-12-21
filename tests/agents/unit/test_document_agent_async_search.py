@@ -53,7 +53,7 @@ def _bare_agent() -> DocumentAgent:
     agent._tenant_id = "test:test"
     agent._encoder_config = shipped_profiles_config()
     agent._text_profile = "document_text_semantic"
-    agent._visual_profile = "document_visual_colpali"
+    agent._visual_profile = "document_pplx_page_mv"
     agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     # query_encoder / text_query_encoder are lazy properties; set the backing
     # attrs so the real (heavy) encoders are never constructed.
