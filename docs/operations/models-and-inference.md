@@ -255,6 +255,11 @@ and for an off-cluster `runtime.primaryLLM.apiBase`.
 
 ### ColPali / ColQwen (visual multi-vector retrieval — one pod)
 
+The vectors of the four ColPali indexes are `paged`: Vespa keeps them on disk
+and reads what a search touches, so an index left from an earlier ColPali
+deployment costs no memory while the model is off. They have no HNSW index; no
+search path uses one on patch vectors.
+
 There is a single chart entry, `inference.vllm_colpali`, that serves both the
 ColPali and ColQwen retrieval families — both route to the same
 `TomoroAI/tomoro-colqwen3-embed-4b` (ColQwen3, 320-dim per-patch multi-vector)

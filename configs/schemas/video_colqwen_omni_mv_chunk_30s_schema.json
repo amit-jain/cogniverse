@@ -89,14 +89,19 @@
         "type": "tensor<bfloat16>(patch{}, v[320])",
         "indexing": [
           "attribute"
+        ],
+        "attribute": [
+          "paged"
         ]
       },
       {
         "name": "embedding_binary",
         "type": "tensor<int8>(patch{}, v[40])",
         "indexing": [
-          "attribute",
-          "index"
+          "attribute"
+        ],
+        "attribute": [
+          "paged"
         ]
       },
       {
@@ -437,7 +442,6 @@
       "timeout": 2.0
     }
   ],
-
   "document_mapping": {
     "id": "video_id",
     "title": "video_title",
