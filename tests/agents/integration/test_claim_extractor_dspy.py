@@ -1255,7 +1255,7 @@ class TestClaimBudgetOnCorpusDocument:
         hints the ingest path produces, every completion must end on its own:
         a ``length`` finish fails the segment, and a single-segment document
         then fails the whole ingest after its content was already fed."""
-        from cogniverse_agents.graph.doc_extractor import DocExtractor
+        from cogniverse_agents.graph.doc_extractor import split_text
         from cogniverse_agents.graph.graph_schema import DOCUMENT_MODALITY
         from cogniverse_foundation.config import semantic_router
         from cogniverse_foundation.config.llm_factory import create_budgeted_dspy_lm
@@ -1280,9 +1280,7 @@ class TestClaimBudgetOnCorpusDocument:
             max_tokens=8000,
         )
         extractor = ClaimExtractor(llm_config=endpoint)
-        chunks = DocExtractor._chunk_text(
-            DocExtractor.__new__(DocExtractor), E2E_DOCUMENT.read_text()
-        )
+        chunks = split_text(E2E_DOCUMENT.read_text())
         assert [len(c) for c in chunks] == [1608, 1391, 774]
 
         finish_reasons: list[str] = []
@@ -1316,7 +1314,7 @@ class TestClaimBudgetOnCorpusDocument:
         """Chunks 2 and 9 of the query-path operations note pack image tags and
         revision hashes into their evidence spans, the densest claim output
         measured; both must end on their own under the derived budget."""
-        from cogniverse_agents.graph.doc_extractor import DocExtractor
+        from cogniverse_agents.graph.doc_extractor import split_text
         from cogniverse_agents.graph.graph_schema import DOCUMENT_MODALITY
         from cogniverse_foundation.config import semantic_router
         from cogniverse_foundation.config.llm_factory import create_budgeted_dspy_lm
@@ -1342,9 +1340,7 @@ class TestClaimBudgetOnCorpusDocument:
                 max_tokens=8000,
             )
         )
-        chunks = DocExtractor._chunk_text(
-            DocExtractor.__new__(DocExtractor), OPERATIONS_NOTE.read_text()
-        )
+        chunks = split_text(OPERATIONS_NOTE.read_text())
         assert [len(chunks[i]) for i in (2, 9)] == [1764, 1637]
 
         finish_reasons: list[str] = []

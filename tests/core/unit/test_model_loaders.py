@@ -1526,7 +1526,11 @@ def test_remote_lateon_queries_send_raw_text_with_is_query():
             model_loaders.QUERY_ENCODE_TIMEOUT_S,
         )
     ]
-    assert result == [[[0.0] * 128] * 32, [[1.0] * 128] * 32]
+    assert [matrix.dtype for matrix in result] == [np.float32, np.float32]
+    assert [matrix.tolist() for matrix in result] == [
+        [[0.0] * 128] * 32,
+        [[1.0] * 128] * 32,
+    ]
 
 
 @pytest.mark.unit
@@ -1563,7 +1567,55 @@ def test_remote_lateon_documents_send_unprefixed_text_and_keep_all_rows():
             model_loaders.DOCUMENT_ENCODE_TIMEOUT_S,
         )
     ]
-    assert result == [[[0.25] * 128] * 7]
+    assert [matrix.tolist() for matrix in result] == [[[0.25] * 128] * 7]
+
+
+@pytest.mark.unit
+def test_remote_lateon_holds_a_long_document_as_compact_arrays():
+    """96 windows of 100 tokens are 4.7 MB of float32. The encoder holds that
+    and little more: as Python floats the same vectors take 8 times as much,
+    which for a 1.3 million character file is 1.5 GB in a 2 GB worker."""
+    import gc
+    import tracemalloc
+
+    wrapper = _remote_lateon()
+
+    class Session:
+        def post(self, url, *, json, timeout):
+            return _PoolingResponse(
+                {
+                    "object": "list",
+                    "model": "lightonai/LateOn",
+                    "data": [
+                        {
+                            "object": "pooling",
+                            "index": index,
+                            "data": [
+                                [float(int(text) + token + dim) for dim in range(128)]
+                                for token in range(100)
+                            ],
+                        }
+                        for index, text in enumerate(json["input"])
+                    ],
+                }
+            )
+
+    wrapper.session = Session()
+    windows = [str(1000 * i) for i in range(96)]
+    tracemalloc.start()
+    try:
+        result = wrapper.encode(windows, is_query=False)
+        gc.collect()
+        held, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    vectors = 96 * 100 * 128 * 4
+    assert sum(matrix.nbytes for matrix in result) == vectors
+    assert held < 1.2 * vectors
+    assert [
+        (matrix.shape, float(matrix[0, 0]), float(matrix[-1, -1])) for matrix in result
+    ] == [((100, 128), 1000.0 * i, 1000.0 * i + 226) for i in range(96)]
 
 
 @pytest.mark.unit
@@ -1601,8 +1653,8 @@ def test_remote_lateon_concurrent_queries_keep_their_batches_isolated():
             )
         )
 
-    assert first == [[float(len("first query"))] * 4] * 2
-    assert second == [[float(len("second query"))] * 4] * 2
+    assert first.tolist() == [[float(len("first query"))] * 4] * 2
+    assert second.tolist() == [[float(len("second query"))] * 4] * 2
     assert sorted(payloads, key=lambda payload: payload["input"][0]) == [
         {
             "input": ["first query"],

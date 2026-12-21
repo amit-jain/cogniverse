@@ -1260,8 +1260,8 @@ class RemoteColBERTLoader(ModelLoader):
     The service (``cogniverse_cli/modal_inference/servers/pylate.py``) runs
     the canonical PyLate tokenization and forward pass — query expansion with
     masked attention and the document punctuation skiplist — so the client
-    sends raw text plus ``is_query`` and returns the per-token matrices
-    unchanged.
+    sends raw text plus ``is_query`` and returns one float32 per-token matrix
+    per text.
     """
 
     def __init__(
@@ -1308,7 +1308,7 @@ class RemoteColBERTLoader(ModelLoader):
                 the canonical PyLate behavior for both directions — query
                 expansion with masked attention and the document punctuation
                 skiplist — so raw text plus ``is_query`` goes over the wire
-                and the per-token matrices come back unchanged.
+                and each text's per-token matrix comes back as float32.
                 """
                 all_embeddings = []
                 for i in range(0, len(texts), batch_size):
@@ -1374,7 +1374,9 @@ class RemoteColBERTLoader(ModelLoader):
                                 "remote ColBERT pooling returned a non-list embedding for "
                                 f"model {self.model_name!r} at {self.endpoint_url}"
                             )
-                        all_embeddings.append(matrix)
+                        # A long document's vectors as Python floats take
+                        # 8 times the memory of the array.
+                        all_embeddings.append(np.asarray(matrix, dtype=np.float32))
 
                 return all_embeddings
 

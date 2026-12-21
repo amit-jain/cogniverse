@@ -723,6 +723,111 @@ class TestPerSegmentKGProvenance:
 
 
 # --------------------------------------------------------------------------- #
+# A document longer than one text piece                                       #
+# --------------------------------------------------------------------------- #
+
+LONG_DOCUMENT_TENANT = "long_document"
+BIRTHPLACES = {
+    "Ada Lovelace": "London",
+    "Alan Turing": "Warsaw",
+    "Grace Hopper": "New York",
+    "Isaac Newton": "Lincoln",
+    "Albert Einstein": "Ulm",
+    "Niels Bohr": "Copenhagen",
+    "Enrico Fermi": "Rome",
+    "Max Planck": "Kiel",
+    "Lise Meitner": "Vienna",
+    "Emmy Noether": "Erlangen",
+}
+
+
+def _birthplace_document() -> str:
+    """One paragraph per person, each long enough to be a piece of its own."""
+    filler = "The letters are kept in numbered boxes and are read once a year. " * 18
+    return "\n\n".join(
+        f"{name} was born in {city}. {filler}".strip()
+        for name, city in BIRTHPLACES.items()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_document_of_many_pieces_stores_the_fact_of_every_piece(
+    graph_manager, pylate_server, shared_memory_vespa
+):
+    """Ten pieces of one document go through the served name and claim models
+    concurrently, and the graph store holds each piece's fact, anchored to the
+    document. Its own tenant: the nodes other tests count stay theirs."""
+    from cogniverse_agents.graph.doc_extractor import split_text
+    from cogniverse_runtime.routers import graph as graph_router
+    from cogniverse_runtime.routers.ingestion import _extract_graph_per_segment
+    from tests.utils.vespa_test_helpers import deploy_tenant_schema
+
+    shared, http_port, config_manager = graph_manager
+    deploy_tenant_schema(
+        shared_memory_vespa,
+        tenant_id=LONG_DOCUMENT_TENANT,
+        base_schema_name="knowledge_graph",
+        config_manager=shared_memory_vespa["config_manager"],
+    )
+    schema = schema_full_name("knowledge_graph", LONG_DOCUMENT_TENANT)
+    assert _wait_for_schema_ready(http_port, schema, timeout=120)
+    manager = GraphManager(
+        backend_resolver=shared.backend_resolver,
+        tenant_id=LONG_DOCUMENT_TENANT,
+        schema_name=schema,
+        colbert_endpoint_url=pylate_server,
+    )
+    document = _birthplace_document()
+    assert [piece.split(" was born")[0] for piece in split_text(document)] == list(
+        BIRTHPLACES
+    )
+
+    finished: list[int] = []
+    original_factory = graph_router._graph_manager_factory
+    graph_router._graph_manager_factory = lambda _tid: manager
+    try:
+        counts = await _extract_graph_per_segment(
+            processing_results={"document_files": [{"extracted_text": document}]},
+            source_doc_id="birthplaces",
+            tenant_id=LONG_DOCUMENT_TENANT,
+            config_manager=config_manager,
+            on_progress=lambda: finished.append(1),
+        )
+    finally:
+        graph_router._graph_manager_factory = original_factory
+
+    assert counts["claim_segments_failed"] == 0
+    assert counts["graph_failed"] == 0
+    assert len(finished) == 2 * len(BIRTHPLACES)
+
+    stored = [
+        edge
+        for edge in manager._visit(doc_type="edge", top_k=2000)
+        if edge.get("tenant_id") == LONG_DOCUMENT_TENANT
+        and edge.get("relation") == "born_in"
+    ]
+    assert sorted(
+        (
+            edge["source_node_id"],
+            edge["target_node_id"],
+            edge["source_doc_id"],
+            edge["segment_id"],
+            edge["modality"],
+        )
+        for edge in stored
+    ) == sorted(
+        (
+            name.lower().replace(" ", "_"),
+            city.lower().replace(" ", "_"),
+            "birthplaces",
+            "file_0",
+            "document",
+        )
+        for name, city in BIRTHPLACES.items()
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Sanity: the Mention dataclass is the shape the test relies on.              #
 # Guards against an upstream schema rename silently breaking these tests.     #
 # --------------------------------------------------------------------------- #

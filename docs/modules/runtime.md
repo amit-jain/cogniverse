@@ -308,8 +308,8 @@ the job like any orphaned entry and dead-letters it past
 The ingestion worker treats content feed and knowledge-graph extraction as one
 durable transaction. Immediately after content is fed, and before entering the
 graph boundary, it writes `ingest:graph-pending:<message_id>` in Redis. A graph
-exception, partial write, cancellation, or
-`INGEST_GRAPH_DEADLINE_SECONDS` timeout publishes a nonterminal `retrying`
+exception, partial write, cancellation, or `INGEST_GRAPH_DEADLINE_SECONDS`
+without a finished piece of text publishes a nonterminal `retrying`
 event while retaining the in-flight marker, tenant concurrency slot, and Redis
 Streams pending entry, and records the failure time and cause in
 `ingest:graph-redrive:<message_id>`. The reaper never dead-letters a marked

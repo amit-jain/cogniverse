@@ -396,8 +396,11 @@ def test_remote_colbert_loader_round_trips_via_live_pylate_server(monkeypatch):
         finally:
             wrapper._close()
 
-    assert documents == [[[-0.25] * 4] * 3, [[0.75] * 4] * 4]
-    assert queries == [[[0.5] * 4] * 32]
+    assert [matrix.tolist() for matrix in documents] == [
+        [[-0.25] * 4] * 3,
+        [[0.75] * 4] * 4,
+    ]
+    assert [matrix.tolist() for matrix in queries] == [[[0.5] * 4] * 32]
     assert model.calls == [
         (("alpha", "beta"), False, False, 32),
         (("what is a vector database",), True, False, 32),
@@ -438,7 +441,7 @@ def test_remote_colbert_loader_reaches_authenticated_modal_route(monkeypatch):
         finally:
             wrapper._close()
 
-    assert queries == [[[0.5] * 4] * 32]
+    assert [matrix.tolist() for matrix in queries] == [[[0.5] * 4] * 32]
     assert model.calls == [(("alpha",), True, False, 32)]
 
 
