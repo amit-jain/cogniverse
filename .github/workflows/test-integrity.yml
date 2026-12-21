@@ -93,6 +93,7 @@ jobs:
           tests/common/unit/test_check_embedding_integrity.py \
           tests/common/unit/test_ci_coverage_guard.py \
           tests/common/unit/test_cli_release_job.py \
+          tests/common/unit/test_colpali_references_guard.py \
           tests/common/unit/test_ci_fast_excludes_model_spawners.py \
           tests/common/unit/test_ci_job_timeout_budgets.py \
           tests/common/unit/test_ci_runner_pinned.py \
