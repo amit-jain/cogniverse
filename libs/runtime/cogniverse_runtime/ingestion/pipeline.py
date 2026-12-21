@@ -989,6 +989,7 @@ class VideoIngestionPipeline:
             "documents_fed": result.documents_fed,
             "processing_time": result.processing_time,
             "errors": result.errors,
+            "transient": result.transient,
             "metadata": result.metadata,
             "backend": self.config.search_backend,
         }
@@ -1136,6 +1137,11 @@ class VideoIngestionPipeline:
                     results["error"] = error
                 if embed_errors:
                     results["errors"] = embed_errors
+                if status == "failed":
+                    embed = processing_results["embeddings"]
+                    results["transient"] = (
+                        isinstance(embed, dict) and embed.get("transient") is True
+                    )
                 results["total_processing_time"] = total_time
 
                 pipeline_span.set_attribute(

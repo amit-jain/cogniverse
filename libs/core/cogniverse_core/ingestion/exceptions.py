@@ -166,6 +166,24 @@ def segment_failure(segment_id: str, error: BaseException) -> dict[str, str]:
     return failure_record(segment_id, type(root).__name__, str(error))
 
 
+class SegmentFailures(list[dict[str, str]]):
+    """The failure records of one embedding run. A record appended directly
+    (a document the backend rejected) counts as permanent."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._transient = 0
+
+    def add(self, segment_id: str, error: BaseException) -> None:
+        self.append(segment_failure(segment_id, error))
+        self._transient += is_transient_failure(error)
+
+    @property
+    def transient(self) -> bool:
+        """Whether something failed and another attempt can clear all of it."""
+        return 0 < len(self) == self._transient
+
+
 def describe_segment_failures(failures: Iterable[dict[str, str]]) -> str:
     """One line naming every failed segment, its error type and its error."""
     return "; ".join(

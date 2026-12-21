@@ -663,7 +663,8 @@ async def _run_pipeline_and_graph(
     pipeline_envelope = await pipeline.process_video_async(
         Path(local_path), source_uri=job.source_url
     )
-    # The pipeline may already have fed content. Commit the marker before any
+    _raise_if_pipeline_failed(pipeline_envelope)
+    # The pipeline has fed content. Commit the marker before any
     # transformation or graph work so every later crash is resumable.
     try:
         await mark_graph_pending(job)

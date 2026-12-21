@@ -19,6 +19,7 @@ import requests
 
 from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
+    SegmentFailures,
     describe_segment_failures,
     is_transient_failure,
     segment_failure,
@@ -496,3 +497,66 @@ class TestTransientFailure:
             )
             == "v_seg_2: ValueError: bad; v_seg_0: FeedRejected: Vespa 400"
         )
+
+
+@pytest.mark.unit
+class TestAnUnreachableModelIsWorthAnotherAttempt:
+    """A run that indexed nothing is retried only when every failure is one
+    another attempt can clear."""
+
+    @pytest.mark.parametrize(
+        ("failures", "transient"),
+        [
+            ([requests.ConnectionError("refused")], True),
+            ([requests.ConnectionError("refused"), _http_error(503)], True),
+            ([requests.ConnectionError("refused"), ValueError("bad text")], False),
+            ([_http_error(400)], False),
+            ([], False),
+        ],
+    )
+    def test_only_all_transient_failures_make_the_run_transient(
+        self, failures, transient
+    ):
+        errors = SegmentFailures()
+        for index, failure in enumerate(failures):
+            errors.add(f"w{index}", failure)
+
+        assert errors.transient is transient
+        assert list(errors) == [
+            segment_failure(f"w{index}", failure)
+            for index, failure in enumerate(failures)
+        ]
+
+    def test_a_rejected_document_makes_the_run_permanent(self):
+        errors = SegmentFailures()
+        errors.add("w0", requests.ConnectionError("refused"))
+        errors.append(REJECTED_0)
+
+        assert errors.transient is False
+
+    @pytest.mark.parametrize(
+        ("failure", "transient"),
+        [
+            (requests.ConnectionError("LateOn refused the connection"), True),
+            (ValueError("no text"), False),
+        ],
+    )
+    def test_the_generator_reports_it_with_the_run(
+        self, monkeypatch, failure, transient
+    ):
+        generator = _generator_with_failing_frames(monkeypatch, bad_names=set())
+
+        def _down(frame_path: Path):
+            raise failure
+
+        monkeypatch.setattr(generator, "_generate_frame_embeddings", _down)
+
+        result = generator._process_multi_documents(
+            dict(_VIDEO_DATA), _segments(["a.jpg", "b.jpg"])
+        )
+
+        assert result.documents_fed == 0
+        assert [error["error_type"] for error in result.errors] == [
+            type(failure).__name__
+        ] * 2
+        assert result.transient is transient

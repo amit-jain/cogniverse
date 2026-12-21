@@ -304,7 +304,10 @@ failed envelope `transient`, and the worker raises `TransientIngestFailure`:
 it publishes a nonterminal `retrying` event and keeps the in-flight marker,
 tenant concurrency slot and Redis Streams pending entry. The reaper re-drives
 the job like any orphaned entry and dead-letters it past
-`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`.
+`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`. An upload that
+indexed nothing because every segment met an unreachable or failing model
+(connection, timeout, 5xx) is retryable, and a failed upload ends before its
+graph stage.
 
 The ingestion worker treats content feed and knowledge-graph extraction as one
 durable transaction. Immediately after content is fed, and before entering the

@@ -13,7 +13,8 @@ from typing import Any
 @dataclass
 class EmbeddingResult:
     """One embedding run. ``errors`` holds a ``{segment_id, error_type,
-    error}`` record for every segment or document the run did not index."""
+    error}`` record for every segment or document the run did not index;
+    ``transient`` says another attempt can clear every one of them."""
 
     video_id: str
     total_documents: int
@@ -22,6 +23,7 @@ class EmbeddingResult:
     processing_time: float
     errors: list[dict[str, str]]
     metadata: dict[str, Any]
+    transient: bool = False
 
 
 class BaseEmbeddingGenerator(ABC):

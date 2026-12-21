@@ -2321,6 +2321,58 @@ class TestGraphStageDurability:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.no_shared_vespa
+    @pytest.mark.parametrize(
+        ("transient", "raised"),
+        [(True, "TransientIngestFailure"), (False, "IngestPipelineError")],
+    )
+    async def test_an_upload_that_indexed_nothing_skips_the_graph_stage(
+        self, run_graph_stage, monkeypatch, transient, raised
+    ):
+        """A failed pipeline run ends before the graph marker and the graph
+        extraction, and stays retryable when its model was unreachable."""
+        import cogniverse_runtime.ingestion.pipeline as pipeline_module
+        from cogniverse_runtime.ingestion_worker import worker
+
+        async def nothing_indexed(self, path, source_uri=None):
+            return {
+                "status": "failed",
+                "video_id": "video-graph-limit",
+                "error": "embedding stage fed 0 of 1 documents to the backend",
+                "errors": [
+                    {
+                        "segment_id": "w0",
+                        "error_type": "ConnectionError",
+                        "error": "model refused the connection",
+                    }
+                ],
+                "transient": transient,
+                "results": {"video_id": "video-graph-limit"},
+            }
+
+        monkeypatch.setattr(
+            pipeline_module.VideoIngestionPipeline,
+            "process_video_async",
+            nothing_indexed,
+        )
+        graph_calls = []
+
+        async def graph(**kwargs):
+            graph_calls.append(kwargs)
+            return {}
+
+        with pytest.raises(worker.IngestPipelineError) as failure:
+            await run_graph_stage.run(graph, limit_s=5)
+
+        assert type(failure.value).__name__ == raised
+        assert str(failure.value) == (
+            "embedding stage fed 0 of 1 documents to the backend "
+            "[w0: ConnectionError: model refused the connection]"
+        )
+        assert graph_calls == []
+        assert run_graph_stage.marked == []
+
+    @pytest.mark.asyncio
     async def test_real_vespa_content_survives_retry_and_completes_with_graph(
         self,
         redis,
