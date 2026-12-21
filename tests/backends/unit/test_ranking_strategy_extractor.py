@@ -24,22 +24,22 @@ from cogniverse_vespa.ranking_strategy_extractor import (
     SearchStrategyType,
     extract_all_ranking_strategies,
 )
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 
 _FLOAT_PROFILE = {
     "name": "float_float",
     "inputs": [{"name": "query(qt)", "type": "tensor<float>(x[128])"}],
 }
 
-_VIDEO_PHASED_DEFAULTS = {
-    "configs/schemas/video_colpali_smol500_mv_frame_schema.json": {
-        "qtb": "tensor<int8>(querytoken{}, v[40])",
-        "qt": "tensor<float>(querytoken{}, v[320])",
-    },
-    "configs/schemas/video_colqwen_omni_mv_chunk_30s_schema.json": {
-        "qtb": "tensor<int8>(querytoken{}, v[40])",
-        "qt": "tensor<float>(querytoken{}, v[320])",
-    },
+_SINGLE_VECTOR_INPUTS = {
+    "qtb": "tensor<int8>(v[96])",
+    "qt": "tensor<float>(v[768])",
 }
+_COLPALI_INPUTS = {
+    "qtb": "tensor<int8>(querytoken{}, v[40])",
+    "qt": "tensor<float>(querytoken{}, v[320])",
+}
+_COLPALI_VIDEO_SCHEMAS = sorted(s for s in COLPALI_SCHEMAS if s.startswith("video_"))
 
 
 def _write_schema(tmp_path, schema_dict):
@@ -162,10 +162,7 @@ def test_extract_all_ranking_strategies_memoized_and_invalidates(tmp_path):
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_HYBRID_SCHEMAS = [
-    "configs/schemas/video_colpali_smol500_mv_frame_schema.json",
-    "configs/schemas/video_colqwen_omni_mv_chunk_30s_schema.json",
-]
+_SCHEMAS = _REPO_ROOT / "configs" / "schemas"
 
 
 def _rank_profiles(path: Path) -> dict:
@@ -191,14 +188,37 @@ def _normalized_profile(profile: dict) -> dict:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("schema", _HYBRID_SCHEMAS)
+@pytest.mark.parametrize(
+    "schema",
+    ["video_embeddinggemma2_sv_chunk_30s", "video_embeddinggemma2_sv_chunk_6s"],
+)
+def test_single_vector_hybrids_honor_phase_order_naming(schema):
+    """``hybrid_binary_bm25`` ranks every segment by the binary vector plus
+    text; ``hybrid_bm25_binary`` ranks the text matches alone by the same sum."""
+    profiles = _rank_profiles(_SCHEMAS / f"{schema}_schema.json")
+    assert {
+        name: (
+            profiles[name]["first_phase"],
+            profiles[name].get("candidates"),
+            profiles[name].get("second_phase"),
+        )
+        for name in ("hybrid_binary_bm25", "hybrid_bm25_binary")
+    } == {
+        "hybrid_binary_bm25": ("visual_sim + text_sim", None, None),
+        "hybrid_bm25_binary": ("visual_sim + text_sim", "text_matches", None),
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.colpali
+@pytest.mark.parametrize("schema", _COLPALI_VIDEO_SCHEMAS)
 def test_hybrid_rank_profiles_honor_phase_order_naming(schema):
     """A ``hybrid_binary_bm25*`` profile ranks every segment by binary MaxSim
     plus text and a ``hybrid_bm25_binary*`` profile ranks the text matches
     alone by the same sum; the ``_no_description`` pair were once
     byte-identical, silently giving hybrid_binary_bm25_no_description the
     wrong candidate set."""
-    profiles = _rank_profiles(_REPO_ROOT / schema)
+    profiles = _rank_profiles(_SCHEMAS / f"{schema}_schema.json")
     for suffix, text in (("", "text_sim"), ("_no_description", "text_sim_no_desc")):
         binary_first = profiles[f"hybrid_binary_bm25{suffix}"]
         text_first = profiles[f"hybrid_bm25_binary{suffix}"]
@@ -216,9 +236,25 @@ def test_hybrid_rank_profiles_honor_phase_order_naming(schema):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("schema_path", sorted(_VIDEO_PHASED_DEFAULTS))
-def test_video_default_profile_matches_phased_schema(schema_path):
-    profiles = _rank_profiles(_REPO_ROOT / schema_path)
+@pytest.mark.parametrize(
+    "schema",
+    ["video_embeddinggemma2_sv_chunk_30s", "video_embeddinggemma2_sv_chunk_6s"],
+)
+def test_single_vector_video_default_ranks_as_phased_in_less_time(schema):
+    profiles = _rank_profiles(_SCHEMAS / f"{schema}_schema.json")
+    assert profiles["default"]["inherits"] == "phased"
+    ranking = ("inputs", "functions", "first_phase", "second_phase")
+    assert {key: profiles["default"][key] for key in ranking} == {
+        key: profiles["phased"][key] for key in ranking
+    }
+    assert (profiles["default"]["timeout"], profiles["phased"]["timeout"]) == (2.0, 5.0)
+
+
+@pytest.mark.unit
+@pytest.mark.colpali
+@pytest.mark.parametrize("schema", _COLPALI_VIDEO_SCHEMAS)
+def test_video_default_profile_matches_phased_schema(schema):
+    profiles = _rank_profiles(_SCHEMAS / f"{schema}_schema.json")
     assert profiles["default"]["inherits"] == "phased"
     assert _normalized_profile(profiles["default"]) == _normalized_profile(
         profiles["phased"]
@@ -227,13 +263,20 @@ def test_video_default_profile_matches_phased_schema(schema_path):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("schema_path", "expected_inputs"),
-    sorted(_VIDEO_PHASED_DEFAULTS.items()),
+    ("schema", "expected_inputs"),
+    [
+        ("video_embeddinggemma2_sv_chunk_30s", _SINGLE_VECTOR_INPUTS),
+        ("video_embeddinggemma2_sv_chunk_6s", _SINGLE_VECTOR_INPUTS),
+        *(
+            pytest.param(schema, _COLPALI_INPUTS, marks=pytest.mark.colpali)
+            for schema in _COLPALI_VIDEO_SCHEMAS
+        ),
+    ],
 )
-def test_video_default_profile_needs_both_query_tensors(schema_path, expected_inputs):
-    strategy = RankingStrategyExtractor().extract_from_schema(_REPO_ROOT / schema_path)[
-        "default"
-    ]
+def test_video_default_profile_needs_both_query_tensors(schema, expected_inputs):
+    strategy = RankingStrategyExtractor().extract_from_schema(
+        _SCHEMAS / f"{schema}_schema.json"
+    )["default"]
 
     assert strategy.inputs == expected_inputs
     assert strategy.needs_float_embeddings is True
@@ -612,32 +655,12 @@ def test_substring_text_in_name_does_not_classify_text(tmp_path):
 # The embedding each hybrid's first phase scores; text strategies score none.
 # Whether retrieval is narrowed to text matches is text_candidates_only.
 _FIRST_PHASE_EMBEDDING_FIELDS = {
-    "video_colpali_smol500_mv_frame": {
-        "hybrid_float_bm25": "embedding",
+    "video_embeddinggemma2_sv_chunk_30s": {
         "hybrid_binary_bm25": "embedding_binary",
-        "hybrid_float_bm25_no_description": "embedding",
-        "hybrid_binary_bm25_no_description": "embedding_binary",
-        "hybrid_bm25_float": "embedding",
         "hybrid_bm25_binary": "embedding_binary",
         "bm25_only": None,
-        "float_float": "embedding",
     },
-    "video_colqwen_omni_mv_chunk_30s": {
-        "hybrid_float_bm25": "embedding",
-        "hybrid_binary_bm25": "embedding_binary",
-        "hybrid_float_bm25_no_description": "embedding",
-        "hybrid_binary_bm25_no_description": "embedding_binary",
-        "hybrid_bm25_float": "embedding",
-        "hybrid_bm25_binary": "embedding_binary",
-    },
-    "image_colpali_mv": {
-        "hybrid_float_bm25": "embedding",
-        "hybrid_binary_bm25": "embedding_binary",
-    },
-    "document_visual": {
-        "hybrid_float_bm25": "colpali_embedding",
-        "hybrid_binary_bm25": "colpali_embedding_binary",
-    },
+    "image_embeddinggemma2_sv": {"hybrid_binary_bm25": "embedding_binary"},
     "document_text": {
         "hybrid_float_bm25": "embedding",
         "hybrid_binary_bm25": "embedding_binary",
@@ -661,6 +684,8 @@ _FIRST_PHASE_EMBEDDING_FIELDS = {
         "hybrid_binary_bm25": "embedding_binary",
         "hybrid_bm25_float": "embedding",
         "hybrid_bm25_binary": "embedding_binary",
+        "bm25_only": None,
+        "float_float": "embedding",
     },
 }
 
@@ -668,10 +693,7 @@ _FIRST_PHASE_EMBEDDING_FIELDS = {
 @pytest.mark.unit
 def test_hybrid_descriptions_name_what_ranks_them():
     strategies = RankingStrategyExtractor().extract_from_schema(
-        _REPO_ROOT
-        / "configs"
-        / "schemas"
-        / "video_colpali_smol500_mv_frame_schema.json"
+        _SCHEMAS / "video_embeddinggemma2_sv_chunk_6s_schema.json"
     )
 
     assert {
@@ -681,17 +703,25 @@ def test_hybrid_descriptions_name_what_ranks_them():
             "hybrid_binary_bm25",
             "hybrid_bm25_float",
             "hybrid_bm25_binary",
-            "hybrid_bm25_binary_no_description",
         )
     } == {
         "hybrid_float_bm25": "Combined visual (float) and text search",
         "hybrid_binary_bm25": "Combined visual (binary) and text search",
         "hybrid_bm25_float": "Text-first search reranked by visual and text",
         "hybrid_bm25_binary": "Text-first search reranked by visual and text",
-        "hybrid_bm25_binary_no_description": (
-            "Text-first search reranked by visual and text (excluding descriptions)"
-        ),
     }
+
+
+@pytest.mark.unit
+@pytest.mark.colpali
+def test_a_hybrid_that_leaves_out_descriptions_says_so():
+    strategies = RankingStrategyExtractor().extract_from_schema(
+        _SCHEMAS / "video_colpali_smol500_mv_frame_schema.json"
+    )
+
+    assert strategies["hybrid_bm25_binary_no_description"].description == (
+        "Text-first search reranked by visual and text (excluding descriptions)"
+    )
 
 
 @pytest.mark.unit
@@ -730,37 +760,47 @@ def test_single_vector_hybrids_retrieve_as_their_first_phase_scores():
 
 
 _TEXT_FIRST = {
-    "video_colpali_smol500_mv_frame": [
-        "hybrid_bm25_binary",
-        "hybrid_bm25_float",
-        "hybrid_bm25_binary_no_description",
-        "hybrid_bm25_float_no_description",
-    ],
-    "video_colqwen_omni_mv_chunk_30s": [
-        "hybrid_bm25_binary",
-        "hybrid_bm25_float",
-        "hybrid_bm25_binary_no_description",
-        "hybrid_bm25_float_no_description",
-    ],
     "video_embeddinggemma2_sv_chunk_30s": ["hybrid_bm25_binary"],
     "video_embeddinggemma2_sv_chunk_6s": ["hybrid_bm25_binary", "hybrid_bm25_float"],
 }
 
 
-@pytest.mark.unit
-def test_only_the_text_first_hybrids_rank_text_matches_alone():
-    schemas = _REPO_ROOT / "configs" / "schemas"
+def _text_first_hybrids(schemas) -> dict:
     found = {}
-    for path in sorted(schemas.glob("*_schema.json")):
+    for path in schemas:
         for name, info in RankingStrategyExtractor().extract_from_schema(path).items():
             if info.text_candidates_only:
                 found.setdefault(path.name.removesuffix("_schema.json"), []).append(
                     (name, info.use_nearestneighbor)
                 )
 
-    assert found == {
+    return found
+
+
+@pytest.mark.unit
+def test_only_the_text_first_hybrids_rank_text_matches_alone():
+    shipped = [
+        path
+        for path in sorted(_SCHEMAS.glob("*_schema.json"))
+        if path.name.removesuffix("_schema.json") not in COLPALI_SCHEMAS
+    ]
+    assert _text_first_hybrids(shipped) == {
         base: [(name, False) for name in names] for base, names in _TEXT_FIRST.items()
     }
+
+
+@pytest.mark.unit
+@pytest.mark.colpali
+def test_only_the_text_first_colpali_hybrids_rank_text_matches_alone():
+    text_first = [
+        ("hybrid_bm25_binary", False),
+        ("hybrid_bm25_float", False),
+        ("hybrid_bm25_binary_no_description", False),
+        ("hybrid_bm25_float_no_description", False),
+    ]
+    assert _text_first_hybrids(
+        _SCHEMAS / f"{schema}_schema.json" for schema in sorted(COLPALI_SCHEMAS)
+    ) == {schema: text_first for schema in _COLPALI_VIDEO_SCHEMAS}
 
 
 @pytest.mark.unit
@@ -960,12 +1000,67 @@ def test_first_phase_embedding_field_of_shipped_hybrids(schema):
 
 
 @pytest.mark.unit
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    ("schema", "fields"),
+    [
+        (
+            "video_colpali_smol500_mv_frame",
+            {
+                "hybrid_float_bm25": "embedding",
+                "hybrid_binary_bm25": "embedding_binary",
+                "hybrid_float_bm25_no_description": "embedding",
+                "hybrid_binary_bm25_no_description": "embedding_binary",
+                "hybrid_bm25_float": "embedding",
+                "hybrid_bm25_binary": "embedding_binary",
+                "bm25_only": None,
+                "float_float": "embedding",
+            },
+        ),
+        (
+            "video_colqwen_omni_mv_chunk_30s",
+            {
+                "hybrid_float_bm25": "embedding",
+                "hybrid_binary_bm25": "embedding_binary",
+                "hybrid_float_bm25_no_description": "embedding",
+                "hybrid_binary_bm25_no_description": "embedding_binary",
+                "hybrid_bm25_float": "embedding",
+                "hybrid_bm25_binary": "embedding_binary",
+            },
+        ),
+        (
+            "image_colpali_mv",
+            {
+                "hybrid_float_bm25": "embedding",
+                "hybrid_binary_bm25": "embedding_binary",
+            },
+        ),
+        (
+            "document_visual",
+            {
+                "hybrid_float_bm25": "colpali_embedding",
+                "hybrid_binary_bm25": "colpali_embedding_binary",
+            },
+        ),
+    ],
+)
+def test_first_phase_embedding_field_of_colpali_hybrids(schema, fields):
+    strategies = RankingStrategyExtractor().extract_from_schema(
+        _SCHEMAS / f"{schema}_schema.json"
+    )
+
+    assert {
+        name: strategies[name].first_phase_embedding_field for name in fields
+    } == fields
+
+
+@pytest.mark.unit
 def test_first_phase_embedding_field_reaches_the_search_backend(tmp_path):
     """The search backend builds its YQL from the serialized strategy dict."""
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_vespa.search_backend import VespaSearchBackend
 
-    for schema in ("video_colqwen_omni_mv_chunk_30s", "document_text"):
+    for schema in ("video_embeddinggemma2_sv_chunk_6s", "document_text"):
         source = _REPO_ROOT / "configs" / "schemas" / f"{schema}_schema.json"
         (tmp_path / source.name).write_text(source.read_text())
     backend = object.__new__(VespaSearchBackend)
@@ -975,12 +1070,12 @@ def test_first_phase_embedding_field_reaches_the_search_backend(tmp_path):
 
     assert {
         (schema, name): loaded[schema][name]["first_phase_embedding_field"]
-        for schema in ("video_colqwen_omni_mv_chunk_30s", "document_text")
+        for schema in ("video_embeddinggemma2_sv_chunk_6s", "document_text")
         for name in ("hybrid_float_bm25", "hybrid_binary_bm25", "bm25_only")
     } == {
-        ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25"): "embedding",
-        ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25"): "embedding_binary",
-        ("video_colqwen_omni_mv_chunk_30s", "bm25_only"): None,
+        ("video_embeddinggemma2_sv_chunk_6s", "hybrid_float_bm25"): "embedding",
+        ("video_embeddinggemma2_sv_chunk_6s", "hybrid_binary_bm25"): "embedding_binary",
+        ("video_embeddinggemma2_sv_chunk_6s", "bm25_only"): None,
         ("document_text", "hybrid_float_bm25"): "embedding",
         ("document_text", "hybrid_binary_bm25"): "embedding_binary",
         ("document_text", "bm25_only"): None,

@@ -141,8 +141,8 @@ def test_breaker_does_not_count_a_query_out_of_time():
     def out_of_time(_qd):
         calls["n"] += 1
         raise SearchTimedOut(
-            schema="image_colpali_mv",
-            ranking="float_float",
+            schema="image_embeddinggemma2_sv",
+            ranking="float_binary",
             timeout_s=2.0,
             correlation_id="c",
         )

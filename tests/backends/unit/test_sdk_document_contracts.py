@@ -31,6 +31,7 @@ from cogniverse_sdk.interfaces.workflow_store import (
     WorkflowStore,
     WorkflowTemplate,
 )
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -1276,21 +1277,20 @@ class TestDeclaredSchemaMappings:
                     )
             checked.append(name)
 
-        assert checked == [
-            "audio_content_schema.json",
-            "audio_embeddinggemma2_schema.json",
-            "code_lateon_mv_schema.json",
-            "document_embeddinggemma2_sv_schema.json",
-            "document_pplx_page_mv_schema.json",
-            "document_text_pplx_schema.json",
-            "document_text_schema.json",
-            "document_visual_schema.json",
-            "image_colpali_mv_schema.json",
-            "image_embeddinggemma2_sv_schema.json",
-            "lateon_mv_schema.json",
-            "video_colpali_smol500_mv_frame_schema.json",
-            "video_colqwen_omni_mv_chunk_30s_schema.json",
-            "video_embeddinggemma2_sv_chunk_30s_schema.json",
-            "video_embeddinggemma2_sv_chunk_6s_schema.json",
-            "wiki_pages_schema.json",
-        ]
+        assert checked == sorted(
+            [f"{schema}_schema.json" for schema in COLPALI_SCHEMAS]
+            + [
+                "audio_content_schema.json",
+                "audio_embeddinggemma2_schema.json",
+                "code_lateon_mv_schema.json",
+                "document_embeddinggemma2_sv_schema.json",
+                "document_pplx_page_mv_schema.json",
+                "document_text_pplx_schema.json",
+                "document_text_schema.json",
+                "image_embeddinggemma2_sv_schema.json",
+                "lateon_mv_schema.json",
+                "video_embeddinggemma2_sv_chunk_30s_schema.json",
+                "video_embeddinggemma2_sv_chunk_6s_schema.json",
+                "wiki_pages_schema.json",
+            ]
+        )

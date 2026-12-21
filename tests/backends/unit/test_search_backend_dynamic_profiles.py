@@ -222,15 +222,15 @@ def test_search_raises_naming_the_missing_model_when_embeddings_are_needed():
                 "url": "http://localhost",
                 "port": 8080,
                 "profiles": {
-                    "vcolpali": {
+                    "clips_6s": {
                         "type": "video",
-                        "schema_name": "video_colpali_smol500_mv_frame",
+                        "schema_name": "video_embeddinggemma2_sv_chunk_6s",
                     }
                 },
             },
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             is_schema_deployed=lambda _tenant_id, base: (
-                base in {"video_colpali_smol500_mv_frame"}
+                base in {"video_embeddinggemma2_sv_chunk_6s"}
             ),
         )
 
@@ -239,14 +239,14 @@ def test_search_raises_naming_the_missing_model_when_embeddings_are_needed():
             query_dict={
                 "query": "ocean waves",
                 "type": "video",
-                "profile": "vcolpali",
+                "profile": "clips_6s",
                 "strategy": "float_float",
                 "tenant_id": "acme",
             }
         )
 
     assert str(excinfo.value) == (
-        "Profile 'vcolpali' declares neither 'semantic_model' nor "
+        "Profile 'clips_6s' declares neither 'semantic_model' nor "
         "'embedding_model', so no query encoder can be built. Add one to the "
         "profile or pass 'query_embeddings'."
     )
@@ -313,14 +313,14 @@ def test_source_search_reads_the_profile_oversample_once(monkeypatch):
     monkeypatch.setattr(search_backend, "_source_collapse_oversample", counting_read)
     profile = {
         "type": "video",
-        "schema_name": "video_colpali_smol500_mv_frame",
+        "schema_name": "video_embeddinggemma2_sv_chunk_6s",
         "source_collapse_oversample": 3,
     }
-    backend = _make_backend({"vcolpali": profile})
+    backend = _make_backend({"clips_6s": profile})
     with patch(
         "cogniverse_vespa.search_backend._RANKING_STRATEGIES_CACHE",
         {
-            "video_colpali_smol500_mv_frame": {
+            "video_embeddinggemma2_sv_chunk_6s": {
                 "bm25_only": {
                     "needs_float_embeddings": False,
                     "needs_binary_embeddings": False,
@@ -333,7 +333,7 @@ def test_source_search_reads_the_profile_oversample_once(monkeypatch):
                 query_dict={
                     "query": "ocean waves",
                     "type": "video",
-                    "profile": "vcolpali",
+                    "profile": "clips_6s",
                     "tenant_id": "acme",
                     "result_granularity": "source",
                 }
@@ -348,13 +348,13 @@ def test_source_search_reads_the_profile_oversample_once(monkeypatch):
         {
             "query": "ocean waves",
             "type": "video",
-            "profile": "vcolpali",
+            "profile": "clips_6s",
             "tenant_id": "acme",
         },
         {
             "query": "ocean waves",
             "type": "video",
-            "profile": "vcolpali",
+            "profile": "clips_6s",
             "tenant_id": "acme",
             "result_granularity": "source",
         },
@@ -364,16 +364,16 @@ def test_source_search_reads_the_profile_oversample_once(monkeypatch):
 def test_search_raises_when_source_granularity_has_no_schema_loader(query_dict):
     backend = _make_backend(
         {
-            "vcolpali": {
+            "clips_6s": {
                 "type": "video",
-                "schema_name": "video_colpali_smol500_mv_frame",
+                "schema_name": "video_embeddinggemma2_sv_chunk_6s",
             }
         }
     )
     with patch(
         "cogniverse_vespa.search_backend._RANKING_STRATEGIES_CACHE",
         {
-            "video_colpali_smol500_mv_frame": {
+            "video_embeddinggemma2_sv_chunk_6s": {
                 "bm25_only": {
                     "needs_float_embeddings": False,
                     "needs_binary_embeddings": False,
@@ -385,7 +385,7 @@ def test_search_raises_when_source_granularity_has_no_schema_loader(query_dict):
             backend.search(query_dict=query_dict)
 
     assert str(exc_info.value) == (
-        "Profile 'vcolpali' (schema 'video_colpali_smol500_mv_frame') "
+        "Profile 'clips_6s' (schema 'video_embeddinggemma2_sv_chunk_6s') "
         "source granularity requires schema_loader"
     )
 
@@ -637,11 +637,11 @@ def _queried_schemas(backend) -> list:
 
 
 VIDEO_PROFILES = {
-    "vcolpali": {"type": "video", "schema_name": "video_colpali_smol500_mv_frame"},
+    "clips_6s": {"type": "video", "schema_name": "video_embeddinggemma2_sv_chunk_6s"},
 }
 TWO_VIDEO_PROFILES = {
     **VIDEO_PROFILES,
-    "vqwen": {"type": "video", "schema_name": "video_colqwen_omni_mv_chunk_30s"},
+    "clips_30s": {"type": "video", "schema_name": "video_embeddinggemma2_sv_chunk_30s"},
 }
 
 
@@ -671,12 +671,12 @@ def test_video_search_naming_no_profile_and_no_selected_default_is_refused():
 
 def test_video_search_naming_no_profile_uses_the_selected_default():
     backend = _profile_resolution_backend(
-        TWO_VIDEO_PROFILES, default_profiles={"video": {"profile": "vqwen"}}
+        TWO_VIDEO_PROFILES, default_profiles={"video": {"profile": "clips_30s"}}
     )
 
     backend.search(_video_query())
 
-    assert _queried_schemas(backend) == ["video_colqwen_omni_mv_chunk_30s_acme_acme"]
+    assert _queried_schemas(backend) == ["video_embeddinggemma2_sv_chunk_30s_acme_acme"]
 
 
 def test_video_search_naming_no_profile_uses_the_active_video_profile(monkeypatch):
@@ -686,7 +686,7 @@ def test_video_search_naming_no_profile_uses_the_active_video_profile(monkeypatc
 
     def get_config(tenant_id, config_manager):
         read.append(tenant_id)
-        return {"active_video_profile": "vcolpali"}
+        return {"active_video_profile": "clips_6s"}
 
     monkeypatch.setattr(config_utils, "get_config", get_config)
     backend = _profile_resolution_backend(
@@ -697,7 +697,7 @@ def test_video_search_naming_no_profile_uses_the_active_video_profile(monkeypatc
 
     # One tenant config read serves the profile merge and the default.
     assert read == ["acme"]
-    assert _queried_schemas(backend) == ["video_colpali_smol500_mv_frame_acme_acme"]
+    assert _queried_schemas(backend) == ["video_embeddinggemma2_sv_chunk_6s_acme_acme"]
 
 
 def test_video_search_selecting_a_non_video_default_is_refused():
@@ -711,7 +711,7 @@ def test_video_search_selecting_a_non_video_default_is_refused():
 
     assert str(excinfo.value) == (
         "Default profile 'wiki' for type 'video' not found in available "
-        "profiles: ['vcolpali']"
+        "profiles: ['clips_6s']"
     )
     assert _queried_schemas(backend) == []
 
@@ -892,7 +892,7 @@ def test_a_search_whose_tenant_profiles_cannot_be_read_raises_and_queries_nothin
     )
 
     with pytest.raises(ConfigStoreUnavailableError) as refused:
-        backend.search(_video_query(profile="vcolpali"))
+        backend.search(_video_query(profile="clips_6s"))
 
     assert str(refused.value) == "config store unreachable"
     assert _queried_schemas(backend) == []

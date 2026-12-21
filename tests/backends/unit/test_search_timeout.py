@@ -176,11 +176,12 @@ def test_a_timeout_that_is_no_duration_is_refused():
 )
 def test_a_timed_out_search_names_schema_ranking_and_budget(timeout_s, budget):
     exc = SearchTimedOut(
-        schema="image_colpali_mv",
-        ranking="float_float",
+        schema="image_embeddinggemma2_sv",
+        ranking="float_binary",
         timeout_s=timeout_s,
         correlation_id="c-1",
     )
     assert str(exc) == (
-        f"[c-1] Query on image_colpali_mv ranked by 'float_float' ran out of {budget}"
+        f"[c-1] Query on image_embeddinggemma2_sv ranked by 'float_binary' "
+        f"ran out of {budget}"
     )

@@ -43,7 +43,7 @@ def test_validate_schema_checks_deployed_document_types():
     backend = _bare_backend()
     backend.schema_manager.list_deployed_document_types.return_value = [
         "agent_memories",
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s",
     ]
 
     assert backend.validate_schema("agent_memories") is True
@@ -87,7 +87,9 @@ def test_schema_exists_tenant_branch_raises_on_lookup_failure():
     )
 
     with pytest.raises(ValueError, match="schema_registry required"):
-        backend.schema_exists("video_colpali_smol500_mv_frame", tenant_id="acme:acme")
+        backend.schema_exists(
+            "video_embeddinggemma2_sv_chunk_30s", tenant_id="acme:acme"
+        )
 
 
 def test_health_check_coerces_status_dict_to_bool():
@@ -104,7 +106,7 @@ def test_health_check_coerces_status_dict_to_bool():
 
 def test_get_schema_info_reports_initialization_flags():
     backend = _bare_backend()
-    backend.config = {"schema_name": "video_colpali_smol500_mv_frame"}
+    backend.config = {"schema_name": "video_embeddinggemma2_sv_chunk_30s"}
     backend._initialized_as_search = True
     backend._initialized_as_ingestion = True
     backend._vespa_search_backend = MagicMock()
@@ -112,7 +114,7 @@ def test_get_schema_info_reports_initialization_flags():
     info = backend.get_schema_info()
 
     assert info == {
-        "name": "video_colpali_smol500_mv_frame",
+        "name": "video_embeddinggemma2_sv_chunk_30s",
         "backend": "vespa",
         "initialized": True,
         "search_enabled": True,
@@ -230,16 +232,16 @@ def test_factory_builds_configured_search_backend():
     )
 
     def is_schema_deployed(_tenant_id, base_schema_name):
-        return base_schema_name == "video_colpali_smol500_mv_frame"
+        return base_schema_name == "video_embeddinggemma2_sv_chunk_30s"
 
     backend = create_vespa_search_backend(
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s",
         backend_url="http://localhost:9",
         enable_connection_pool=False,
         is_schema_deployed=is_schema_deployed,
     )
     assert isinstance(backend, VespaSearchBackend)
-    assert backend.schema_name == "video_colpali_smol500_mv_frame"
+    assert backend.schema_name == "video_embeddinggemma2_sv_chunk_30s"
     assert backend._is_schema_deployed is is_schema_deployed
 
 

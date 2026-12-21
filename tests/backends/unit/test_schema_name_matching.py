@@ -37,9 +37,9 @@ def test_single_vector_tokens_match(schema_name: str) -> None:
     "schema_name",
     [
         "audio_alvtree_index",  # 'lvt' substring without token bounds — must NOT match
-        "video_colpali_smol500_mv_frame",
+        "document_pplx_page_mv",
         "video_embeddinggemma2_mv_chunk_30s",
-        "video_colqwen_omni_mv_chunk_30s",
+        "code_lateon_mv",
         "agent_memories_tenant_acme",
         "sv_prefix_only_no_underscore",  # 'sv' at start without trailing underscore in token form
         "",

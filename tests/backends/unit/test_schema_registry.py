@@ -203,7 +203,7 @@ class TestSchemaRegistryValidation:
     def test_validate_schema_name_valid(self, schema_registry):
         """Test valid schema names pass validation"""
         # Should not raise
-        schema_registry._validate_schema_name("video_colpali_smol500_mv_frame")
+        schema_registry._validate_schema_name("video_embeddinggemma2_sv_chunk_30s")
         schema_registry._validate_schema_name("simple_schema")
 
     def test_validate_schema_name_empty_rejected(self, schema_registry):

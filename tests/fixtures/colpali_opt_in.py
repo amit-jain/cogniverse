@@ -4,17 +4,40 @@ ColPali is an opt-in service. Its own tests run when the chart values this
 host deploys with turn it on (``inference.vllm_colpali.enabled`` in
 ``values.yaml`` or the device's overlay), or when the session asks for them
 with ``--colpali``. Otherwise they are deselected.
+
+A test of the whole shipped catalogue refers to ColPali's part of it as
+``COLPALI_PROFILES`` and ``COLPALI_SCHEMAS``.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
 
 MARKER = "colpali"
-CHART = Path(__file__).resolve().parents[2] / "charts/cogniverse"
+SERVICE = "vllm_colpali"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CHART = REPO_ROOT / "charts/cogniverse"
+
+
+def profiles_served_by_colpali(config: dict) -> dict[str, str]:
+    """``{profile: base schema}`` of the profiles ``config`` embeds with the
+    ColPali service."""
+    return {
+        name: profile["schema_name"]
+        for name, profile in config["backend"]["profiles"].items()
+        if (profile.get("inference_services") or {}).get("embedding") == SERVICE
+    }
+
+
+_SHIPPED = profiles_served_by_colpali(
+    json.loads((REPO_ROOT / "configs/config.json").read_text())
+)
+COLPALI_PROFILES = frozenset(_SHIPPED)
+COLPALI_SCHEMAS = frozenset(_SHIPPED.values())
 
 
 def colpali_enabled(values_files: Sequence[Path]) -> bool:
@@ -23,7 +46,7 @@ def colpali_enabled(values_files: Sequence[Path]) -> bool:
     enabled = False
     for path in values_files:
         inference = (yaml.safe_load(path.read_text()) or {}).get("inference") or {}
-        service = inference.get("vllm_colpali") or {}
+        service = inference.get(SERVICE) or {}
         enabled = service.get("enabled", enabled)
     return enabled
 
