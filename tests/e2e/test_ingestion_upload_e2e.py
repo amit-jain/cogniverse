@@ -9,7 +9,8 @@ MinIO, enqueues an ingest job on Redis, and an ``cogniverse-ingestor``
 worker pod picks it up. The worker runs the full pipeline:
 
   * Real Whisper (``cogniverse-vllm-asr``) transcribes the audio.
-  * Real ColPali (``cogniverse-vllm-colpali``) embeds the keyframes.
+  * Real EmbeddingGemma 2 (``cogniverse-vllm-omni-embed``) embeds the chunk.
+  * The vision chat model (``cogniverse-vllm-llm-pro``) describes it.
   * Real GLiNER (``cogniverse-gliner``) extracts entities.
   * Real ClaimExtractor with real gemma-4-e4b-it
     (``cogniverse-vllm-llm-student``) produces SPO edges.
@@ -77,12 +78,12 @@ RUNTIME_URL = "http://localhost:33000"
 VESPA_URL = "http://localhost:33080"
 TENANT_FULL_ID = "flywheel_org:production"
 
-# The sample clip is 17.98s at 30fps and the profile samples at 0.5 fps, so
-# the extractor keeps every int(30 / 0.5) = 60th frame across its ~540 frames
-# — 10 keyframes, one segment each. Changing the profile's ``fps`` changes
-# this number; update it here with the same arithmetic rather than relaxing
-# the equality.
-EXPECTED_KEYFRAMES = 10
+# The sample clip is 17.98s and the profile cuts 30-second chunks, so the whole
+# clip is one segment. Changing the profile's ``segment_duration`` changes this
+# number; update it here with the same arithmetic rather than relaxing the
+# equality.
+EXPECTED_SEGMENTS = 1
+CLIP_SECONDS = 17.98
 SCHEMA_NAME = f"{PROFILE}_flywheel_org_production"
 KG_SCHEMA_NAME = "knowledge_graph_flywheel_org_production"
 
@@ -169,8 +170,7 @@ def _wait_terminal(ingest_id: str, deadline_s: int = 2400) -> dict:
     latest event dict. Fails the test on timeout.
 
     The bound covers the real pipeline on shared local hardware: the
-    per-segment KG claim extraction spends 60-90s of LM time per segment,
-    so ~19 segments legitimately run 20-30 minutes.
+    per-segment KG claim extraction spends 60-90s of LM time per segment.
     """
     deadline = time.time() + deadline_s
     last = None
@@ -245,15 +245,14 @@ def test_ingestion_reaches_terminal_complete_state(upload_result):
     latest = final["latest"]
     assert latest["state"] == "complete", latest
     result = latest["result"]
-    # Pipeline's own counts: 18s @ 30fps with the smol500_mv_frame
-    # profile produces exactly 19 keyframes.
-    assert result["keyframes"] == EXPECTED_KEYFRAMES
-    assert result["documents_fed"] == EXPECTED_KEYFRAMES
-    assert result["chunks"] == EXPECTED_KEYFRAMES
+    # Pipeline's own counts. A chunk profile extracts no keyframes.
+    assert result["keyframes"] == 0
+    assert result["documents_fed"] == EXPECTED_SEGMENTS
+    assert result["chunks"] == EXPECTED_SEGMENTS
 
 
 # --------------------------------------------------------------------- #
-# E2 — The 19 documents land in Vespa under this video_id                #
+# E2 — The documents land in Vespa under this video_id                   #
 # --------------------------------------------------------------------- #
 
 
@@ -278,29 +277,26 @@ def test_persisted_documents_carry_expected_fields(upload_result):
     video_id = upload_result["final"]["latest"]["result"]["video_id"]
     yql = f'select * from sources {SCHEMA_NAME} where video_id contains "{video_id}"'
     docs = _vespa_search(yql, hits=50)
-    assert len(docs) == EXPECTED_KEYFRAMES
+    assert len(docs) == EXPECTED_SEGMENTS
 
     # Every doc shares video_id.
     assert all(d.get("video_id") == video_id for d in docs)
 
-    # 19 distinct integer segment_ids (the pipeline assigns 0..18 in
-    # frame-based mode).
+    # One integer segment_id per chunk, from 0.
     seg_ids = sorted(int(d.get("segment_id")) for d in docs)
-    assert seg_ids == list(range(EXPECTED_KEYFRAMES))
+    assert seg_ids == list(range(EXPECTED_SEGMENTS))
 
-    # start_time / end_time present + non-negative; the sequence
-    # starts at 0.0 and durations are monotonic.
+    # The chunks run from the clip's start to its end, in segment order.
     by_seg = {int(d["segment_id"]): d for d in docs}
-    seg_0 = by_seg[0]
-    assert float(seg_0["start_time"]) == 0.0
-    assert float(seg_0["end_time"]) > 0.0
-    starts = [float(by_seg[i]["start_time"]) for i in range(EXPECTED_KEYFRAMES)]
-    ends = [float(by_seg[i]["end_time"]) for i in range(EXPECTED_KEYFRAMES)]
+    starts = [float(by_seg[i]["start_time"]) for i in range(EXPECTED_SEGMENTS)]
+    ends = [float(by_seg[i]["end_time"]) for i in range(EXPECTED_SEGMENTS)]
+    assert starts[0] == 0.0
+    assert ends[-1] == pytest.approx(CLIP_SECONDS, abs=0.05)
     assert all(e > s for s, e in zip(starts, ends, strict=True))
     assert starts == sorted(starts)  # monotonic across segment_ids
-    # The frame-based profile produces 1-second windows per keyframe.
+    # A chunk is never longer than the profile's 30 seconds.
     for s, e in zip(starts, ends, strict=True):
-        assert e - s == pytest.approx(1.0, abs=0.01)
+        assert e - s <= 30.0
 
 
 def test_persisted_documents_have_kg_backrefs(upload_result):
@@ -308,7 +304,7 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     well-formed, deduplicated, node-normalized ids.
 
     The per-segment KG pass extracts entities from BOTH the aligned audio
-    transcript AND the per-keyframe VLM frame descriptions, normalizes each
+    transcript AND the chunk's vision-model description, normalizes each
     to a node id via ``normalize_name`` (lowercased, non-alphanumerics →
     ``_``), and PATCHes the ids onto every content doc through the Vespa
     Document v1 update path.
@@ -316,10 +312,9 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     Exact entity strings vary with the ASR + LM output, so identity is not
     pinned; the contract has three layers:
       * CONTENT — the extraction captured what is actually in THIS clip: a
-        man (person), a wooded/scrubland outdoor setting, and fire/smoke
-        surfacing in the later frames as the fire is lit. Matched on token
-        membership so wording varies freely but the subject matter must be
-        present and temporally correct.
+        man (person), a wooded/scrubland outdoor setting, and the fire or
+        smoke of the fire he lights. Matched on token membership so wording
+        varies freely but the subject matter must be present.
       * REFERENTIAL INTEGRITY — every backref resolves to a node genuinely
         persisted in the tenant's knowledge_graph schema (no dangling
         pointers; the ``_prune_failed_backrefs`` invariant, end to end).
@@ -335,11 +330,11 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     video_id = upload_result["final"]["latest"]["result"]["video_id"]
     yql = f'select * from sources {SCHEMA_NAME} where video_id contains "{video_id}"'
     docs = _vespa_search(yql, hits=50)
-    assert len(docs) == EXPECTED_KEYFRAMES
+    assert len(docs) == EXPECTED_SEGMENTS
 
     by_seg = {int(d["segment_id"]): d for d in docs}
     per_seg = {
-        i: list(by_seg[i].get("entity_ids") or []) for i in range(EXPECTED_KEYFRAMES)
+        i: list(by_seg[i].get("entity_ids") or []) for i in range(EXPECTED_SEGMENTS)
     }
     # Surface the real distribution in the run log — model output varies, so
     # this records what this run actually extracted for later inspection.
@@ -349,17 +344,10 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     all_ids = [e for ids in per_seg.values() for e in ids]
     distinct = set(all_ids)
 
-    # Extraction populated backrefs on the vast majority of the segments —
-    # the per-keyframe VLM description alone yields entities for every frame,
-    # so a mostly-empty result means the extraction/parse regressed to the
-    # silent-empty behaviour. The floor allows a couple of frames whose terse
-    # description filters to nothing without flaking on LM variance, and is
-    # expressed against the segment count so it cannot exceed it.
-    floor = EXPECTED_KEYFRAMES - 2
-    assert len(populated) >= floor, (
-        f"KG backrefs populated on only {len(populated)}/{EXPECTED_KEYFRAMES} "
-        f"segments (expected at least {floor}): {per_seg}"
-    )
+    # Extraction populated backrefs on every segment: the description alone
+    # yields entities, so an empty one means the extraction/parse regressed to
+    # the silent-empty behaviour.
+    assert populated == list(range(EXPECTED_SEGMENTS)), per_seg
 
     # Content: the sample clip shows a man lighting a fire in a wooded /
     # scrubland outdoor area. Regardless of exact LM phrasing, the extraction
@@ -380,30 +368,11 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     )
     fire_segs = _segments_with("fire", "smoke", "flame", "ember", "burn")
 
-    # The subject — a man — is the persistent focus across the clip.
-    assert len(person_segs) >= 5, (
-        f"a clip of a man yielded person entities in only {len(person_segs)} "
-        f"segments: {per_seg}"
-    )
-    # The outdoor / wooded setting is present throughout.
-    assert len(outdoor_segs) >= 5, (
-        f"an outdoor clip yielded outdoor/nature entities in only "
-        f"{len(outdoor_segs)} segments: {per_seg}"
-    )
-    # The activity — lighting a fire — surfaces as fire/smoke, and does so in
-    # the LATER frames (the fire is lit toward the end of the clip), proving
-    # the extraction tracks the video's actual narrative progression rather
-    # than emitting generic tokens.
-    assert fire_segs, f"no fire/smoke entity from a fire-lighting clip: {per_seg}"
-    # "Later" is expressed against the segment count: a fixed index outruns
-    # the clip whenever the sampling rate changes, and an unreachable floor
-    # fails on arithmetic rather than on what the extraction found.
-    latter_half = EXPECTED_KEYFRAMES // 2
-    assert max(fire_segs) >= latter_half, (
-        f"fire/smoke only in early segments {fire_segs}; expected it at or "
-        f"after segment {latter_half} as the fire develops toward the end of "
-        f"the clip: {per_seg}"
-    )
+    # The man, the outdoor / wooded setting and the fire he lights are all in
+    # the clip's one chunk.
+    assert person_segs == [0], per_seg
+    assert outdoor_segs == [0], per_seg
+    assert fire_segs == [0], per_seg
 
     node_id_re = re.compile(r"^[a-z0-9][a-z0-9_]*$")
     for seg, ids in per_seg.items():
@@ -454,7 +423,7 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
     # present depending on whether the LM emitted extractable relations for
     # this clip; assert only the shape and the same node-normalized id form
     # when present, never exact identity.
-    for seg in range(EXPECTED_KEYFRAMES):
+    for seg in range(EXPECTED_SEGMENTS):
         for field in ("relation_ids", "claim_ids"):
             vals = by_seg[seg].get(field) or []
             assert isinstance(vals, list), f"seg={seg} {field} not a list: {vals!r}"
@@ -471,7 +440,7 @@ def test_persisted_documents_have_kg_backrefs(upload_result):
 
 _CONFIG = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
 
-# The chunk profile the session already deploys alongside the frame profile.
+# The shorter-chunk profile the session already deploys beside the default.
 # It transcribes audio, so a transcription outage reaches it, and it writes
 # transcoded MP4 chunks to the ingestor's scratch.
 CHUNK_PROFILE = _profile_selection_video_profiles(_CONFIG)[1]
@@ -984,14 +953,12 @@ CHART_ROOT = REPO_ROOT / "charts" / "cogniverse"
 _INGESTOR_MODEL_PROBE = """
 import json, os, sys
 from cogniverse_runtime.inference_health_check import probe_service_model
-from cogniverse_runtime.ingestion.processors.vlm_descriptor import VLMDescriptor
 bindings = json.loads(sys.argv[1])
 urls = json.loads(os.environ["INFERENCE_SERVICE_URLS"])
 served = {
     role: probe_service_model(urls[key], timeout_seconds=30.0)
     for role, key in bindings.items()
 }
-served["description"] = VLMDescriptor(vlm_endpoint=sys.argv[2])._resolve_openai_model()
 print(json.dumps(served, sort_keys=True))
 """
 
@@ -1018,7 +985,7 @@ def _deployed_chart_config() -> dict:
     return json.loads(configmap["data"]["config.json"])
 
 
-def _models_served_to_the_ingestor(bindings: dict, vlm_endpoint: str) -> dict:
+def _models_served_to_the_ingestor(bindings: dict) -> dict:
     return json.loads(
         _kubectl_out(
             "exec",
@@ -1030,7 +997,6 @@ def _models_served_to_the_ingestor(bindings: dict, vlm_endpoint: str) -> dict:
             "-c",
             _INGESTOR_MODEL_PROBE,
             json.dumps(bindings),
-            vlm_endpoint,
             timeout=900,
         )
     )
@@ -1051,21 +1017,16 @@ def test_the_deployed_composition_ingests_through_its_selected_profile(
     assert deployed["active_video_profile"] == profile_name
     profile = deployed["backend"]["profiles"][profile_name]
     bindings = profile["inference_services"]
-    description = profile["strategies"]["description"]
-    assert description["class"] == "VLMDescriptionStrategy"
-
-    served = _models_served_to_the_ingestor(
-        bindings, description["params"]["vlm_endpoint"]
-    )
-    assert served == {
-        **{
-            role: get_inference_service_spec(key).model_id
-            for role, key in bindings.items()
-        },
-        "description": deployed["llm_config"]["primary"]["model"].removeprefix(
-            "openai/"
-        ),
+    assert profile["strategies"]["description"] == {
+        "class": "ChunkDescriptionStrategy",
+        "params": {},
     }
+
+    served = _models_served_to_the_ingestor(bindings)
+    assert served == {
+        role: get_inference_service_spec(key).model_id for role, key in bindings.items()
+    }
+    assert served["description"] == "google/gemma-4-12B-it-qat-w4a16-ct"
     assert served["embedding"] == profile["embedding_model"]
 
     tenant_id = unique_id("prode2epipe")

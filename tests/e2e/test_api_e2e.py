@@ -592,7 +592,7 @@ class TestSearchAPI:
                 json={
                     "query": "outdoor activities",
                     "profile": PROFILE,
-                    "strategy": "float_float",
+                    "strategy": "float_binary",
                     "top_k": 3,
                     "tenant_id": TENANT_ID,
                 },
@@ -662,9 +662,9 @@ class TestProfileCRUD:
                         "type": "video",
                         "description": "E2E get test profile",
                         "schema_name": PROFILE,
-                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                        "embedding_type": "multi_vector",
-                        "model_loader": "colpali",
+                        "embedding_model": "google/embeddinggemma-2",
+                        "embedding_type": "single_vector",
+                        "model_loader": "embeddinggemma2",
                         "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
@@ -715,9 +715,9 @@ class TestProfileCRUD:
                         "type": "video",
                         "description": "E2E test profile",
                         "schema_name": PROFILE,
-                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                        "embedding_type": "multi_vector",
-                        "model_loader": "colpali",
+                        "embedding_model": "google/embeddinggemma-2",
+                        "embedding_type": "single_vector",
+                        "model_loader": "embeddinggemma2",
                         "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
@@ -1169,7 +1169,7 @@ class TestSyntheticDataAPI:
         ]
         assert all(topic is not None for topic in topics), sampled_content
         assert [example["query"] for example in data["data"]] == [
-            f"find a video frame showing {topic}" for topic in topics
+            f"find video content about {topic}" for topic in topics
         ], [
             (example["query"], record["description"])
             for example, record in zip(data["data"], sampled_content, strict=True)
@@ -1333,8 +1333,8 @@ class TestSyntheticDataAPI:
             target_count=5,
             vespa_sample_size=5,
         )
-        # The fixture is five frames of one clip; adjacent captions can share a
-        # topic, so the quota is filled only when the content supports it and
+        # The sample can hold several chunks of one clip, whose captions can share
+        # a topic, so the quota is filled only when the content supports it and
         # every shortfall is a recorded content drop, never a hidden failure.
         assert data["count"] == len(data["data"]) == generation["returned_count"]
         assert generation["returned_count"] + generation["shortfall_count"] == 5
@@ -1492,18 +1492,17 @@ class TestSyntheticDataAPI:
         assert len(data["data"]) == 2
         profile_types = _profile_type_map()
         selected_profiles = data["selected_profiles"]
-        assert len(selected_profiles) == 2
+        # The shipped rules score a multi-vector profile above a single-vector
+        # one, so the pair is the tenant's two multi-vector text profiles.
+        assert selected_profiles == [AUDIO_PROFILE, DOCUMENT_PROFILE]
         assert len(set(selected_profiles)) == 2
-        video_profiles = [
-            profile
-            for profile in selected_profiles
-            if profile_types[profile] == "video"
-        ]
-        assert len(video_profiles) == 1
-        video_profile = video_profiles[0]
         assert all(
             profile in expected_available_profiles for profile in selected_profiles
         )
+        first_modality, second_modality = (
+            profile_types[profile] for profile in selected_profiles
+        )
+        assert (first_modality, second_modality) == ("audio", "document")
         assert len({profile_types[profile] for profile in selected_profiles}) == 2
         _assert_synthetic_metadata(
             data["metadata"],
@@ -1512,33 +1511,28 @@ class TestSyntheticDataAPI:
             target_count=2,
             vespa_sample_size=2,
         )
-        video_modality = profile_types[video_profile]
-        other_profile = next(
-            profile for profile in selected_profiles if profile != video_profile
+        audio_first_pattern = re.compile(
+            r"^find (?P<audio_topic>.+) in audio content together with "
+            r"(?P<document_topic>.+) in document content$"
         )
-        other_modality = profile_types[other_profile]
-        video_first_pattern = re.compile(
-            rf"^find (?P<video_topic>.+) in {re.escape(video_modality)} content together with "
-            rf"(?P<other_topic>.+) in {re.escape(other_modality)} content$"
-        )
-        other_first_pattern = re.compile(
-            rf"^find (?P<other_topic>.+) in {re.escape(other_modality)} content together with "
-            rf"(?P<video_topic>.+) in {re.escape(video_modality)} content$"
+        document_first_pattern = re.compile(
+            r"^find (?P<document_topic>.+) in document content together with "
+            r"(?P<audio_topic>.+) in audio content$"
         )
         orderings = {}
         for example in data["data"]:
-            video_first = video_first_pattern.match(example["query"])
-            other_first = other_first_pattern.match(example["query"])
-            assert (video_first is None) != (other_first is None), example["query"]
-            match = video_first or other_first
-            ordering = "video_first" if video_first else "other_first"
+            audio_first = audio_first_pattern.match(example["query"])
+            document_first = document_first_pattern.match(example["query"])
+            assert (audio_first is None) != (document_first is None), example["query"]
+            match = audio_first or document_first
+            ordering = "audio_first" if audio_first else "document_first"
             assert ordering not in orderings, example["query"]
-            orderings[ordering] = (match["video_topic"], match["other_topic"])
-        assert set(orderings) == {"video_first", "other_first"}
-        video_topic, other_topic = orderings["video_first"]
-        assert orderings["other_first"] == (video_topic, other_topic)
-        assert 1 <= len(video_topic.split()) <= 20, video_topic
-        assert 1 <= len(other_topic.split()) <= 20, other_topic
+            orderings[ordering] = (match["audio_topic"], match["document_topic"])
+        assert set(orderings) == {"audio_first", "document_first"}
+        audio_topic, document_topic = orderings["audio_first"]
+        assert orderings["document_first"] == (audio_topic, document_topic)
+        assert 1 <= len(audio_topic.split()) <= 20, audio_topic
+        assert 1 <= len(document_topic.split()) <= 20, document_topic
         profile_fields = {
             "query",
             "available_profiles",
@@ -1563,7 +1557,10 @@ class TestSyntheticDataAPI:
             assert "chosen_agent" not in example
             assert "workflow_id" not in example
         assert len({example["query"] for example in data["data"]}) == 2
-        assert {example["modality"] for example in data["data"]} == {video_modality}
+        assert {example["modality"] for example in data["data"]} <= {
+            first_modality,
+            second_modality,
+        }
         # complexity is an LM judgment, so no single value is pinnable. The
         # vocabulary contract is enforced at the HTTP boundary: the schema
         # forbids extras and types complexity as a Literal, so a value outside
@@ -2462,7 +2459,8 @@ class TestVideoIngestionAndSearch:
     """Upload the tracked real video, verify ingestion, then retrieve it."""
 
     def test_upload_video_and_search(self, real_video_path):
-        """The tracked fire-lighting clip produces and retrieves 10 frames."""
+        """The tracked 18-second fire-lighting clip is stored as one chunk and
+        retrieved."""
         assert real_video_path.name == "v_-D1gdv_gQyw.mp4"
         assert real_video_path.stat().st_size == 5_524_837
         tenant_id = unique_id("ingest_e2e")
@@ -2493,8 +2491,8 @@ class TestVideoIngestionAndSearch:
             assert upload_data["state"] == "complete"
             assert upload_data["filename"] == real_video_path.name
             assert upload_data["source_url"] == expected_source_url
-            assert upload_data["chunks_created"] == 10, upload_data
-            assert upload_data["documents_fed"] == 10, upload_data
+            assert upload_data["chunks_created"] == 1, upload_data
+            assert upload_data["documents_fed"] == 1, upload_data
             assert isinstance(upload_data["video_id"], str) and upload_data["video_id"]
 
             time.sleep(5)
@@ -3205,8 +3203,7 @@ class TestDocumentIngestionAndSearch:
 
 
 # Scenario 20 (API portion): Event queue listing
-# Placed before batch ingestion because batch starts CPU-bound ColPali
-# inference that blocks the async event loop for minutes.
+# Placed before batch ingestion, which keeps the runtime busy for minutes.
 
 
 @pytest.mark.e2e
@@ -3238,7 +3235,7 @@ class TestBatchVideoIngestion:
     """Directory-based batch ingestion of the tracked clip in its own tenant.
 
     ``/ingestion/start`` reads a directory on the runtime pod's filesystem,
-    so the tracked clip is copied into the pod first. Frame embedding runs
+    so the tracked clip is copied into the pod first. Embedding runs
     off the event loop, so ``/health/live`` must keep answering while the
     job is processing.
     """

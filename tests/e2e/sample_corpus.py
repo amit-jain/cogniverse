@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,17 @@ def _expected_chunk_count(
         count += 1
         start += step
     return count
+
+
+def _expected_segment_count(duration_s: float, params: dict) -> int:
+    """How many segments ingestion cuts a video of ``duration_s`` into for a
+    single-vector profile's segmentation ``params``."""
+    from cogniverse_runtime.ingestion.processors.single_vector_processor import (
+        SingleVectorVideoProcessor,
+    )
+
+    processor = SingleVectorVideoProcessor(logging.getLogger(__name__), **params)
+    return len(processor._calculate_segment_boundaries(duration_s))
 
 
 def _video_duration_seconds(path: Path) -> float:
@@ -63,6 +75,11 @@ def _expected_sample_documents_fed(path: Path, profile: str, media_type: str) ->
             _video_duration_seconds(path),
             float(params.get("chunk_duration", 30.0)),
             float(params.get("chunk_overlap", 0.0)),
+        )
+    if segmentation.get("class") == "SingleVectorSegmentationStrategy":
+        # Single-vector profiles feed one document per segment.
+        return _expected_segment_count(
+            _video_duration_seconds(path), segmentation.get("params", {})
         )
     pipeline_config = profile_def.get("pipeline_config", {}) if profile_def else {}
     target_fps = pipeline_config.get("keyframe_fps")

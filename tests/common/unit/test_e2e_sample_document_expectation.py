@@ -40,21 +40,32 @@ def test_expected_chunk_count_rejects_non_positive_duration_and_step():
         sample_corpus._expected_chunk_count(10.0, 5.0, 5.0)
 
 
-def test_sample_videos_under_the_chunk_profile_feed_one_document_each():
+@pytest.mark.parametrize(
+    ("profile", "short", "longer"),
+    [
+        # 8.06 s and 18.07 s videos: one 30-second segment each, or 6-second
+        # segments starting every 5 seconds.
+        ("video_embeddinggemma2_sv_chunk_30s", 1, 1),
+        ("video_embeddinggemma2_sv_chunk_6s", 2, 4),
+        pytest.param(
+            "video_colqwen_omni_mv_chunk_30s", 1, 1, marks=pytest.mark.colpali
+        ),
+    ],
+)
+def test_sample_videos_under_a_chunk_profile_feed_one_document_per_chunk(
+    profile, short, longer
+):
     assert (
-        sample_corpus._expected_sample_documents_fed(
-            SHORT_VIDEO, "video_colqwen_omni_mv_chunk_30s", "video/mp4"
-        )
-        == 1
+        sample_corpus._expected_sample_documents_fed(SHORT_VIDEO, profile, "video/mp4")
+        == short
     )
     assert (
-        sample_corpus._expected_sample_documents_fed(
-            LONGER_VIDEO, "video_colqwen_omni_mv_chunk_30s", "video/mp4"
-        )
-        == 1
+        sample_corpus._expected_sample_documents_fed(LONGER_VIDEO, profile, "video/mp4")
+        == longer
     )
 
 
+@pytest.mark.colpali
 def test_sample_video_under_the_frame_profile_counts_sampled_frames():
     assert (
         sample_corpus._expected_sample_documents_fed(

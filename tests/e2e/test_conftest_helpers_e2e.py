@@ -109,7 +109,12 @@ def _expected_e2e_sandbox_overrides() -> dict[str, str]:
             "phoenix.uiUrl": "http://localhost:33006",
         }
     )
-    for service in ("vllm_llm_teacher", "vllm_colpali", "vllm_llm_student", "vllm_asr"):
+    for service in (
+        "vllm_llm_teacher",
+        "vllm_omni_embed",
+        "vllm_llm_student",
+        "vllm_asr",
+    ):
         overrides[f"inference.{service}.livenessProbe.initialDelaySeconds"] = "1200"
         overrides[f"inference.{service}.livenessProbe.failureThreshold"] = "60"
     return overrides
@@ -1955,7 +1960,7 @@ class TestSharedClusterOwnership:
 
         assert calls == {"create": [], "deploy": []}
 
-    def test_required_model_probe_checks_exact_tomoro_and_backend_asr(
+    def test_required_model_probe_checks_the_exact_embedder_and_backend_asr(
         self, monkeypatch
     ):
         import tests.utils.vllm_sidecar as sidecar_module
@@ -1970,8 +1975,8 @@ class TestSharedClusterOwnership:
         assert e2e_conftest._required_e2e_models_ready("rocm") == (True, "")
         assert probes == [
             (
-                "http://127.0.0.1:33901",
-                "TomoroAI/tomoro-colqwen3-embed-4b",
+                "http://127.0.0.1:33903",
+                "google/embeddinggemma-2",
                 5.0,
             ),
             (
@@ -1987,7 +1992,7 @@ class TestSharedClusterOwnership:
         monkeypatch.setattr(
             sidecar_module,
             "serves_exact_model",
-            lambda url, model, timeout: model == "TomoroAI/tomoro-colqwen3-embed-4b",
+            lambda url, model, timeout: model == "google/embeddinggemma-2",
         )
 
         assert e2e_conftest._required_e2e_models_ready("cpu") == (

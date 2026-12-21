@@ -7,7 +7,8 @@ Locks the contract:
 * Per-stage child spans (``pipeline.keyframes`` /
   ``pipeline.transcription`` / ``pipeline.descriptions`` /
   ``pipeline.embeddings``) land as children of ``pipeline.run`` —
-  at least keyframes + embeddings on the colpali profile.
+  at least segmentation (``pipeline.keyframes``) + embeddings on the default
+  video profile.
 * ``pipeline.kg.extract_per_segment`` sibling span carries
   ``kg.nodes_count`` / ``kg.edges_count`` / ``kg.segments_count``.
 * ``TelemetryLevel`` filter controls emission: pipeline spans land
@@ -238,9 +239,10 @@ def _upload_fixture(tenant_id: str) -> str:
                     "tenant_id": tenant_id,
                     "profile": PROFILE,
                 },
-                # A full ingest of the tracked clip (10 keyframes, VLM captions,
-                # embeddings, KG extraction) measures 240-361 s on this host
-                # under sweep load; 600 s matches the sibling upload tests.
+                # A full ingest of the tracked clip as ten captioned keyframes
+                # measured 240-361 s on this host under sweep load, and the
+                # default profile's one chunk is less work; 600 s matches the
+                # sibling upload tests.
                 params={"wait": "true", "wait_timeout": "600", "force": "true"},
             )
     assert r.status_code in (200, 202), f"upload failed: {r.status_code} {r.text[:300]}"

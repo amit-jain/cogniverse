@@ -28,6 +28,7 @@ from tests.e2e.conftest import (
     SAMPLE_VIDEO_CONTENT_ID,
     expected_gateway_routing,
 )
+from tests.e2e.sample_corpus import _expected_sample_documents_fed
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import (
     AUDIO_PROFILE,
@@ -74,33 +75,8 @@ def _get_profile_def(profile_name: str) -> dict:
 
 
 def _expected_video_documents_fed(video_path: Path, profile_name: str) -> int:
-    """Return the exact keyframe/doc count for a tracked video/profile pair."""
-    profile_def = _get_profile_def(profile_name)
-    pipeline_config = profile_def.get("pipeline_config", {})
-    target_fps = pipeline_config.get("keyframe_fps")
-    if not isinstance(target_fps, (int, float)) or target_fps <= 0:
-        target_fps = (
-            profile_def.get("strategies", {})
-            .get("segmentation", {})
-            .get("params", {})
-            .get("fps", 0.5)
-        )
-
-    import cv2
-
-    cap = cv2.VideoCapture(str(video_path))
-    video_fps = cap.get(cv2.CAP_PROP_FPS)
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    cap.release()
-    if video_fps <= 0 or total_frames <= 0:
-        raise AssertionError(
-            f"Could not determine frame count for tracked video {video_path!r}: "
-            f"fps={video_fps!r}, frames={total_frames!r}"
-        )
-    frame_interval = int(video_fps / target_fps) if video_fps > target_fps else 1
-    return sum(
-        1 for frame_idx in range(total_frames) if frame_idx % frame_interval == 0
-    )
+    """Return the exact document count for a tracked video/profile pair."""
+    return _expected_sample_documents_fed(video_path, profile_name, "video/mp4")
 
 
 def _deploy_schema(client: httpx.Client, profile_name: str, tenant_id: str) -> dict:
@@ -189,7 +165,7 @@ def _search(
     profile: str,
     tenant_id: str,
     top_k: int = 10,
-    strategy: str = "float_float",
+    strategy: str = "float_binary",
 ) -> dict:
     """Execute search, return response data."""
     resp = client.post(
@@ -277,8 +253,10 @@ class TestMultiProfileIngestion:
     def _ensure_runtime(self):
         _restart_runtime_if_unhealthy()
 
-    def test_video_colpali_produces_searchable_results(self, real_video_path):
-        """Baseline: ColPali profile ingests video and search returns results."""
+    def test_the_default_video_profile_produces_searchable_results(
+        self, real_video_path
+    ):
+        """Baseline: the default profile ingests video and search returns results."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             expected_documents_fed = _expected_video_documents_fed(
                 real_video_path, PROFILE
@@ -300,7 +278,7 @@ class TestMultiProfileIngestion:
                 TENANT_ID,
             )
             assert results["results_count"] >= 1, (
-                "ColPali search must return results after ingestion"
+                f"{PROFILE} search must return results after ingestion"
             )
 
     def test_same_video_resubmit_returns_existing_run(self, real_video_path):
@@ -381,7 +359,7 @@ class TestMultiProfileIngestion:
             data = resp.json()
             profile_names = [p["name"] for p in data.get("profiles", [])]
             assert PROFILE in profile_names, (
-                f"ColPali profile must be listed, got: {profile_names}"
+                f"{PROFILE} must be listed, got: {profile_names}"
             )
 
 
@@ -802,7 +780,7 @@ def _search_sync(query: str, profile: str, tenant_id: str, top_k: int = 5) -> di
                 "profile": profile,
                 "top_k": top_k,
                 "tenant_id": tenant_id,
-                "strategy": "float_float",
+                "strategy": "float_binary",
             },
         )
         return {

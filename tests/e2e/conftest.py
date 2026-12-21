@@ -640,24 +640,28 @@ def restart_runtime(timeout_s: int = 60) -> bool:
 def _configured_profile_name(
     config: dict,
     *,
-    profile_type: str | None = None,
+    profile_type: str,
     schema_name: str | None = None,
 ) -> str:
-    profiles = config.get("backend", {}).get("profiles", {})
-    for profile_name, profile_config in profiles.items():
-        if not isinstance(profile_config, dict):
-            continue
-        if profile_type is not None and profile_config.get("type") != profile_type:
-            continue
-        if schema_name is not None and profile_config.get("schema_name") != schema_name:
-            continue
-        return profile_name
-    criteria = []
-    if profile_type is not None:
-        criteria.append(f"type={profile_type!r}")
-    if schema_name is not None:
-        criteria.append(f"schema_name={schema_name!r}")
-    raise AssertionError(f"configured profile not found ({', '.join(criteria)})")
+    """The profile of ``profile_type`` on ``schema_name``, or the type's
+    configured default when no schema is named."""
+    backend = config.get("backend", {})
+    if schema_name is None:
+        default = (backend.get("default_profiles") or {}).get(profile_type) or {}
+        if default.get("profile"):
+            return default["profile"]
+        raise AssertionError(f"no default profile configured for {profile_type!r}")
+    for profile_name, profile_config in backend.get("profiles", {}).items():
+        if (
+            isinstance(profile_config, dict)
+            and profile_config.get("type") == profile_type
+            and profile_config.get("schema_name") == schema_name
+        ):
+            return profile_name
+    raise AssertionError(
+        f"configured profile not found (type={profile_type!r}, "
+        f"schema_name={schema_name!r})"
+    )
 
 
 def _active_video_profile_name(config: dict) -> str:
@@ -712,7 +716,7 @@ def _profile_selection_video_profiles(config: dict) -> list[str]:
         _configured_profile_name(
             config,
             profile_type="video",
-            schema_name="video_colqwen_omni_mv_chunk_30s",
+            schema_name="video_embeddinggemma2_sv_chunk_6s",
         ),
     ]
     configured_profiles = config.get("backend", {}).get("profiles", {})
@@ -776,9 +780,7 @@ def _bootstrap_tenant_and_schemas() -> None:
                 *_synthetic_fixture_profiles(config),
                 *_profile_selection_video_profiles(config),
                 _configured_document_profile_name(config),
-                _configured_document_profile_name(
-                    config, schema_name="document_visual"
-                ),
+                _configured_profile_name(config, profile_type="document"),
                 _configured_audio_profile_name(config),
             )
         )
@@ -1981,7 +1983,7 @@ def e2e_stack(request, resolved_inference_endpoints):
         if not _ensure_stack_running():
             pytest.fail("e2e stack did not become healthy after deploy")
 
-        # GPU inference deployments (colpali embed, ASR, student) load
+        # GPU inference deployments (omni embed, ASR, student) load
         # weights from a cold disk for ~12 min each, then profile — the
         # ingest path depends on them and deploy_stack's own pod wait is
         # best-effort at 300s. Without this, the first upload runs while the

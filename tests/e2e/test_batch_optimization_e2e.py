@@ -4658,7 +4658,7 @@ class TestProfileLabelRetrievalOutage:
         # Exactly the encoders the candidate profiles query through; every
         # other service keeps the deployment's endpoint.
         assert redirected == services, (redirected, services, deployed)
-        assert services == ["vllm_colpali"], services
+        assert services == ["vllm_omni_embed"], services
 
         label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
@@ -5518,7 +5518,7 @@ class TestArtifactLoadingRoundTrip:
         # strategy (maxSurge=25%, maxUnavailable=25%) it tries to bring
         # up a second 8Gi runtime pod alongside the current one before
         # killing the old. On a memory-pinned k3d laptop (node ~98% of
-        # 48Gi allocated by colpali+llm+vespa+runtime) the surge pod
+        # 48Gi allocated by embed+llm+vespa+runtime) the surge pod
         # never schedules and the rollout times out.
         #
         # ``kubectl delete pod`` replaces 1:1 — the existing pod is
@@ -5563,7 +5563,7 @@ class TestArtifactLoadingRoundTrip:
         # Wait for the replacement pod to be Ready. The deployment
         # controller schedules a new pod almost immediately after the
         # delete; the 60s readiness initialDelaySeconds + schema reload
-        # + colpali probe means /health/live takes ~2 min to respond.
+        # + embedding probe means /health/live takes ~2 min to respond.
         # While the new pod is starting uvicorn can briefly accept a TCP
         # connection through the k3d nginx proxy and then close it before
         # any HTTP response — that surfaces as RemoteProtocolError, not
