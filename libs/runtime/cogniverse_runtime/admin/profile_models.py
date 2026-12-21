@@ -115,6 +115,7 @@ class ProfileCreateRequest(BaseModel):
                 "embedding_type": "single_vector",
                 "model_loader": "embeddinggemma2",
                 "extra_config": {
+                    "default_ranking": "default",
                     "modalities": ["video"],
                     "inference_services": {"embedding": "vllm_omni_embed"},
                 },

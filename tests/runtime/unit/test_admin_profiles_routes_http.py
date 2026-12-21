@@ -28,6 +28,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from cogniverse_core.validation.profile_validator import ProfileValidator
 from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.config.manager import BackendProfileWrite, ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -82,6 +83,23 @@ def test_profile_create_example_uses_deployed_visual_encoder_contract():
         "embedding_dim": 768,
         "binary_dim": 96,
     }
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    request = ProfileCreateRequest(**example)
+    fields = request.model_dump(
+        exclude={"tenant_id", "deploy_schema", "embedding_type"}
+    )
+    assert (
+        ProfileValidator(
+            config_manager=ConfigManager(store=store),
+            schema_templates_dir=Path("configs/schemas"),
+        ).validate_profile(
+            BackendProfileConfig(**fields, embedding_type=example["embedding_type"]),
+            request.tenant_id,
+        )
+        == []
+    )
 
 
 def _profile(name: str, schema: str, embedding_model: str) -> BackendProfileConfig:
