@@ -82,6 +82,7 @@ def discover(workflows_dir: Path = WORKFLOWS) -> list[dict]:
                 selection.ignores,
                 selection.marker_expr,
                 selection.env,
+                selection.colpali,
             )
             if key in seen:
                 continue
@@ -93,6 +94,7 @@ def discover(workflows_dir: Path = WORKFLOWS) -> list[dict]:
                     "ignores": list(selection.ignores),
                     "marker": selection.marker_expr,
                     "env": dict(selection.env),
+                    "colpali": selection.colpali,
                     "unit": not _needs_real_services(selection),
                 }
             )
@@ -112,6 +114,8 @@ def build_argv(sel: dict) -> list[str]:
     argv += [f"--ignore={path}" for path in sel["ignores"]]
     if sel["marker"]:
         argv += ["-m", sel["marker"]]
+    if sel["colpali"]:
+        argv += ["--colpali"]
     argv += ["-v", "-p", "no:cacheprovider", "--tb=long"]
     return argv
 

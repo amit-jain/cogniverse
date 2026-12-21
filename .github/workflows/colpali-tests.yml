@@ -1,0 +1,140 @@
+name: ColPali Tests
+
+# ColPali is an opt-in service, so every other job deselects the tests marked
+# ``colpali``. These jobs run the ones that need no served model.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, develop, 'feature/*' ]
+    paths:
+      - 'libs/**'
+      - 'tests/**'
+      - 'charts/**'
+      - 'configs/**'
+      - 'data/testset/evaluation/**'
+      - 'pytest.ini'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/colpali-tests.yml'
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - 'libs/**'
+      - 'tests/**'
+      - 'charts/**'
+      - 'configs/**'
+      - 'data/testset/evaluation/**'
+      - 'pytest.ini'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/colpali-tests.yml'
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Install Helm
+      uses: azure/setup-helm@v4
+      with:
+        version: v3.15.4
+
+    - name: Install chart dependencies
+      run: |
+        helm repo add argo https://argoproj.github.io/argo-helm
+        helm dependency build charts/cogniverse
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        version: "0.12.19"
+
+    - name: Free up disk space
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+        sudo rm -rf /opt/hostedtoolcache/CodeQL
+        sudo docker image prune -af
+        df -h
+
+    - name: Install dependencies
+      run: |
+        uv sync --all-packages --all-extras --no-extra cuda --no-extra rocm
+
+    - name: Run unit tests
+      timeout-minutes: 15
+      run: |
+        uv run --no-sync python -m pytest \
+          tests/agents/unit \
+          tests/backends/unit \
+          tests/charts \
+          tests/common/unit \
+          tests/evaluation/unit \
+          tests/ingestion/unit \
+          tests/ingestion/integration/test_real_ingestion_pipeline.py \
+          tests/runtime/unit \
+          tests/synthetic/unit \
+          -m colpali --colpali \
+          -v --tb=long
+
+  vespa-integration-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    needs: unit-tests
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        version: "0.12.19"
+
+    - name: Install dependencies
+      run: |
+        uv sync --all-packages --all-extras --no-extra cuda --no-extra rocm
+
+    - name: Free up disk space for Vespa
+      run: |
+        sudo rm -rf /usr/share/dotnet
+        sudo rm -rf /usr/local/lib/android
+        sudo rm -rf /opt/ghc
+        sudo rm -rf /opt/hostedtoolcache/CodeQL
+        sudo docker image prune -af
+        df -h
+
+    - name: Pre-pull Vespa Docker image
+      run: |
+        docker pull vespaengine/vespa:8.668.5
+        df -h
+
+    - name: Run integration tests that need Vespa alone
+      timeout-minutes: 25
+      run: |
+        uv run --no-sync python -m pytest \
+          tests/agents/integration/test_document_agent_visual_search_vespa.py \
+          tests/agents/integration/test_image_search_vespa.py \
+          tests/agents/integration/test_image_search_vespa_ranking.py \
+          tests/backends/integration/test_colqwen_binary_maxsim_ranking.py \
+          tests/backends/integration/test_hybrid_rank_profiles.py \
+          tests/backends/integration/test_source_grouped_search.py \
+          tests/runtime/integration/test_dispatched_photo_search.py \
+          tests/runtime/integration/test_ranking_strategies_real.py \
+          -m colpali --colpali \
+          -v --tb=long

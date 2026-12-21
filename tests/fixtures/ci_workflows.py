@@ -41,6 +41,8 @@ class Selection:
     marker_expr: str | None
     ignores: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
+    # ``--colpali``: without it the opt-in ColPali tests are deselected.
+    colpali: bool = False
 
     def names(self, test_path: str) -> bool:
         """Whether this invocation collects ``test_path``: a path it names
@@ -144,11 +146,17 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 def _parse_invocation(
     line: str,
 ) -> (
-    tuple[tuple[str, ...], str | None, tuple[str, ...], tuple[tuple[str, str], ...]]
+    tuple[
+        tuple[str, ...],
+        str | None,
+        tuple[str, ...],
+        tuple[tuple[str, str], ...],
+        bool,
+    ]
     | None
 ):
-    """``(test paths, marker expression, ignored paths, prefix env)`` for a
-    pytest call."""
+    """``(test paths, marker expression, ignored paths, prefix env, whether it
+    passes --colpali)`` for a pytest call."""
     try:
         tokens = shlex.split(line, comments=True)
     except ValueError:
@@ -178,7 +186,13 @@ def _parse_invocation(
             marker_index = args.index("-m")
             if marker_index + 1 < len(args):
                 marker_expr = args[marker_index + 1]
-        return paths, marker_expr, _ignored_paths(args), tuple(prefix_env)
+        return (
+            paths,
+            marker_expr,
+            _ignored_paths(args),
+            tuple(prefix_env),
+            "--colpali" in args,
+        )
     return None
 
 
@@ -225,7 +239,7 @@ def _selections(name: str, doc: dict) -> tuple[Selection, ...]:
                 parsed = _parse_invocation(line)
                 if parsed is None or not parsed[0]:
                     continue
-                paths, marker_expr, ignores, prefix_env = parsed
+                paths, marker_expr, ignores, prefix_env, colpali = parsed
                 env = {**step_env, **dict(prefix_env)}
                 found.append(
                     Selection(
@@ -235,6 +249,7 @@ def _selections(name: str, doc: dict) -> tuple[Selection, ...]:
                         marker_expr,
                         ignores,
                         tuple(env.items()),
+                        colpali,
                     )
                 )
     return tuple(found)

@@ -38,11 +38,17 @@ def _load(name: str):
     return mod
 
 
-def test_ci_local_builds_verbose_long_traceback_command():
+@pytest.mark.parametrize(("colpali", "opt_in"), [(False, []), (True, ["--colpali"])])
+def test_ci_local_builds_verbose_long_traceback_command(colpali, opt_in):
     ci_local = _load("ci_local")
 
     assert ci_local.build_argv(
-        {"paths": ["tests/runtime/unit"], "ignores": [], "marker": "unit"}
+        {
+            "paths": ["tests/runtime/unit"],
+            "ignores": [],
+            "marker": "unit",
+            "colpali": colpali,
+        }
     ) == [
         "uv",
         "run",
@@ -52,6 +58,7 @@ def test_ci_local_builds_verbose_long_traceback_command():
         "tests/runtime/unit",
         "-m",
         "unit",
+        *opt_in,
         "-v",
         "-p",
         "no:cacheprovider",
@@ -61,8 +68,10 @@ def test_ci_local_builds_verbose_long_traceback_command():
 
 def test_ci_local_runs_every_module_named_on_the_command_line(monkeypatch, capsys):
     ci_local = _load("ci_local")
-    wanted = [s for s in ci_local.discover() if s["module"] in {"agents", "runtime"}]
-    assert sorted({s["module"] for s in wanted}) == ["agents", "runtime"]
+    # ColPali's jobs run tests of both packages.
+    modules = ["agents", "colpali", "runtime"]
+    wanted = [s for s in ci_local.discover() if s["module"] in modules]
+    assert sorted({s["module"] for s in wanted}) == modules
 
     monkeypatch.setattr(
         sys, "argv", ["ci_local", "-m", "agents", "-m", "runtime", "--list"]
@@ -95,6 +104,7 @@ _FINETUNING_SELECTIONS = [
             "CARGO_HTTP_MULTIPLEXING": "false",
             "COVERAGE_FILE": ".coverage",
         },
+        "colpali": False,
         "unit": True,
     },
     {
@@ -106,6 +116,7 @@ _FINETUNING_SELECTIONS = [
             "CARGO_NET_RETRY": "10",
             "CARGO_HTTP_MULTIPLEXING": "false",
         },
+        "colpali": False,
         "unit": False,
     },
 ]
@@ -147,6 +158,7 @@ def test_ci_local_reads_an_env_prefixed_continued_invocation(tmp_path):
             "ignores": ["tests/synth/integration"],
             "marker": "unit and not integration",
             "env": {"FIRST": "1", "SECOND": "two"},
+            "colpali": False,
             "unit": True,
         }
     ]
@@ -158,6 +170,15 @@ _RUNTIME_UNIT_COMMAND = (
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/runtime/unit tests/admin/unit tests/foundation/unit"
     " tests/events/unit -v -p no:cacheprovider --tb=long"
+)
+# ColPali's unit job runs its marked tests from every package it is used in.
+_COLPALI_UNIT_COMMAND = (
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
+    " python -m pytest tests/agents/unit tests/backends/unit tests/charts"
+    " tests/common/unit tests/evaluation/unit tests/ingestion/unit"
+    " tests/ingestion/integration/test_real_ingestion_pipeline.py"
+    " tests/runtime/unit tests/synthetic/unit"
+    " -m colpali --colpali -v -p no:cacheprovider --tb=long"
 )
 _PLATFORM_INTEGRATION_COMMAND = (
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
@@ -188,6 +209,17 @@ _CI_SELECTION_COMMANDS = [
     " tests/cli/integration/test_release_clean_install.py"
     " tests/cli/integration/test_image_model_provisioning.py"
     " -v -p no:cacheprovider --tb=long",
+    _COLPALI_UNIT_COMMAND,
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run python -m pytest"
+    " tests/agents/integration/test_document_agent_visual_search_vespa.py"
+    " tests/agents/integration/test_image_search_vespa.py"
+    " tests/agents/integration/test_image_search_vespa_ranking.py"
+    " tests/backends/integration/test_colqwen_binary_maxsim_ranking.py"
+    " tests/backends/integration/test_hybrid_rank_profiles.py"
+    " tests/backends/integration/test_source_grouped_search.py"
+    " tests/runtime/integration/test_dispatched_photo_search.py"
+    " tests/runtime/integration/test_ranking_strategies_real.py"
+    " -m colpali --colpali -v -p no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/common/unit -m 'unit or not integration' -v -p"
     " no:cacheprovider --tb=long",
@@ -372,7 +404,10 @@ def test_the_unit_flag_keeps_only_unit_jobs(monkeypatch, capsys):
     ci_local = _load("ci_local")
     monkeypatch.setattr(sys, "argv", ["ci_local", "--unit", "-m", "runtime", "--list"])
     assert ci_local.main() == 0
-    assert capsys.readouterr().out.strip().splitlines() == [_RUNTIME_UNIT_COMMAND]
+    assert capsys.readouterr().out.strip().splitlines() == [
+        _COLPALI_UNIT_COMMAND,
+        _RUNTIME_UNIT_COMMAND,
+    ]
 
 
 def test_a_module_names_a_package_only_by_whole_path_segment():
@@ -401,6 +436,7 @@ def test_ci_local_runs_a_selection_under_its_ci_environment(monkeypatch):
         "ignores": [],
         "marker": None,
         "env": {"TEST_LLM_MODEL": "google/gemma-4-e4b-it"},
+        "colpali": False,
         "unit": False,
     }
     monkeypatch.setattr(ci_local, "discover", lambda: [selection])

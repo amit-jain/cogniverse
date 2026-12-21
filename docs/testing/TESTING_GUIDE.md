@@ -309,7 +309,11 @@ rejects any unregistered marker) plus a per-package override in
   unless the chart values this host deploys with set
   `inference.vllm_colpali.enabled: true`, or the session is run with
   `--colpali` (`tests/fixtures/colpali_opt_in.py`). A test of behaviour other
-  profiles share uses a default profile instead of the marker.
+  profiles share uses a default profile instead of the marker, and
+  `tests/common/unit/test_colpali_references_guard.py` refuses a ColPali
+  profile name outside a marked test. In CI,
+  `.github/workflows/colpali-tests.yml` runs the marked tests that need no
+  served model; one that calls a model carries its `requires_inference` marker.
 - `unit`, `integration`, `e2e`, `system` — test tier. `unit` and
   `integration` are also applied automatically from the test's location
   (`tests/<pkg>/unit/` or `tests/<pkg>/integration/`) by

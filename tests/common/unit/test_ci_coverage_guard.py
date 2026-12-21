@@ -49,6 +49,7 @@ from tests.fixtures.ci_workflows import (
     load_workflows,
     workflows_running,
 )
+from tests.fixtures.colpali_opt_in import MARKER as COLPALI_MARKER
 from tests.fixtures.marker_dump import DUMP_PATH_ENV
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -61,6 +62,8 @@ TESTS_ROOT = REPO_ROOT / "tests"
 # declares it does not. Both are defined in pytest.ini.
 CI_MARKER = "ci_fast"
 OPT_OUT_MARKER = "local_only"
+# The markers of a test that calls a served model.
+MODEL_MARKERS = frozenset({"requires_inference", "requires_lm", "requires_models"})
 
 # Trees excluded by hand, each with the reason no CI job can host them.
 # ``test_excluded_trees_still_exist`` fails when one is retired, so a stale
@@ -84,12 +87,24 @@ def selects(selection: Selection, test_path: str, markers: Sequence[str]) -> boo
     """Whether ``selection`` collects ``test_path`` and keeps ``markers``."""
     if not selection.names(test_path):
         return False
+    if COLPALI_MARKER in markers and not selection.colpali:
+        return False
     if selection.marker_expr is None:
         return True
     matcher = MarkMatcher.from_markers(
         Mark(name=name, args=(), kwargs={}) for name in markers
     )
     return _expression(selection.marker_expr).evaluate(matcher)
+
+
+def declares_ci(markers: Sequence[str]) -> bool:
+    """Whether a test's markers put it in CI: ``ci_fast``, or ColPali's own
+    test that needs no served model. Every other job deselects the latter."""
+    if OPT_OUT_MARKER in markers:
+        return False
+    return CI_MARKER in markers or (
+        COLPALI_MARKER in markers and not MODEL_MARKERS.intersection(markers)
+    )
 
 
 def unreachable_ci_tests(
@@ -100,7 +115,7 @@ def unreachable_ci_tests(
     """Node ids that declare themselves CI-runnable and that no job selects."""
     unreachable = []
     for nodeid, markers in sorted(marker_map.items()):
-        if CI_MARKER not in markers or OPT_OUT_MARKER in markers:
+        if not declares_ci(markers):
             continue
         test_path = nodeid.split("::", 1)[0]
         if any(
@@ -408,7 +423,8 @@ def workflows() -> tuple[Workflow, ...]:
 
 
 def collect_marker_map(paths: Sequence[str], cwd: Path = REPO_ROOT) -> dict[str, list]:
-    """``{node id: marker names}`` from a real pytest collection of ``paths``."""
+    """``{node id: marker names}`` from a real pytest collection of ``paths``,
+    which may include options."""
     with tempfile.TemporaryDirectory() as scratch:
         dump = Path(scratch) / "markers.json"
         result = subprocess.run(
@@ -442,7 +458,7 @@ def collect_marker_map(paths: Sequence[str], cwd: Path = REPO_ROOT) -> dict[str,
 
 @pytest.fixture(scope="module")
 def repo_marker_map() -> dict[str, list]:
-    return collect_marker_map(["tests"])
+    return collect_marker_map(["tests", "--colpali"])
 
 
 @pytest.fixture(scope="module")
@@ -605,6 +621,51 @@ def test_detector_reports_a_test_its_selection_deselects() -> None:
     }
     assert unreachable_ci_tests(marker_map, [_CI_FAST_INTEGRATION]) == [
         "tests/covered/test_a.py::dropped"
+    ]
+
+
+def test_detector_reports_a_colpali_test_no_selection_opts_into() -> None:
+    """The plugin deselects ColPali's tests wherever ``--colpali`` is absent,
+    whatever the marker expression keeps."""
+    marker_map = {
+        "tests/covered/test_a.py::plain": ["ci_fast", "unit"],
+        "tests/covered/test_a.py::colpali": ["ci_fast", "colpali", "unit"],
+    }
+    opted_in = Selection(
+        "w.yml", "colpali", ("tests/covered",), "colpali", colpali=True
+    )
+    assert unreachable_ci_tests(marker_map, [_UNFILTERED]) == [
+        "tests/covered/test_a.py::colpali"
+    ]
+    assert unreachable_ci_tests(marker_map, [_UNFILTERED, opted_in]) == []
+
+
+def test_detector_owes_every_colpali_test_without_a_model_a_run() -> None:
+    marker_map = {
+        "tests/covered/test_a.py::plain": ["colpali", "integration"],
+        **{
+            f"tests/covered/test_a.py::{marker}": ["colpali", marker]
+            for marker in ("local_only", *sorted(MODEL_MARKERS))
+        },
+    }
+    assert unreachable_ci_tests(marker_map, [_UNFILTERED]) == [
+        "tests/covered/test_a.py::plain"
+    ]
+
+
+def test_parser_reads_the_colpali_opt_in(tmp_path) -> None:
+    (tmp_path / "w.yml").write_text(
+        "on: [push]\n"
+        "jobs:\n"
+        "  tests:\n"
+        "    steps:\n"
+        "    - run: pytest tests/a -m unit\n"
+        "    - run: pytest tests/a -m colpali --colpali\n"
+    )
+    [workflow] = load_workflows(tmp_path)
+    assert [(s.paths, s.marker_expr, s.colpali) for s in workflow.selections] == [
+        (("tests/a",), "unit", False),
+        (("tests/a",), "colpali", True),
     ]
 
 
@@ -1098,7 +1159,7 @@ def test_every_ci_declared_test_is_reachable(workflows, repo_marker_map) -> None
         repo_marker_map, selections, [tree for tree, _ in EXCLUDED_TREES]
     )
     assert unreachable == [], (
-        f"{len(unreachable)} tests mark themselves {CI_MARKER} yet no CI "
+        f"{len(unreachable)} tests declare themselves CI-runnable yet no CI "
         "selection both names their path and keeps their markers:\n"
         + "\n".join(unreachable)
     )
