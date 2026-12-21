@@ -50,7 +50,7 @@ def _poll_and_return(list_fn, expected: int, timeout: float = 90.0):
     return rows
 
 
-def _init_manager(tenant_id: str, *, shared_memory_vespa, shared_denseon, cm):
+def _init_manager(tenant_id: str, *, shared_memory_vespa, text_embedder_url, cm):
     mm = Mem0MemoryManager(tenant_id=tenant_id)
     mm.initialize(
         backend_host="http://localhost",
@@ -58,9 +58,9 @@ def _init_manager(tenant_id: str, *, shared_memory_vespa, shared_denseon, cm):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -69,7 +69,7 @@ def _init_manager(tenant_id: str, *, shared_memory_vespa, shared_denseon, cm):
 
 
 @pytest.fixture(scope="module")
-def wired_routers(shared_memory_vespa, shared_denseon):
+def wired_routers(shared_memory_vespa, text_embedder_url):
     """Admin + tenant routers wired to real Vespa-mem0 via ASGITransport."""
     Mem0MemoryManager._instances.clear()
     BackendRegistry._backend_instances.clear()
@@ -84,20 +84,20 @@ def wired_routers(shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
 
     system_mgr = _init_manager(
         SYSTEM_TENANT_ID,
         shared_memory_vespa=shared_memory_vespa,
-        shared_denseon=shared_denseon,
+        text_embedder_url=text_embedder_url,
         cm=cm,
     )
     tenant_mgr = _init_manager(
         _TENANT,
         shared_memory_vespa=shared_memory_vespa,
-        shared_denseon=shared_denseon,
+        text_embedder_url=text_embedder_url,
         cm=cm,
     )
 

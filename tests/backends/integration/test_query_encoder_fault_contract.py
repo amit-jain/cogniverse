@@ -210,11 +210,11 @@ def encoder_fault_env(vespa_instance, hung_encoder_service):
             profile_name=profile_name,
             type="document",
             schema_name="agent_memories",
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             embedding_type="dense",
             schema_config={"embedding_dims": 768},
             extra_config={
-                "encoder": "denseon",
+                "encoder": "semantic",
                 "inference_services": {"embedding": service},
             },
         )

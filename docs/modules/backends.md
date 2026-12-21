@@ -758,7 +758,7 @@ failures surface as distinct types (`cogniverse_core.query.encoders`):
   `service`, `endpoint`, and chains the underlying error.
 
 Both encoder branches classify the same way. Dense profiles
-(`embedding_type: "dense"` or `encoder: "denseon"`) resolve their embedder
+(`embedding_type: "dense"` or `encoder: "semantic"`) resolve their embedder
 from the profile's own `inference_services.embedding`, so a profile's
 queries are answered from the space that indexed its documents; profiles
 naming no service use the runtime's configured embedder. An

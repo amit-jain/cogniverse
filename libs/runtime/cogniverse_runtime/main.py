@@ -1393,6 +1393,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ):
         system_config.inference_service_urls = inference_service_urls
         updated = True
+    if library_env["semantic_embed_model"] != system_config.embedding_model:
+        system_config.embedding_model = library_env["semantic_embed_model"]
+        updated = True
     # Orchestrator iterative-loop knobs. Env reads belong here at the
     # startup boundary — the orchestrator itself reads them from
     # SystemConfig (no env access).

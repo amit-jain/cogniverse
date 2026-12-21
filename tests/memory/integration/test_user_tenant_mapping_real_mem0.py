@@ -25,7 +25,7 @@ from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 
-def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
+def _build_manager(*, shared_memory_vespa, text_embedder_url) -> Mem0MemoryManager:
     Mem0MemoryManager._instances.clear()
     BackendRegistry._backend_instances.clear()
     config_store = VespaConfigStore(
@@ -37,7 +37,7 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     mm = Mem0MemoryManager(tenant_id=SYSTEM_TENANT_ID)
@@ -47,9 +47,9 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -60,10 +60,10 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_register_then_lookup_resolves_tenant_real_mem0(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     mapper = UserTenantMapper(mm)
 
@@ -94,7 +94,7 @@ async def test_register_then_lookup_resolves_tenant_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_lookup_resolves_mapping_past_the_hundred_row_page_real_mem0(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """A mapping registered past the store's 100-row page still resolves.
 
@@ -104,7 +104,7 @@ async def test_lookup_resolves_mapping_past_the_hundred_row_page_real_mem0(
     regardless of how full the partition is.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     mapper = UserTenantMapper(mm)
 
@@ -123,13 +123,13 @@ async def test_lookup_resolves_mapping_past_the_hundred_row_page_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_get_tenant_id_exact_match_rejects_substring_user(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """An unregistered user whose id is a substring of a registered user (and
     shares a prefix, so it is the top semantic hit) must NOT inherit the
     registered user's tenant — the lookup matches metadata by equality."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     mapper = UserTenantMapper(mm)
 

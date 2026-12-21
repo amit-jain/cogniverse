@@ -410,8 +410,8 @@ class TestInviteAcrossWorkers:
             if record.startswith("registration_unavailable:")
         ] == [
             "registration_unavailable: RuntimeError: Failed to lazy-init Mem0 for "
-            "tenant __system__: Mem0 lazy-init requires the 'denseon' inference "
-            "service to be present in system_config.inference_service_urls. "
+            "tenant __system__: google/embeddinggemma-2 embeds text and is served by "
+            "the 'vllm_omni_embed' inference service, which is not deployed. "
             "Available: []"
         ]
         assert record["used"] is False

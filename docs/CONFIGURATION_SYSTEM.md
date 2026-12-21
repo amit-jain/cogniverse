@@ -142,7 +142,7 @@ The wiki knowledge base uses a dedicated Vespa schema (`wiki_pages`) per tenant.
 # URL uses ':' as a path delimiter — via backend.get_tenant_schema_name())
 ```
 
-The cluster-wide `wiki_semantic` backend profile (type `"wiki"`, schema `wiki_pages`, embedding model `lightonai/DenseOn` — 768-dim, served by the `denseon` sidecar) lives in `config.json` and is re-affirmed under the system tenant at startup so `WikiManager.search` can resolve it through the shared profile registry.
+The cluster-wide `wiki_semantic` backend profile (type `"wiki"`, schema `wiki_pages`, embedding model `google/embeddinggemma-2` — 768-dim, served by the `vllm_omni_embed` service) lives in `config.json` and is re-affirmed under the system tenant at startup so `WikiManager.search` can resolve it through the shared profile registry.
 
 **Schema file**: `configs/schemas/wiki_pages_schema.json`
 
@@ -164,7 +164,7 @@ The schema stores the following fields:
 | `update_count` | int | Number of times a topic page has been updated |
 | `created_at` | string | ISO-8601 UTC timestamp of first creation |
 | `updated_at` | string | ISO-8601 UTC timestamp of last update |
-| `embedding` | tensor | 768-dim float tensor (shared `SemanticEmbedder` — `lightonai/DenseOn` served by the denseon service) |
+| `embedding` | tensor | 768-dim float tensor of the page's title, question and content (shared `SemanticEmbedder`) |
 
 **WikiManager constructor** (initialized by the runtime on startup):
 

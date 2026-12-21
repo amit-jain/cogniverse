@@ -445,7 +445,7 @@ def _conversation_rows(
 
 def _conversation_tenant(shared_vespa) -> tuple[str, str]:
     """A tenant of its own whose memory schema is deployed, and whose one
-    profile embeds through DenseOn but whose schema is never deployed; returns
+    profile embeds through the text embedder but whose schema is never deployed; returns
     the tenant and the summarizer's fixed answer for it."""
     tenant_id = f"workers{uuid.uuid4().hex[:8]}:unit"
     config_manager = make_config_manager(shared_vespa)
@@ -460,7 +460,7 @@ def _conversation_tenant(shared_vespa) -> tuple[str, str]:
             UNDEPLOYED_PROFILE,
             {
                 **SHIPPED_PROFILES[UNDEPLOYED_PROFILE],
-                "inference_services": {"embedding": "denseon"},
+                "inference_services": {"embedding": "vllm_omni_embed"},
             },
         ),
         tenant_id=tenant_id,
@@ -489,7 +489,7 @@ class TestConversationAcrossWorkers:
         redis_url,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """Consecutive turns of one context alternate between the workers; each
@@ -501,7 +501,9 @@ class TestConversationAcrossWorkers:
         # and stay below the turn count that files a wiki page.
         queries = [f"summarize turn {index}" for index in range(3)]
         env = {
-            "INFERENCE_SERVICE_URLS": json.dumps({"denseon": shared_denseon}),
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": text_embedder_url}
+            ),
             "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
         }
         with _runtime(
@@ -600,7 +602,7 @@ class TestOneStateClientPerWorker:
         own_redis,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """Agent registrations and conversation turn order come from one
@@ -612,7 +614,9 @@ class TestOneStateClientPerWorker:
         context_id = f"pool-{uuid.uuid4().hex}"
         agent = f"pool_agent_{uuid.uuid4().hex[:8]}"
         env = {
-            "INFERENCE_SERVICE_URLS": json.dumps({"denseon": shared_denseon}),
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": text_embedder_url}
+            ),
             "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
         }
         with _runtime(
@@ -691,23 +695,23 @@ class TestWorkflowAcrossWorkers:
         redis_url,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """A deep-research run on one worker is held at its memory search (its
-        embedding request to DenseOn waits at a gate). The other worker streams
+        embedding request waits at a gate). The other worker streams
         its events and records a cancellation; once the search returns, the
         run stops at its next phase boundary on the first worker, and the
         stream on the second ends with the cancellation."""
         tenant_id, _ = _conversation_tenant(shared_vespa)
         workflow_id = f"wf-cross-{uuid.uuid4().hex}"
-        denseon = urlsplit(shared_denseon)
+        embedder = urlsplit(text_embedder_url)
         with HTTPFaultProxy(
-            lambda path: f"{denseon.scheme}://{denseon.netloc}", hold_s=60
+            lambda path: f"{embedder.scheme}://{embedder.netloc}", hold_s=60
         ) as proxy:
             env = {
                 "INFERENCE_SERVICE_URLS": json.dumps(
-                    {"denseon": f"http://127.0.0.1:{proxy.port}{denseon.path}"}
+                    {"vllm_omni_embed": f"http://127.0.0.1:{proxy.port}{embedder.path}"}
                 ),
                 "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
             }

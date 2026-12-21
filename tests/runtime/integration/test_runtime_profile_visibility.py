@@ -243,13 +243,13 @@ def _profile_body(tenant_id: str, profile_name: str, *, deploy_schema: bool) -> 
         "tenant_id": tenant_id,
         "type": "document",
         "schema_name": MEMORY_SCHEMA,
-        "embedding_model": "lightonai/DenseOn",
+        "embedding_model": "google/embeddinggemma-2",
         "pipeline_config": {},
         "strategies": {},
         "embedding_type": "single_vector",
         "model_loader": "embeddinggemma2",
         "schema_config": {"embedding_dims": EMBEDDING_DIMS},
-        "extra_config": {"encoder": "denseon", "default_ranking": "semantic_search"},
+        "extra_config": {"encoder": "semantic", "default_ranking": "semantic_search"},
         "deploy_schema": deploy_schema,
     }
 

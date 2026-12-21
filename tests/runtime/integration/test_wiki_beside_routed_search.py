@@ -3,7 +3,7 @@
 A test-owned Vespa holds the tenants' config, schema registry and adapter
 registry, the document windows fed through each tenant's ingestion backend with
 the served LateOn encoder, and the wiki pages the production WikiManager wrote
-with the served DenseOn embedder. The router and GLiNER answer from recordings
+with the served text embedder. The router and GLiNER answer from recordings
 through the production clients over HTTP.
 """
 
@@ -250,7 +250,7 @@ class Stack:
     config_manager: ConfigManager
     schema_loader: FilesystemSchemaLoader
     adapters: object
-    denseon: object
+    embedder: object
     pages: dict
     filed: dict
     wiki_managers: object
@@ -495,7 +495,7 @@ def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
             config_manager=config_manager,
             schema_loader=schema_loader,
             adapters=adapters,
-            denseon=served_semantic_embedder,
+            embedder=served_semantic_embedder,
             pages={tenant_id: saved for tenant_id, (saved, _) in seeded.items()},
             filed={tenant_id: filed for tenant_id, (_, filed) in seeded.items()},
             wiki_managers=stack_parts["wiki_managers"],
@@ -583,7 +583,7 @@ def _encoder_service(delay_s: float):
 
 
 @contextlib.contextmanager
-def _denseon_at(url: str, served):
+def _embedder_at(url: str, served):
     """The wiki's query embedder served at ``url`` for the block."""
     semantic_embedder.configure_semantic_embedder_defaults(
         remote_url=url, model_name=served.model_id
@@ -750,7 +750,7 @@ async def test_a_failed_wiki_search_is_named_beside_the_routed_hits(stack, caplo
     dispatcher = _dispatcher(stack)
     documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
 
-    with _encoder_service(delay_s=0.0) as stub, _denseon_at(stub, stack.denseon):
+    with _encoder_service(delay_s=0.0) as stub, _embedder_at(stub, stack.embedder):
         reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
 
     reason = (
@@ -777,7 +777,7 @@ async def test_a_wiki_search_past_its_budget_is_named_and_left_behind(
 
     with (
         _encoder_service(delay_s=budget_s + 2.0) as stub,
-        _denseon_at(stub, stack.denseon),
+        _embedder_at(stub, stack.embedder),
     ):
         started = time.perf_counter()
         reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
@@ -1038,9 +1038,9 @@ async def test_a_listed_reply_is_not_filed_and_the_turn_keeps_the_wiki_section(
         backend_port=stack.http_port,
         backend_config_port=stack.http_port + 10991,
         llm_model="openai/no-llm",
-        embedding_model=stack.denseon.model_id,
+        embedding_model=stack.embedder.model_id,
         llm_base_url=f"http://127.0.0.1:{_free_port()}/v1",
-        embedder_base_url=stack.denseon.base_url,
+        embedder_base_url=stack.embedder.base_url,
         config_manager=stack.config_manager,
         schema_loader=stack.schema_loader,
         auto_create_schema=True,

@@ -29,6 +29,7 @@ from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.config.utils import get_config
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ def lazy_init_memory(
     Returns True if the manager ended up with ``mgr.memory`` populated
     (already-initialised counts as True). Raises RuntimeError with the
     underlying cause if initialisation fails for any reason (missing
-    system config, missing llm model id or endpoint, missing denseon URL,
+    system config, missing llm model id or endpoint, no text embedding service,
     Mem0/Vespa init failure).
 
     ``auto_create_schema`` MUST be False on read-only paths. Schema
@@ -87,13 +88,7 @@ def lazy_init_memory(
                 "Mem0 lazy-init needs the LLM endpoint: set "
                 "llm_config.primary.api_base or LLM_ENDPOINT"
             )
-        denseon_url = sc.inference_service_urls.get("denseon")
-        if not denseon_url:
-            raise RuntimeError(
-                "Mem0 lazy-init requires the 'denseon' inference service "
-                f"to be present in system_config.inference_service_urls. "
-                f"Available: {sorted(sc.inference_service_urls)}"
-            )
+        embedder = text_embedder(sc)
 
         init_kwargs: dict[str, Any] = dict(
             backend_host=sc.backend_url,
@@ -101,9 +96,9 @@ def lazy_init_memory(
             backend_config_port=int(os.environ.get("VESPA_CONFIG_PORT", "19071")),
             base_schema_name=MEMORY_BASE_SCHEMA,
             llm_model=model,
-            embedding_model="lightonai/DenseOn",
+            embedding_model=embedder.model,
             llm_base_url=llm_base_url,
-            embedder_base_url=denseon_url,
+            embedder_base_url=embedder.url,
             auto_create_schema=auto_create_schema,
             config_manager=config_manager,
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

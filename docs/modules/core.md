@@ -95,7 +95,7 @@ cogniverse_core/
 │   ├── federation.py            # FederationService (org-trunk + tenant overlays, cross-tenant ACLs)
 │   ├── pinning.py               # PinService, PinQuotas, PinRecord
 │   ├── lifecycle_scheduler.py   # LifecycleScheduler (schema-driven periodic cleanup)
-│   ├── mem0_embedder.py         # DenseOnMem0Embedder (DenseOn prompt + L2-norm adapter for Mem0)
+│   ├── mem0_embedder.py         # TextMem0Embedder (text embedder adapter for Mem0)
 │   ├── backend_config.py        # Memory backend configuration
 │   ├── backend_vector_store.py  # Vector store integration
 │   └── _timestamps.py           # Internal timestamp normalization helpers
@@ -419,13 +419,13 @@ def initialize_memory(
     self,
     agent_name: str,
     tenant_id: str,
-    embedder_base_url: str,          # Required — DenseOn /v1/embeddings endpoint
+    embedder_base_url: str,          # Required — text embedder /v1/embeddings endpoint
     *,
     llm_model: str,                  # Required — no fallback default
     llm_base_url: str,               # Required — the chat model's api_base
     backend_host: str = "localhost",
     backend_port: int = 8080,
-    embedding_model: str = "lightonai/DenseOn",
+    embedding_model: str = "google/embeddinggemma-2",
     llm_api_key: Optional[str] = None,
     config_manager=None,             # Required for schema deployment
     schema_loader=None,              # Required for schema templates
@@ -1138,7 +1138,7 @@ the one place a profile becomes a query encoder; `create_encoder` looks the
 profile up and calls it, `VespaSearchBackend` calls it for a search that
 supplies no encoder, and the search agent's profile fan-out reaches it through
 `build_query_encoder`. A dense profile (`embedding_type: dense` or
-`encoder: denseon`) resolves to `DenseQueryEncoder` over the shared semantic
+`encoder: semantic`) resolves to `DenseQueryEncoder` over the shared semantic
 embedder. Any other profile is encoded with `profile_query_model(profile_config)`
 (`semantic_model`, else `embedding_model`), and
 `query_encoder_identity(profile_config)` tells which profiles share an encoder.
@@ -1208,7 +1208,7 @@ profile when the raiser knows it.
 Every remote query encoder bounds its POST with
 `model_loaders.QUERY_ENCODE_TIMEOUT_S` (30s): the ColPali family through
 `RemoteInferenceClient.query_encode_timeout_s`, ColBERT on the `is_query`
-direction of `/pooling`, EmbeddingGemma 2 through `embed_text`, and DenseOn through
+direction of `/pooling`, EmbeddingGemma 2 through `embed_text`, and dense text through
 `RemoteOpenAIEmbedder.encode(is_query=True)`. The document directions keep
 their own budgets, `DOCUMENT_ENCODE_TIMEOUT_S` (120s) for a text batch and
 `SEGMENT_EMBED_TIMEOUT_S` (600s) for a video segment.
@@ -1407,9 +1407,9 @@ memory.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
-    embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
+    embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
     backend_config_port=19071,                  # Optional, defaults to 19071
@@ -1462,19 +1462,15 @@ whether the tenant partition schema is deployed. `get_all_memories()`
 uses it to return an empty result for schema-less tenants before any
 store read runs.
 
-#### DenseOn embedder adapter
+#### Text embedder adapter
 
-The manager configures Mem0's embedder with the `cogniverse_denseon`
-provider (`memory/mem0_embedder.py`), not Mem0's stock `openai` provider.
-`DenseOnMem0Embedder` wraps `RemoteOpenAIEmbedder` so the DenseOn
-sentence-transformers prompt prefix (`query: ` / `document: `) and
-`normalize_embeddings=True` that the model ships with are restored
-client-side over `/v1/embeddings`. Mem0's `memory_action` selects the
+The manager configures Mem0's embedder with the `cogniverse_text_embedder`
+provider (`memory/mem0_embedder.py`), not Mem0's stock `openai` provider, which
+applies neither the model's prompts nor normalization. `TextMem0Embedder` wraps
+`RemoteOpenAIEmbedder`, which applies both. Mem0's `memory_action` selects the
 prompt: `search` embeds a query, `add`/`update` (and any unspecified
 action) embed a document. A document embed is bounded by
-`MEM0_EMBED_TIMEOUT_S` (60 s); a query embed by the shared query-encode bound. Without this adapter, stored memory vectors
-would silently change value and drift Mem0's `closeness` ranking against
-existing `agent_memories` rows.
+`MEM0_EMBED_TIMEOUT_S` (60 s); a query embed by the shared query-encode bound.
 
 ### Federation: org trunk + tenant overlays
 
@@ -2801,21 +2797,24 @@ settings.
 from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
 
 # Resolution order: explicit remote_url/model_name arg -> the entrypoint's
-# default (COGNIVERSE_SEMANTIC_EMBED_URL, else INFERENCE_SERVICE_URLS["denseon"];
-# COGNIVERSE_SEMANTIC_EMBED_MODEL, else DenseOn) -> SemanticEmbedderNotConfiguredError.
+# default (COGNIVERSE_SEMANTIC_EMBED_URL, else the INFERENCE_SERVICE_URLS entry of
+# the model's service; COGNIVERSE_SEMANTIC_EMBED_MODEL, else embedding_model in
+# config.json) -> SemanticEmbedderNotConfiguredError.
 embedder = get_semantic_embedder()
 vectors = embedder.encode(["find manufacturing defects"], is_query=True)  # (1, D)
+pages = embedder.encode(["The wall clip."], titles=["Snow clip"])  # (1, D)
 
 # Authenticated remote endpoint; the credential is validated, forwarded on
 # every request, and represented only by a digest in the shared cache key.
 modal_embedder = get_semantic_embedder(
+    model_name="lightonai/DenseOn",
     remote_url="https://denseon.modal.run",
 )
 ```
 
 | Class | Backend |
 |---|---|
-| `RemoteOpenAIEmbedder` | Authenticated HTTP client for an OpenAI-compatible `/v1/embeddings` server; Modal URLs use `COGNIVERSE_INFERENCE_API_KEY`, non-Modal URLs may accept an exact bearer `Authorization` mapping, and DenseOn's `query: `/`document: ` prompt prefixes plus L2 normalization are applied client-side |
+| `RemoteOpenAIEmbedder` | Authenticated HTTP client for an OpenAI-compatible `/v1/embeddings` server; Modal URLs use `COGNIVERSE_INFERENCE_API_KEY`, non-Modal URLs may accept an exact bearer `Authorization` mapping, and the model's own prompts (`config/text_embedding.TEXT_PROMPTS`, EmbeddingGemma 2's document prompt carries the title) plus L2 normalization are applied client-side. A text past the served window is cut to it, counted by the server's `/tokenize`, and logged |
 
 Remote instances are cached module-level by `(remote_url, model,
 credential fingerprint)`. Concurrent agents therefore share only clients for the same endpoint, model,

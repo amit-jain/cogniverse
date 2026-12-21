@@ -121,7 +121,7 @@ def two_clusters(vespa_instance, second_vespa):
                 profile_name=profile_name,
                 type="document",
                 schema_name="agent_memories",
-                embedding_model="lightonai/DenseOn",
+                embedding_model="google/embeddinggemma-2",
                 embedding_type="single_vector",
                 schema_config={"embedding_dims": 768},
             ),

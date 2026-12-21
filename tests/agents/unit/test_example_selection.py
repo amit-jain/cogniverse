@@ -720,7 +720,7 @@ def test_dead_port_embedder_raises_runtime_error():
 
 
 def test_embed_texts_sends_canonical_model_and_query_prompt():
-    """The live DenseOn sidecar rejects unknown model names with a 404 and
+    """The live embedding service rejects unknown model names with a 404 and
     silently drifts vectors when the query prompt is missing, so the request
     payload must match the production embedder contract exactly."""
     import json as _json
@@ -761,10 +761,10 @@ def test_embed_texts_sends_canonical_model_and_query_prompt():
             ["alpha caption", "beta caption"],
         )
         assert captured["path"] == "/v1/embeddings"
-        assert captured["payload"]["model"] == "lightonai/DenseOn"
+        assert captured["payload"]["model"] == "google/embeddinggemma-2"
         assert captured["payload"]["input"] == [
-            "query: alpha caption",
-            "query: beta caption",
+            "task: search result | query: alpha caption",
+            "task: search result | query: beta caption",
         ]
         assert vectors == [[1.0, 0.0], [1.0, 0.0]]
     finally:

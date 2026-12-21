@@ -28,11 +28,12 @@ TENANT = "acme:acme"
 MODAL_LM = "https://amit-jain--cogniverse-vllm-llm-student-inference.modal.run"
 
 
-def _dispatcher(monkeypatch, api_base, denseon_url):
+def _dispatcher(monkeypatch, api_base, embedder_url):
     system_config = SimpleNamespace(
         backend_url="http://vespa.internal",
         backend_port=8080,
-        inference_service_urls={"denseon": denseon_url},
+        inference_service_urls={"vllm_omni_embed": embedder_url},
+        embedding_model="google/embeddinggemma-2",
     )
     llm_config = SimpleNamespace(primary=SimpleNamespace(api_base=api_base))
     monkeypatch.setattr(
@@ -48,29 +49,29 @@ def _dispatcher(monkeypatch, api_base, denseon_url):
 
 
 @pytest.mark.parametrize(
-    ("api_base", "denseon_url", "llm_port", "denseon_port"),
+    ("api_base", "embedder_url", "llm_port", "embedder_port"),
     [
-        (MODAL_LM, "https://denseon.internal", 443, 443),
-        (f"{MODAL_LM}/v1", "http://denseon.internal/embed", 443, 80),
+        (MODAL_LM, "https://omni.internal", 443, 443),
+        (f"{MODAL_LM}/v1", "http://omni.internal/embed", 443, 80),
         (
             "http://amit-jain--cogniverse-vllm-llm-student-inference.modal.run",
-            "denseon.internal",
+            "omni.internal",
             80,
             8000,
         ),
         (
             "amit-jain--cogniverse-vllm-llm-student-inference.modal.run:9443/v1",
-            "denseon.internal:9100",
+            "omni.internal:9100",
             9443,
             9100,
         ),
-        (f"{MODAL_LM}:8443/v1", "https://denseon.internal:8001", 8443, 8001),
+        (f"{MODAL_LM}:8443/v1", "https://omni.internal:8001", 8443, 8001),
     ],
 )
 def test_port_comes_from_the_url_then_its_scheme_then_the_service_default(
-    monkeypatch, api_base, denseon_url, llm_port, denseon_port
+    monkeypatch, api_base, embedder_url, llm_port, embedder_port
 ):
-    dispatcher = _dispatcher(monkeypatch, api_base, denseon_url)
+    dispatcher = _dispatcher(monkeypatch, api_base, embedder_url)
 
     assert dispatcher._system_endpoints(TENANT) == {
         "vespa": {"host": "vespa.internal", "port": 8080, "protocol": "tcp"},
@@ -79,9 +80,9 @@ def test_port_comes_from_the_url_then_its_scheme_then_the_service_default(
             "port": llm_port,
             "protocol": "tcp",
         },
-        "denseon": {
-            "host": "denseon.internal",
-            "port": denseon_port,
+        "text_embedder": {
+            "host": "omni.internal",
+            "port": embedder_port,
             "protocol": "tcp",
         },
     }
@@ -93,14 +94,14 @@ def test_an_lm_url_naming_no_scheme_or_port_is_dropped_naming_its_key(
     """The LM client cannot dial a URL with neither, so the pre-flight checks
     no guessed port and says which key to fix."""
     api_base = "amit-jain--cogniverse-vllm-llm-student-inference.modal.run/v1"
-    dispatcher = _dispatcher(monkeypatch, api_base, "denseon.internal:9100")
+    dispatcher = _dispatcher(monkeypatch, api_base, "omni.internal:9100")
 
     with caplog.at_level(logging.WARNING, logger="cogniverse_runtime.agent_dispatcher"):
         endpoints = dispatcher._system_endpoints(TENANT)
 
     assert endpoints == {
         "vespa": {"host": "vespa.internal", "port": 8080, "protocol": "tcp"},
-        "denseon": {"host": "denseon.internal", "port": 9100, "protocol": "tcp"},
+        "text_embedder": {"host": "omni.internal", "port": 9100, "protocol": "tcp"},
     }
     assert [
         r.getMessage()
@@ -114,7 +115,7 @@ def test_an_lm_url_naming_no_scheme_or_port_is_dropped_naming_its_key(
 
 
 def test_https_lm_on_its_allowlisted_port_is_not_drift(monkeypatch):
-    dispatcher = _dispatcher(monkeypatch, f"{MODAL_LM}/v1", "http://denseon:8000")
+    dispatcher = _dispatcher(monkeypatch, f"{MODAL_LM}/v1", "http://omni:8000")
     host = "amit-jain--cogniverse-vllm-llm-student-inference.modal.run"
     dispatcher._sandbox_manager = SimpleNamespace(
         get_policy=lambda agent_name: {

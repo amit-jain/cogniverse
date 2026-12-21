@@ -868,7 +868,7 @@ sequenceDiagram
     Agent->>Memory: add_memory(content, tenant_id="acme",<br/>agent_name="agent")
 
     activate Memory
-    Memory->>Memory: Generate embeddings (DenseOn)
+    Memory->>Memory: Generate embeddings (EmbeddingGemma 2)
     Memory->>Vespa: Store in agent_memories_acme
     Memory-->>Agent: memory_id
     deactivate Memory

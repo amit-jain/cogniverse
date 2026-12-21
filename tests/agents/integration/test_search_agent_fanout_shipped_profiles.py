@@ -30,6 +30,7 @@ from cogniverse_core.common.models.model_loaders import PPLX_PAGE_SERVICE
 from cogniverse_core.query.encoders import SERVICE_TEXT_ENCODERS, QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.text_embedding import embedding_service_spec
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_vespa.query_inputs import query_input_encodings
@@ -49,14 +50,14 @@ EIGHT_BIT_SERVICES = frozenset({PPLX_PAGE_SERVICE})
 ENSEMBLE_LEGS = ["phased_semantic", "acoustic_similarity"]
 SHIPPED_PROFILES[ENSEMBLE_PROFILE]["search_strategies"] = ENSEMBLE_LEGS
 ACTIVE_PROFILE = SHIPPED["default_profiles"]["video"]["profile"]
-DENSE_SERVICE = "denseon"
+DENSE_SERVICE = embedding_service_spec(SHIPPED["embedding_model"]).name
 TENANT = f"fanout{uuid.uuid4().hex[:8]}:unit"
 QUERY = "red kayak river"
 
 
 def _is_dense(profile: dict) -> bool:
     return profile.get("embedding_type") == "dense" or profile.get("encoder") == (
-        "denseon"
+        "semantic"
     )
 
 

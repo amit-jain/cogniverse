@@ -2,7 +2,7 @@
 
 Each process runs the production dispatcher with the production conversation
 ledger on a real Redis and the production ConversationStore on real Mem0
-(Vespa + DenseOn); only the agent's answer is stubbed. Consecutive turns of
+(Vespa + EmbeddingGemma 2); only the agent's answer is stubbed. Consecutive turns of
 one context alternate between the processes, the way replicas and uvicorn
 workers receive them, and every turn must read every turn answered before it
 — including the one whose save is still landing on the other process — and the
@@ -42,7 +42,7 @@ QUERIES = list(REPLIES)
 TOGETHER_AGENT_S = 1.0
 
 
-def _serve_turns(vespa_ports, denseon_url, redis_url, prefix, barrier, conn):
+def _serve_turns(vespa_ports, text_embedder_url, redis_url, prefix, barrier, conn):
     """One runtime process: commands arrive on ``conn`` while the loop keeps
     landing saves in the background."""
     from unittest.mock import AsyncMock, MagicMock
@@ -56,7 +56,9 @@ def _serve_turns(vespa_ports, denseon_url, redis_url, prefix, barrier, conn):
     from cogniverse_runtime.shared_state import connect_shared_state_redis
 
     async def main():
-        mm = _build_manager(shared_memory_vespa=vespa_ports, shared_denseon=denseon_url)
+        mm = _build_manager(
+            shared_memory_vespa=vespa_ports, text_embedder_url=text_embedder_url
+        )
         redis = await connect_shared_state_redis(redis_url)
         dispatcher = AgentDispatcher(
             agent_registry=MagicMock(),
@@ -137,7 +139,7 @@ class _Process:
 
 
 @pytest.fixture
-def two_processes(shared_memory_vespa, shared_denseon, workflow_state_redis_url):
+def two_processes(shared_memory_vespa, text_embedder_url, workflow_state_redis_url):
     context = multiprocessing.get_context("spawn")
     prefix = f"test:conversation:{uuid.uuid4().hex}"
     barrier = context.Barrier(2)
@@ -152,7 +154,7 @@ def two_processes(shared_memory_vespa, shared_denseon, workflow_state_redis_url)
             target=_serve_turns,
             args=(
                 vespa_ports,
-                shared_denseon,
+                text_embedder_url,
                 workflow_state_redis_url,
                 prefix,
                 barrier,
@@ -177,7 +179,7 @@ def two_processes(shared_memory_vespa, shared_denseon, workflow_state_redis_url)
 
 
 def test_alternating_processes_each_read_every_earlier_turn(
-    two_processes, shared_memory_vespa, shared_denseon
+    two_processes, shared_memory_vespa, text_embedder_url
 ):
     first, second = two_processes
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -209,13 +211,13 @@ def test_alternating_processes_each_read_every_earlier_turn(
     assert first.call("drain") is True
     assert second.call("drain") is True
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     assert ConversationStore(mm, TENANT).get_history(ctx) == expected_turns
 
 
 def test_one_context_answered_by_both_processes_at_once_stores_whole_turns(
-    two_processes, shared_memory_vespa, shared_denseon
+    two_processes, shared_memory_vespa, text_embedder_url
 ):
     """Both processes read the context before either is accepted, so both
     answer from no history; both turns are stored, each user turn next to its
@@ -239,7 +241,7 @@ def test_one_context_answered_by_both_processes_at_once_stores_whole_turns(
     assert first.call("drain") is True
     assert second.call("drain") is True
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     in_first = [
         {"role": "user", "content": "in first"},

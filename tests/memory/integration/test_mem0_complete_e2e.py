@@ -25,7 +25,7 @@ from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID
 
 
 @pytest.fixture(scope="module")
-def memory_manager(shared_memory_vespa, shared_denseon):
+def memory_manager(shared_memory_vespa, text_embedder_url):
     """Initialize and return memory manager for all tests."""
     Mem0MemoryManager._instances.clear()
 
@@ -37,9 +37,9 @@ def memory_manager(shared_memory_vespa, shared_denseon):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=shared_memory_vespa["config_manager"],
         schema_loader=shared_memory_vespa["schema_loader"],
@@ -80,23 +80,23 @@ class TestMemorySystemCompleteE2E:
         assert response.status_code == 200
 
     def test_02_schema_deployed(
-        self, memory_manager, shared_memory_vespa, shared_denseon
+        self, memory_manager, shared_memory_vespa, text_embedder_url
     ):
         """Test schema is deployed and accessible with real embeddings"""
         import requests
 
-        # Generate a real embedding via the denseon sidecar (DenseOn,
-        # 768-dim CLS-pooled, OAI /v1/embeddings).
+        # Generate a real embedding via the served text
+        # embedder (768-dim, OAI /v1/embeddings).
         embed_resp = requests.post(
-            f"{shared_denseon}/v1/embeddings",
+            f"{text_embedder_url}/v1/embeddings",
             json={
-                "model": "lightonai/DenseOn",
+                "model": "google/embeddinggemma-2",
                 "input": "test content for schema verification",
             },
             timeout=30,
         )
         assert embed_resp.status_code == 200, (
-            f"DenseOn embedding failed: {embed_resp.status_code}: {embed_resp.text[:200]}"
+            f"Text embedding failed: {embed_resp.status_code}: {embed_resp.text[:200]}"
         )
         real_embedding = embed_resp.json()["data"][0]["embedding"]
         assert len(real_embedding) == 768, (
@@ -365,9 +365,9 @@ class TestMemorySystemCompleteE2E:
         memory_manager.clear_agent_memory("e2e_test_tenant", "stats_test")
 
     def test_10_memory_aware_mixin(
-        self, memory_manager, shared_memory_vespa, shared_denseon
+        self, memory_manager, shared_memory_vespa, text_embedder_url
     ):
-        """Test MemoryAwareMixin with real backend + denseon"""
+        """Test MemoryAwareMixin with real backend + text embedder"""
 
         class TestAgent(MemoryAwareMixin):
             def __init__(self):
@@ -381,9 +381,9 @@ class TestMemorySystemCompleteE2E:
             backend_host=get_backend_host(),
             backend_port=shared_memory_vespa["http_port"],
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
-            embedder_base_url=shared_denseon,
+            embedder_base_url=text_embedder_url,
             config_manager=shared_memory_vespa["config_manager"],
             schema_loader=shared_memory_vespa["schema_loader"],
             backend_config_port=shared_memory_vespa["config_port"],

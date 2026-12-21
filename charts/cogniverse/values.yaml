@@ -1182,9 +1182,9 @@ inference:
   # or any interleaving of them, from vLLM's pooling runner over
   # /v1/embeddings. Served only by the cluster (no Modal app). Video is
   # sampled at 1 fps, at most 32 frames; each frame costs 122 tokens of the
-  # 8192 context.
+  # 8192 context. It also embeds all text (``embedding_model`` in config.json).
   vllm_omni_embed:
-    enabled: false
+    enabled: true
     externalUrl: ""
     engine: vllm_embed
     model: google/embeddinggemma-2

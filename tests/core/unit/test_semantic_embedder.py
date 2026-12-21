@@ -59,8 +59,8 @@ def test_no_url_raises_naming_the_settings_and_loads_nothing(monkeypatch):
 
     assert str(excinfo.value) == (
         "No semantic embedder endpoint is configured: set "
-        "COGNIVERSE_SEMANTIC_EMBED_URL or the 'denseon' entry of "
-        "INFERENCE_SERVICE_URLS"
+        "COGNIVERSE_SEMANTIC_EMBED_URL or the INFERENCE_SERVICE_URLS entry of "
+        "the service that serves embedding_model"
     )
     assert MockST.call_args_list == []
     assert semantic_embedder._cache == {}
@@ -701,18 +701,161 @@ def test_remote_document_encode_prefixes_document_prompt(echo_embed_server):
         np.testing.assert_allclose(np.linalg.norm(v), 1.0, rtol=1e-6)
 
 
+def test_embeddinggemma_reads_its_task_prompt_and_each_documents_title(
+    echo_embed_server,
+):
+    base_url, handler = echo_embed_server
+    embedder = RemoteOpenAIEmbedder(base_url, "google/embeddinggemma-2")
+
+    embedder.encode("which snow clip", is_query=True)
+    embedder.encode("The wall clip.", titles="Snow clip")
+    embedder.encode(["first", "second"], titles=["One", None])
+    embedder.encode(["first", "second"])
+
+    assert handler.received_inputs == [
+        ["task: search result | query: which snow clip"],
+        ["title: Snow clip | text: The wall clip."],
+        ["title: One | text: first", "title: none | text: second"],
+        ["title: none | text: first", "title: none | text: second"],
+    ]
+
+
+def test_titles_must_match_the_texts(echo_embed_server):
+    base_url, handler = echo_embed_server
+    embedder = RemoteOpenAIEmbedder(base_url, "google/embeddinggemma-2")
+
+    with pytest.raises(ValueError):
+        embedder.encode(["first", "second"], titles=["only one"])
+
+    assert handler.received_inputs == []
+
+
+class _WindowHandler(BaseHTTPRequestHandler):
+    """A server with a 100-token window where a token is one character, or two
+    tokens per character in the text's second half."""
+
+    WINDOW = 100
+    requests: list[tuple[str, object]] = []
+
+    def log_message(self, *args):
+        pass
+
+    @staticmethod
+    def tokens(text: str) -> int:
+        return sum(2 if ch == "#" else 1 for ch in text)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status = 200
+        if self.path == "/tokenize":
+            type(self).requests.append(("tokenize", len(body["prompt"])))
+            answer = {
+                "count": self.tokens(body["prompt"]),
+                "max_model_len": self.WINDOW,
+                "tokens": [],
+            }
+        else:
+            type(self).requests.append(("embed", body["input"]))
+            if any(self.tokens(text) > self.WINDOW for text in body["input"]):
+                status = 400
+                answer = {"error": {"param": "input_tokens", "code": 400}}
+            else:
+                answer = {
+                    "data": [
+                        {"index": i, "embedding": [3.0, 4.0]}
+                        for i, _ in enumerate(body["input"])
+                    ]
+                }
+        data = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def window_server():
+    _WindowHandler.requests = []
+    server = HTTPServer(("127.0.0.1", 0), _WindowHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        yield f"http://{host}:{port}", _WindowHandler
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+
+
+def test_a_text_past_the_served_window_is_cut_to_it_and_the_rest_sent_whole(
+    window_server, caplog
+):
+    """The server counts the tokens, so no tokenizer is needed here. The kept
+    part is denser in tokens than the whole, so one proportional cut is not
+    enough."""
+    base_url, handler = window_server
+    embedder = RemoteOpenAIEmbedder(base_url, "google/embeddinggemma-2")
+    long_text = "#" * 60 + "a" * 100
+
+    with caplog.at_level("WARNING"):
+        vectors = embedder.encode(["short", long_text])
+
+    prefix = "title: none | text: "
+    first, second = [body for kind, body in handler.requests if kind == "embed"]
+    assert first == [f"{prefix}short", f"{prefix}{long_text}"]
+    assert second[0] == f"{prefix}short"
+    kept = second[1]
+    assert first[1].startswith(kept)
+    assert handler.tokens(kept) == 98
+    assert handler.tokens(first[1]) == 240
+    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.6, 0.8]], rtol=1e-6)
+    (warning,) = [r for r in caplog.records if "input cut from" in r.message]
+    assert warning.args == (
+        "google/embeddinggemma-2",
+        len(first[1]),
+        240,
+        len(kept),
+        98,
+        100,
+    )
+
+
+def test_a_window_the_server_cannot_report_raises(window_server, monkeypatch):
+    """An overflow whose tokens cannot be counted is an error, not a vector of
+    some other text."""
+    import requests
+
+    base_url, handler = window_server
+    embedder = RemoteOpenAIEmbedder(base_url, "google/embeddinggemma-2")
+    post = embedder._session.post
+
+    def _no_tokenize(url, **kwargs):
+        if url.endswith("/tokenize"):
+            raise requests.ConnectionError("reset")
+        return post(url, **kwargs)
+
+    monkeypatch.setattr(embedder._session, "post", _no_tokenize)
+    with pytest.raises(requests.ConnectionError) as failure:
+        embedder.encode("a" * 200)
+
+    assert str(failure.value) == (
+        f"google/embeddinggemma-2 request to {base_url}/tokenize failed: reset"
+    )
+
+
 def test_mem0_adapter_search_uses_query_prompt(echo_embed_server):
     base_url, handler = echo_embed_server
     from mem0.configs.embeddings.base import BaseEmbedderConfig
 
-    from cogniverse_core.memory.mem0_embedder import DenseOnMem0Embedder
+    from cogniverse_core.memory.mem0_embedder import TextMem0Embedder
 
     cfg = BaseEmbedderConfig(
         model="lightonai/DenseOn",
         openai_base_url=f"{base_url}/v1",
         api_key="denseon",
     )
-    adapter = DenseOnMem0Embedder(cfg)
+    adapter = TextMem0Embedder(cfg)
 
     out = adapter.embed("what is the capital of france", memory_action="search")
 
@@ -725,14 +868,14 @@ def test_mem0_adapter_add_and_update_use_document_prompt(echo_embed_server):
     base_url, handler = echo_embed_server
     from mem0.configs.embeddings.base import BaseEmbedderConfig
 
-    from cogniverse_core.memory.mem0_embedder import DenseOnMem0Embedder
+    from cogniverse_core.memory.mem0_embedder import TextMem0Embedder
 
     cfg = BaseEmbedderConfig(
         model="lightonai/DenseOn",
         openai_base_url=f"{base_url}/v1",
         api_key="denseon",
     )
-    adapter = DenseOnMem0Embedder(cfg)
+    adapter = TextMem0Embedder(cfg)
 
     adapter.embed("user prefers dark mode", memory_action="add")
     adapter.embed("user now prefers light mode", memory_action="update")
@@ -751,19 +894,19 @@ def test_mem0_adapter_registered_provider_resolves(echo_embed_server):
     from mem0.utils.factory import EmbedderFactory
 
     from cogniverse_core.memory.mem0_embedder import (
-        DENSEON_PROVIDER,
-        DenseOnMem0Embedder,
-        register_denseon_provider,
+        TEXT_EMBEDDER_PROVIDER,
+        TextMem0Embedder,
+        register_text_embedder_provider,
     )
 
-    register_denseon_provider()
+    register_text_embedder_provider()
     cfg = {
         "model": "lightonai/DenseOn",
         "openai_base_url": f"{base_url}/v1",
         "api_key": "denseon",
     }
-    embedder = EmbedderFactory.create(DENSEON_PROVIDER, cfg, vector_config=None)
-    assert isinstance(embedder, DenseOnMem0Embedder)
+    embedder = EmbedderFactory.create(TEXT_EMBEDDER_PROVIDER, cfg, vector_config=None)
+    assert isinstance(embedder, TextMem0Embedder)
 
 
 def test_model_name_resolution_prefers_explicit_then_config_then_default():
@@ -788,4 +931,4 @@ def test_model_name_resolution_prefers_explicit_then_config_then_default():
         model_name=None,
     )
     e3 = get_semantic_embedder()
-    assert e3._model == "lightonai/DenseOn"  # type: ignore[attr-defined]
+    assert e3._model == "google/embeddinggemma-2"  # type: ignore[attr-defined]

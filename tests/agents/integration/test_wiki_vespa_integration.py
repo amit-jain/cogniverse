@@ -158,7 +158,7 @@ def wiki_manager(wiki_vespa, served_semantic_embedder):
     the focus of these tests, and _rebuild_index gracefully skips index
     population without hits.
 
-    _generate_embedding reaches the cluster's DenseOn through the shared
+    _generate_embedding reaches the cluster's text model through the shared
     semantic embedder (``served_semantic_embedder``).
     """
     from pathlib import Path

@@ -27,6 +27,9 @@ from cogniverse_agents.background_memory_writes import get_background_memory_wri
 from cogniverse_core.agents.base import ConfigManagerAware
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +318,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         llm_base_url: str,
         backend_host: str = "localhost",
         backend_port: int = 8080,
-        embedding_model: str = "lightonai/DenseOn",
+        embedding_model: str = DEFAULT_TEXT_EMBEDDING_MODEL,
         llm_api_key: Optional[str] = None,
         config_manager=None,
         schema_loader=None,
@@ -329,7 +332,7 @@ class MemoryAwareMixin(ConfigManagerAware):
             agent_name: Name of the agent
             tenant_id: Tenant identifier (REQUIRED - no default)
             embedder_base_url: OpenAI-compatible /v1/embeddings endpoint of
-                the denseon sidecar (separate from the LLM endpoint).
+                the service that serves ``embedding_model``.
             llm_model: LLM model name for memory extraction (REQUIRED - must
                 come from llm_config.primary, no fallback default).
             llm_base_url: OpenAI-compatible LLM endpoint (REQUIRED). ``/v1``

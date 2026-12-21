@@ -154,7 +154,7 @@ def test_a_profile_registered_for_a_tenant_at_runtime_is_searchable_by_it_alone(
         profile_name=profile_name,
         type="document",
         schema_name="agent_memories",
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         embedding_type="single_vector",
         schema_config={"embedding_dims": 768},
     )
@@ -288,7 +288,7 @@ def test_a_profile_updated_for_a_tenant_resolves_with_its_merged_fields(
             profile_name=target_profile,
             type="document",
             schema_name="document_text",
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             embedding_type="single_vector",
             schema_config={"embedding_dims": 768},
         ),
@@ -298,21 +298,21 @@ def test_a_profile_updated_for_a_tenant_resolves_with_its_merged_fields(
 
     resolved = _searched_profiles(temp_config_manager, tenant_id)[target_profile]
     assert resolved["schema_name"] == "document_text"
-    assert resolved["embedding_model"] == "lightonai/DenseOn"
+    assert resolved["embedding_model"] == "google/embeddinggemma-2"
     assert resolved["embedding_type"] == "single_vector"
     assert resolved["schema_config"] == {"embedding_dims": 768}
     assert resolved["type"] == "document"
 
     temp_config_manager.update_backend_profile(
         target_profile,
-        {"embedding_model": "updated/DenseOn"},
+        {"embedding_model": "updated/embedder"},
         base_tenant_id=tenant_id,
         target_tenant_id=tenant_id,
         service="backend",
     )
     assert _searched_profiles(temp_config_manager, tenant_id)[target_profile] == {
         **resolved,
-        "embedding_model": "updated/DenseOn",
+        "embedding_model": "updated/embedder",
     }
 
     assert (

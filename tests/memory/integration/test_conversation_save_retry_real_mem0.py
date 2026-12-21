@@ -5,7 +5,7 @@ fails, the first is already durable, so the contract is: retry the failed
 append inside the save budget, never repeat an append that succeeded, and when
 the reply still cannot be stored keep the user turn and write a durable marker
 row in the assistant's place -- never fabricated assistant prose. Every
-assertion here is on rows read back from real Mem0 (real Vespa + real DenseOn);
+assertion here is on rows read back from real Mem0 (real Vespa + real EmbeddingGemma 2);
 only the assistant append is faulted, through a subclass of the production
 ConversationStore, so the user append, the marker write and the history read
 all run the real code against the real backend.
@@ -100,12 +100,12 @@ def _dispatcher_with_faulty_store(mm, ledger, *, failures, error_factory):
 
 @pytest.mark.asyncio
 async def test_transient_assistant_failure_retries_into_one_clean_pair(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """A blip on the assistant append is retried until it lands, and the user
     turn that already succeeded is never written twice."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     # Two consecutive blips on the reply -- a fixed adversarial count, not one
     # derived from the shipped schedule, so a schedule that stopped retrying
@@ -115,7 +115,7 @@ async def test_transient_assistant_failure_retries_into_one_clean_pair(
         mm,
         conversation_ledger,
         failures=blips,
-        error_factory=lambda: requests.ConnectionError("denseon connection reset"),
+        error_factory=lambda: requests.ConnectionError("embedder connection reset"),
     )
     ctx = f"chat{uuid.uuid4().hex[:10]}"
     seen: list = []
@@ -152,13 +152,13 @@ async def test_transient_assistant_failure_retries_into_one_clean_pair(
 
 @pytest.mark.asyncio
 async def test_exhausted_retries_keep_the_user_turn_and_mark_the_missing_reply(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """When the reply cannot be stored the user turn stays, a durable marker
     names the failure, and the next turn reads an unanswered user message --
     never fabricated assistant prose."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d, store = _dispatcher_with_faulty_store(
         mm,
@@ -241,12 +241,12 @@ async def test_exhausted_retries_keep_the_user_turn_and_mark_the_missing_reply(
 
 @pytest.mark.asyncio
 async def test_a_rejected_write_is_marked_without_a_second_attempt(
-    shared_memory_vespa, shared_denseon, conversation_ledger, caplog
+    shared_memory_vespa, text_embedder_url, conversation_ledger, caplog
 ):
     """A write the backend refused is a verdict, not a blip: it is never
     retried, and the half-turn is marked immediately."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     rejection = (
         "Mem0 insert into agent_memories persisted only 0/1 memories; "
@@ -307,7 +307,7 @@ async def test_a_rejected_write_is_marked_without_a_second_attempt(
 
 @pytest.mark.asyncio
 async def test_retry_schedule_fits_the_measured_save_budget(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """The shipped retry schedule is sized from what a save really costs.
 
@@ -316,7 +316,7 @@ async def test_retry_schedule_fits_the_measured_save_budget(
     margin over a save that it carries today.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     # Three blips: the most the shipped schedule absorbs, so every backoff in
     # it is served and timed.
@@ -384,13 +384,13 @@ async def test_retry_schedule_fits_the_measured_save_budget(
 
 @pytest.mark.asyncio
 async def test_a_marked_half_turn_leaves_a_concurrent_context_untouched(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """Two contexts save at the same time -- proven by a barrier both user
     appends must reach -- and the one whose reply is lost takes the marker
     alone: the other context's turns land in dispatch order, unmarked."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     ctx_a = f"chat{uuid.uuid4().hex[:10]}"
     ctx_b = f"chat{uuid.uuid4().hex[:10]}"

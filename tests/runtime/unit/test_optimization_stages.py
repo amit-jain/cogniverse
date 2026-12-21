@@ -184,7 +184,7 @@ class TestProfileLabelStages:
             TENANT,
             "run-roundtrip",
             lookback_hours=6.0,
-            embedder_url="http://denseon.test:8000",
+            embedder_url="http://embedder.test:8000",
             use_synthetic_data=False,
             max_rounds=4,
         )
@@ -236,7 +236,7 @@ class TestProfileLabelStages:
         } == {
             "tenant_id": TENANT,
             "lookback_hours": 6.0,
-            "embedder_url": "http://denseon.test:8000",
+            "embedder_url": "http://embedder.test:8000",
             "use_synthetic_data": False,
             "max_rounds": 4,
         }
@@ -692,7 +692,7 @@ class TestTriggeredEvaluation:
 
 
 class TestStrategyDistillationEntry:
-    """Mem0 over Vespa and the DenseOn embedder cannot run in a unit test; the
+    """Mem0 over Vespa and the text embedder cannot run in a unit test; the
     memory manager's initialize, read and write are replaced at that boundary,
     and tests/runtime/integration/test_strategy_filter_roundtrip.py drives
     them for real."""
@@ -748,7 +748,7 @@ class TestStrategyDistillationEntry:
             system_config=SystemConfig(
                 backend_url="http://vespa.test",
                 backend_port=8080,
-                inference_service_urls={"denseon": "http://denseon.test:8000"},
+                inference_service_urls={"vllm_omni_embed": "http://embedder.test:8000"},
             ),
             llm_endpoint=LLMEndpointConfig(
                 model="openai/distiller", api_base="http://lm.test:8000/v1"
@@ -777,9 +777,9 @@ class TestStrategyDistillationEntry:
             "backend_host": "http://vespa.test",
             "backend_port": 8080,
             "llm_model": "openai/distiller",
-            "embedding_model": "lightonai/DenseOn",
+            "embedding_model": "google/embeddinggemma-2",
             "llm_base_url": "http://lm.test:8000/v1",
-            "embedder_base_url": "http://denseon.test:8000",
+            "embedder_base_url": "http://embedder.test:8000",
             "config_manager": config_manager,
         }
         assert oc._run_failed({"search": {"status": "success"}, **result}) is False
@@ -810,8 +810,9 @@ class TestStrategyDistillationEntry:
             "strategy_distillation": {
                 "status": "failed",
                 "error": (
-                    "ValueError: Mem0 strategy distillation requires the denseon "
-                    "inference service. Available: []"
+                    "TextEmbedderNotDeployedError: google/embeddinggemma-2 embeds "
+                    "text and is served by the 'vllm_omni_embed' inference "
+                    "service, which is not deployed. Available: []"
                 ),
             }
         }

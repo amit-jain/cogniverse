@@ -888,8 +888,8 @@ class TestSyntheticRuntimeConfig:
         sections = _synthetic_runtime_sections()
         sections["backend"]["profiles"]["video_fixture"].update(
             {
-                "model": "lightonai/DenseOn",
-                "encoder": "denseon",
+                "model": "google/embeddinggemma-2",
+                "encoder": "semantic",
                 "strategy": "semantic_search",
                 "embedding_dims": 768,
             }
@@ -899,8 +899,8 @@ class TestSyntheticRuntimeConfig:
 
         profile = config.backend_config.profiles["video_fixture"]
         assert profile.extra_config == {
-            "model": "lightonai/DenseOn",
-            "encoder": "denseon",
+            "model": "google/embeddinggemma-2",
+            "encoder": "semantic",
             "strategy": "semantic_search",
             "embedding_dims": 768,
         }
@@ -12790,7 +12790,7 @@ class TestModuleOptimization:
                 dataset_name="golden-acme:prod",
             ),
             telemetry_otlp_endpoint="phoenix:4317",
-            embedder_url="http://denseon.test",
+            embedder_url="http://embedder.test",
         )
 
         common = {
@@ -12804,7 +12804,7 @@ class TestModuleOptimization:
                 "entity-extraction",
                 {
                     **common,
-                    "embedder_url": "http://denseon.test",
+                    "embedder_url": "http://embedder.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
                 },
@@ -12813,7 +12813,7 @@ class TestModuleOptimization:
                 "profile",
                 {
                     **common,
-                    "embedder_url": "http://denseon.test",
+                    "embedder_url": "http://embedder.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
                     "run": "unified-run-9",

@@ -379,13 +379,13 @@ def _build_memory_manager(
     vespa_instance,
     config_manager,
     schema_loader,
-    shared_denseon,
+    text_embedder_url,
     *,
     llm_model: str,
     llm_base_url: str,
 ):
     """Real Mem0MemoryManager for tenant ``test:unit`` on the test Vespa,
-    embedding through ``shared_denseon`` and extracting through the given LM."""
+    embedding through ``text_embedder_url`` and extracting through the given LM."""
     from cogniverse_core.memory.manager import Mem0MemoryManager, affirm_memory_profile
 
     Mem0MemoryManager._instances.clear()
@@ -395,15 +395,15 @@ def _build_memory_manager(
     # here, so the fixture does it. A memory init never registers its own.
     affirm_memory_profile(config_manager)
 
-    # Refresh SystemConfig with the denseon URL so AgentDispatcher's
+    # Refresh SystemConfig with the text embedder URL so AgentDispatcher's
     # memory auto-init (which reads ``system_config.inference_service_urls
-    # ["denseon"]``) finds the embedder. The base ``config_manager``
-    # fixture seeds SystemConfig before shared_denseon is up, so the URL
+    # ["vllm_omni_embed"]``) finds the embedder. The base ``config_manager``
+    # fixture seeds SystemConfig before text_embedder_url is up, so the URL
     # would otherwise be missing and ``_init_agent_memory`` silently
     # skips with a warning.
     sys_cfg = config_manager.get_system_config()
     sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["denseon"] = shared_denseon
+    sys_cfg.inference_service_urls["vllm_omni_embed"] = text_embedder_url
     config_manager.set_system_config(sys_cfg)
 
     mm = Mem0MemoryManager(tenant_id="test:unit")
@@ -412,9 +412,9 @@ def _build_memory_manager(
         backend_port=vespa_instance["http_port"],
         backend_config_port=vespa_instance["config_port"],
         llm_model=llm_model,
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=llm_base_url,
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         config_manager=config_manager,
         schema_loader=schema_loader,
         auto_create_schema=True,
@@ -460,15 +460,15 @@ def memory_manager(
     vespa_instance,
     config_manager,
     schema_loader,
-    shared_denseon,
+    text_embedder_url,
     ensure_served_llms,
 ):
-    """Real Mem0MemoryManager backed by test Vespa Docker + denseon.
+    """Real Mem0MemoryManager backed by test Vespa Docker + the served text embedder.
 
     Follows the same pattern as tests/memory/conftest.py shared_memory_vespa.
     Uses the same Vespa instance as search tests. Requires the configured LM endpoint
     for Mem0's LLM-based memory extraction; embeddings go through the
-    denseon sidecar (DenseOn / 768-dim) at shared_denseon.
+    text embedder (768-dim) at text_embedder_url.
 
     ``ensure_served_llms`` is requested here, not left to the ``requires_lm``
     marker: the marker's provisioner is appended to the item's fixture closure
@@ -482,7 +482,7 @@ def memory_manager(
         vespa_instance,
         config_manager,
         schema_loader,
-        shared_denseon,
+        text_embedder_url,
         llm_model=get_llm_model(),
         llm_base_url=get_llm_base_url(),
     )
@@ -494,7 +494,7 @@ def memory_manager(
 
 @pytest.fixture(scope="module")
 def memory_manager_without_lm(
-    vespa_instance, config_manager, schema_loader, shared_denseon
+    vespa_instance, config_manager, schema_loader, text_embedder_url
 ):
     """Real Mem0MemoryManager for writes with ``infer=False`` and searches,
     neither of which calls the LM. Its LM endpoint is a closed port, so any
@@ -510,7 +510,7 @@ def memory_manager_without_lm(
         vespa_instance,
         config_manager,
         schema_loader,
-        shared_denseon,
+        text_embedder_url,
         llm_model="openai/no-llm",
         llm_base_url=f"http://127.0.0.1:{dead_port}/v1",
     )

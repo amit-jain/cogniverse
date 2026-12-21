@@ -31,7 +31,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(scope="module")
-def memory_with_registry(shared_memory_vespa, shared_denseon):
+def memory_with_registry(shared_memory_vespa, text_embedder_url):
     """Real Mem0 manager + the seeded KnowledgeRegistry for schema-aware writes."""
     Mem0MemoryManager._instances.clear()
 
@@ -44,7 +44,7 @@ def memory_with_registry(shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     affirm_memory_profile(cm)
@@ -55,9 +55,9 @@ def memory_with_registry(shared_memory_vespa, shared_denseon):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=True,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

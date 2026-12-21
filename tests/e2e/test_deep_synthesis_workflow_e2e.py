@@ -154,7 +154,9 @@ class TestDeepSynthesisOverHundredDocuments:
                 SystemConfig(
                     backend_url="http://localhost",
                     backend_port=VESPA_HTTP_PORT,
-                    inference_service_urls={"denseon": "http://localhost:33906"},
+                    inference_service_urls={
+                        "vllm_omni_embed": "http://localhost:33903"
+                    },
                 ),
             )
         )
@@ -165,10 +167,10 @@ class TestDeepSynthesisOverHundredDocuments:
             backend_config_port=VESPA_CONFIG_PORT,
             base_schema_name="agent_memories",
             llm_model="google/gemma-4-e4b-it",
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=student_llm.api_base,
             llm_api_key=student_llm.api_key,
-            embedder_base_url="http://localhost:33906",
+            embedder_base_url="http://localhost:33903",
             auto_create_schema=True,
             config_manager=cm,
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

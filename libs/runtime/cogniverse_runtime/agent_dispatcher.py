@@ -81,6 +81,10 @@ if TYPE_CHECKING:
     from cogniverse_runtime.sandbox_manager import SandboxManager
 from cogniverse_foundation.caching import TenantLRUCache, register_tenant_cache
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.text_embedding import (
+    TextEmbedderNotDeployedError,
+    text_embedder,
+)
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
@@ -1524,14 +1528,10 @@ class AgentDispatcher:
         if "/" in model_name:
             model_name = model_name.split("/", 1)[1]
 
-        denseon_url = sys_cfg.inference_service_urls.get("denseon")
-        if not denseon_url:
-            logger.warning(
-                "Memory init for %s skipped: denseon inference service not "
-                "deployed (available: %s)",
-                agent_name,
-                sorted(sys_cfg.inference_service_urls),
-            )
+        try:
+            embedder = text_embedder(sys_cfg)
+        except TextEmbedderNotDeployedError as exc:
+            logger.warning("Memory init for %s skipped: %s", agent_name, exc)
             return
 
         try:
@@ -1547,9 +1547,9 @@ class AgentDispatcher:
                 backend_host=sys_cfg.backend_url,
                 backend_port=sys_cfg.backend_port,
                 llm_model=model_name,
-                embedding_model="lightonai/DenseOn",
+                embedding_model=embedder.model,
                 llm_base_url=llm_base_url,
-                embedder_base_url=denseon_url,
+                embedder_base_url=embedder.url,
                 config_manager=self._config_manager,
                 schema_loader=self._schema_loader,
                 # Honor the agent's deps toggle (SearchAgentDeps sets it) — a
@@ -1615,7 +1615,7 @@ class AgentDispatcher:
 
         These are the destinations the dispatcher already knows the
         agents will reach (Vespa for retrieval, the LLM endpoint for
-        DSPy calls, denseon for embeddings). Used by ``_verify_egress``
+        DSPy calls, the text embedder). Used by ``_verify_egress``
         to drift-check policies. Best-effort and logged: an unreadable system
         config, a missing config key, or an address that does not parse drops
         that endpoint and the verification step skips it, so a drift check
@@ -1704,9 +1704,10 @@ class AgentDispatcher:
                 tenant_id,
                 exc,
             )
-        denseon_url = (sys_cfg.inference_service_urls or {}).get("denseon")
-        if denseon_url:
-            _add("denseon", denseon_url, 8000)
+        try:
+            _add("text_embedder", text_embedder(sys_cfg).url, 8000)
+        except TextEmbedderNotDeployedError as exc:
+            logger.debug("No text embedder endpoint: %s", exc)
         return out
 
     def _egress_kinds_for(self, agent_name: str) -> frozenset:

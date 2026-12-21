@@ -85,7 +85,7 @@ def synthesis_client(captured_inputs):
     # Patch the orchestrator's _process_impl so we don't need a real
     # DeepSynthesisWorkflow run for this forwarding test. Memory init
     # also gets stubbed out — the orchestrator's tenant-aware memory
-    # bootstrap requires a denseon endpoint that isn't part of this
+    # bootstrap requires a text embedder endpoint that isn't part of this
     # test's scope.
     with (
         patch(

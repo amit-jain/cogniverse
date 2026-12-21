@@ -56,8 +56,8 @@ class AudioEmbeddingGenerator:
             clap_model: CLAP model for acoustic embeddings (512-dim)
             semantic_model: Override name for the semantic embedder. When
                 None, the shared ``get_semantic_embedder()`` factory picks
-                a default — DenseOn served by the denseon sidecar, and
-                raises when no embedder URL is configured.
+                the deployment's text model, and raises when no embedder URL
+                is configured.
             clap_endpoint_url: URL of the clap_embed sidecar. When set,
                 acoustic embeddings route over HTTP instead of loading
                 CLAP in-process — the deployed runtime image ships no

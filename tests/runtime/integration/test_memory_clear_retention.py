@@ -68,7 +68,7 @@ def memory_store(shared_vespa):
                 backend_config_port=shared_vespa["config_port"],
                 base_schema_name="agent_memories",
                 llm_model="storage-test-unused",
-                embedding_model="lightonai/DenseOn",
+                embedding_model="google/embeddinggemma-2",
                 llm_base_url="http://127.0.0.1:9",
                 embedder_base_url="http://127.0.0.1:9",
                 auto_create_schema=False,

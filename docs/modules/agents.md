@@ -3332,7 +3332,7 @@ class MemoryAwareMixin:
         llm_base_url: str,           # Required — the chat model's api_base
         backend_host: str = "localhost",
         backend_port: int = 8080,
-        embedding_model: str = "lightonai/DenseOn",
+        embedding_model: str = "google/embeddinggemma-2",
         llm_api_key: Optional[str] = None,
         config_manager=None,
         schema_loader=None,
@@ -3984,7 +3984,7 @@ memory.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
     config_manager=config_manager,

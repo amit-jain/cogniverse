@@ -73,7 +73,7 @@ def _warmup_provenance_schema(mm: Mem0MemoryManager, timeout_s: float = 120.0) -
 
 VESPA_HTTP_PORT = 33080
 VESPA_CONFIG_PORT = 33071
-DENSEON_URL = "http://localhost:33906"
+TEXT_EMBEDDER_URL = "http://localhost:33903"
 # TemporalReasoningAgent reads via FederationService.federated_get_all
 # whose default agent_name is "_promoted". Write under that name.
 PROMOTED_AGENT = "_promoted"
@@ -90,7 +90,7 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
             SystemConfig(
                 backend_url="http://localhost",
                 backend_port=VESPA_HTTP_PORT,
-                inference_service_urls={"denseon": DENSEON_URL},
+                inference_service_urls={"vllm_omni_embed": TEXT_EMBEDDER_URL},
             ),
         )
     )
@@ -101,9 +101,9 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
         backend_config_port=VESPA_CONFIG_PORT,
         base_schema_name="agent_memories",
         llm_model="google/gemma-4-e4b-it",
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url="http://cogniverse-vllm-llm-student.cogniverse:8000/v1",
-        embedder_base_url=DENSEON_URL,
+        embedder_base_url=TEXT_EMBEDDER_URL,
         auto_create_schema=True,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

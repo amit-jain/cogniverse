@@ -180,10 +180,10 @@ def embed_texts(
     endpoint: str,
     texts: List[str],
 ) -> List[List[float]]:
-    """Embed query texts through the production DenseOn embedder.
+    """Embed query texts through the production text embedder.
 
-    Delegates to ``get_semantic_embedder`` so the canonical model name, the
-    DenseOn query prompt, token truncation, auth headers, and normalization
+    Delegates to ``get_semantic_embedder`` so the configured model name, its
+    query prompt, token truncation, auth headers, and normalization
     all match the vectors production stores; a private transport here would
     drift from that contract.
     """

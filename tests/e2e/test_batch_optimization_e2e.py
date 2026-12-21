@@ -502,7 +502,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )
@@ -609,7 +609,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )
@@ -707,7 +707,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )

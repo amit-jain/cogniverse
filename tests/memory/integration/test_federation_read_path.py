@@ -50,7 +50,7 @@ AGENT = "h6_reader"
 
 
 def _build_manager(
-    tenant_id: str, shared_memory_vespa, shared_denseon, *, auto_create: bool
+    tenant_id: str, shared_memory_vespa, text_embedder_url, *, auto_create: bool
 ):
     """Build a per-tenant Mem0 manager. Trunk tenant requires
     auto_create=True so the test deploys the trunk's own per-tenant
@@ -65,7 +65,7 @@ def _build_manager(
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     affirm_memory_profile(cm)
@@ -76,9 +76,9 @@ def _build_manager(
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=auto_create,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -88,14 +88,14 @@ def _build_manager(
 
 
 @pytest.fixture(scope="module")
-def federation_setup(shared_memory_vespa, shared_denseon):
+def federation_setup(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
     tenant_mm = _build_manager(
-        TENANT, shared_memory_vespa, shared_denseon, auto_create=False
+        TENANT, shared_memory_vespa, text_embedder_url, auto_create=False
     )
     # Trunk gets its own per-tenant schema deployed on first init.
     trunk_mm = _build_manager(
-        TRUNK_TENANT, shared_memory_vespa, shared_denseon, auto_create=True
+        TRUNK_TENANT, shared_memory_vespa, text_embedder_url, auto_create=True
     )
     yield tenant_mm, trunk_mm
     try:

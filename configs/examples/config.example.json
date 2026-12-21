@@ -270,7 +270,7 @@
   },
   "search_backend": "vespa",
   "colpali_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-  "embedding_model": "lightonai/DenseOn",
+  "embedding_model": "google/embeddinggemma-2",
   "remote_inference_url": null,
   "evaluators": {
     "visual_judge": {

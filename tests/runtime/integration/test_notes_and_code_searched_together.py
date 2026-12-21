@@ -4,7 +4,7 @@ A test-owned Vespa holds the tenants' config, schema registry and adapter
 registry, the notes fed through each tenant's ingestion backend with the
 served LateOn encoder, the code chunks the code ingestion path cut and fed
 with the served LateOn-Code-edge encoder, and the wiki pages the production
-WikiManager wrote with the served DenseOn embedder. The router and GLiNER
+WikiManager wrote with the served text embedder. The router and GLiNER
 answer from recordings through the production clients over HTTP.
 """
 

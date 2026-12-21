@@ -29,11 +29,8 @@ import threading
 
 import httpx
 
-from cogniverse_core.common.models.model_loaders import (
-    DOCUMENT_ENCODE_TIMEOUT_S,
-    QUERY_ENCODE_TIMEOUT_S,
-)
-from cogniverse_foundation.config.inference_auth import endpoint_root, inference_headers
+from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
+from cogniverse_foundation.config.text_embedding import TextEmbedder, text_embedder
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
 from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
@@ -53,29 +50,31 @@ _DELIVERY_DESCRIPTIONS = {
     "telegram": "send notify message telegram chat alert me",
 }
 
-# Calibrated on DenseOn query/document-prompted embeddings: matching
-# action/destination pairs score ~0.4-0.55, non-matching ~0.0-0.15.
-_DELIVERY_THRESHOLD = 0.3
+# The similarity above which an action names a destination. Each model scores on
+# its own scale, so each has its own: over 22 post-actions EmbeddingGemma 2
+# puts every named destination at 0.734 or more and every other at 0.680 or
+# less; DenseOn puts them at 0.305 or more (one at 0.153) and 0.129 or less.
+_DELIVERY_THRESHOLDS = {
+    "google/embeddinggemma-2": 0.71,
+    "lightonai/DenseOn": 0.3,
+}
 _delivery_embeddings: dict = {}
 
 
-def _embed_text(text: str, denseon_url: str, *, is_query: bool) -> list:
-    """Get a 768-dim DenseOn embedding via the OAI-compatible /v1/embeddings.
+def _delivery_threshold(model: str) -> float:
+    try:
+        return _DELIVERY_THRESHOLDS[model]
+    except KeyError:
+        raise RuntimeError(
+            f"Job delivery routing has no similarity threshold measured for {model}. "
+            f"Measured: {sorted(_DELIVERY_THRESHOLDS)}"
+        ) from None
 
-    Applies the same sentence-transformers prompt prefixes as
-    RemoteOpenAIEmbedder — stock vLLM /v1/embeddings applies none, and
-    unprompted similarities sit on a different scale than the threshold
-    is calibrated for.
-    """
-    prompt = "query: " if is_query else "document: "
-    resp = httpx.post(
-        f"{denseon_url.rstrip('/')}/v1/embeddings",
-        json={"model": "lightonai/DenseOn", "input": f"{prompt}{text}"},
-        headers=dict(inference_headers(endpoint_root(denseon_url))),
-        timeout=QUERY_ENCODE_TIMEOUT_S if is_query else DOCUMENT_ENCODE_TIMEOUT_S,
-    )
-    resp.raise_for_status()
-    return resp.json()["data"][0]["embedding"]
+
+def _embed_text(text: str, embedder: TextEmbedder, *, is_query: bool) -> list:
+    """``text``'s vector from the deployment's text embedder."""
+    client = get_semantic_embedder(model_name=embedder.model, remote_url=embedder.url)
+    return client.encode(text, is_query=is_query).tolist()
 
 
 def _cosine_sim(a: list, b: list) -> float:
@@ -92,7 +91,7 @@ def _cosine_sim(a: list, b: list) -> float:
 _delivery_embeddings_lock = threading.Lock()
 
 
-def _ensure_delivery_embeddings(denseon_url: str) -> None:
+def _ensure_delivery_embeddings(embedder: TextEmbedder) -> None:
     """Lazily compute embeddings for known delivery destinations.
 
     Builds into a local dict and publishes atomically under a lock — a
@@ -106,7 +105,7 @@ def _ensure_delivery_embeddings(denseon_url: str) -> None:
         if _delivery_embeddings:
             return
         built = {
-            dest: _embed_text(desc, denseon_url, is_query=False)
+            dest: _embed_text(desc, embedder, is_query=False)
             for dest, desc in _DELIVERY_DESCRIPTIONS.items()
         }
         # Rebind (atomic) rather than fill in place — readers see either the
@@ -117,19 +116,20 @@ def _ensure_delivery_embeddings(denseon_url: str) -> None:
     )
 
 
-def _detect_deliveries(action: str, denseon_url: str) -> list:
+def _detect_deliveries(action: str, embedder: TextEmbedder) -> list:
     """Detect delivery destinations in a post_action via semantic similarity.
 
     Returns a list of matched destinations (e.g. ["wiki"], ["telegram"],
     ["wiki", "telegram"], or [] for agent-only actions).
     """
-    _ensure_delivery_embeddings(denseon_url)
-    action_emb = _embed_text(action, denseon_url, is_query=True)
+    threshold = _delivery_threshold(embedder.model)
+    _ensure_delivery_embeddings(embedder)
+    action_emb = _embed_text(action, embedder, is_query=True)
 
     matched = []
     for dest, ref_emb in _delivery_embeddings.items():
         sim = _cosine_sim(action_emb, ref_emb)
-        if sim > _DELIVERY_THRESHOLD:
+        if sim > threshold:
             matched.append((dest, sim))
             logger.info(
                 "Detected delivery %r in action %r (sim=%.3f)", dest, action, sim
@@ -282,7 +282,7 @@ async def _execute_action(
     action: str,
     query: str,
     context: str,
-    denseon_url: str,
+    embedder: TextEmbedder,
 ) -> str:
     """Execute a post_action: process through agent if needed, then deliver.
 
@@ -291,7 +291,7 @@ async def _execute_action(
     (e.g. "summarize and send on Telegram") go through orchestrator_agent
     first.
     """
-    deliveries = _detect_deliveries(action, denseon_url)
+    deliveries = _detect_deliveries(action, embedder)
 
     if _is_pure_delivery(action) and deliveries:
         result = context
@@ -332,14 +332,7 @@ async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
     query: str = job["query"]
     post_actions: list = job.get("post_actions", [])
 
-    sys_cfg = cm.get_system_config()
-    denseon_url = sys_cfg.inference_service_urls.get("denseon")
-    if not denseon_url:
-        raise RuntimeError(
-            "Job executor delivery routing requires the denseon inference "
-            "service. Available: "
-            f"{sorted(sys_cfg.inference_service_urls)}"
-        )
+    embedder = text_embedder(cm.get_system_config())
 
     logger.info("Starting job %s for tenant %s — query=%r", job_id, tenant_id, query)
 
@@ -356,7 +349,7 @@ async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
                 action,
                 query,
                 result,
-                denseon_url,
+                embedder,
             )
             logger.info(
                 "Job %s post_action %r result: %s", job_id, action, result[:200]

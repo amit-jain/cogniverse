@@ -2,7 +2,7 @@
 
 Real integration, real content assertion. A profile posted through the HTTP
 admin API is immediately searchable by its tenant through ``POST /search/``,
-with the query embedded by the served DenseOn; another tenant's search is
+with the query embedded by the served text model; another tenant's search is
 refused, and once DELETE /admin/profiles removes it the tenant's search is
 refused too. The shared search backend resolves the searching tenant's
 profiles from the config store per request and never changes its own: its
@@ -45,11 +45,11 @@ def wired_app(
     real_telemetry,
     clean_backend_registry,
     profile_change_events,
-    shared_denseon,
+    text_embedder_url,
 ):
     """FastAPI app with the admin and search routers wired as runtime startup
     wires them, the tenant registry the search route checks, and the served
-    DenseOn the profile's queries are embedded with."""
+    text model the profile's queries are embedded with."""
     admin.set_config_manager(config_manager)
     admin.set_schema_loader(schema_loader)
     previous = (tm._config_manager, tm._schema_loader)
@@ -58,7 +58,7 @@ def wired_app(
     system = config_manager.get_system_config()
     system.inference_service_urls = {
         **system.inference_service_urls,
-        "denseon": shared_denseon,
+        "vllm_omni_embed": text_embedder_url,
     }
     config_manager.set_system_config(system)
 
@@ -204,15 +204,15 @@ def test_admin_profile_post_makes_search_route_return_ingested_doc(
             "tenant_id": tenant_id,
             "type": "document",
             "schema_name": "agent_memories",
-            "embedding_model": "lightonai/DenseOn",
+            "embedding_model": "google/embeddinggemma-2",
             "pipeline_config": {},
             "strategies": {},
             "embedding_type": "single_vector",
             "model_loader": "embeddinggemma2",
             "schema_config": {"embedding_dims": 768},
             "extra_config": {
-                "encoder": "denseon",
-                "inference_services": {"embedding": "denseon"},
+                "encoder": "semantic",
+                "inference_services": {"embedding": "vllm_omni_embed"},
                 "default_ranking": "hybrid",
             },
             "deploy_schema": True,

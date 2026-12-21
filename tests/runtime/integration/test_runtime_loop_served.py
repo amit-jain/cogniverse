@@ -34,7 +34,7 @@ from tests.runtime.integration.test_runtime_worker_processes import (
 
 pytestmark = pytest.mark.integration
 
-SERVICES = ("gliner", "vllm_omni_embed", "denseon")
+SERVICES = ("gliner", "vllm_omni_embed")
 PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 QUERY = "search for animal videos"
 RESEARCH_QUERY = "What visual patterns appear in outdoor activity videos?"

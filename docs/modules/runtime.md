@@ -2829,8 +2829,10 @@ first prompts. `cogniverse_foundation.config.entrypoint_env.resolve_library_env_
 `TELEMETRY_HTTP_ENDPOINT`, `COGNIVERSE_SEMANTIC_EMBED_URL`,
 `COGNIVERSE_SEMANTIC_EMBED_MODEL`, `COGNIVERSE_TENANT_CACHE_CAPACITY`,
 `COGNIVERSE_ORCH_RLM_PROMOTION`, `COGNIVERSE_ORCH_RLM_PROMOTION_FRACTION`,
-and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The semantic embedder
-URL falls back to the `denseon` entry of `INFERENCE_SERVICE_URLS`, and
+and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The text model is
+`embedding_model` in config.json unless `COGNIVERSE_SEMANTIC_EMBED_MODEL` names
+another, its URL falls back to the `INFERENCE_SERVICE_URLS` entry of the service
+that serves it, and
 `cogniverse_runtime.entrypoint_env.configure_runtime_library_defaults` sets it as the embedder default in every
 entrypoint that calls it: the runtime, the ingestion worker, the quality
 monitor, the optimization CLI, tenant provisioning and ACP.

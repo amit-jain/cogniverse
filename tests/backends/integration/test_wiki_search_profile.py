@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.integration]
 
 
 class _FixedEmbedder:
-    """Deterministic stand-in for the DenseOn SemanticEmbedder — one fixed
+    """Deterministic stand-in for the shared SemanticEmbedder — one fixed
     768-d unit vector, so closeness is constant and BM25 ranks the text."""
 
     def encode(self, text, is_query=False):

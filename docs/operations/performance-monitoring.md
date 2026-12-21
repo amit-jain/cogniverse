@@ -231,7 +231,7 @@ selection.
 | Metric | Configuration | Description |
 |--------|--------------|-------------|
 | **Schema per Tenant** | Yes | Each tenant gets dedicated `agent_memories_{tenant_id}` schema |
-| **Embedding Model** | DenseOn (`lightonai/DenseOn`) | 768-dimensional embeddings |
+| **Embedding Model** | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768-dimensional embeddings |
 | **Backend** | Vespa | Persistent storage with vector search |
 | **Isolation** | Per-tenant | Complete memory isolation between tenants |
 

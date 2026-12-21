@@ -17,8 +17,8 @@ from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID
 
 
 @pytest.fixture
-def memory_manager(shared_memory_vespa, shared_denseon):
-    """Create and initialize Mem0 memory manager with shared Vespa + denseon.
+def memory_manager(shared_memory_vespa, text_embedder_url):
+    """Create and initialize Mem0 memory manager with shared Vespa + the served text embedder.
 
     Function-scoped: sibling tests clear the tenant LRU (and build other
     tenants that evict this one), and eviction nulls the instance's memory.
@@ -58,7 +58,7 @@ def memory_manager(shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
@@ -72,7 +72,7 @@ def memory_manager(shared_memory_vespa, shared_denseon):
         config_manager, json.loads((Path("configs") / "config.json").read_text())
     )
 
-    # Initialize with shared Vespa backend (LLM via the configured provider, embeddings via denseon).
+    # Initialize with shared Vespa backend (LLM via the configured provider, embeddings via the served text model).
     # auto_create_schema=False since schema was already deployed by shared_memory_vespa fixture
     manager.initialize(
         backend_host="http://localhost",  # Must include protocol
@@ -80,9 +80,9 @@ def memory_manager(shared_memory_vespa, shared_denseon):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,  # Schema already deployed
         config_manager=config_manager,
         schema_loader=schema_loader,
@@ -443,7 +443,7 @@ class TestMem0VespaIntegration:
 class TestMem0MemoryAwareMixinIntegration:
     """Integration tests for MemoryAwareMixin with real Mem0"""
 
-    def test_mixin_with_real_memory(self, shared_memory_vespa, shared_denseon):
+    def test_mixin_with_real_memory(self, shared_memory_vespa, text_embedder_url):
         """Test MemoryAwareMixin with real Mem0 backend"""
         from pathlib import Path
 
@@ -470,12 +470,12 @@ class TestMem0MemoryAwareMixinIntegration:
             SystemConfig(
                 backend_url="http://localhost",
                 backend_port=shared_memory_vespa["http_port"],
-                inference_service_urls={"denseon": shared_denseon},
+                inference_service_urls={"vllm_omni_embed": text_embedder_url},
             )
         )
         schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 
-        # Initialize memory with shared Vespa ports + denseon
+        # Initialize memory with shared Vespa ports + the served text embedder
         success = agent.initialize_memory(
             agent_name="mixin_test_agent",
             tenant_id="test_tenant",
@@ -483,9 +483,9 @@ class TestMem0MemoryAwareMixinIntegration:
             backend_port=shared_memory_vespa["http_port"],
             backend_config_port=shared_memory_vespa["config_port"],
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
-            embedder_base_url=shared_denseon,
+            embedder_base_url=text_embedder_url,
             config_manager=config_manager,
             schema_loader=schema_loader,
         )
@@ -527,7 +527,7 @@ class TestMem0ProfileRegistrationIntegration:
     """
 
     def test_mem0_add_then_search_returns_the_memory_via_shared_backend(
-        self, shared_memory_vespa, shared_denseon
+        self, shared_memory_vespa, text_embedder_url
     ):
         """Real round-trip: a cached search backend that came up without the
         profile resolves it for a fresh tenant once the startup affirmation
@@ -556,7 +556,7 @@ class TestMem0ProfileRegistrationIntegration:
             SystemConfig(
                 backend_url="http://localhost",
                 backend_port=shared_memory_vespa["http_port"],
-                inference_service_urls={"denseon": shared_denseon},
+                inference_service_urls={"vllm_omni_embed": text_embedder_url},
             )
         )
 
@@ -598,9 +598,9 @@ class TestMem0ProfileRegistrationIntegration:
             backend_config_port=shared_memory_vespa["config_port"],
             base_schema_name="agent_memories",
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
-            embedder_base_url=shared_denseon,
+            embedder_base_url=text_embedder_url,
             auto_create_schema=False,  # fixture pre-deployed the schema
             config_manager=config_manager,
             schema_loader=schema_loader,
@@ -722,7 +722,7 @@ class TestGetAllMemoriesServerSideFilter:
 
 @pytest.mark.integration
 def test_first_init_for_a_tenant_writes_nothing_to_the_system_config(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """Memory init resolves its profile from the shipped config and writes none.
 
@@ -757,7 +757,7 @@ def test_first_init_for_a_tenant_writes_nothing_to_the_system_config(
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     # Startup affirms the profile once; the init must then find it, not write it.
@@ -789,9 +789,9 @@ def test_first_init_for_a_tenant_writes_nothing_to_the_system_config(
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name=MEMORY_BASE_SCHEMA,
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=True,
         config_manager=config_manager,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

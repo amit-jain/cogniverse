@@ -17,7 +17,7 @@ Cogniverse runs five classes of inference services:
 |---|---|
 | **LLMs** (chat / generation) | Agent reasoning, query enhancement, distillation. Two tiers: a small **student** model used at runtime, and a larger **teacher** model used only during DSPy optimization (`BootstrapFewShot`'s `teacher_settings`). |
 | **Visual / multimodal embeddings** | ColPali/ColQwen (one pod, one model, shared by both retrieval families) for video/image patch embeddings, EmbeddingGemma 2 for single-vector video-chunk and audio embeddings. |
-| **Text embeddings** | ColBERT-style late-interaction (LateOn, served by the PyLate sidecar) for documents/code, DenseOn (ModernBERT, served by vLLM) for query/single-vector text. |
+| **Text embeddings** | ColBERT-style late-interaction (LateOn, served by the PyLate sidecar) for documents/code, EmbeddingGemma 2 for memories, wiki pages and job actions, DenseOn (ModernBERT, served by vLLM) as the model `embedding_model` can name instead. |
 | **Audio (ASR + acoustic embeddings)** | Whisper transcription of audio files; CLAP for a joint audio/text acoustic embedding space. |
 | **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), GLiClass index routing with per-tenant LoRA adapters, InsightFace face embeddings (knowledge-graph face clustering). |
 
@@ -359,6 +359,12 @@ text plus `is_query`; no prefixes or token IDs are built client-side.
 DenseOn uses the same vLLM pooling runner as the ColBERT path, but
 `vllm_embed` pools to a single dense vector per input (no per-token
 reshape), matching DenseOn's dense-retrieval semantics.
+
+`embedding_model` in config.json names the one model that embeds a deployment's
+text. To use DenseOn, serve it (`inference.denseon.enabled=true`), set
+`embedding_model` and the `wiki_semantic` profile's `embedding_model` to
+`lightonai/DenseOn`, and re-embed what is stored: vectors of two models are not
+comparable.
 
 ### pplx-embed (single-vector text, stored as 8-bit values)
 
@@ -704,7 +710,7 @@ Setting a non-empty `inference.<svc>.externalUrl` (an absolute https URL, e.g.
 `https://<workspace>--cogniverse-<svc>.modal.run`):
 
 - keeps the service's entry in `INFERENCE_SERVICE_URLS`, pointed at the
-  external URL (for denseon, `COGNIVERSE_SEMANTIC_EMBED_URL` follows too);
+  external URL;
 - skips the local Deployment, Service, and model-cache PVC, drops the service
   from the local image build, and removes it as a startup-sequence gate;
 - leaves every other service's rendering unchanged.

@@ -21,6 +21,11 @@ import sys
 
 import pytest
 
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    embedding_service_spec,
+)
+
 _REAP_REPORT = pytest.StashKey[str | None]()
 
 
@@ -116,11 +121,13 @@ def gliner_url(remote_inference):
 
 @pytest.fixture(scope="module")
 def served_semantic_embedder(remote_inference):
-    """Point the shared semantic embedder at the cluster's DenseOn, the way the
+    """Point the shared semantic embedder at the cluster's text model, the way the
     runtime entrypoint configures it, and restore the prior defaults after."""
     from cogniverse_core.common.models import semantic_embedder as module
 
-    endpoint = remote_inference.resolve("denseon")
+    endpoint = remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    )
     original = (module._CONFIGURED_REMOTE_URL, module._CONFIGURED_MODEL_NAME)
     module.configure_semantic_embedder_defaults(
         remote_url=endpoint.base_url, model_name=endpoint.model_id

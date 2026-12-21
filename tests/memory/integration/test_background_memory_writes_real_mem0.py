@@ -1,8 +1,8 @@
 """Agent memory writes run in the background against real Mem0.
 
-Real Vespa and real DenseOn back the Mem0 store. Outcome writes are stored as
-written, so the one boundary call a write makes is its DenseOn embed; this
-module puts a proxy in front of the real DenseOn that can hold a write's embed,
+Real Vespa and real EmbeddingGemma 2 back the Mem0 store. Outcome writes are stored as
+written, so the one boundary call a write makes is its embedding; this
+module puts a proxy in front of the real embedder that can hold a write's embed,
 fail it, or count how many reach it at once, and passes every search embed
 straight through. Mem0's model points at a port nothing listens on: a write
 that called it would fail. The agent path is DocumentAgent's real
@@ -44,13 +44,13 @@ from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID, MEMORY_TENANT_I
 
 pytestmark = [pytest.mark.integration]
 
-# The search itself is one real memory read (DenseOn embed + Vespa query);
+# The search itself is one real memory read (embed + Vespa query);
 # a write held at the embedder is held far longer than this.
 RESPONSE_BOUND_S = 20.0
 SHORT_EMBED_TIMEOUT_S = 3.0
 EMBED_HOLD_LIMIT_S = 120.0
-# What a write embeds: the outcome statement under DenseOn's document prompt.
-_WRITE_PREFIX = "document: SUCCESS - Successfully answered: "
+# What a write embeds: the outcome statement under the text model's document prompt.
+_WRITE_PREFIX = "title: none | text: SUCCESS - Successfully answered: "
 
 
 def _token() -> str:
@@ -79,7 +79,7 @@ def _dead_port_url() -> str:
 
 
 class _ControlledEmbedder:
-    """Proxy to the real DenseOn ``/v1/embeddings``.
+    """Proxy to the real embedder's ``/v1/embeddings``.
 
     A write's embed (``_WRITE_PREFIX``) is counted and is subject to ``hold``
     (parked until ``release``) and ``fail`` (answered with a 500); every other
@@ -192,7 +192,7 @@ def _hit() -> DocumentResult:
     )
 
 
-def _config_manager(shared_memory_vespa, shared_denseon) -> ConfigManager:
+def _config_manager(shared_memory_vespa, text_embedder_url) -> ConfigManager:
     config_manager = ConfigManager(
         store=VespaConfigStore(
             backend_url="http://localhost",
@@ -203,7 +203,7 @@ def _config_manager(shared_memory_vespa, shared_denseon) -> ConfigManager:
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     return config_manager
@@ -221,7 +221,7 @@ def _initialize(agent, *, tenant_id, shared_memory_vespa, embedder, agent_name):
         llm_model="bgmem-unused",
         llm_base_url=_dead_port_url(),
         llm_api_key="bgmem-stub",
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         embedder_base_url=embedder.url,
         config_manager=_config_manager(shared_memory_vespa, embedder.url),
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -240,7 +240,7 @@ def _memoryless(agent_cls):
 
 
 def _document_agent(*, shared_memory_vespa, embedder, agent_name):
-    """A DocumentAgent whose memory is real Mem0 over real Vespa + DenseOn,
+    """A DocumentAgent whose memory is real Mem0 over real Vespa + EmbeddingGemma 2,
     embedding through ``embedder``; only its document backend is stubbed."""
     agent = _memoryless(DocumentAgent)
 
@@ -264,27 +264,27 @@ def _document_agent(*, shared_memory_vespa, embedder, agent_name):
 
 
 @pytest.fixture
-async def memory_env(shared_memory_vespa, shared_denseon):
-    async for env in _memory_env(shared_memory_vespa, shared_denseon):
+async def memory_env(shared_memory_vespa, text_embedder_url):
+    async for env in _memory_env(shared_memory_vespa, text_embedder_url):
         yield env
 
 
 @pytest.fixture
 async def memory_env_with_short_embed_timeout(
-    shared_memory_vespa, shared_denseon, monkeypatch
+    shared_memory_vespa, text_embedder_url, monkeypatch
 ):
     """``memory_env`` whose write embeds time out after
     ``SHORT_EMBED_TIMEOUT_S`` instead of the shipped bound."""
     from cogniverse_core.memory import mem0_embedder
 
     monkeypatch.setattr(mem0_embedder, "MEM0_EMBED_TIMEOUT_S", SHORT_EMBED_TIMEOUT_S)
-    async for env in _memory_env(shared_memory_vespa, shared_denseon):
+    async for env in _memory_env(shared_memory_vespa, text_embedder_url):
         yield env
 
 
-async def _memory_env(shared_memory_vespa, shared_denseon):
+async def _memory_env(shared_memory_vespa, text_embedder_url):
     assert await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S) is True
-    embedder = _ControlledEmbedder(shared_denseon)
+    embedder = _ControlledEmbedder(text_embedder_url)
     embedder.thread.start()
     Mem0MemoryManager._instances.clear()
     agent_name = f"bg_memory_{uuid.uuid4().hex[:8]}"
@@ -531,12 +531,12 @@ class _FakeHit:
 
 
 @pytest.fixture
-async def shared_search_agent(shared_memory_vespa, shared_denseon):
+async def shared_search_agent(shared_memory_vespa, text_embedder_url):
     """One SearchAgent instance serving two tenants, as a shared agent does:
     each request binds its tenant's memory on it. Memory is real Mem0 over
-    real Vespa + DenseOn; only the video search backend is stubbed."""
+    real Vespa + EmbeddingGemma 2; only the video search backend is stubbed."""
     assert await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S) is True
-    embedder = _ControlledEmbedder(shared_denseon)
+    embedder = _ControlledEmbedder(text_embedder_url)
     embedder.thread.start()
     Mem0MemoryManager._instances.clear()
     agent_name = f"bg_shared_{uuid.uuid4().hex[:8]}"

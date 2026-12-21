@@ -32,6 +32,9 @@ from cogniverse_core.memory._timestamps import to_epoch_seconds
 from cogniverse_core.registries.backend_registry import leased_backend
 from cogniverse_foundation.caching import TenantLRUCache
 from cogniverse_foundation.config.llm_factory import resolve_inference_api_key
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +74,11 @@ class MemoryProfileMissingError(RuntimeError):
     """
 
 
-def build_memory_profile(base_schema_name: str, embedding_dims: int) -> Dict[str, Any]:
+def build_memory_profile(
+    base_schema_name: str,
+    embedding_dims: int,
+    embedding_model: str = DEFAULT_TEXT_EMBEDDING_MODEL,
+) -> Dict[str, Any]:
     """Backend profile registered for the agent-memory schema.
 
     Shape matches ``BackendProfileConfig.to_dict()`` so it survives the
@@ -79,10 +86,10 @@ def build_memory_profile(base_schema_name: str, embedding_dims: int) -> Dict[str
     """
     return {
         "type": "memory",
-        "model": "lightonai/DenseOn",
-        "embedding_model": "lightonai/DenseOn",
+        "model": embedding_model,
+        "embedding_model": embedding_model,
         "embedding_dims": embedding_dims,
-        "encoder": "denseon",
+        "encoder": "semantic",
         "strategy": "semantic_search",
         "schema_name": base_schema_name,
         "embedding_type": "dense",
@@ -107,7 +114,12 @@ def affirm_memory_profile(
 
     config_manager.add_backend_profile(
         BackendProfileConfig.from_dict(
-            base_schema_name, build_memory_profile(base_schema_name, embedding_dims)
+            base_schema_name,
+            build_memory_profile(
+                base_schema_name,
+                embedding_dims,
+                config_manager.get_system_config().embedding_model,
+            ),
         ),
         tenant_id=SYSTEM_TENANT_ID,
         service="backend",
@@ -321,13 +333,11 @@ class Mem0MemoryManager:
             backend_port: Backend data endpoint port
             llm_model: LLM model name for memory extraction
             embedding_model: Embedding model name for memory search
-                (DenseOn served by the colbert_pylate sidecar in dense mode)
             llm_base_url: LLM endpoint URL. Any OpenAI-compatible server
                 (OAI-compat local servers, OpenAI, hosted) works. ``/v1`` suffix is
                 added automatically when missing.
             embedder_base_url: OpenAI-compatible /v1/embeddings endpoint —
-                separate from the LLM endpoint because the embedder always
-                runs DenseOn on the dedicated denseon sidecar pod.
+                the service that serves ``embedding_model``.
             config_manager: ConfigManager instance
             schema_loader: SchemaLoader instance
             llm_api_key: Explicit key for ``llm_base_url``. None resolves
@@ -337,7 +347,7 @@ class Mem0MemoryManager:
             base_schema_name: Base schema name (default: agent_memories)
             auto_create_schema: Auto-deploy tenant schema if not exists
             embedding_dims: Embedder output dimension the vector store is
-                configured with (default 768 for DenseOn)
+                configured with (default 768)
 
         Raises:
             ValueError: If tenant_id not set
@@ -521,25 +531,21 @@ class Mem0MemoryManager:
             "temperature": 0.1,
         }
 
-        # The embedder targets DenseOn's /v1/embeddings endpoint, independent
-        # of the LLM provider (different pods, different models). Route through
-        # the cogniverse DenseOn adapter rather than Mem0's stock openai
-        # embedder so the sentence-transformers prompt prefix + L2-normalization
-        # the pylate sidecar applied are restored client-side; otherwise stored
-        # memory vectors drift against existing agent_memories rows.
+        # Mem0's stock openai embedder applies neither the model's prompts nor
+        # normalization, so memories go through the shared text embedder.
         from cogniverse_core.memory.mem0_embedder import (
-            DENSEON_PROVIDER,
-            register_denseon_provider,
+            TEXT_EMBEDDER_PROVIDER,
+            register_text_embedder_provider,
         )
 
-        register_denseon_provider()
+        register_text_embedder_provider()
         embedder_url = embedder_base_url.rstrip("/")
         if not embedder_url.endswith("/v1"):
             embedder_url = f"{embedder_url}/v1"
         embedder_provider_config = {
             "model": bare_model_name(embedding_model),
             "openai_base_url": embedder_url,
-            "api_key": "denseon",
+            "api_key": "text-embedder",
         }
 
         # All supported LLM backends (OAI-compat local servers, OpenAI, hosted) speak
@@ -559,7 +565,7 @@ class Mem0MemoryManager:
                 "config": llm_provider_config,
             },
             "embedder": {
-                "provider": DENSEON_PROVIDER,
+                "provider": TEXT_EMBEDDER_PROVIDER,
                 "config": embedder_provider_config,
             },
             "vector_store": {

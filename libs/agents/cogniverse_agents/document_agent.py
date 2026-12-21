@@ -149,7 +149,7 @@ class DocumentAgentDeps(AgentDeps):
         None, description="LLM API base URL for memory"
     )
     memory_embedder_base_url: Optional[str] = Field(
-        None, description="OAI /v1/embeddings URL of the denseon sidecar"
+        None, description="OAI /v1/embeddings URL of the text embedder"
     )
     memory_config_manager: Any = Field(None, description="ConfigManager for memory")
     memory_schema_loader: Any = Field(None, description="SchemaLoader for memory")

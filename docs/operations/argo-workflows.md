@@ -406,7 +406,7 @@ Each firing invokes `python -m cogniverse_runtime.job_executor --job-id <id> --t
 
 1. Reads the job's `query` + `post_actions` back out of `ConfigStore`.
 2. Routes the query through the orchestrator agent to get a result.
-3. For each `post_action` string (e.g. `"save to wiki"`, `"send me a summary on Telegram"`), routes it through the orchestrator and, using DenseOn embedding similarity against destination keyword phrases (threshold `0.3`), delivers the result to the detected destination (wiki, Telegram) — or just produces the result with no delivery if no destination matches (e.g. `"create a detailed report"`).
+3. For each `post_action` string (e.g. `"save to wiki"`, `"send me a summary on Telegram"`), routes it through the orchestrator and, using the text embedder's similarity to destination keyword phrases (a threshold per model: `0.71` for EmbeddingGemma 2), delivers the result to the detected destination (wiki, Telegram) — or just produces the result with no delivery if no destination matches (e.g. `"create a detailed report"`).
 
 ```bash
 # Create a scheduled job

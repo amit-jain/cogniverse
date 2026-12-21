@@ -342,18 +342,6 @@ spec:
         {{- end }}
         - name: INFERENCE_HEALTH_BOOT_DEADLINE_SECONDS
           value: {{ default 120 .Values.runtime.inferenceHealthBootDeadlineSeconds | quote }}
-        # Route semantic text embeddings to the denseon sidecar (DenseOn
-        # via the colbert_pylate sidecar in mode=dense).
-        {{- if .Values.inference.denseon.enabled }}
-        - name: COGNIVERSE_SEMANTIC_EMBED_URL
-          {{- if .Values.inference.denseon.externalUrl }}
-          value: {{ .Values.inference.denseon.externalUrl | quote }}
-          {{- else }}
-          value: "http://{{ $fullName }}-denseon:{{ .Values.inference.denseon.service.port }}"
-          {{- end }}
-        - name: COGNIVERSE_SEMANTIC_EMBED_MODEL
-          value: {{ .Values.inference.denseon.model | quote }}
-        {{- end }}
         {{- if .Values.runtime.sandbox.enabled }}
         - name: COGNIVERSE_SANDBOX_ENABLED
           value: "true"

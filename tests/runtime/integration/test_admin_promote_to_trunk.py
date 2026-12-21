@@ -41,7 +41,7 @@ TRUNK_TENANT = org_trunk_tenant_id(TENANT)
 
 
 @pytest.fixture(scope="module")
-def trunk_setup(vespa_instance, shared_denseon, memory_manager):
+def trunk_setup(vespa_instance, text_embedder_url, memory_manager):
     """Initialise the org-trunk Mem0 manager so promotion has a target.
 
     The tenant Mem0 manager comes from the runtime conftest's
@@ -59,7 +59,7 @@ def trunk_setup(vespa_instance, shared_denseon, memory_manager):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=vespa_instance["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     trunk_mm = Mem0MemoryManager(tenant_id=TRUNK_TENANT)
@@ -69,9 +69,9 @@ def trunk_setup(vespa_instance, shared_denseon, memory_manager):
         backend_config_port=vespa_instance["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=True,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

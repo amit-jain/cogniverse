@@ -53,6 +53,7 @@ from cogniverse_foundation.config.inference_auth import inference_headers
 from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
 )
+from cogniverse_foundation.config.text_embedding import TEXT_PROMPTS
 
 # Per-query text-encode budget on the search hot path. One text forward pass
 # is tens of milliseconds, so this ceiling fails a hung sidecar fast instead
@@ -320,7 +321,7 @@ def char_windows(text: str, size: int) -> List[Tuple[int, int]]:
 OMNI_EMBED_SERVICE = "vllm_omni_embed"
 # EmbeddingGemma 2's retrieval query prefix. Video and audio documents are
 # embedded bare: the model takes task prefixes on text only.
-OMNI_QUERY_PROMPT = "task: search result | query: "
+OMNI_QUERY_PROMPT = TEXT_PROMPTS["google/embeddinggemma-2"].query
 OMNI_MODALITIES = frozenset({"video", "audio", "image"})
 OMNI_AUDIO_SAMPLE_RATE = 16000
 # Both acoustic embedders see audio in windows of at most this length: CLAP

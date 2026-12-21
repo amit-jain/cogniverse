@@ -822,7 +822,7 @@ memory_mgr.initialize(
     backend_host=system_config["backend_url"],
     backend_port=system_config["backend_port"],
     llm_model=memory_config["llm_model"],
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url=memory_config["llm_base_url"],
     embedder_base_url=memory_config["embedder_base_url"],  # DenseOn /v1
     base_schema_name="agent_memories",  # Base schema (becomes agent_memories_acme_acme)

@@ -139,9 +139,9 @@ memory_manager.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
-    embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
+    embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
     # Enables schema enforcement (provenance + trust + reconciliation)
@@ -777,9 +777,9 @@ memory_acme.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
-    embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
+    embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
 )
@@ -789,9 +789,9 @@ memory_globex.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
-    embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
+    embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
 )

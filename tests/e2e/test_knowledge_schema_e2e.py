@@ -9,7 +9,7 @@ Exercises the shipped knowledge subsystem against the deployed e2e stack:
   * pin survives a lifecycle scheduler tick (admin pin route + scheduler).
 
 Mem0MemoryManager is built in-process and pointed at the deployed cluster's
-Vespa NodePort + denseon NodePort — the same pattern integration tests use,
+Vespa NodePort + text embedder NodePort — the same pattern integration tests use,
 but here run against the actual cogniverse up cluster (not a per-test Vespa
 container). Every test mints a fresh ``unique_id("know_")`` tenant.
 """
@@ -55,10 +55,10 @@ from tests.e2e.tenants import unique_id
 # chart's canonical NodePorts (see E2E_HOST_PORTS in cluster.py), so the e2e
 # stack never collides with a dev cluster on 8080/28xxx. Every localhost URL
 # here uses the 33xxx side: 33080 -> Vespa /query/, 33071 -> Vespa /config,
-# 33906 -> denseon.
+# 33903 -> the text embedder.
 VESPA_HTTP_PORT = 33080
 VESPA_CONFIG_PORT = 33071
-DENSEON_URL = "http://localhost:33906"
+TEXT_EMBEDDER_URL = "http://localhost:33903"
 
 
 def _build_manager(tenant_id: str) -> Mem0MemoryManager:
@@ -66,7 +66,7 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
 
     Uses ``auto_create_schema=True`` so the per-test tenant gets its
     ``agent_memories_<tenant>`` schema deployed on first use. Mem0's
-    embedder hits the in-cluster denseon sidecar via the host NodePort.
+    embedder hits the in-cluster text embedder via the host NodePort.
     The LLM is unused here (every write uses ``infer=False``).
     """
     Mem0MemoryManager._instances.clear()
@@ -82,7 +82,7 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
             SystemConfig(
                 backend_url="http://localhost",
                 backend_port=VESPA_HTTP_PORT,
-                inference_service_urls={"denseon": DENSEON_URL},
+                inference_service_urls={"vllm_omni_embed": TEXT_EMBEDDER_URL},
             ),
         )
     )
@@ -95,9 +95,9 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
         # LLM never invoked (we use infer=False everywhere); the
         # embedder is the only inference-side dependency.
         llm_model="google/gemma-4-e4b-it",
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url="http://cogniverse-vllm-llm-student.cogniverse:8000/v1",
-        embedder_base_url=DENSEON_URL,
+        embedder_base_url=TEXT_EMBEDDER_URL,
         auto_create_schema=True,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

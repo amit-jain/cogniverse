@@ -176,7 +176,7 @@ def test_lookback_mode_forwards_embedder_url(monkeypatch, mode, worker_attr):
             "--lookback-hours",
             "2.5",
             "--embedder-url",
-            "http://denseon.test:8000",
+            "http://embedder.test:8000",
             *_run_args(mode),
         ],
     )
@@ -184,7 +184,7 @@ def test_lookback_mode_forwards_embedder_url(monkeypatch, mode, worker_attr):
     assert rec.calls == 1
     assert rec.args == ()
     assert rec.kwargs == _expected_lookback_kwargs(
-        worker_attr, "http://denseon.test:8000"
+        worker_attr, "http://embedder.test:8000"
     )
 
 
@@ -474,7 +474,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
             "--lookback-hours",
             "3",
             "--embedder-url",
-            "http://denseon.test",
+            "http://embedder.test",
             *_run_args(mode),
             "--options",
             json.dumps(
@@ -498,7 +498,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
             dataset_name="golden-acme:acme",
         ),
         "telemetry_otlp_endpoint": None,
-        "embedder_url": "http://denseon.test",
+        "embedder_url": "http://embedder.test",
     }
 
 
@@ -759,7 +759,7 @@ class TestConfigErrorExitsCleanly:
         assert message == "log_dir: an explicit directory is required"
 
 
-_DENSEON_URL = "http://cogniverse-denseon:8000"
+_EMBEDDER_URL = "http://cogniverse-vllm-omni-embed:8000"
 
 
 @pytest.mark.parametrize("mode,worker_attr", _LOOKBACK_MODES)
@@ -767,12 +767,15 @@ def test_lookback_mode_derives_embedder_url_from_inference_service_urls(
     monkeypatch, mode, worker_attr
 ):
     """The scheduled (Argo) path passes no --embedder-url; main() must hand the
-    denseon entry of INFERENCE_SERVICE_URLS to the worker, or any pool above
+    text model's INFERENCE_SERVICE_URLS entry to the worker, or any pool above
     trainset_cap fails with 'training selection requires --embedder-url'."""
     monkeypatch.setenv(
         "INFERENCE_SERVICE_URLS",
         json.dumps(
-            {"denseon": _DENSEON_URL, "gliner": "http://cogniverse-gliner:8080"}
+            {
+                "vllm_omni_embed": _EMBEDDER_URL,
+                "gliner": "http://cogniverse-gliner:8080",
+            }
         ),
     )
     rec = _Recorder(_OK)
@@ -791,14 +794,16 @@ def test_lookback_mode_derives_embedder_url_from_inference_service_urls(
     )
     assert code == 0
     assert rec.calls == 1
-    assert rec.kwargs == _expected_lookback_kwargs(worker_attr, _DENSEON_URL)
+    assert rec.kwargs == _expected_lookback_kwargs(worker_attr, _EMBEDDER_URL)
 
 
 @pytest.mark.parametrize("mode,worker_attr", _LOOKBACK_MODES)
 def test_explicit_embedder_url_overrides_inference_service_urls(
     monkeypatch, mode, worker_attr
 ):
-    monkeypatch.setenv("INFERENCE_SERVICE_URLS", json.dumps({"denseon": _DENSEON_URL}))
+    monkeypatch.setenv(
+        "INFERENCE_SERVICE_URLS", json.dumps({"vllm_omni_embed": _EMBEDDER_URL})
+    )
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
@@ -811,19 +816,19 @@ def test_explicit_embedder_url_overrides_inference_service_urls(
             "--lookback-hours",
             "2.5",
             "--embedder-url",
-            "http://denseon.test:8000",
+            "http://embedder.test:8000",
             *_run_args(mode),
         ],
     )
     assert code == 0
     assert rec.calls == 1
     assert rec.kwargs == _expected_lookback_kwargs(
-        worker_attr, "http://denseon.test:8000"
+        worker_attr, "http://embedder.test:8000"
     )
 
 
 @pytest.mark.parametrize("mode,worker_attr", _LOOKBACK_MODES)
-def test_inference_service_urls_without_denseon_leaves_embedder_url_unset(
+def test_inference_service_urls_without_the_text_model_leaves_embedder_url_unset(
     monkeypatch, mode, worker_attr
 ):
     monkeypatch.setenv(

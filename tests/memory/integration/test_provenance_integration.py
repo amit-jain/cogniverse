@@ -92,7 +92,7 @@ class _UpdateDecisionLLM:
 
 
 @pytest.fixture(scope="module")
-def memory_env(shared_memory_vespa, shared_denseon):
+def memory_env(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
 
     def upstream(path):
@@ -113,7 +113,7 @@ def memory_env(shared_memory_vespa, shared_denseon):
             SystemConfig(
                 backend_url="http://127.0.0.1",
                 backend_port=proxy.port,
-                inference_service_urls={"denseon": shared_denseon},
+                inference_service_urls={"vllm_omni_embed": text_embedder_url},
             )
         )
         mm = Mem0MemoryManager(tenant_id=TENANT)
@@ -124,9 +124,9 @@ def memory_env(shared_memory_vespa, shared_denseon):
             backend_config_port=proxy.port,
             base_schema_name="agent_memories",
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
-            embedder_base_url=shared_denseon,
+            embedder_base_url=text_embedder_url,
             auto_create_schema=True,
             config_manager=cm,
             schema_loader=schema_loader,
@@ -137,7 +137,7 @@ def memory_env(shared_memory_vespa, shared_denseon):
             proxy=proxy,
             config_manager=cm,
             schema_loader=schema_loader,
-            denseon=shared_denseon,
+            text_embedder=text_embedder_url,
         )
 
         try:
@@ -492,9 +492,9 @@ def test_walker_rejects_primary_with_missing_indexed_provenance(memory_env):
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=False,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,
@@ -761,9 +761,9 @@ def test_repair_serializes_with_second_manager_for_same_storage_tenant(
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=False,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,
@@ -839,9 +839,9 @@ def test_provenance_dropping_update_serializes_with_a_peer_repair(
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=False,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,
@@ -926,9 +926,9 @@ def test_provenance_free_update_serializes_with_a_peer_provenance_write(
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=False,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,
@@ -1068,9 +1068,9 @@ def _peer_manager(memory_env, canonical_tenant):
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=False,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,
@@ -1524,9 +1524,9 @@ def test_repair_preserves_unrelated_memory_and_distinct_tenant(memory_env):
         backend_config_port=memory_env.proxy.port,
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=memory_env.denseon,
+        embedder_base_url=memory_env.text_embedder,
         auto_create_schema=True,
         config_manager=memory_env.config_manager,
         schema_loader=memory_env.schema_loader,

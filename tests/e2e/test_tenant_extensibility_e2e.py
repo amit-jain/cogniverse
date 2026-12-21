@@ -46,18 +46,18 @@ from tests.e2e.test_cronworkflow_execution_e2e import (
 
 VESPA_URL = "http://localhost:33080"
 
-# DenseOn (768-dim, ModernBERT) served by vLLM (inference.denseon, vllm_embed).
-# k3s NodePort wired in chart values: inference.denseon.service.nodePort.
-DENSEON_URL = "http://localhost:33906"
+# EmbeddingGemma 2 (768-d) served by vLLM; the k3s NodePort is
+# inference.vllm_omni_embed.service.nodePort.
+TEXT_EMBEDDER_URL = "http://localhost:33903"
 # The namespace the runtime submits CronWorkflows into, as the chart sets it.
 WORKFLOW_NAMESPACE = get_workflow_settings().namespace
 
 
 def _embed(text: str) -> list:
-    """Get a 768-dim DenseOn embedding for semantic similarity checks."""
+    """Get a 768-dim EmbeddingGemma 2 embedding for semantic similarity checks."""
     r = httpx.post(
-        f"{DENSEON_URL}/v1/embeddings",
-        json={"model": "lightonai/DenseOn", "input": text},
+        f"{TEXT_EMBEDDER_URL}/v1/embeddings",
+        json={"model": "google/embeddinggemma-2", "input": text},
         timeout=30,
     )
     return r.json()["data"][0]["embedding"]
@@ -491,7 +491,7 @@ class TestTenantMemories:
 
         text = "I prefer using ColPali over CLIP for video retrieval"
         # Memory add makes an LLM extraction call per text (gemma4:e2b on
-        # CPU takes ~60-90s) plus embedding via DenseOn, so a 60s
+        # CPU takes ~60-90s) plus one embedding, so a 60s
         # client timeout was tight.
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -567,7 +567,7 @@ class TestTenantMemories:
         _assert_memory_backend_ready(owned_tenant)
 
         # Memory add makes an LLM extraction call per text (gemma4:e2b on
-        # CPU takes ~60-90s) plus embedding via DenseOn, so a 60s
+        # CPU takes ~60-90s) plus one embedding, so a 60s
         # client timeout was tight.
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             seeded = client.post(
@@ -594,7 +594,7 @@ class TestTenantMemories:
         _assert_memory_backend_ready(owned_tenant)
 
         # Memory add makes an LLM extraction call per text (gemma4:e2b on
-        # CPU takes ~60-90s) plus embedding via DenseOn, so a 60s
+        # CPU takes ~60-90s) plus one embedding, so a 60s
         # client timeout was tight.
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             seeded = client.post(
@@ -729,7 +729,7 @@ class TestAdminMemoryManagement:
         _assert_memory_backend_ready(owned_tenant)
 
         # Memory add makes an LLM extraction call per text (gemma4:e2b on
-        # CPU takes ~60-90s) plus embedding via DenseOn, so a 60s
+        # CPU takes ~60-90s) plus one embedding, so a 60s
         # client timeout was tight.
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -752,7 +752,7 @@ class TestAdminMemoryManagement:
         _assert_memory_backend_ready(owned_tenant)
 
         # Memory add makes an LLM extraction call per text (gemma4:e2b on
-        # CPU takes ~60-90s) plus embedding via DenseOn, so a 60s
+        # CPU takes ~60-90s) plus one embedding, so a 60s
         # client timeout was tight.
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             seeded = client.post(
