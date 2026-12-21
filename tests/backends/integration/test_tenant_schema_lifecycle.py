@@ -287,14 +287,16 @@ class TestSchemaRegistryDeployment:
 
         backend = get_backend("deploy_orphan_a")
         peer = "deploy_orphan_b"
-        b_full = "video_colpali_smol500_mv_frame_deploy_orphan_b_deploy_orphan_b"
+        b_full = "video_embeddinggemma2_sv_chunk_30s_deploy_orphan_b_deploy_orphan_b"
 
         # Peer B: deploy, then tombstone only the registry entry — leaving B
         # live in Vespa but unregistered (the orphan state).
-        backend.schema_registry.deploy_schema(peer, "video_colpali_smol500_mv_frame")
+        backend.schema_registry.deploy_schema(
+            peer, "video_embeddinggemma2_sv_chunk_30s"
+        )
         peer_info = backend.schema_registry.get_tenant_schemas(peer)[0]
         backend.schema_registry.unregister_schema(
-            peer, "video_colpali_smol500_mv_frame"
+            peer, "video_embeddinggemma2_sv_chunk_30s"
         )
 
         try:
@@ -305,7 +307,7 @@ class TestSchemaRegistryDeployment:
             # Deploying tenant A must refuse rather than force-drop the orphan.
             with pytest.raises(BackendDeploymentError):
                 backend.schema_registry.deploy_schema(
-                    "deploy_orphan_a", "video_colpali_smol500_mv_frame"
+                    "deploy_orphan_a", "video_embeddinggemma2_sv_chunk_30s"
                 )
 
             # The peer orphan's schema — and therefore every document it holds
@@ -358,9 +360,9 @@ class TestSchemaRegistryDeletion:
         backend = get_backend("del_round_trip")
 
         backend.schema_registry.deploy_schema(
-            "del_round_trip", "video_colpali_smol500_mv_frame"
+            "del_round_trip", "video_embeddinggemma2_sv_chunk_30s"
         )
-        full_name = "video_colpali_smol500_mv_frame_del_round_trip_del_round_trip"
+        full_name = "video_embeddinggemma2_sv_chunk_30s_del_round_trip_del_round_trip"
 
         # Sanity: schema is deployed in Vespa.
         deployed_before = backend.schema_manager.list_deployed_document_types()
@@ -397,10 +399,10 @@ class TestSchemaRegistryDeletion:
         """
         backend = get_backend("del_orphan")
         tenant_id = "del_orphan"
-        full_name = "video_colpali_smol500_mv_frame_del_orphan_del_orphan"
+        full_name = "video_embeddinggemma2_sv_chunk_30s_del_orphan_del_orphan"
 
         backend.schema_registry.deploy_schema(
-            tenant_id, "video_colpali_smol500_mv_frame"
+            tenant_id, "video_embeddinggemma2_sv_chunk_30s"
         )
         deployed_before = backend.schema_manager.list_deployed_document_types()
         assert full_name in deployed_before, "setup failure — schema not deployed"
@@ -408,7 +410,7 @@ class TestSchemaRegistryDeletion:
         # Force registry-only tombstone (no redeploy) → orphan in Vespa.
         # This is what an interrupted cleanup leaves behind.
         backend.schema_registry.unregister_schema(
-            tenant_id, "video_colpali_smol500_mv_frame"
+            tenant_id, "video_embeddinggemma2_sv_chunk_30s"
         )
         assert backend.schema_registry.get_tenant_schemas(tenant_id) == [], (
             "setup failure — registry still has the entry"
@@ -447,10 +449,10 @@ class TestSchemaRegistryDeletion:
         backend = get_backend("schema_only_tenant")
         tenant_id = "schema_only_tenant"
         backend.schema_registry.deploy_schema(
-            tenant_id, "video_colpali_smol500_mv_frame"
+            tenant_id, "video_embeddinggemma2_sv_chunk_30s"
         )
         full_name = (
-            "video_colpali_smol500_mv_frame_schema_only_tenant_schema_only_tenant"
+            "video_embeddinggemma2_sv_chunk_30s_schema_only_tenant_schema_only_tenant"
         )
         deployed = backend.schema_manager.list_deployed_document_types()
         assert full_name in deployed, "setup failure — schema not deployed"
@@ -487,14 +489,14 @@ class TestSchemaRegistryDeletion:
 
         backend = get_backend("victim_a")
         peer_tenant = "victim_b"
-        a_full = "video_colpali_smol500_mv_frame_victim_a_victim_a"
-        b_full = "video_colpali_smol500_mv_frame_victim_b_victim_b"
+        a_full = "video_embeddinggemma2_sv_chunk_30s_victim_a_victim_a"
+        b_full = "video_embeddinggemma2_sv_chunk_30s_victim_b_victim_b"
 
         backend.schema_registry.deploy_schema(
-            "victim_a", "video_colpali_smol500_mv_frame"
+            "victim_a", "video_embeddinggemma2_sv_chunk_30s"
         )
         backend.schema_registry.deploy_schema(
-            peer_tenant, "video_colpali_smol500_mv_frame"
+            peer_tenant, "video_embeddinggemma2_sv_chunk_30s"
         )
 
         # Capture the peer's registry record BEFORE we tombstone it so the
@@ -502,7 +504,7 @@ class TestSchemaRegistryDeletion:
         # this the peer orphan blocks every later test in the module.
         peer_info = backend.schema_registry.get_tenant_schemas(peer_tenant)[0]
         backend.schema_registry.unregister_schema(
-            peer_tenant, "video_colpali_smol500_mv_frame"
+            peer_tenant, "video_embeddinggemma2_sv_chunk_30s"
         )
 
         try:
@@ -557,19 +559,19 @@ class TestBulkTenantDelete:
         backend = get_backend("bulk_a")
 
         backend.schema_registry.deploy_schema(
-            "bulk_a", "video_colpali_smol500_mv_frame"
+            "bulk_a", "video_embeddinggemma2_sv_chunk_30s"
         )
         backend.schema_registry.deploy_schema(
-            "bulk_b", "video_colpali_smol500_mv_frame"
+            "bulk_b", "video_embeddinggemma2_sv_chunk_30s"
         )
-        a_full = "video_colpali_smol500_mv_frame_bulk_a_bulk_a"
-        b_full = "video_colpali_smol500_mv_frame_bulk_b_bulk_b"
+        a_full = "video_embeddinggemma2_sv_chunk_30s_bulk_a_bulk_a"
+        b_full = "video_embeddinggemma2_sv_chunk_30s_bulk_b_bulk_b"
 
         backend.schema_registry.unregister_schema(
-            "bulk_a", "video_colpali_smol500_mv_frame"
+            "bulk_a", "video_embeddinggemma2_sv_chunk_30s"
         )
         backend.schema_registry.unregister_schema(
-            "bulk_b", "video_colpali_smol500_mv_frame"
+            "bulk_b", "video_embeddinggemma2_sv_chunk_30s"
         )
 
         deployed_before = backend.schema_manager.list_deployed_document_types()
@@ -687,7 +689,7 @@ class TestSharedSchemaRegistry:
         )
 
         backend_a.schema_registry.deploy_schema(
-            "shared_a", "video_colpali_smol500_mv_frame"
+            "shared_a", "video_embeddinggemma2_sv_chunk_30s"
         )
         peer_view = backend_b.schema_registry.get_tenant_schemas("shared_a")
         assert peer_view, (
@@ -695,7 +697,7 @@ class TestSharedSchemaRegistry:
             "via backend_a — singleton sharing is broken or each "
             "registry holds its own in-memory cache."
         )
-        assert peer_view[0].base_schema_name == "video_colpali_smol500_mv_frame"
+        assert peer_view[0].base_schema_name == "video_embeddinggemma2_sv_chunk_30s"
 
 
 @pytest.mark.integration
@@ -719,7 +721,9 @@ class TestDeleteSchemaDirect:
     def test_delete_schema_refuses_empty_inputs(self, get_backend):
         backend = get_backend("guard_empty")
         with pytest.raises(ValueError, match="tenant_id is required"):
-            backend.schema_manager.delete_schema("", "video_colpali_smol500_mv_frame")
+            backend.schema_manager.delete_schema(
+                "", "video_embeddinggemma2_sv_chunk_30s"
+            )
         with pytest.raises(ValueError, match="base_schema_name is required"):
             backend.schema_manager.delete_schema("guard_empty", "")
 
@@ -727,15 +731,15 @@ class TestDeleteSchemaDirect:
         """Deploy → delete_schema → schema gone from Vespa AND tombstoned."""
         backend = get_backend("single_delete")
         backend.schema_registry.deploy_schema(
-            "single_delete", "video_colpali_smol500_mv_frame"
+            "single_delete", "video_embeddinggemma2_sv_chunk_30s"
         )
-        full_name = "video_colpali_smol500_mv_frame_single_delete_single_delete"
+        full_name = "video_embeddinggemma2_sv_chunk_30s_single_delete_single_delete"
 
         deployed = backend.schema_manager.list_deployed_document_types()
         assert full_name in deployed
 
         removed = backend.schema_manager.delete_schema(
-            "single_delete", "video_colpali_smol500_mv_frame"
+            "single_delete", "video_embeddinggemma2_sv_chunk_30s"
         )
         assert removed == full_name
 
@@ -772,7 +776,7 @@ class TestDeleteFailureSemantics:
         """
         backend = get_backend("vespa_fail")
         backend.schema_registry.deploy_schema(
-            "vespa_fail", "video_colpali_smol500_mv_frame"
+            "vespa_fail", "video_embeddinggemma2_sv_chunk_30s"
         )
         assert backend.schema_registry.get_tenant_schemas("vespa_fail")
 
@@ -807,9 +811,9 @@ class TestDeleteFailureSemantics:
         """
         backend = get_backend("tombstone_fail")
         backend.schema_registry.deploy_schema(
-            "tombstone_fail", "video_colpali_smol500_mv_frame"
+            "tombstone_fail", "video_embeddinggemma2_sv_chunk_30s"
         )
-        full_name = "video_colpali_smol500_mv_frame_tombstone_fail_tombstone_fail"
+        full_name = "video_embeddinggemma2_sv_chunk_30s_tombstone_fail_tombstone_fail"
         assert full_name in backend.schema_manager.list_deployed_document_types()
 
         original_unregister = backend.schema_registry.unregister_schema

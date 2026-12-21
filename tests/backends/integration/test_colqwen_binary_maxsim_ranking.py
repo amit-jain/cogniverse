@@ -59,7 +59,7 @@ from cogniverse_vespa.search_backend import (
 )
 from tests.utils.vespa_test_helpers import make_config_manager, schema_tensor_dim
 
-pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
+pytestmark = [pytest.mark.colpali, pytest.mark.integration, pytest.mark.ci_fast]
 
 BASE_SCHEMA = "video_colpali_smol500_mv_frame"
 SCHEMAS_DIR = Path("configs/schemas")

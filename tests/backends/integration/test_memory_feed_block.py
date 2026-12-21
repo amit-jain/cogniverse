@@ -52,7 +52,7 @@ from tests.utils.vespa_test_helpers import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
 
-BASE_SCHEMA = "image_colpali_mv"
+BASE_SCHEMA = "image_embeddinggemma2_sv"
 SCHEMAS_DIR = Path("configs/schemas")
 CONTAINER_MEMORY = "6g"
 # Below the 2.2% of 6 GiB a freshly started search process holds.
@@ -81,8 +81,8 @@ def _refusal(doc_id: str) -> re.Pattern:
 
 
 def _axis_embedding(axis: int) -> np.ndarray:
-    emb = np.zeros((4, 320), dtype=np.float32)
-    emb[:, axis] = 1.0
+    emb = np.zeros(768, dtype=np.float32)
+    emb[axis] = 1.0
     return emb
 
 
@@ -165,22 +165,27 @@ def _agent(vespa: dict, tenant: str) -> ImageSearchAgent:
         deps=ImageSearchDeps(
             vespa_endpoint=f"http://localhost:{vespa['http_port']}",
             tenant_id=tenant,
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile=BASE_SCHEMA,
+            image_schema=BASE_SCHEMA,
             deployed_image_schema=True,
             encoder_config=shipped_profiles_config(),
             schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
+            config_manager=make_config_manager(vespa),
+            backend_config={
+                "url": "http://localhost",
+                "port": vespa["http_port"],
+                "config_port": vespa["config_port"],
+                "schema_name": BASE_SCHEMA,
+                "backend": shipped_profiles_config()["backend"],
+            },
         )
     )
 
 
 def _ranked(agent: ImageSearchAgent, axis: int) -> list[str]:
     hits = asyncio.run(
-        agent._search_vespa(
-            query_embedding=_axis_embedding(axis),
-            query_text="",
-            ranking="float_float",
-            limit=10,
+        agent._search_backend_mode(
+            "", strategy=None, limit=10, query_embeddings=_axis_embedding(axis)
         )
     )
     return [hit.image_id for hit in hits]

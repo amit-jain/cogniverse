@@ -28,6 +28,7 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from cogniverse_vespa.search_timeout import SearchTimedOut
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
@@ -42,7 +43,7 @@ SCHEMAS_DIR = Path("configs/schemas")
 SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ]
-MV_PROFILE = "video_colpali_smol500_mv_frame"
+MV_PROFILE = "lateon_mv"
 ANN_PROFILE = "video_embeddinggemma2_sv_chunk_6s"
 ANN_WIDE_PROFILE = "embeddinggemma2_wide_candidates"
 TEXT_PROFILE = "document_text_semantic"
@@ -125,11 +126,11 @@ def _wait_for_count(port: int, schema: str, expected: int) -> None:
     raise AssertionError(f"{schema} holds {count} documents, expected {expected}")
 
 
-def _patch_tensors(x: float, y: float, dim: int):
+def _token_tensors(x: float, y: float, dim: int):
     vector = np.zeros(dim, dtype=np.float32)
     vector[0], vector[1] = x, y
     binary = np.packbits((vector > 0).astype(np.uint8)).astype(np.int8)
-    return {"0": vector.tolist()}, {"0": binary.tolist()}
+    return {"blocks": {"0": vector.tolist()}}, {"blocks": {"0": binary.tolist()}}
 
 
 def _dense_tensors(offset_axis: int, offset: float):
@@ -148,6 +149,17 @@ def _video_fields(source_id: str, title: str, index: int, embedding, binary) -> 
         "start_time": float(index),
         "end_time": float(index + 1),
         "audio_transcript": title,
+        "embedding": embedding,
+        "embedding_binary": binary,
+    }
+
+
+def _passage_fields(source_id: str, title: str, index: int, embedding, binary) -> dict:
+    return {
+        "text_id": source_id,
+        "title": title,
+        "chunk_index": index,
+        "full_text": title,
         "embedding": embedding,
         "embedding_binary": binary,
     }
@@ -173,30 +185,30 @@ def mv_corpus(vespa_instance, config_manager):
     dim = schema_tensor_dim(MV_PROFILE, "embedding")
     fed = 0
     for i in range(401):
-        tensors = _patch_tensors(1.0, 1.0 - 0.001 * i, dim)
+        tensors = _token_tensors(1.0, 1.0 - 0.001 * i, dim)
         _feed(
             port,
             schema,
             f"bigdom_{i:03d}",
-            _video_fields("bigdom", "bigcorpus harbour ferry", i, *tensors),
+            _passage_fields("bigdom", "bigcorpus harbour ferry", i, *tensors),
         )
         fed += 1
     for j, source_id in enumerate(BIG_OTHERS):
-        tensors = _patch_tensors(0.5, 0.5 - 0.05 * j, dim)
+        tensors = _token_tensors(0.5, 0.5 - 0.05 * j, dim)
         _feed(
             port,
             schema,
             f"{source_id}_000",
-            _video_fields(source_id, "bigcorpus minority ferry", 0, *tensors),
+            _passage_fields(source_id, "bigcorpus minority ferry", 0, *tensors),
         )
         fed += 1
     for i in range(18):
-        tensors = _patch_tensors(1.0, 1.0 - 0.01 * i, dim)
+        tensors = _token_tensors(1.0, 1.0 - 0.01 * i, dim)
         _feed(
             port,
             schema,
             f"smalldom_{i:02d}",
-            _video_fields(
+            _passage_fields(
                 "smalldom", f"smallcorpus harbour harbour d{i:02d}", i, *tensors
             ),
         )
@@ -205,11 +217,11 @@ def mv_corpus(vespa_instance, config_manager):
         port,
         schema,
         "smallother_00",
-        _video_fields(
+        _passage_fields(
             "smallother",
             "smallcorpus harbour lighthouse beacon",
             0,
-            *_patch_tensors(0.5, 0.5, dim),
+            *_token_tensors(0.5, 0.5, dim),
         ),
     )
     fed += 1
@@ -219,11 +231,11 @@ def mv_corpus(vespa_instance, config_manager):
                 port,
                 schema,
                 f"{source_id}_{index}",
-                _video_fields(
+                _passage_fields(
                     source_id,
                     "tiecorpus",
                     index,
-                    *_patch_tensors(0.7, 0.7, dim),
+                    *_token_tensors(0.7, 0.7, dim),
                 ),
             )
             fed += 1
@@ -232,7 +244,9 @@ def mv_corpus(vespa_instance, config_manager):
             port,
             schema,
             f"{source_id}_0",
-            _video_fields(source_id, "cutoffcorpus", 0, *_patch_tensors(0.7, 0.7, dim)),
+            _passage_fields(
+                source_id, "cutoffcorpus", 0, *_token_tensors(0.7, 0.7, dim)
+            ),
         )
         fed += 1
     _wait_for_count(port, schema, fed)
@@ -420,9 +434,10 @@ def _mv_query(top_k: int, tag: str, strategy: str = "float_float", **extra) -> d
         MV_PROFILE,
         MV_TENANT,
         top_k,
+        type="document",
         strategy=strategy,
         query_embeddings=embedding,
-        filters={"video_title": tag},
+        filters={"title": tag},
         **extra,
     )
 
@@ -482,7 +497,8 @@ def _complete_segments(backend, query: dict):
 
 
 class TestSourceIdentityAttribute:
-    def test_every_shipped_source_identity_is_a_groupable_attribute(self):
+    @staticmethod
+    def _identities() -> dict:
         identities = {}
         for path in sorted(SCHEMAS_DIR.glob("*_schema.json")):
             schema = json.loads(path.read_text())
@@ -492,7 +508,26 @@ class TestSourceIdentityAttribute:
                         schema, schema_name=schema["name"]
                     )
                 )
-        assert identities == {
+        return identities
+
+    @pytest.mark.colpali
+    def test_every_colpali_source_identity_is_a_groupable_attribute(self):
+        identities = self._identities()
+        assert {name: identities[name] for name in COLPALI_SCHEMAS} == {
+            "document_visual": "document_id",
+            "image_colpali_mv": "image_id",
+            "video_colpali_smol500_mv_frame": "video_id",
+            "video_colqwen_omni_mv_chunk_30s": "video_id",
+        }
+
+    def test_every_shipped_source_identity_is_a_groupable_attribute(self):
+        identities = self._identities()
+        served = {
+            name: field
+            for name, field in identities.items()
+            if name not in COLPALI_SCHEMAS
+        }
+        assert served == {
             "audio_content": "audio_id",
             "audio_embeddinggemma2": "audio_id",
             "code_lateon_mv": "code_id",
@@ -500,12 +535,8 @@ class TestSourceIdentityAttribute:
             "document_pplx_page_mv": "document_id",
             "document_text": "document_id",
             "document_text_pplx": "document_id",
-            "document_visual": "document_id",
-            "image_colpali_mv": "image_id",
             "image_embeddinggemma2_sv": "image_id",
             "lateon_mv": "text_id",
-            "video_colpali_smol500_mv_frame": "video_id",
-            "video_colqwen_omni_mv_chunk_30s": "video_id",
             "video_embeddinggemma2_sv_chunk_30s": "video_id",
             "video_embeddinggemma2_sv_chunk_6s": "video_id",
             "wiki_pages": "doc_id",
@@ -559,7 +590,7 @@ class TestGroupedSourcesWithoutAnn:
             "bigdom_003",
         ]
         assert [set(row) for row in results[0].matched_segments] == [
-            {"document_id", "score", "start_time", "end_time"}
+            {"document_id", "score"}
         ] * 4
         assert [hit.segments_in_window for hit in results] == [401] + [1] * 9
         assert results.result_granularity == "source"
@@ -671,6 +702,9 @@ class TestGroupedSourcesWithAnn:
             "bigdom_002",
             "bigdom_003",
         ]
+        assert [set(row) for row in results[0].matched_segments] == [
+            {"document_id", "score", "start_time", "end_time"}
+        ] * 4
         assert [hit.segments_in_window for hit in results] == [40]
         assert results.total_count == 40
         assert results.source_search_incomplete is True
@@ -996,8 +1030,8 @@ def test_a_grouped_answer_out_of_time_raises_once(
                         "relevance": 1.0,
                         "children": [
                             {
-                                "id": "grouplist:video_id",
-                                "label": "video_id",
+                                "id": "grouplist:text_id",
+                                "label": "text_id",
                                 "children": [
                                     {
                                         "id": "group:string:bigdom",
@@ -1008,11 +1042,9 @@ def test_a_grouped_answer_out_of_time_raises_once(
                                                 "label": "hits",
                                                 "children": [
                                                     {
-                                                        "id": "id:video:x::bigdom_000",
+                                                        "id": "id:document:x::bigdom_000",
                                                         "relevance": 1.0,
-                                                        "fields": {
-                                                            "video_id": "bigdom"
-                                                        },
+                                                        "fields": {"text_id": "bigdom"},
                                                     }
                                                 ],
                                             }
@@ -1160,7 +1192,7 @@ class TestSourceCount:
             (
                 _grouped_body(440, [{"id": "group:root:0", "relevance": 1.0}]),
                 f"Vespa count of {MV_PROFILE}_srcgroup{SUFFIX}_mv reports None "
-                "video_id groups",
+                "text_id groups",
             ),
             (
                 _grouped_body(
@@ -1174,7 +1206,7 @@ class TestSourceCount:
                     ],
                 ),
                 f"Vespa counted 440 segments of {MV_PROFILE}_srcgroup{SUFFIX}_mv "
-                "into no video_id groups",
+                "into no text_id groups",
             ),
             (
                 _grouped_body(440, []),
@@ -1253,20 +1285,35 @@ class TestSelectedDefaultVideoProfileFromTheConfigStore:
         assert results.source_search_incomplete is True
 
     def test_a_tenant_without_a_stored_default_uses_the_deployments_selection(
-        self, counted, mv_corpus, config_manager
+        self, vespa_instance, counted, config_manager
     ):
         from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 
         backend, proxy = counted
+        port = vespa_instance["http_port"]
+        tenant = f"srcgroup{SUFFIX}:selection"
+        schema = deploy_tenant_schema(
+            vespa_instance,
+            tenant_id=tenant,
+            base_schema_name=ANN_PROFILE,
+            config_manager=config_manager,
+        )
+        _feed(
+            port,
+            schema,
+            "chosen_000",
+            _video_fields("chosen", "bigcorpus", 0, *_dense_tensors(1, 0.5)),
+        )
+        _wait_for_count(port, schema, 1)
         deployment = config_manager.get_backend_config(SYSTEM_TENANT_ID)
         read_defaults = dict(deployment.default_profiles)
         deployment.default_profiles = {
             **read_defaults,
-            "video": {"profile": MV_PROFILE},
+            "video": {"profile": ANN_PROFILE},
         }
         config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
         stored = config_manager.get_backend_config(SYSTEM_TENANT_ID).default_profiles
-        query = _mv_query(10, "bigcorpus")
+        query = {**_ann_query(10, "bigcorpus"), "tenant_id": tenant}
         del query["profile"]
         before = len(proxy.requests)
 
@@ -1276,12 +1323,9 @@ class TestSelectedDefaultVideoProfileFromTheConfigStore:
             deployment.default_profiles = read_defaults
             config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
 
-        assert stored["video"] == {"profile": MV_PROFILE}
-        assert self._restricted_schemas(proxy, before) == [mv_corpus]
-        assert [hit.document.metadata["source_id"] for hit in results] == [
-            "bigdom",
-            *BIG_OTHERS,
-        ]
+        assert stored["video"] == {"profile": ANN_PROFILE}
+        assert self._restricted_schemas(proxy, before) == [schema]
+        assert [hit.document.metadata["source_id"] for hit in results] == ["chosen"]
 
 
 @pytest.mark.asyncio
