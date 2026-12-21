@@ -142,7 +142,7 @@ GRAPH_BASE_SCHEMA = "knowledge_graph"
 # is doubled ("..._test_test").
 GRAPH_TENANT_SCHEMA = schema_full_name(GRAPH_BASE_SCHEMA, TENANT_ID)
 
-CONTENT_BASE_FRAME = "video_colpali_smol500_mv_frame"
+CONTENT_BASE_FRAME = "video_embeddinggemma2_sv_chunk_30s"
 CONTENT_TENANT_FRAME = schema_full_name(CONTENT_BASE_FRAME, TENANT_ID)
 
 # The content doc this test PATCHes.

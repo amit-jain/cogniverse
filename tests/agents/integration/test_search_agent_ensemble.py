@@ -22,44 +22,26 @@ import pytest
 import requests
 
 from cogniverse_agents.search_agent import SearchInput
+from tests.utils.omni_stand_in import DIMENSIONS, sign_bits
 
 logger = logging.getLogger(__name__)
 
-# Each RRF profile is a 320-dim ColPali-family schema served by the same
-# Tomoro sidecar. (base_schema_name, vespa_namespace, doc_id_field).
+# Each RRF profile is a 768-dim EmbeddingGemma 2 schema served by the same
+# omni sidecar. (base_schema_name, vespa_namespace, doc_id_field).
 ENSEMBLE_PROFILES = [
-    ("video_colpali_smol500_mv_frame", "video", "video_id"),
-    ("image_colpali_mv", "image", "image_id"),
-    ("video_colqwen_omni_mv_chunk_30s", "video", "video_id"),
+    ("video_embeddinggemma2_sv_chunk_30s", "video", "video_id"),
+    ("image_embeddinggemma2_sv", "image", "image_id"),
+    ("video_embeddinggemma2_sv_chunk_6s", "video", "video_id"),
 ]
 
 
-def _multi_patch_blocks(seed: int, *, patches: int = 4, dim: int = 320) -> dict:
-    """A deterministic multi-patch float embedding in document/v1 blocks form.
-
-    ``tensor<bfloat16>(patch{}, v[dim])`` — one block per patch keyed by the
-    mapped ``patch`` dimension, each a dense ``dim``-vector. Values vary per
-    profile (via ``seed``) so the three deployed schemas hold distinct docs.
-    """
-    rng = np.random.default_rng(seed)
-    return {
-        str(p): rng.standard_normal(dim).astype(np.float32).tolist()
-        for p in range(patches)
-    }
-
-
-def _binary_blocks_from_float(float_blocks: dict) -> dict:
-    """Pack a float blocks dict into ``tensor<int8>(patch{}, v[40])``.
-
-    Mirrors the ingestion-side binarization (sign bit per dim, packed 8/byte,
-    viewed as int8) so the default ``max_sim_hamming`` rank profile scores the
-    doc the same way it would a really-ingested one.
-    """
-    out = {}
-    for patch, values in float_blocks.items():
-        bits = np.where(np.asarray(values, dtype=np.float32) > 0, 1, 0).astype(np.uint8)
-        out[patch] = np.packbits(bits).astype(np.int8).tolist()
-    return out
+def _vector_fields(base_schema_name: str, vector: np.ndarray) -> dict:
+    """``vector`` as the schema stores it: its sign bits, and beside them the
+    floats in the one schema that keeps them."""
+    fields = {"embedding_binary": {"values": sign_bits(vector)}}
+    if base_schema_name == "video_embeddinggemma2_sv_chunk_6s":
+        fields["embedding"] = {"values": vector.astype(np.float32).tolist()}
+    return fields
 
 
 def _feed_doc(
@@ -78,14 +60,12 @@ def _feed_doc(
 
 
 def _doc_fields_for(base_schema_name: str, doc_id_field: str, seed: int) -> dict:
-    """Minimal valid document with float + binary multi-patch embeddings."""
-    float_blocks = _multi_patch_blocks(seed)
-    binary_blocks = _binary_blocks_from_float(float_blocks)
+    """Minimal valid document holding a random vector, one per ``seed``."""
+    vector = np.random.default_rng(seed).standard_normal(DIMENSIONS)
     fields = {
         doc_id_field: f"ensemble_doc_{base_schema_name}",
         "source_url": f"s3://corpus/ensemble/{base_schema_name}.bin",
-        "embedding": {"blocks": float_blocks},
-        "embedding_binary": {"blocks": binary_blocks},
+        **_vector_fields(base_schema_name, vector),
     }
     if doc_id_field == "image_id":
         fields["image_title"] = "Robot playing soccer"
@@ -100,8 +80,7 @@ def _doc_fields_for(base_schema_name: str, doc_id_field: str, seed: int) -> dict
 def multi_profile_vespa(shared_memory_vespa):
     """Module-scoped multi-profile fixture backed by the project-wide
     ``shared_vespa``. Deploys ALL THREE RRF schemas
-    (``video_colpali_smol500_mv_frame``, ``image_colpali_mv``,
-    ``video_colqwen_omni_mv_chunk_30s``) for tenant ``ensemble_test_tenant``
+    (``ENSEMBLE_PROFILES``) for tenant ``ensemble_test_tenant``
     via SchemaRegistry (merge-safe), then feeds one document into each so
     every profile returns a real hit and RRF genuinely fuses across the
     three profiles — not one schema masquerading as three.
@@ -189,7 +168,7 @@ def multi_profile_vespa(shared_memory_vespa):
 
 
 @pytest.fixture
-def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
+def search_agent_ensemble(multi_profile_vespa, embed_inference_url):
     """SearchAgent configured for ensemble search with 3 REAL different profiles"""
     from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -197,7 +176,7 @@ def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
         BackendConfig,
         BackendProfileConfig,
     )
-    from tests.agents.integration.conftest import inject_tomoro_url
+    from tests.agents.integration.conftest import inject_embed_url
 
     vespa_http_port = multi_profile_vespa["http_port"]
     vespa_config_port = multi_profile_vespa["config_port"]
@@ -205,15 +184,15 @@ def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
     config_manager = multi_profile_vespa["manager"].config_manager
     profiles = multi_profile_vespa["profiles"]
 
-    # Tomoro is remote-only; route the query encoder for every Tomoro-backed
-    # profile through the resolved service before the SearchAgent reads config.
-    inject_tomoro_url(config_manager, tomoro_inference_url)
+    # EmbeddingGemma 2 is remote-only; route every profile's query encoder
+    # through the resolved service before the SearchAgent reads config.
+    inject_embed_url(config_manager, embed_inference_url)
 
     schema_loader = FilesystemSchemaLoader(base_path=Path("configs/schemas"))
 
     # Each profile maps to its OWN deployed tenant-scoped schema. All three
-    # are 320-dim ColPali-family schemas served by the same Tomoro sidecar,
-    # so ``inject_tomoro_url`` routes every profile's query encoding remotely.
+    # are 768-dim EmbeddingGemma 2 schemas served by the same sidecar,
+    # so ``inject_embed_url`` routes every profile's query encoding remotely.
     # ``multi_profile_vespa`` deployed each schema and fed one doc into it, so
     # all three profiles return a real hit and RRF fuses across genuinely
     # distinct schemas.
@@ -221,7 +200,7 @@ def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
         base: BackendProfileConfig(
             profile_name=base,
             schema_name=base,
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+            embedding_model="google/embeddinggemma-2",
         )
         for base in profiles
     }
@@ -240,7 +219,7 @@ def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
     # profile. Without this clear, the cached backend's ``self.profiles``
     # dict is frozen at that point — subsequent searches against the new
     # profile names fail with "Requested profile X not found. Available
-    # profiles: [video_colpali_smol500_mv_frame]" because the registry
+    # profiles: [video_embeddinggemma2_sv_chunk_30s]" because the registry
     # returns the cached instance instead of rebuilding from updated
     # config.
     from cogniverse_core.registries.backend_registry import get_backend_registry
@@ -268,11 +247,11 @@ def search_agent_ensemble(multi_profile_vespa, tomoro_inference_url):
 
 
 @pytest.fixture
-def search_agent_single_profile(multi_profile_vespa, tomoro_inference_url):
+def search_agent_single_profile(multi_profile_vespa, embed_inference_url):
     """SearchAgent configured for single-profile search with correct tenant_id."""
     from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from tests.agents.integration.conftest import inject_tomoro_url
+    from tests.agents.integration.conftest import inject_embed_url
 
     vespa_http_port = multi_profile_vespa["http_port"]
     vespa_config_port = multi_profile_vespa["config_port"]
@@ -280,8 +259,8 @@ def search_agent_single_profile(multi_profile_vespa, tomoro_inference_url):
     config_manager = multi_profile_vespa["manager"].config_manager
     default_profile = multi_profile_vespa["profiles"][0]
 
-    # Tomoro is remote-only; route the query encoder through the sidecar.
-    inject_tomoro_url(config_manager, tomoro_inference_url)
+    # EmbeddingGemma 2 is remote-only; route the query encoder through it.
+    inject_embed_url(config_manager, embed_inference_url)
 
     schema_loader = FilesystemSchemaLoader(base_path=Path("configs/schemas"))
 
@@ -597,8 +576,8 @@ class TestMultiQueryFusionIntegration:
     ):
         """The default video profile returns one result per video. Each variant
         finds video A through a different segment (the segment holding that
-        variant's own query vectors) and video B one place below it through
-        one segment holding half of every variant's vectors. Fused on the
+        variant's own query vector) and video B one place below it through
+        one segment holding the variants' mean vector. Fused on the
         video, A leads B with three better places; fused on the segment, B
         would lead with its three places against A's three single places.
         The assertions cover the videos this test feeds; the module's other
@@ -615,18 +594,18 @@ class TestMultiQueryFusionIntegration:
         encoded = [
             np.asarray(encoder.encode(v["query"]), dtype=np.float32) for v in variants
         ]
+        assert [vector.shape for vector in encoded] == [(DIMENSIONS,)] * 3
         segments = {
-            f"fusion_video_a_seg_{i}": ("fusion_video_a", i, vectors)
-            for i, vectors in enumerate(encoded)
+            f"fusion_video_a_seg_{i}": ("fusion_video_a", i, vector)
+            for i, vector in enumerate(encoded)
         }
         segments["fusion_video_b_seg_0"] = (
             "fusion_video_b",
             0,
-            np.concatenate([vectors[: len(vectors) // 2] for vectors in encoded]),
+            np.mean(encoded, axis=0),
         )
         try:
-            for doc_id, (video, segment, vectors) in segments.items():
-                float_blocks = {str(i): v.tolist() for i, v in enumerate(vectors)}
+            for doc_id, (video, segment, vector) in segments.items():
                 _feed_doc(
                     http_port,
                     "video",
@@ -637,10 +616,7 @@ class TestMultiQueryFusionIntegration:
                         "video_title": video,
                         "segment_id": segment,
                         "source_url": f"s3://corpus/fusion/{video}.mp4",
-                        "embedding": {"blocks": float_blocks},
-                        "embedding_binary": {
-                            "blocks": _binary_blocks_from_float(float_blocks)
-                        },
+                        **_vector_fields(multi_profile_vespa["profile_name"], vector),
                     },
                 )
             time.sleep(3)

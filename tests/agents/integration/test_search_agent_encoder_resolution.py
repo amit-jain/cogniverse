@@ -1,7 +1,7 @@
 """SearchAgent builds its query encoder only when a search needs embeddings.
 
 Real Vespa, real registry, real agent objects. The profile names the shipped
-ColPali inference service; each scenario leaves that service with no URL or
+EmbeddingGemma 2 service; each scenario leaves that service with no URL or
 points it at a closed port, so the outcome shows whether the agent built or
 called the encoder and how an encoder failure surfaces.
 """
@@ -30,12 +30,12 @@ from tests.utils.vespa_test_helpers import deploy_tenant_schema, make_config_man
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ][BASE_SCHEMA]
 ENCODER_SERVICE = SHIPPED_PROFILE["inference_services"]["embedding"]
-PROFILE = "agentenc_frames"
+PROFILE = "agentenc_chunks"
 TENANT = f"agentenc{uuid.uuid4().hex[:8]}:unit"
 QUERY = "red kayak river"
 SEGMENTS = {
@@ -130,7 +130,7 @@ def test_construction_and_a_bm25_search_build_no_encoder(agent):
 
 def test_an_embedding_strategy_without_an_encoder_service_is_a_config_gap(agent):
     with pytest.raises(EncoderNotConfiguredError) as caught:
-        agent._search_by_text(QUERY, tenant_id=TENANT, top_k=5, ranking="float_float")
+        agent._search_by_text(QUERY, tenant_id=TENANT, top_k=5, ranking="float_binary")
 
     assert caught.value.profile == PROFILE
     assert str(caught.value).startswith(
@@ -144,7 +144,7 @@ def test_an_embedding_strategy_with_its_encoder_down_is_an_outage(
     encoder_service_down, agent
 ):
     with pytest.raises(EncoderUnavailableError) as caught:
-        agent._search_by_text(QUERY, tenant_id=TENANT, top_k=5, ranking="float_float")
+        agent._search_by_text(QUERY, tenant_id=TENANT, top_k=5, ranking="float_binary")
 
     assert (caught.value.profile, caught.value.service) == (PROFILE, ENCODER_SERVICE)
-    assert type(caught.value.__cause__).__name__ == "ConnectionError"
+    assert type(caught.value.__cause__).__name__ == ("InferenceServiceUnavailableError")

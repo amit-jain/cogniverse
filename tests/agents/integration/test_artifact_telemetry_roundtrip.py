@@ -622,10 +622,10 @@ class TestDSPyAgentArtifactRoundTrip:
         optimized_state["selector.predict"]["demos"] = [
             {
                 "query": "find basketball highlights",
-                "available_profiles": "video_colpali_smol500_mv_frame,video_colqwen_omni_mv_chunk_30s",
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "available_profiles": "video_embeddinggemma2_sv_chunk_30s,video_embeddinggemma2_sv_chunk_6s",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": "0.9",
-                "reasoning": "Short clip search works best with frame-level ColPali",
+                "reasoning": "Short clip search works best on described 30-second chunks",
                 "query_intent": "video_search",
                 "modality": "video",
                 "complexity": "simple",
@@ -639,11 +639,11 @@ class TestDSPyAgentArtifactRoundTrip:
         loaded = json.loads(await mgr.load_blob("model", "profile_selection"))
         assert len(loaded["selector.predict"]["demos"]) == 1
         assert loaded["selector.predict"]["demos"][0]["selected_profile"] == (
-            "video_colpali_smol500_mv_frame"
+            "video_embeddinggemma2_sv_chunk_30s"
         )
 
         deps = ProfileSelectionDeps(
-            available_profiles=["video_colpali_smol500_mv_frame"],
+            available_profiles=["video_embeddinggemma2_sv_chunk_30s"],
         )
         agent = ProfileSelectionAgent(deps=deps)
         assert agent.dspy_module.dump_state()["selector.predict"]["demos"] == []
@@ -656,7 +656,7 @@ class TestDSPyAgentArtifactRoundTrip:
         after = agent.dspy_module.dump_state()
         demos = after["selector.predict"]["demos"]
         assert len(demos) == 1, f"Expected 1 demo, got {len(demos)}"
-        assert demos[0]["selected_profile"] == "video_colpali_smol500_mv_frame"
+        assert demos[0]["selected_profile"] == "video_embeddinggemma2_sv_chunk_30s"
         assert demos[0]["query_intent"] == "video_search"
         assert demos[0]["modality"] == "video"
 
@@ -1357,7 +1357,7 @@ class TestDispatcherArtifactWiring:
         self,
         real_provider,
         shared_memory_vespa,
-        tomoro_inference_url,
+        embed_inference_url,
         gliner_url,
         monkeypatch,
     ):
@@ -1374,7 +1374,7 @@ class TestDispatcherArtifactWiring:
         from cogniverse_foundation.config.utils import get_config
         from cogniverse_runtime.agent_dispatcher import AgentDispatcher
         from cogniverse_runtime.routers import agents as agents_router
-        from tests.agents.integration.conftest import inject_tomoro_url
+        from tests.agents.integration.conftest import inject_embed_url
         from tests.fixtures.sidecars import inject_gliner_url
         from tests.utils.vespa_test_helpers import deploy_tenant_schema, shipped_profile
 
@@ -1403,12 +1403,12 @@ class TestDispatcherArtifactWiring:
 
         config_manager = shared_memory_vespa["config_manager"]
         schema_loader = shared_memory_vespa["schema_loader"]
-        inject_tomoro_url(config_manager, tomoro_inference_url)
+        inject_embed_url(config_manager, embed_inference_url)
         inject_gliner_url(config_manager, gliner_url)
         profile = shipped_profile(
             profile_type="video",
-            embedding_type="multi_vector",
-            extract_keyframes=True,
+            embedding_type="single_vector",
+            modalities=("video",),
         )
         backend_config = BackendConfig.from_dict(
             get_config(tenant_id, config_manager).get("backend")
@@ -1714,7 +1714,7 @@ class TestArtifactAffectsBehavior:
 
     @pytest.mark.asyncio
     async def test_profile_selection_output_reflects_loaded_demos(
-        self, real_provider, shared_memory_vespa, tomoro_inference_url, dspy_lm
+        self, real_provider, shared_memory_vespa, embed_inference_url, dspy_lm
     ):
         """Profile selection agent with demos should select a known profile."""
         import json
@@ -1733,7 +1733,7 @@ class TestArtifactAffectsBehavior:
         from cogniverse_synthetic.utils.profile_servability import (
             servable_tenant_profiles,
         )
-        from tests.agents.integration.conftest import inject_tomoro_url
+        from tests.agents.integration.conftest import inject_embed_url
         from tests.utils.vespa_test_helpers import (
             deploy_tenant_schema,
             load_raw_schema_json,
@@ -1742,7 +1742,7 @@ class TestArtifactAffectsBehavior:
 
         request_tenant = "test:unit"
         config_manager = shared_memory_vespa["config_manager"]
-        inject_tomoro_url(config_manager, tomoro_inference_url)
+        inject_embed_url(config_manager, embed_inference_url)
         backend_config = BackendConfig.from_dict(
             get_config(request_tenant, config_manager).get("backend")
         )
@@ -1752,8 +1752,8 @@ class TestArtifactAffectsBehavior:
         )
         demo_profile = shipped_profile(
             profile_type="video",
-            embedding_type="multi_vector",
-            extract_keyframes=True,
+            embedding_type="single_vector",
+            modalities=("video",),
         ).profile_name
         configured_profile = config_manager.get_backend_profile(
             demo_profile, request_tenant
@@ -1790,7 +1790,7 @@ class TestArtifactAffectsBehavior:
                 "available_profiles": ", ".join(available_profiles),
                 "selected_profile": demo_profile,
                 "confidence": "0.9",
-                "reasoning": "Short clip search works best with frame-level ColPali",
+                "reasoning": "Short clip search works best on described 30-second chunks",
                 "query_intent": "video_search",
                 "modality": "video",
                 "complexity": "simple",

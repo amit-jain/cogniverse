@@ -1116,7 +1116,7 @@ def test_agent_vespa_fixture_injects_exact_inference_url(monkeypatch):
     monkeypatch.setattr(
         vespa_test_helpers,
         "deploy_tenant_schema",
-        lambda *args, **kwargs: "video_colpali_smol500_mv_frame_test_tenant",
+        lambda *args, **kwargs: "video_embeddinggemma2_sv_chunk_30s_test_tenant",
     )
 
     shared_vespa = {
@@ -1125,17 +1125,17 @@ def test_agent_vespa_fixture_injects_exact_inference_url(monkeypatch):
         "base_url": "http://127.0.0.1:34180",
         "config_manager": config_manager(),
     }
-    tomoro_url = agents_conftest.tomoro_inference_url.__wrapped__(Remote())
+    embed_url = agents_conftest.embed_inference_url.__wrapped__(Remote())
     fixture = agents_conftest.vespa_with_schema.__wrapped__(
         shared_vespa,
-        tomoro_url,
+        embed_url,
     )
     result = next(fixture)
     try:
-        assert resolve_calls == ["vllm_colpali"]
+        assert resolve_calls == ["vllm_omni_embed"]
         system_config = result["manager"].config_manager.get_system_config()
         assert system_config.inference_service_urls == {
-            "vllm_colpali": "http://127.0.0.1:33901"
+            "vllm_omni_embed": "http://127.0.0.1:33901"
         }
     finally:
         fixture.close()
@@ -1157,9 +1157,9 @@ def test_agent_backend_fixture_routes_bright_module_to_test_vespa(monkeypatch):
     module = Module()
     module.__name__ = "tests.agents.integration.test_bright_video_probes"
     module._live_vespa_endpoint = original_endpoint
-    module.BRIGHT_BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+    module.BRIGHT_BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
     module.BRIGHT_TENANT_ID = "bright_probe_test"
-    module.BRIGHT_FULL_SCHEMA = "video_colpali_smol500_mv_frame_bright_probe_test"
+    module.BRIGHT_FULL_SCHEMA = "video_embeddinggemma2_sv_chunk_30s_bright_probe_test"
     request = Request()
     request.module = module
     request.node = type(
@@ -1199,7 +1199,7 @@ def test_agent_backend_fixture_routes_bright_module_to_test_vespa(monkeypatch):
         assert os.environ["BACKEND_URL"] == "http://127.0.0.1"
         assert os.environ["BACKEND_PORT"] == "34180"
         assert module.BRIGHT_FULL_SCHEMA == (
-            "video_colpali_smol500_mv_frame_bright_probe_test_bright_probe_test"
+            "video_embeddinggemma2_sv_chunk_30s_bright_probe_test_bright_probe_test"
         )
         assert orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS == 600_000
     finally:
@@ -1207,7 +1207,8 @@ def test_agent_backend_fixture_routes_bright_module_to_test_vespa(monkeypatch):
 
     assert module._live_vespa_endpoint is original_endpoint
     assert (
-        module.BRIGHT_FULL_SCHEMA == "video_colpali_smol500_mv_frame_bright_probe_test"
+        module.BRIGHT_FULL_SCHEMA
+        == "video_embeddinggemma2_sv_chunk_30s_bright_probe_test"
     )
     assert orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS == 30_000
     assert "BACKEND_URL" not in os.environ

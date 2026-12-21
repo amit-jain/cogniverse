@@ -26,7 +26,11 @@ from tests.utils.vespa_test_helpers import (
     schema_tensor_dim,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
+pytestmark = [
+    pytest.mark.colpali,
+    pytest.mark.integration,
+    pytest.mark.requires_docker,
+]
 
 TENANT = "docvis_rt"
 _DIM = schema_tensor_dim("document_visual", "colpali_embedding")

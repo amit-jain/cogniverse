@@ -66,7 +66,7 @@ class _RecordingModule:
     def __call__(self, **kwargs):
         with self._lock:
             self.models.append(dspy.settings.lm.model)
-        return dspy.Prediction(selected_profile="video_colpali_smol500_mv_frame")
+        return dspy.Prediction(selected_profile="video_embeddinggemma2_sv_chunk_30s")
 
 
 @pytest.mark.asyncio

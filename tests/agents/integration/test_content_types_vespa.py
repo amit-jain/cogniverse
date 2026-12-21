@@ -242,6 +242,8 @@ class TestContentTypeVespaSchemas:
         except Exception as e:
             pytest.fail(f"Failed to verify schemas: {e}")
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_image_content_document_ingestion(self, test_vespa_manager, tomoro_client):
         """Test ingesting sample image documents with real ColPali embeddings"""
         print("\n" + "-" * 80)
@@ -529,6 +531,8 @@ class TestContentTypeVespaSchemas:
             )
             # This is okay - the important test is that schema works and document was ingested
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_document_visual_ingestion(self, test_vespa_manager, tomoro_client):
         """Test ingesting document pages with real ColPali embeddings"""
         print("\n" + "-" * 80)
@@ -689,6 +693,8 @@ class TestContentTypeVespaSchemas:
         assert len(doc_data["fields"]["section_headings"]) == 3
         print("✅ Document retrieved successfully (text strategy)")
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_document_visual_search(self, test_vespa_manager, tomoro_client):
         """Test searching documents with visual strategy (ColPali)"""
         print("\n" + "-" * 80)
