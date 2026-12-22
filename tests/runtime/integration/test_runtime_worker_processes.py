@@ -68,6 +68,10 @@ BOOT_TIMEOUT_S = 600
 STOP_TIMEOUT_S = 120
 # How long a new connection may wait in a worker's accept queue.
 ACCEPT_TIMEOUT_S = 30
+# A worker's writer threads write a record it logged while serving a request
+# soon after the response; the longest single log write measured on the test
+# host took 0.49 s.
+LOG_WRITE_TIMEOUT_S = 10
 _TCP_LISTEN = "0A"
 SHIPPED_PROFILES = json.loads((ROOT / "configs/config.json").read_text())["backend"][
     "profiles"
@@ -83,6 +87,15 @@ def _records(log: Path, logger: str, level: str) -> list[str]:
         for line in log.read_text().splitlines()
         if len(fields := line.split(" - ", 3)) == 4 and fields[1:3] == [logger, level]
     ]
+
+
+def _settled(read, expected, timeout_s: float = LOG_WRITE_TIMEOUT_S):
+    """``read()`` once it returns ``expected``, or its last answer when
+    ``timeout_s`` passes first."""
+    deadline = time.monotonic() + timeout_s
+    while (found := read()) != expected and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return found
 
 
 def _started_worker_pids(log: Path) -> list[int]:
@@ -235,7 +248,13 @@ def _runtime(
     extra_env: dict[str, str] | None = None,
     *,
     embedder_env: dict[str, str],
+    stdout: int | None = None,
 ):
+    """The image's command serving on a free port, its output in ``<name>.log``.
+
+    ``stdout`` is a descriptor the runtime writes its output to instead, for a
+    caller that copies that output into the log itself.
+    """
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -267,7 +286,8 @@ def _runtime(
         },
     )
     log = tmp_path / f"{name}.log"
-    with log.open("w") as output:
+    with contextlib.ExitStack() as owned:
+        output = stdout if stdout is not None else owned.enter_context(log.open("w"))
         process = subprocess.Popen(
             command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT
         )
@@ -1560,9 +1580,7 @@ class TestSharedStateOutage:
             ),
         )
         assert down == [unavailable] * WORKERS
-        assert sorted(
-            _records(log, "cogniverse_runtime.http_errors", "ERROR")
-        ) == sorted(
+        logged_errors = sorted(
             [
                 "agent_registry_unavailable: AgentRegistryUnavailableError: "
                 "shared agent registry unavailable: read version",
@@ -1572,6 +1590,15 @@ class TestSharedStateOutage:
                 "ingestion job store unavailable: read job any-job",
             ]
             * WORKERS
+        )
+        assert (
+            _settled(
+                lambda: sorted(
+                    _records(log, "cogniverse_runtime.http_errors", "ERROR")
+                ),
+                logged_errors,
+            )
+            == logged_errors
         )
         # Six requests, each bounded by the shared-state client's command timeout.
         assert elapsed < 6 * SHARED_STATE_REDIS_TIMEOUT_SECONDS + 10, elapsed

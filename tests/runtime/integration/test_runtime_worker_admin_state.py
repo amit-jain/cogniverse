@@ -28,6 +28,7 @@ from tests.runtime.integration.test_runtime_worker_processes import (
     _runtime,
     _serving,
     _serving_worker,
+    _settled,
 )
 
 pytestmark = pytest.mark.integration
@@ -402,18 +403,25 @@ class TestInviteAcrossWorkers:
                 }
             },
         )
-        assert [
-            record
-            for record in _records(
-                runtime.log, "cogniverse_runtime.http_errors", "ERROR"
-            )
-            if record.startswith("registration_unavailable:")
-        ] == [
+        unavailable = [
             "registration_unavailable: RuntimeError: Failed to lazy-init Mem0 for "
             "tenant __system__: google/embeddinggemma-2 embeds text and is served by "
             "the 'vllm_omni_embed' inference service, which is not deployed. "
             "Available: []"
         ]
+        assert (
+            _settled(
+                lambda: [
+                    record
+                    for record in _records(
+                        runtime.log, "cogniverse_runtime.http_errors", "ERROR"
+                    )
+                    if record.startswith("registration_unavailable:")
+                ],
+                unavailable,
+            )
+            == unavailable
+        )
         assert record["used"] is False
 
 
@@ -571,12 +579,15 @@ class TestTenantDeleteAcrossWorkers:
         assert _phoenix_names(phoenix) & {*_telemetry_projects(tenant), survivor} == {
             survivor
         }
-        assert [
-            record
-            for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
-            if record.startswith("Deleted the telemetry projects")
-            and record.endswith(f" {tenant}")
-        ] == [_deleted_projects_record(tenant)]
+        assert _settled(
+            lambda: [
+                record
+                for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
+                if record.startswith("Deleted the telemetry projects")
+                and record.endswith(f" {tenant}")
+            ],
+            [_deleted_projects_record(tenant)],
+        ) == [_deleted_projects_record(tenant)]
         assert store.get_immutable_config(
             "__system__", ConfigScope.SYSTEM, "tenant_deletions", tenant
         ).config_value == {"deleted": True}
@@ -628,14 +639,16 @@ class TestTenantDeleteAcrossWorkers:
             *_telemetry_projects(tenants[1]),
             bystander,
         } == {bystander}
-        records = _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
         for tenant in tenants:
-            assert [
-                record
-                for record in records
-                if record.startswith("Deleted the telemetry projects")
-                and record.endswith(f" {tenant}")
-            ] == [_deleted_projects_record(tenant)]
+            assert _settled(
+                lambda: [
+                    record
+                    for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
+                    if record.startswith("Deleted the telemetry projects")
+                    and record.endswith(f" {tenant}")
+                ],
+                [_deleted_projects_record(tenant)],
+            ) == [_deleted_projects_record(tenant)]
             assert _pending(store, tenant) is None
 
     def test_a_delete_while_phoenix_hangs_stays_pending_until_its_retry(
@@ -665,15 +678,22 @@ class TestTenantDeleteAcrossWorkers:
             "deleted",
             [f"provenance_{name}_{name}"],
         )
-        assert [
-            record
-            for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "ERROR")
-            if f" {tenant} " in record
-        ] == [
+        cannot_list = [
             f"Cannot list the telemetry projects of deleted tenant {tenant} "
             "(ReadTimeout: timed out); the delete stays "
             "pending and its retry, or the next create of the tenant, deletes them"
         ]
+        assert (
+            _settled(
+                lambda: [
+                    record
+                    for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "ERROR")
+                    if f" {tenant} " in record
+                ],
+                cannot_list,
+            )
+            == cannot_list
+        )
         assert _pending(store, tenant).config_value == {"pending": True}
         assert _phoenix_names(phoenix) & set(_telemetry_projects(tenant)) == set(
             _telemetry_projects(tenant)

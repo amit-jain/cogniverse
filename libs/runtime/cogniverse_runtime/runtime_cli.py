@@ -6,12 +6,15 @@ import asyncio
 import functools
 import logging
 import os
+import queue
 import signal
 import socket
 import sys
 import threading
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+import traceback
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Optional, TextIO
 from urllib.parse import urlparse
 
 from uvicorn.supervisors.multiprocess import Multiprocess
@@ -102,18 +105,149 @@ def main() -> int:
 def serve(args: Sequence[str]) -> int:
     """Serve the runtime with uvicorn's command-line arguments and UVICORN_* env.
 
-    One worker, or ``--reload``, runs uvicorn as its own command line does;
-    more workers run under ``RuntimeWorkerSupervisor``.
+    ``--reload`` runs uvicorn as its own command line does. One worker serves
+    from this process; more workers run under ``RuntimeWorkerSupervisor``.
     """
     import uvicorn
+    from uvicorn.main import STARTUP_FAILURE
 
     config = uvicorn_config(args)
-    if config.workers == 1 or config.should_reload:
+    if config.should_reload:
         uvicorn.main(args=[APP, *args])
         return 0
+    if config.workers == 1:
+        server = uvicorn.Server(config)
+        try:
+            _run_server(server)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if config.uds and os.path.exists(config.uds):
+                os.remove(config.uds)
+        return 0 if server.started else STARTUP_FAILURE
     supervisor = RuntimeWorkerSupervisor(config)
     supervisor.run()
     return supervisor.exit_code
+
+
+def _run_server(
+    server: uvicorn.Server, sockets: Optional[list[socket.socket]] = None
+) -> None:
+    """Serve with the app loaded first, so every logger it writes through
+    exists, and every log write made from a writer thread.
+
+    Uvicorn raises a SIGTERM again once it has shut down; the process then
+    writes out every queued record before the signal ends it.
+    """
+    server.config.load()
+    with log_writes_off_the_loop() as write_out:
+        previous = signal.getsignal(signal.SIGTERM)
+        signal.signal(
+            signal.SIGTERM, functools.partial(_end_after, write_out, previous)
+        )
+        try:
+            server.run(sockets=sockets)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def _end_after(write_out: Callable[[], None], previous, signum: int, _frame) -> None:
+    """Write out the queued log records, then hand ``signum`` to ``previous``."""
+    write_out()
+    signal.signal(signum, previous)
+    signal.raise_signal(signum)
+
+
+class _StreamWriter:
+    """Writes the text log handlers emit to ``stream`` from a thread of its own."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self._pending: queue.SimpleQueue[Optional[str]] = queue.SimpleQueue()
+        self._thread = threading.Thread(
+            target=self._write, name="log-writer", daemon=True
+        )
+        self._thread.start()
+
+    def write(self, text: str) -> int:
+        self._pending.put(text)
+        return len(text)
+
+    def flush(self) -> None:
+        """The writer thread flushes the stream after every write."""
+
+    def close(self) -> None:
+        """Return once everything written so far is on the stream."""
+        self._pending.put(None)
+        self._thread.join()
+
+    def _write(self) -> None:
+        while (text := self._pending.get()) is not None:
+            try:
+                self.stream.write(text)
+                self.stream.flush()
+            except Exception:
+                # What logging does with a record its stream refused: report it
+                # on stderr and keep serving the records after it.
+                try:
+                    sys.stderr.write(
+                        f"--- Logging error ---\n{traceback.format_exc()}"
+                        f"Text not written: {text!r}\n"
+                    )
+                except OSError:
+                    pass
+
+
+@contextmanager
+def log_writes_off_the_loop() -> Iterator[Callable[[], None]]:
+    """Every stream handler of every configured logger writes from a thread.
+
+    A record is still formatted by the thread that logs it; the write to the
+    stream moves to one writer thread per stream. A write to the container's
+    output pipe waits whenever the pipe's reader falls behind, and the serving
+    loop logs on every request, so written from the loop it would stop serving
+    for as long.
+
+    Yields ``write_out``, which gives every handler its stream back once each
+    record handed to a writer is written; leaving the block calls it too.
+    """
+    loggers = [
+        logging.getLogger(),
+        *(
+            candidate
+            for candidate in logging.Logger.manager.loggerDict.values()
+            if isinstance(candidate, logging.Logger)
+        ),
+    ]
+    writers: dict[int, _StreamWriter] = {}
+    moved: list[tuple[logging.StreamHandler, TextIO]] = []
+
+    def write_out() -> None:
+        while moved:
+            handler, stream = moved.pop()
+            handler.setStream(stream)
+        while writers:
+            writers.popitem()[1].close()
+
+    try:
+        for each in loggers:
+            for handler in each.handlers:
+                # A handler whose stream is a read-only property (logging's
+                # last-resort handler class) looks up sys.stderr per record.
+                if not isinstance(handler, logging.StreamHandler) or isinstance(
+                    getattr(type(handler), "stream", None), property
+                ):
+                    continue
+                stream = handler.stream
+                if stream is None or isinstance(stream, _StreamWriter):
+                    continue
+                if id(stream) not in writers:
+                    writers[id(stream)] = _StreamWriter(stream)
+                handler.setStream(writers[id(stream)])
+                moved.append((handler, stream))
+        yield write_out
+    finally:
+        write_out()
 
 
 def uvicorn_config(args: Sequence[str]) -> uvicorn.Config:
@@ -197,7 +331,7 @@ def _serve_worker(config: uvicorn.Config, _inherited: list[socket.socket]) -> No
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     listener.bind((config.host, config.port))
     server = uvicorn.Server(config)
-    server.run(sockets=[listener])
+    _run_server(server, sockets=[listener])
     if not server.started:
         sys.exit(STARTUP_FAILURE)
 

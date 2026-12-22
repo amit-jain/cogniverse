@@ -2123,8 +2123,17 @@ UVICORN_WORKERS=4 uv run python -m cogniverse_runtime.runtime_cli \
 `runtime.workers` (default 1, a whole number of at least 1; `values.k3s.yaml`
 sets 4); setting `UVICORN_WORKERS` or `WEB_CONCURRENCY` through `runtime.env`
 fails the render.
-One worker, or `--reload`, runs uvicorn as its command line does. More workers
-run under `RuntimeWorkerSupervisor`:
+`--reload` runs uvicorn as its command line does. One worker serves from the
+`runtime_cli` process; more workers run under `RuntimeWorkerSupervisor`.
+
+Every serving process loads the app before it serves, then writes its log
+records from writer threads (`log_writes_off_the_loop`): the thread that logs
+a record formats it, and one thread per stream writes it. A write to the
+container's output pipe waits while the pipe's reader is behind; the event
+loop, which logs every request, never waits on it. A SIGTERM writes out the
+queued records before it ends the process.
+
+Under `RuntimeWorkerSupervisor`:
 
 - each worker runs the full lifespan and opens its own `SO_REUSEPORT` listener
   on `--host`/`--port` once started, so connections spread across workers and
