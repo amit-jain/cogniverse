@@ -247,6 +247,8 @@ def test_tomoro_query_steps_run_at_a_fixed_set_of_gemm_sizes():
 
 
 def test_whisper_rocm_startup_caps_sequences_and_batched_tokens():
+    """The KV pool is a fixed size: one sized from free device memory goes
+    negative when another model loads during this startup, and vLLM exits."""
     container = _rocm_inference_containers()["vllm_asr"]
     assert container["image"] == "cogniverse/vllm-audio-rocm:0.1.0"
     assert [*container["command"], *container["args"]] == [
@@ -263,6 +265,8 @@ def test_whisper_rocm_startup_caps_sequences_and_batched_tokens():
         "generate",
         "--max-model-len",
         "448",
+        "--kv-cache-memory-bytes",
+        "256M",
         "--gpu-memory-utilization",
         "0.04",
         "--max-num-seqs",

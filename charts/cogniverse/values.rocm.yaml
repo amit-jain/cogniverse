@@ -100,9 +100,13 @@ inference:
       - "generate"
       - "--max-model-len"
       - "448"
-      # 0.04 = 3.84 GiB: 1.6 GiB of bf16 weights for whisper-large-v3-turbo
-      # (809M) plus the encoder's mel workspace. The KV cache is negligible
-      # at a 448-token context and one sequence.
+      # One 448-token request takes 52 MiB. A pool sized from free device
+      # memory goes negative when another model loads during this startup.
+      - "--kv-cache-memory-bytes"
+      - "256M"
+      # vLLM's free-memory guard at startup. 0.04 = 3.84 GiB: 1.6 GiB of bf16
+      # weights for whisper-large-v3-turbo (809M) plus the encoder's mel
+      # workspace.
       - "--gpu-memory-utilization"
       - "0.04"
       - "--max-num-seqs"
