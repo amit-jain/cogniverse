@@ -197,6 +197,23 @@ async def test_shipped_rules_pick_the_profile_with_descriptions_and_speech(
     )
 
 
+async def test_shipped_cross_modal_rules_pair_described_video_with_audio() -> None:
+    """One profile per modality, the video one that stores descriptions: the
+    six-second profile stores none, and a clip's speech is also the audio
+    profile's, so the two would share the only text either has."""
+    config = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+    profiles = {name: config["backend"]["profiles"][name] for name in SERVED_DEFAULTS}
+
+    selected, _ = await ProfileSelector(
+        generator_config=_live_generator_config()
+    ).select_profiles("cross_modal", "cross_modal", profiles, max_profiles=2)
+
+    assert selected == [
+        "video_embeddinggemma2_sv_chunk_30s",
+        "audio_clap_embeddinggemma2",
+    ]
+
+
 def test_rule_selection_rejects_missing_generator_config() -> None:
     with pytest.raises(
         ValueError,

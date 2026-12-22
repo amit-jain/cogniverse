@@ -420,6 +420,11 @@
         "optimizer_type": "cross_modal",
         "profile_scoring_rules": [
           {
+            "condition": {"field": "pipeline_config.generate_descriptions", "equals": true},
+            "score_adjustment": 2.0,
+            "reason": "rich descriptions"
+          },
+          {
             "condition": {"field": "embedding_type", "contains": "multi_vector"},
             "score_adjustment": 2.0,
             "reason": "multi-vector fusion capability"
