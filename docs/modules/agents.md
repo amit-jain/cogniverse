@@ -549,6 +549,12 @@ routing decision (`chosen_agent`, `recommended_agent`, `confidence`,
 `reasoning`, `complexity`, `modality`, `generation_type`), read by
 `RoutingEvaluator`.
 
+A GLiNER prediction outage records `entity_extraction_failed`, a router that
+cannot be asked `router_unavailable`, and a router adapter that cannot be
+loaded `router_adapter_unavailable` for the request
+(`request_degradation.record_degradation`), so the dispatcher's
+`cogniverse.gateway_request` span names them.
+
 #### Configuration
 
 ```text
@@ -2074,7 +2080,10 @@ declares (`build_query_encoder`, the resolution `POST /search` uses); profiles
 with the same `query_encoder_identity` share one `SharedQueryEncoder`, so one
 encode, and a leg encodes only when its ranking strategy needs embeddings. `SearchOutput.profiles` names the legs that ran and
 `SearchOutput.degraded_profiles` the ones that did not, so a caller reports a
-partial ensemble as partial. Every leg failing raises, and so does a profile
+partial ensemble as partial; each also records `profile_<reason>` with its
+profile for the request (`request_degradation`), as a degraded rewrite records
+its `degraded_query_rewrite` value and a failed RLM synthesis
+`rlm_synthesis_failed`. Every leg failing raises, and so does a profile
 the agent's tenant has not configured, before any leg runs. The legs run on a pool
 of their own that is shut down without waiting, so a caller whose budget
 cancels the ensemble gets control back at once while a leg blocked on its

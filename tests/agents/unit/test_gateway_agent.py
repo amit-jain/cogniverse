@@ -439,6 +439,45 @@ class TestProcessImpl:
         assert result.routed_to == "orchestrator_agent"
 
     @pytest.mark.asyncio
+    async def test_entity_extraction_outage_is_recorded_for_the_request(
+        self, gateway_agent, mock_gliner_model
+    ):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+
+        mock_gliner_model.predict_entities.side_effect = RuntimeError(
+            "GLiNER sidecar unreachable"
+        )
+        with collecting_degradations() as collected:
+            await gateway_agent._process_impl(
+                GatewayInput(query="please handle this", tenant_id=TEST_TENANT_ID)
+            )
+        assert collected == [
+            Degradation(
+                "entity_extraction_failed", "RuntimeError: GLiNER sidecar unreachable"
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_successful_extraction_records_nothing_for_the_request(
+        self, gateway_agent, mock_gliner_model
+    ):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+
+        mock_gliner_model.predict_entities.return_value = [
+            {"text": "cooking videos", "label": "video_content", "score": 0.92},
+        ]
+        with collecting_degradations() as collected:
+            await gateway_agent._process_impl(
+                GatewayInput(query="Show me cooking videos", tenant_id=TEST_TENANT_ID)
+            )
+        assert collected == []
+
+    @pytest.mark.asyncio
     async def test_successful_extraction_not_flagged(
         self, gateway_agent, mock_gliner_model
     ):
@@ -1570,6 +1609,93 @@ class TestIndexRouter:
             span["wants_answer_probability"],
             span["wants_adapter_id"],
         ) == (*steps, WANTS_ADAPTER[0])
+
+    @pytest.mark.parametrize(
+        "unavailable, recorded",
+        [
+            (
+                None,
+                (
+                    "router_unavailable",
+                    "ConnectionError: HTTPConnectionPool(host='127.0.0.1', "
+                    "port=29071): Max retries exceeded with url: /classify "
+                    '(Caused by NewConnectionError("HTTPConnection('
+                    "host='127.0.0.1', port=29071): Failed to establish a new "
+                    'connection: [Errno 111] Connection refused"))',
+                ),
+            ),
+            (
+                {ROUTER_ADAPTER[0]: "FileNotFoundError: gone"},
+                (
+                    "router_adapter_unavailable",
+                    "GliclassAdapterUnavailable: router adapter tenant-a-v3 "
+                    "(s3://router-adapters/tenant-a/v3): FileNotFoundError: gone",
+                ),
+            ),
+        ],
+        ids=["service-down", "adapter-unloadable"],
+    )
+    async def test_a_router_that_cannot_answer_is_recorded_for_the_request(
+        self, unavailable, recorded
+    ):
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        entities = [
+            {
+                "text": "cooking videos",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 0,
+                "end": 14,
+            }
+        ]
+        with (
+            recorded_gliclass_router({}, unavailable_adapters=unavailable) as (
+                served,
+                _,
+            ),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+            collecting_degradations() as collected,
+        ):
+            client = (
+                served
+                if unavailable
+                else RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL)
+            )
+            await _route(_routed_gateway(client, gliner), "cooking videos")
+
+        assert collected == [Degradation(*recorded)]
+
+    async def test_an_answering_router_records_nothing_for_the_request(self):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        probabilities = {"video": 0.95, "image": 0.03, "audio": 0.01, "document": 0.01}
+        with (
+            recorded_gliclass_router({_prefixed("cooking videos"): probabilities}) as (
+                client,
+                _,
+            ),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+            collecting_degradations() as collected,
+        ):
+            out = await _route(_routed_gateway(client, gliner), "cooking videos")
+
+        assert (out.router_decision, collected) == ("bound", [])
 
     @pytest.mark.parametrize(
         "steps_adapter, wants_adapter",

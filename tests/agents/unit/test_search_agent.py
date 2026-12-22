@@ -3149,6 +3149,111 @@ def _capturing_agent(monkeypatch, captured):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+class TestFallbacksAreRecordedForTheRequest:
+    """A search that answered with less names each fallback in its request's
+    collection (``request_degradation``)."""
+
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_a_failed_ensemble_leg_is_recorded_with_its_profile(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        captured: dict = {}
+        agent = _capturing_agent(monkeypatch, captured)
+
+        def _search(query_dict):
+            if query_dict["profile"] == "profile2":
+                raise RuntimeError("profile2 backend down")
+            captured[query_dict["profile"]] = query_dict["query"]
+            return []
+
+        from types import SimpleNamespace
+
+        agent._get_backend = lambda: SimpleNamespace(search=_search)
+
+        with (
+            dspy.context(lm=_CountingRewriteLM([dict(_REWRITE_FIELDS)])),
+            collecting_degradations() as collected,
+        ):
+            output = await agent._process_impl(
+                SearchInput(
+                    query=_ORIGINAL_QUERY,
+                    tenant_id="acme:acme",
+                    profiles=list(_ENSEMBLE_PROFILES),
+                    top_k=10,
+                )
+            )
+
+        assert output.degraded_profiles == [
+            {"profile": "profile2", "reason": "search_failed"}
+        ]
+        assert collected == [Degradation("profile_search_failed", "profile2")]
+
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_a_failed_rlm_synthesis_is_recorded(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from cogniverse_core.agents.rlm_options import RLMOptions
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        agent = _capturing_agent(monkeypatch, {})
+
+        def _failing_rlm(**kwargs):
+            raise RuntimeError("rlm sandbox gone")
+
+        agent.process_with_rlm = _failing_rlm
+
+        with (
+            dspy.context(lm=_CountingRewriteLM([dict(_REWRITE_FIELDS)])),
+            collecting_degradations() as collected,
+        ):
+            output = await agent._process_impl(
+                SearchInput(
+                    query=_ORIGINAL_QUERY,
+                    tenant_id="acme:acme",
+                    profiles=["profile1"],
+                    top_k=10,
+                    rlm=RLMOptions(enabled=True),
+                )
+            )
+
+        assert output.rlm_telemetry == {
+            "rlm_enabled": False,
+            "rlm_attempted": True,
+            "rlm_error": "rlm sandbox gone",
+        }
+        assert collected == [
+            Degradation("rlm_synthesis_failed", "RuntimeError: rlm sandbox gone")
+        ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 class TestQueryRewriteRunsOnceForEveryLeg:
     """The rewrite is one LM round trip per search, shared by every leg.
 

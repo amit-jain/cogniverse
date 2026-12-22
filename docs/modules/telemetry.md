@@ -29,6 +29,7 @@ libs/foundation/cogniverse_foundation/telemetry/
 ├── config.py                # TelemetryConfig and BatchExportConfig
 ├── context.py               # Span context helpers
 ├── span_contract.py         # Canonical span I/O contract (record_span_io / read_span_io)
+├── request_degradation.py   # Fallbacks a request ran on, recorded on its gateway request span
 ├── span_metrics.py          # Aggregates over span frames for the operations views
 ├── registry.py              # Provider registry for auto-discovery
 └── providers/               # Provider interfaces
@@ -54,6 +55,35 @@ libs/foundation/cogniverse_foundation/telemetry/
   with averages, `per_dataset` and `per_row` (newest first) frames. `span_succeeded(status)` is
   false only for `ERROR`, so a span that finished without setting a status
   (`UNSET`) counts as a success.
+- `request_degradation`: the fallbacks one request ran on.
+  `collecting_degradations()` opens a request's collection (a block opened
+  inside another joins it; worker threads and tasks started from the request
+  record into it); `record_degradation(reason, detail)` names one fallback and
+  is a no-op outside a collection. `record_gateway_request(telemetry_manager,
+  tenant_id=, query=, routed_to=, degradations=, started_ns=)` records one
+  `cogniverse.gateway_request` span (`GATEWAY_REQUEST_SPAN_NAME`, component
+  `search_service`, so it is kept at every level that records requests) from
+  the request's arrival to its reply: `input.value` is the query,
+  `operation` is `gateway_request`, `output.value` is
+  `{"routed_to", "degraded": [{"reason", "detail"}]}`, `degraded` is a boolean
+  and `degraded_reasons` names each reason once, in the order first recorded.
+  `AgentDispatcher._execute_gateway_task` records one per gateway request. The
+  reasons recorded on the search path:
+
+  | Reason | Recorded by | When |
+  |---|---|---|
+  | `entity_extraction_failed` | `GatewayAgent` | GLiNER could not predict; the source was chosen by keyword |
+  | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source |
+  | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source |
+  | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
+  | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
+  | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
+  | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
+  | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned; the first search's reply stands |
+  | `written_answer_unavailable` | `AgentDispatcher._cited_answer` | the answer could not be written; the hits stand |
+  | `artefact_store_unavailable`, `artefact_error` | `AgentDispatcher.resolve_artefact_for_request` | the trained prompts could not be loaded; default prompts served |
+  | `signature_variant_store_unavailable`, `signature_variant_error` | `AgentDispatcher.resolve_artefact_for_request` | the tenant's variant selection could not be read; the default variant served |
+  | `pro_model_unavailable` | `RoutedLM` | the pro model failed and the student answered |
 - `span_contract`: the one span I/O shape every operation uses, and the
   result annotation contract: `RESULT_RELEVANCE`, `RELEVANCE_SCORES` and
   `persist_result_relevance(provider, project, span_id, result_id, label,

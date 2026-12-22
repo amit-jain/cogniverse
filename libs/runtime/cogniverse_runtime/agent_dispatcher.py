@@ -88,6 +88,11 @@ from cogniverse_foundation.config.text_embedding import (
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
+from cogniverse_foundation.telemetry.request_degradation import (
+    collecting_degradations,
+    record_degradation,
+    record_gateway_request,
+)
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -734,6 +739,20 @@ _HIT_ID_KEYS = ("document_id", "id", "image_id", "audio_id")
 # flattened search hit's or an image's description, a document's preview, an
 # audio transcript.
 _FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
+
+
+# The fallbacks a gateway request records (``request_degradation``) when its
+# further searches could not be planned or its answer could not be written;
+# the reply stands on the hits it has.
+SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
+WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
+
+
+def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
+    """The fallback a search of ``source`` beside the routed one records when
+    it overran its budget or failed: ``<source>_search_timed_out`` or
+    ``<source>_search_failed``."""
+    return f"{source}_search_{'timed_out' if timed_out else 'failed'}"
 
 
 def plan_failure_reason(exc: BaseException) -> str:
@@ -1891,6 +1910,10 @@ class AgentDispatcher:
                 variant_lookup_status,
                 exc,
             )
+            record_degradation(
+                f"signature_variant_{variant_lookup_status}",
+                f"{agent_name}: {type(exc).__name__}: {exc}",
+            )
 
         try:
             overlay = await am.load_for_request(
@@ -1928,6 +1951,9 @@ class AgentDispatcher:
             tenant_id,
             status,
             exc,
+        )
+        record_degradation(
+            f"artefact_{status}", f"{agent_name}: {type(exc).__name__}: {exc}"
         )
         return {
             "prompts": None,
@@ -2084,6 +2110,7 @@ class AgentDispatcher:
             with (
                 tenant_span_context(canonical_tenant_id(tenant_id)),
                 tier_degradation_context() as degradation,
+                collecting_degradations(),
                 bound_output_token_budget(output_budget),
                 request_learning(learn),
             ):
@@ -4228,7 +4255,41 @@ class AgentDispatcher:
         tenant_id: str,
         top_k: int = 10,
     ) -> Dict[str, Any]:
-        """Route query through GatewayAgent for triage.
+        """Route query through GatewayAgent for triage (``_triaged_reply``),
+        then record the request on its ``cogniverse.gateway_request`` span
+        with every fallback it ran on (``record_gateway_request``). A reply
+        is returned whether or not that span could be recorded."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        started_ns = time.time_ns()
+        with collecting_degradations() as degradations:
+            final = await self._triaged_reply(query, context, tenant_id, top_k)
+            try:
+                record_gateway_request(
+                    get_telemetry_manager(),
+                    tenant_id=tenant_id,
+                    query=query,
+                    routed_to=(final.get("gateway") or {}).get("routed_to"),
+                    degradations=list(degradations),
+                    started_ns=started_ns,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Gateway request span not recorded for tenant %s: %s: %s",
+                    tenant_id,
+                    type(exc).__name__,
+                    exc,
+                )
+        return final
+
+    async def _triaged_reply(
+        self,
+        query: str,
+        context: Dict[str, Any],
+        tenant_id: str,
+        top_k: int,
+    ) -> Dict[str, Any]:
+        """The gateway's reply for ``query``.
 
         Simple queries are dispatched directly to the target execution agent.
         A query the router judged to need several steps is searched as typed
@@ -4575,13 +4636,15 @@ class AgentDispatcher:
             except TaskCancelled:
                 raise
             except Exception as exc:
+                reason = plan_failure_reason(exc)
                 logger.warning(
                     "No further search plan for tenant %s after an answer "
                     "missing '%s': %s",
                     tenant_id,
                     written["missing"],
-                    plan_failure_reason(exc),
+                    reason,
                 )
+                record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
                 return hits, written, False
             refused.extend(again.refused)
             if again.searches:
@@ -4625,6 +4688,7 @@ class AgentDispatcher:
                     tenant_id,
                     reason,
                 )
+                record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
                 final["plan"] = {"status": "unavailable", "reason": reason}
                 return final
             finally:
@@ -4755,6 +4819,7 @@ class AgentDispatcher:
                 tenant_id,
                 reason,
             )
+            record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
             return {"status": "unavailable", "reason": reason}
         if not answer.sentences:
             return {"status": "unanswered", "missing": answer.missing}
@@ -4862,7 +4927,8 @@ class AgentDispatcher:
                     filters=CITABLE_WIKI_FILTERS if source == "wiki" else None,
                 )
         except Exception as exc:
-            if timeout is not None and timeout.expired():
+            timed_out = timeout is not None and timeout.expired()
+            if timed_out:
                 reason = f"{source} search timed out after {budget_s:g} s"
             else:
                 reason = f"{source} search failed: {type(exc).__name__}: {exc}"
@@ -4872,6 +4938,7 @@ class AgentDispatcher:
                 tenant_id,
                 reason,
             )
+            record_degradation(search_beside_degraded_reason(source, timed_out), reason)
             return {"degraded": reason}
 
     @staticmethod

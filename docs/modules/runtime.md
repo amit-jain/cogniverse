@@ -1129,6 +1129,15 @@ also carries `tier_degraded: pro_model_unavailable`, `upstream_status`, and
 `upstream_exception_type`. These fields come from that request's LM calls,
 including those executed on worker threads.
 
+Each dispatch also opens the request's collection of fallbacks
+(`request_degradation.collecting_degradations`), and `_execute_gateway_task`
+records every gateway request that returns a reply, a refused one included,
+on a `cogniverse.gateway_request` span from its arrival to its reply, with the
+fallbacks it ran on as `degraded` and `degraded_reasons`
+(`request_degradation.record_gateway_request`; the reasons are listed in
+[Telemetry](./telemetry.md)). A span that cannot be recorded is logged as a
+warning and the reply is returned unchanged.
+
 #### Answer grounding
 
 A summary, detailed report or deep-research answer is grounded in search hits.

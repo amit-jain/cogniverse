@@ -34,6 +34,15 @@ OP_PROFILE_SELECTION = "profile_selection"
 OP_GATEWAY = "gateway"
 OP_SEARCH_PLAN = "search_plan"
 OP_CITED_ANSWER = "cited_answer"
+OP_GATEWAY_REQUEST = "gateway_request"
+
+# One span per gateway request, from its arrival to its reply
+# (``request_degradation.record_gateway_request``). ``degraded`` is whether
+# any helper failed while it was served; ``degraded_reasons`` names each
+# fallback it ran on, once, in the order first taken.
+GATEWAY_REQUEST_SPAN_NAME = "cogniverse.gateway_request"
+DEGRADED_ATTRIBUTE = "degraded"
+DEGRADED_REASONS_ATTRIBUTE = "degraded_reasons"
 
 # The ``check`` a cited answer span records for a reply whose every sentence
 # is cited; a rejected reply records why it was rejected instead.

@@ -85,6 +85,7 @@ from cogniverse_foundation.telemetry.context import (
     request_trace_context,
     search_span,
 )
+from cogniverse_foundation.telemetry.request_degradation import record_degradation
 from cogniverse_foundation.telemetry.span_contract import (
     QUERY_ENHANCEMENT_PATH_ATTRIBUTE,
     QUERY_ENHANCEMENT_PATH_HEURISTIC_FALLBACK,
@@ -550,6 +551,12 @@ QUERY_REWRITE_FAILED = "query_rewrite_failed"
 QUERY_REWRITE_TIMED_OUT = "query_rewrite_timed_out"
 QUERY_REWRITE_LM_NOT_SERVING = "query_rewrite_lm_not_serving"
 
+# The fallback a search records for its request when RLM synthesis failed and
+# the results were returned without the synthesized answer. A degraded
+# ensemble leg records ``profile_<reason>`` (``_degraded_reason``) with the
+# leg's profile as the detail.
+RLM_SYNTHESIS_FAILED = "rlm_synthesis_failed"
+
 
 # Generation ceiling for one rewrite. Measured on the served endpoint over the
 # fixed evaluation queries, 120 samples: mean 23, p90 30, max 30 completion
@@ -704,6 +711,7 @@ def _rewrite_skipped(
         error,
         query,
     )
+    record_degradation(QUERY_REWRITE_LM_NOT_SERVING, f"{type(error).__name__}: {error}")
     return query, None, QUERY_REWRITE_LM_NOT_SERVING
 
 
@@ -1435,6 +1443,10 @@ class SearchAgent(
                 input.query_rewrite_timeout_s,
                 query,
             )
+            record_degradation(
+                QUERY_REWRITE_TIMED_OUT,
+                f"no rewrite within {input.query_rewrite_timeout_s:g} s",
+            )
             return query, None, QUERY_REWRITE_TIMED_OUT
         except Exception as e:
             if not_serving_cause(e) is not None:
@@ -1446,6 +1458,7 @@ class SearchAgent(
                 e,
                 query,
             )
+            record_degradation(QUERY_REWRITE_FAILED, f"{type(e).__name__}: {e}")
             return query, None, QUERY_REWRITE_FAILED
 
         rewritten = str(getattr(dspy_result, "enhanced_query", "") or "").strip()
@@ -2771,6 +2784,8 @@ class SearchAgent(
                 {"profile": profile, "reason": reason}
                 for profile, reason in outcome.degraded
             ]
+            for leg_profile, reason in outcome.degraded:
+                record_degradation(f"profile_{reason}", leg_profile)
         elif input.video_data:
             # Video-based search
             results = await asyncio.to_thread(
@@ -2863,6 +2878,7 @@ class SearchAgent(
                 )
             except Exception as e:
                 logger.error(f"RLM processing failed: {e}")
+                record_degradation(RLM_SYNTHESIS_FAILED, f"{type(e).__name__}: {e}")
                 rlm_telemetry = {
                     "rlm_enabled": False,
                     "rlm_attempted": True,
