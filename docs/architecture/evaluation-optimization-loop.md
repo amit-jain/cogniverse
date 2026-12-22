@@ -500,6 +500,9 @@ the quality-monitor Deployment — not by a live in-process RL loop:
 | `OptimizationTriggersConfig` | `reflective_max_metric_calls` | 60 | GEPA metric-call budget cap for a reflective recompile |
 | `OptimizationTriggersConfig` | `cited_answer_accept_floor` | 0.95 | Share of written answers the citation check must accept; below it the quality monitor flags the answer writer `OPTIMIZE`; in (0, 1] |
 | `FeedbackConfig` | `min_annotations_for_update` | 10 | Minimum new annotations in a polling cycle before triggering an optimizer update |
+| `DegradedSearchConfig` | `window_minutes` | 15 | Minutes of gateway requests each degraded-search check of the quality monitor counts; the check runs once per window |
+| `DegradedSearchConfig` | `share_threshold` | 0.25 | Share of a window's gateway requests that ran on a fallback at which the quality monitor warns; in (0, 1] |
+| `DegradedSearchConfig` | `min_requests` | 20 | Fewest gateway requests in a window for a degraded-search warning |
 | `QualityThresholds` | `golden_mrr_drop_pct` | 0.10 | Golden-set MRR drop that flags `OPTIMIZE` |
 | `QualityThresholds` | `live_score_floor` | 0.5 | Live-traffic LLM-judge score floor that flags `OPTIMIZE` |
 | `QualityThresholds` | `cited_answer_accept_floor` | 0.95 | Floor on the answer writer's live score, set from the `OptimizationTriggersConfig` value of the same name |

@@ -67,7 +67,8 @@ libs/foundation/cogniverse_foundation/telemetry/
   `operation` is `gateway_request`, `output.value` is
   `{"routed_to", "degraded": [{"reason", "detail"}]}`, `degraded` is a boolean
   and `degraded_reasons` names each reason once, in the order first recorded.
-  `AgentDispatcher._execute_gateway_task` records one per gateway request. The
+  `AgentDispatcher._execute_gateway_task` records one per gateway request; the
+  quality monitor counts them (`QualityMonitor.check_degraded_searches`). The
   reasons recorded on the search path:
 
   | Reason | Recorded by | When |
@@ -2172,9 +2173,11 @@ if stats['failed_initializations'] > 0:
     alert("Telemetry provider initialization failures", severity="error")
 ```
 
-3. **Per-Modality Performance:** Monitor via the web client's "Profile metrics" view, which aggregates P95 latency and success rate per modality from `cogniverse.profile_selection` spans. Set Phoenix alerts for `cogniverse.profile_selection` span P95 duration or error rate thresholds directly in Phoenix.
+3. **Degraded searches:** the quality monitor counts each tenant's `cogniverse.gateway_request` spans every `automation_rules.degraded_search.window_minutes` and logs an ERROR, and appends a row to the tenant's `quality-degraded-search-<tenant>` dataset, when the share that ran on a fallback reaches `share_threshold` (see [QualityMonitor](./evaluation.md#8-qualitymonitor)).
 
-4. **Export Queue Health:**
+4. **Per-Modality Performance:** Monitor via the web client's "Profile metrics" view, which aggregates P95 latency and success rate per modality from `cogniverse.profile_selection` spans. Set Phoenix alerts for `cogniverse.profile_selection` span P95 duration or error rate thresholds directly in Phoenix.
+
+5. **Export Queue Health:**
 ```python
 # Monitor queue size via Phoenix metrics
 # Alert if queue consistently full (indicates export bottleneck)

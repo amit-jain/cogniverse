@@ -21,6 +21,7 @@ import pytest
 
 from cogniverse_agents.routing.config import (
     AutomationRulesConfig,
+    DegradedSearchConfig,
     OptimizationTriggersConfig,
 )
 from cogniverse_runtime import quality_monitor_cli as qm
@@ -293,6 +294,26 @@ def test_the_monitor_runs_on_the_tenants_written_answer_floor(patched):
     assert _StubMonitor.instances[-1].kwargs["thresholds"] == QualityThresholds(
         cited_answer_accept_floor=0.8
     )
+
+
+def test_the_monitor_warns_on_the_tenants_degraded_search_rules(patched):
+    """The window, share threshold and request floor of the degraded-search
+    warning come from the same ``automation_rules`` read as the thresholds."""
+    read = []
+    configured = DegradedSearchConfig(
+        window_minutes=5, share_threshold=0.4, min_requests=8
+    )
+
+    def rules(tenant_id, config_manager=None):
+        read.append((tenant_id, config_manager))
+        return AutomationRulesConfig(degraded_search=configured)
+
+    patched.setattr(qm, "_load_automation_rules", rules)
+
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    [(tenant_id, config_manager)] = read
+    assert (tenant_id, type(config_manager)) == ("acme:acme", _StubConfigManager)
+    assert _StubMonitor.instances[-1].kwargs["degraded_search"] == configured
 
 
 @pytest.mark.parametrize(
@@ -1144,6 +1165,67 @@ class TestTheTenantsTeacher:
         )
 
 
+class TestTheDegradedSearchRulesFromConfig:
+    @staticmethod
+    def _published(tmp_path, monkeypatch, rules: dict):
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"automation_rules": rules}))
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+        return ConfigManager(store=InMemoryConfigStore())
+
+    def test_the_published_rules_reach_the_monitor_config(self, tmp_path, monkeypatch):
+        manager = self._published(
+            tmp_path,
+            monkeypatch,
+            {
+                "degraded_search": {
+                    "window_minutes": 5,
+                    "share_threshold": 0.4,
+                    "min_requests": 8,
+                }
+            },
+        )
+
+        assert qm._load_automation_rules(
+            "acme:acme", manager
+        ).degraded_search == DegradedSearchConfig(
+            window_minutes=5, share_threshold=0.4, min_requests=8
+        )
+
+    def test_a_config_that_names_no_rules_runs_on_the_defaults(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._published(tmp_path, monkeypatch, {})
+
+        assert qm._load_automation_rules(
+            "acme:acme", manager
+        ).degraded_search.model_dump() == {
+            "window_minutes": 15,
+            "share_threshold": 0.25,
+            "min_requests": 20,
+        }
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("window_minutes", 0),
+            ("share_threshold", 0.0),
+            ("share_threshold", 1.01),
+            ("min_requests", 0),
+        ],
+    )
+    def test_a_value_outside_its_range_is_refused(self, field, value):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as raised:
+            DegradedSearchConfig(**{field: value})
+
+        assert [error["loc"] for error in raised.value.errors()] == [(field,)]
+
+
 class TestTheWrittenAnswerFloorFromConfig:
     @staticmethod
     def _published(tmp_path, monkeypatch, triggers: dict):
@@ -1162,18 +1244,18 @@ class TestTheWrittenAnswerFloorFromConfig:
             tmp_path, monkeypatch, {"cited_answer_accept_floor": 0.8}
         )
 
-        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
-            cited_answer_accept_floor=0.8
-        )
+        assert qm._quality_thresholds(
+            qm._load_automation_rules("acme:acme", manager)
+        ) == QualityThresholds(cited_answer_accept_floor=0.8)
 
     def test_a_config_that_names_no_floor_runs_on_the_default(
         self, tmp_path, monkeypatch
     ):
         manager = self._published(tmp_path, monkeypatch, {})
 
-        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
-            cited_answer_accept_floor=0.95
-        )
+        assert qm._quality_thresholds(
+            qm._load_automation_rules("acme:acme", manager)
+        ) == QualityThresholds(cited_answer_accept_floor=0.95)
 
     @pytest.mark.parametrize("floor", [0.0, -0.1, 1.01])
     def test_a_floor_outside_its_range_is_refused(self, floor):

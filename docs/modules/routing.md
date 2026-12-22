@@ -61,7 +61,8 @@ libs/agents/cogniverse_agents/
 `RoutingConfigUnified` — the tenant routing config dataclass referenced throughout this guide — lives in
 **`libs/foundation/cogniverse_foundation/config/unified_config.py`** (Foundation layer), not in `cogniverse_agents`.
 `routing/config.py` in this package hosts a *different* schema: `AutomationRulesConfig` and its nested
-annotation/optimization/feedback threshold models, consumed by `AnnotationAgent` and the optimization CLI.
+annotation/optimization/feedback threshold models, consumed by `AnnotationAgent` and the optimization CLI,
+and `DegradedSearchConfig` (`degraded_search`), the quality monitor's degraded-search warning.
 
 ---
 
