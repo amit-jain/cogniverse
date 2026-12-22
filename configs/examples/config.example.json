@@ -450,14 +450,14 @@
         "optimizer_type": "profile",
         "profile_scoring_rules": [
           {
-            "condition": {"profile_name_contains": "colpali"},
-            "score_adjustment": 0.5,
-            "reason": "ColPali model"
+            "condition": {"field": "pipeline_config.generate_descriptions", "equals": true},
+            "score_adjustment": 2.0,
+            "reason": "rich descriptions"
           },
           {
-            "condition": {"profile_name_contains": "colqwen"},
-            "score_adjustment": 0.5,
-            "reason": "ColQwen model"
+            "condition": {"field": "pipeline_config.transcribe_audio", "equals": true},
+            "score_adjustment": 1.0,
+            "reason": "text content"
           }
         ]
       },
@@ -496,11 +496,6 @@
             "condition": {"field": "pipeline_config.transcribe_audio", "equals": true},
             "score_adjustment": 1.0,
             "reason": "text content"
-          },
-          {
-            "condition": {"profile_name_contains": "colpali"},
-            "score_adjustment": 0.5,
-            "reason": "ColPali model"
           }
         ]
       },

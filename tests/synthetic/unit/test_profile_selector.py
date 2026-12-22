@@ -165,6 +165,38 @@ def test_workflow_video_profile_is_the_configured_top_scorer() -> None:
     assert _workflow_video_profile_name() == "video_embeddinggemma2_sv_chunk_6s"
 
 
+# The profiles a tenant on the shipped defaults can search, in the order the
+# tenant's profiles are offered: audio first.
+SERVED_DEFAULTS = (
+    "audio_clap_embeddinggemma2",
+    "document_text_embeddinggemma2_sv",
+    "image_embeddinggemma2_sv",
+    "video_embeddinggemma2_sv_chunk_6s",
+    "video_embeddinggemma2_sv_chunk_30s",
+)
+
+
+@pytest.mark.parametrize("optimizer", ["profile", "routing"])
+async def test_shipped_rules_pick_the_profile_with_descriptions_and_speech(
+    optimizer,
+) -> None:
+    """The video profile that stores descriptions and transcripts is the
+    richest source of a query; a model's name scores nothing."""
+    config = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+    profiles = {name: config["backend"]["profiles"][name] for name in SERVED_DEFAULTS}
+
+    selected, reasoning = await ProfileSelector(
+        generator_config=_live_generator_config()
+    ).select_profiles(optimizer, optimizer, profiles, max_profiles=1)
+
+    assert selected == ["video_embeddinggemma2_sv_chunk_30s"]
+    assert reasoning == (
+        f"Rule-based selection for {optimizer}. Selected 1 profiles: "
+        "video_embeddinggemma2_sv_chunk_30s (score: 4.00): rich descriptions, "
+        "text content"
+    )
+
+
 def test_rule_selection_rejects_missing_generator_config() -> None:
     with pytest.raises(
         ValueError,
