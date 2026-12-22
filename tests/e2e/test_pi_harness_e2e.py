@@ -65,6 +65,7 @@ DOCUMENT_METADATA_KEYS = {
     "documentid",
     "full_text",
     "page_count",
+    "page_number",
     "sddocname",
     "source_id",
 }
@@ -271,6 +272,7 @@ def test_the_seeded_captions_are_the_documents_this_tenant_serves(harness_tenant
     )
     assert [result["metadata"]["document_type"] for result in results] == ["txt", "txt"]
     assert [result["metadata"]["page_count"] for result in results] == [1, 1]
+    assert [result["metadata"]["page_number"] for result in results] == [1, 1]
     assert [result["metadata"]["document_id"] for result in results] == [
         seeded[title] for title in EXPECTED_TITLE_ORDER
     ]
