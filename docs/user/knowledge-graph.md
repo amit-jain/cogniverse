@@ -26,19 +26,20 @@ cogniverse index ./docs --type docs  # GLiNER entity extraction → nodes only
 > `POST /ingestion/upload` + `POST /graph/upsert` — it just isn't wired
 > up to the `index` CLI command yet for non-code content types.
 
-The `docs` type now fans out per file extension to the right content profile:
+The `docs` type uploads each file without naming a profile, and the runtime
+indexes it under the tenant's default profiles for its type:
 
 | Extension | Content profile | Graph extraction |
 |---|---|---|
-| `.md` `.txt` `.rst` `.html` `.htm` | `document_text_semantic` | GLiNER entities + `ClaimExtractor` SPO edges |
-| `.pdf` | `document_text_semantic` | PDF text → GLiNER entities + `ClaimExtractor` SPO edges |
-| `.mp4` `.mov` `.mkv` `.avi` `.webm` | `video_colpali_smol500_mv_frame` | Whisper transcript + VLM captions → GLiNER entities |
-| `.jpg` `.jpeg` `.png` `.webp` `.gif` | `image_colpali_mv` | VLM captions + OCR → GLiNER entities |
-| `.wav` `.mp3` `.m4a` `.flac` | `audio_clap_semantic` | Whisper transcript → GLiNER entities |
+| `.md` `.txt` `.rst` `.html` `.htm` | `document_text_embeddinggemma2_sv` | GLiNER entities + `ClaimExtractor` SPO edges |
+| `.pdf` | `document_pplx_page_mv` and `document_text_embeddinggemma2_sv` | PDF text → GLiNER entities + `ClaimExtractor` SPO edges |
+| `.mp4` `.mov` `.mkv` `.avi` `.webm` | `video_embeddinggemma2_sv_chunk_30s` | Whisper transcript + VLM captions → GLiNER entities |
+| `.jpg` `.jpeg` `.png` `.webp` `.gif` | `image_embeddinggemma2_sv` | VLM captions + OCR → GLiNER entities |
+| `.wav` `.mp3` `.m4a` `.flac` | `audio_clap_embeddinggemma2` | Whisper transcript → GLiNER entities |
 
 Multimodal graph extraction reuses the text that the content pipelines already produce — Whisper transcripts for audio/video, VLM captions for images and keyframes. No extra model calls. After the content pipeline processes a file, the runtime reads its transcript/description outputs and runs the same DocExtractor that text files use.
 
-Code files (`.py`, `.ts`, `.go`, etc.) go to `code_lateon_mv` for content and tree-sitter for graph extraction.
+Code files (`.py`, `.ts`, `.go`, etc.) go to `code_embeddinggemma2_sv` for content and tree-sitter for graph extraction.
 
 Output shows both content and graph counts:
 
@@ -131,10 +132,9 @@ Every node, regardless of whether it came from code or docs, has the same shape:
 | `label` | string | GLiNER entity-type tag (`Person`, `Location`, `Organization`, `Substance`, `Concept`, ...). Defaults to `Concept`. Used by `CrossModalLinker` to gate `same_as` linking — a Person-named transcript mention only co-refers with a Concept/Location VLM caption when the caption contains person-indicator words or shares a name token. |
 | `mentions` | list\[Mention\] | Per-segment grounded mentions (source_doc_id, segment_id, ts_start, ts_end, modality, evidence_span) |
 | `degree` | int | Number of edges touching this node (computed) |
-| `embedding` | `tensor<bfloat16>(token{}, v[128])` | ColBERT multi-vector (LateOn 128-dim per token, `colbert_pylate` sidecar) of `name + description` |
-| `embedding_binary` | `tensor<int8>(token{}, v[16])` | 1-bit-packed copy of `embedding` for the hamming pre-filter stage |
+| `text_embedding` | `tensor<float>(v[768])` | The text model's vector of `name + description`, embedded behind the name |
 
-Search ranks the nodes matching the query text with `hybrid_binary_bm25`: binary MaxSim on `embedding_binary` (`1 - 2h/128` per query token, averaged over the query tokens) plus `nativeRank` over `name`/`description`.
+Search ranks the nodes matching the query text with `hybrid_text_bm25`: `closeness` to `text_embedding` plus `nativeRank` over `name`/`description`. The schema also declares the LateOn token fields `embedding` and `embedding_binary` with their rank profiles; nothing writes or searches them.
 
 The `node_id` is deterministic: "SearchAgent" and "searchagent" normalize to the same id, so the same symbol extracted from different files is a single node with merged `mentions`.
 
@@ -208,7 +208,7 @@ differently:
 - **Automatic server-side pass** (`_extract_graph_per_segment`, triggered on
   every completed `POST /ingestion/upload` whose pipeline output contains
   transcript/description/document-file text — not just video/image/audio but
-  also plain `.md`/`.pdf` uploads via `document_text_semantic`) constructs
+  also plain `.md`/`.pdf` uploads via `document_text_embeddinggemma2_sv`) constructs
   `DocExtractor` **with** a `ClaimExtractor`, so it emits real SPO edges. This
   pass runs independently of the CLI's local pass, so a document uploaded via
   `cogniverse index` or directly via `POST /ingestion/upload` ends up with
@@ -221,22 +221,22 @@ differently:
 Unlike the CLI's local code/text extraction pass, this extractor runs
 **inside the runtime**, automatically, on every completed `POST
 /ingestion/upload` whose content pipeline produces text output — that
-includes video/image/audio profiles and also the plain `document_text_semantic`
-profile used for `.md`/`.pdf` uploads.
+includes video/image/audio profiles and also the plain
+`document_text_embeddinggemma2_sv` profile used for `.md`/`.pdf` uploads.
 
 **The flow** (per-segment, with `Mention` provenance + SPO claim edges + cross-modal linking):
 
 1. A file completes ingestion via `POST /ingestion/upload` — e.g. a `.mp4` uploaded with the `video_colpali_smol500_mv_frame` profile (the CLI's `cogniverse index` calls this same endpoint for every file).
 2. Runtime's ingestion pipeline processes the file normally — for video, that means Whisper audio transcription, keyframe extraction, a VLM descriptor call per keyframe, embedding generation, and a Vespa feed.
 3. After the pipeline returns, `routers/ingestion.py` iterates the result with `_iter_segments_for_graph()`, which yields one `SegmentRecord` per text-emitting source:
-   - one per Whisper transcript segment (carries `ts_start`/`ts_end` from the Whisper output)
-   - one per VLM keyframe description (`segment_id="frame_<idx>"`, anchored at the frame timestamp)
+   - one per stretch of Whisper text spoken in a content segment — a keyframe's second or a chunk's time range, `segment_id="<index>"` of the content document `<video_id>_seg_<index>` (carries `ts_start`/`ts_end` from the Whisper output)
+   - one per VLM description: a keyframe's (`segment_id="frame_<frame id>"`, anchored at the frame timestamp) or a chunk's (`segment_id="<index>"`, anchored at the chunk's time range)
    - one per OCR/caption block on a keyframe
    - one per document file (PDF / OCR'd page)
 4. `_extract_graph_per_segment()` extracts in two passes so the per-segment GLiNER and DSPy claim calls run concurrently instead of one segment at a time. Pass 1 calls `DocExtractor.extract_entities_from_text(text, ..., segment_anchor=mention)` for every segment; each entity GLiNER finds gets a structured `Mention` (source_doc_id + segment_id + ts_start + ts_end + modality + verbatim evidence_span) instead of a bare doc-id string. The cross-segment `entity_pool` is then reconstructed in segment order and pass 2 calls `DocExtractor.extract_claims_from_text(...)` for every segment with that pool as `prior_entities`, so the `ClaimExtractor` still resolves pronouns against entities from earlier segments ("She later won the Nobel Prize" → Marie Curie when introduced in an earlier segment) exactly as the serial path did.
 5. `ClaimExtractor` (DSPy ChainOfThought + `InstrumentedRLM` promotion for inputs > 3000 chars) produces real SPO edges with predicates from a locked 16-element vocabulary (`born_in`, `discovered`, `worked_at`, `won`, `contradicts`, ...). Predicate normalization + a vocabulary filter drop free-form LM emissions ("was_born_in" → `born_in`, "yellow" / "in" / "glass" → dropped).
 6. `CrossModalLinker` runs once per `source_doc_id` after all per-segment passes, emitting `same_as` edges via three structural-inference primitives (no pairwise text-similarity scoring): **shared-name-token coreference** (two cross-modal mentions whose Node names share a substantive token, e.g. "Marie Curie" / "Curie 1903" — `provenance="INFERRED"`); **video-subject inference** (when one Person holds ≥60% of a doc's transcript Person-mentions, every generic VLM/OCR caption in that doc links to that subject — `provenance="video_subject_inference"`); and **per-window subject inference** (when no Person dominates the whole video, each VLM/OCR mention falls back to the dominant Person inside a `±window_s` window — default 15s — around its timestamp, same `video_subject_inference` provenance tag). A caption only qualifies for subject attribution if it isn't already a Person node and its tokens contain a person-indicator word (`woman`, `scientist`, `speaker`, ...).
-7. The accumulated `ExtractionResult` is `GraphManager.upsert()`'d to the tenant's shared `knowledge_graph_<tenant>` schema, then per-segment back-references (`entity_ids` / `relation_ids` / `claim_ids`) are PATCHed onto each content document so a single Vespa join finds every claim grounded in a given segment.
+7. The accumulated `ExtractionResult` is `GraphManager.upsert()`'d to the tenant's shared `knowledge_graph_<tenant>` schema, then back-references (`entity_ids` / `relation_ids` / `claim_ids`) are PATCHed onto each content document — the ids of everything said and shown in that video chunk or keyframe, said in that audio window, or written in that piece of a document, in one update — so a single Vespa join finds every claim grounded in a given segment.
 
 **No new model calls** — the multimodal path reuses Whisper/VLM outputs that the content pipelines already produce. Whether a file gets graph extraction or not depends on whether its pipeline emits text:
 
@@ -374,7 +374,7 @@ flowchart TD
     Files --> CodePath["<span style='color:#000'><b>CODE / TEXT PATH</b><br/>(local extraction in CLI)</span>"]
     Files --> MultiPath["<span style='color:#000'><b>MULTIMODAL PATH</b><br/>(server-side, video / image / audio)</span>"]
 
-    CodePath --> CodeContent["<span style='color:#000'>POST /ingestion/upload<br/>→ Vespa (code_lateon_mv,<br/>document_text_semantic)</span>"]
+    CodePath --> CodeContent["<span style='color:#000'>POST /ingestion/upload<br/>→ Vespa (the tenant's default<br/>code and document profiles)</span>"]
     CodePath --> LocalExtract["<span style='color:#000'>CodeExtractor / DocExtractor<br/>(in CLI process)</span>"]
     LocalExtract --> LocalUpsert["<span style='color:#000'>POST /graph/upsert<br/>→ GraphManager.upsert()</span>"]
     LocalUpsert --> Vespa[("<span style='color:#000'><b>Vespa</b><br/>knowledge_graph_&lt;tenant&gt;</span>")]

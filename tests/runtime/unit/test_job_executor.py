@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 import cogniverse_runtime.job_executor as je
+from cogniverse_foundation.config.text_embedding import TextEmbedder
 from cogniverse_runtime.job_executor import (
     _cosine_sim,
     _detect_deliveries,
@@ -80,7 +81,15 @@ def test_is_pure_delivery(action, expected):
 # ---- _detect_deliveries (semantic match over stubbed embeddings) ---------
 
 
-def _fake_embed(text: str, _url: str, *, is_query: bool = False) -> list:
+GEMMA = TextEmbedder(
+    model="google/embeddinggemma-2", service="vllm_omni_embed", url="http://omni"
+)
+DENSEON = TextEmbedder(
+    model="lightonai/DenseOn", service="denseon", url="http://denseon"
+)
+
+
+def _fake_embed(text: str, _embedder: TextEmbedder, *, is_query: bool = False) -> list:
     t = text.lower()
     has_wiki = "wiki" in t
     has_tg = "telegram" in t
@@ -103,9 +112,48 @@ def _fake_embed(text: str, _url: str, *, is_query: bool = False) -> list:
     ],
 )
 def test_detect_deliveries(monkeypatch, action, expected):
+    monkeypatch.setattr(je, "_delivery_embeddings", {})
     monkeypatch.setattr(je, "_embed_text", _fake_embed)
-    matched = _detect_deliveries(action, "http://denseon")
+    matched = _detect_deliveries(action, DENSEON)
     assert sorted(matched) == sorted(expected)
+
+
+@pytest.mark.parametrize(
+    ("embedder", "similarity", "expected"),
+    [
+        (GEMMA, 0.72, ["wiki"]),
+        # What EmbeddingGemma 2 gives an action that names no destination.
+        (GEMMA, 0.68, []),
+        (DENSEON, 0.32, ["wiki"]),
+        (DENSEON, 0.28, []),
+    ],
+)
+def test_an_action_is_matched_on_its_models_own_scale(
+    monkeypatch, embedder, similarity, expected
+):
+    monkeypatch.setattr(
+        je, "_delivery_embeddings", {"wiki": [1.0, 0.0], "telegram": [0.0, -1.0]}
+    )
+    monkeypatch.setattr(
+        je,
+        "_embed_text",
+        lambda text, used, *, is_query: [similarity, (1 - similarity**2) ** 0.5],
+    )
+
+    assert _detect_deliveries("an action", embedder) == expected
+
+
+def test_a_model_without_a_measured_threshold_raises(monkeypatch):
+    unmeasured = TextEmbedder(model="acme/embed", service="acme", url="http://acme")
+    monkeypatch.setattr(je, "_embed_text", _fake_embed)
+
+    with pytest.raises(RuntimeError) as failure:
+        _detect_deliveries("save to wiki", unmeasured)
+
+    assert str(failure.value) == (
+        "Job delivery routing has no similarity threshold measured for acme/embed. "
+        "Measured: ['google/embeddinggemma-2', 'lightonai/DenseOn']"
+    )
 
 
 # ---- _execute_action against a real ASGI app -----------------------------
@@ -139,7 +187,7 @@ async def _run_action(action, query, context, deliveries, monkeypatch):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         result = await _execute_action(
-            client, "http://test", "acme:acme", action, query, context, "http://denseon"
+            client, "http://test", "acme:acme", action, query, context, GEMMA
         )
     return result, calls
 
@@ -536,7 +584,7 @@ class TestDeliveryEmbeddingsColdBuildRace:
         release_build = threading.Event()
         embed_calls = []
 
-        def slow_embed(desc, denseon_url, is_query):
+        def slow_embed(desc, embedder, is_query):
             embed_calls.append(desc)
             if len(embed_calls) == 1:
                 first_key_written.set()
@@ -549,7 +597,7 @@ class TestDeliveryEmbeddingsColdBuildRace:
         expected = len(je._DELIVERY_DESCRIPTIONS)
 
         def toucher():
-            je._ensure_delivery_embeddings("http://denseon")
+            je._ensure_delivery_embeddings(GEMMA)
             seen_sizes.append(len(je._delivery_embeddings))
 
         builder = threading.Thread(target=toucher)

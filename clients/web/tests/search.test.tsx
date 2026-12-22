@@ -44,7 +44,7 @@ const SEARCH = {
     span_id: '00000000000000ab',
     results: [HIT_A, HIT_B],
     profile: null,
-    profiles: ['video_colpali_smol500_mv_frame', 'video_videoprism_base_mv_chunk_30s'],
+    profiles: ['video_embeddinggemma2_sv_chunk_30s', 'video_videoprism_base_mv_chunk_30s'],
     search_mode: 'ensemble',
     modality: 'video',
     degraded_profiles: [{ profile: 'video_videoprism_base_mv_chunk_30s', reason: 'encoder unavailable' }],
@@ -72,7 +72,7 @@ describe('ResultPanel: a search', () => {
         '<dl class="result-metrics">' +
         '<div><dt>Results</dt><dd>2</dd></div>' +
         '<div><dt>Latency</dt><dd>1234 ms</dd></div>' +
-        '<div><dt>Profile</dt><dd>video_colpali_smol500_mv_frame, video_videoprism_base_mv_chunk_30s</dd></div>' +
+        '<div><dt>Profile</dt><dd>video_embeddinggemma2_sv_chunk_30s, video_videoprism_base_mv_chunk_30s</dd></div>' +
         '<div><dt>Search mode</dt><dd>ensemble</dd></div>' +
         '</dl>' +
         '<p class="alert warning" role="alert">Partial results: video_videoprism_base_mv_chunk_30s did not run (encoder unavailable).</p>' +
@@ -96,7 +96,7 @@ describe('ResultPanel: a search', () => {
         state={{
           agent: 'search_agent',
           tenant_id: 'acme:prod',
-          result: { results: [], profile: 'video_colpali_smol500_mv_frame', search_mode: 'single_profile' },
+          result: { results: [], profile: 'video_embeddinggemma2_sv_chunk_30s', search_mode: 'single_profile' },
         }}
         tenant="acme:prod"
         run={{ query: 'zebra' }}
@@ -107,7 +107,7 @@ describe('ResultPanel: a search', () => {
         '<section class="search-group" aria-label="Search by Search">' +
         '<p class="result-found">No results for &#x27;zebra&#x27;.</p>' +
         '<dl class="result-metrics"><div><dt>Results</dt><dd>0</dd></div>' +
-        '<div><dt>Profile</dt><dd>video_colpali_smol500_mv_frame</dd></div>' +
+        '<div><dt>Profile</dt><dd>video_embeddinggemma2_sv_chunk_30s</dd></div>' +
         '<div><dt>Search mode</dt><dd>single_profile</dd></div></dl>' +
         '<ol class="result-list"></ol></section></aside>',
     );
@@ -182,7 +182,7 @@ const PROFILE_STATE = {
     status: 'success',
     agent: 'profile_selection_agent',
     query: 'Which profile for a burning castle video?',
-    selected_profile: 'video_colpali_smol500_mv_frame',
+    selected_profile: 'video_embeddinggemma2_sv_chunk_30s',
     confidence: 0.95,
     reasoning: 'Frame-level video search.',
     query_intent: 'video_search',
@@ -263,7 +263,7 @@ describe('enrichment panels', () => {
     expect(profileSelectionsOf(PROFILE_STATE)).toEqual([
       {
         agent: 'profile_selection_agent',
-        profile: 'video_colpali_smol500_mv_frame',
+        profile: 'video_embeddinggemma2_sv_chunk_30s',
         confidence: 0.95,
         intent: 'video_search',
         modality: 'video',
@@ -276,7 +276,7 @@ describe('enrichment panels', () => {
       '<aside class="results" aria-label="Results">' +
         '<section class="profile-selection" aria-label="Profile selection">' +
         '<h2 class="results-heading">Profile selection</h2><dl class="enrichment-facts">' +
-        '<div><dt>Profile</dt><dd>video_colpali_smol500_mv_frame</dd></div>' +
+        '<div><dt>Profile</dt><dd>video_embeddinggemma2_sv_chunk_30s</dd></div>' +
         '<div><dt>Confidence</dt><dd>0.95</dd></div>' +
         '<div><dt>Intent</dt><dd>video search</dd></div>' +
         '<div><dt>Modality</dt><dd>video</dd></div>' +
@@ -303,7 +303,7 @@ describe('turnRecord', () => {
       at: '2026-10-08T10:00:00.000Z',
       results: 2,
       spanIds: ['00000000000000ab'],
-      profile: 'video_colpali_smol500_mv_frame, video_videoprism_base_mv_chunk_30s',
+      profile: 'video_embeddinggemma2_sv_chunk_30s, video_videoprism_base_mv_chunk_30s',
     });
   });
 

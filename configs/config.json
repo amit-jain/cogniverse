@@ -400,7 +400,7 @@
   },
   "search_backend": "vespa",
   "colpali_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-  "embedding_model": "lightonai/DenseOn",
+  "embedding_model": "google/embeddinggemma-2",
   "remote_inference_url": null,
   "evaluators": {
     "visual_judge": {
@@ -463,7 +463,7 @@
   "max_workers": 4,
   "timeout": 60.0,
   "reranking": {
-    "enabled": true,
+    "enabled": false,
     "second_pass": {
       "sources": [
         "document"
@@ -604,6 +604,11 @@
         "optimizer_type": "cross_modal",
         "profile_scoring_rules": [
           {
+            "condition": {"field": "pipeline_config.generate_descriptions", "equals": true},
+            "score_adjustment": 2.0,
+            "reason": "rich descriptions"
+          },
+          {
             "condition": {"field": "embedding_type", "contains": "multi_vector"},
             "score_adjustment": 2.0,
             "reason": "multi-vector fusion capability"
@@ -634,14 +639,14 @@
         "optimizer_type": "profile",
         "profile_scoring_rules": [
           {
-            "condition": {"profile_name_contains": "colpali"},
-            "score_adjustment": 0.5,
-            "reason": "ColPali model"
+            "condition": {"field": "pipeline_config.generate_descriptions", "equals": true},
+            "score_adjustment": 2.0,
+            "reason": "rich descriptions"
           },
           {
-            "condition": {"profile_name_contains": "colqwen"},
-            "score_adjustment": 0.5,
-            "reason": "ColQwen model"
+            "condition": {"field": "pipeline_config.transcribe_audio", "equals": true},
+            "score_adjustment": 1.0,
+            "reason": "text content"
           }
         ]
       },
@@ -690,11 +695,6 @@
             "condition": {"field": "pipeline_config.transcribe_audio", "equals": true},
             "score_adjustment": 1.0,
             "reason": "text content"
-          },
-          {
-            "condition": {"profile_name_contains": "colpali"},
-            "score_adjustment": 0.5,
-            "reason": "ColPali model"
           }
         ]
       },
@@ -945,6 +945,55 @@
         },
         "semantic_model": "lightonai/LateOn",
         "schema_config": {"schema_name": "audio_content", "embedding_dim": 128, "binary_dim": 16}
+      },
+      "audio_clap_embeddinggemma2": {
+        "type": "audio",
+        "description": "Audio with CLAP acoustic embeddings (512-dim) and EmbeddingGemma 2 transcript embeddings (768-dim, one vector per transcript window).",
+        "default_ranking": "acoustic_similarity",
+        "schema_name": "audio_clap_embeddinggemma2",
+        "result_granularity": "source",
+        "embedding_model": "laion/clap-htsat-unfused",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": true,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "AudioFileSegmentationStrategy",
+            "params": {
+              "max_files": 10000
+            }
+          },
+          "transcription": {
+            "class": "AudioTranscriptionStrategy",
+            "params": {
+              "model": "openai/whisper-large-v3-turbo"
+            }
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "AudioEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "text"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed",
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed",
+          "acoustic_embedding": "clap_embed"
+        },
+        "semantic_model": "google/embeddinggemma-2",
+        "schema_config": {"schema_name": "audio_clap_embeddinggemma2", "embedding_dim": 768}
       },
       "audio_embeddinggemma2": {
         "type": "audio",
@@ -1275,6 +1324,53 @@
           "embedding_dim": 1024
         }
       },
+      "document_text_embeddinggemma2_sv": {
+        "default_ranking": "hybrid_float_bm25",
+        "type": "document",
+        "description": "Document text with EmbeddingGemma 2 (one 768-dim vector per text window, embedded behind its title, headings and page). Supports PDF, TXT, and Markdown files.",
+        "schema_name": "document_text_embeddinggemma2_sv",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "DocumentSegmentationStrategy",
+            "params": {
+              "max_files": 10000
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "DocumentTextEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "text"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "document_text_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768
+        }
+      },
       "video_colqwen_omni_mv_chunk_30s": {
         "type": "video",
         "description": "ColQwen3 visual document retrieval served by the Cogniverse ColPali service. 320-dim per-patch multi-vector embeddings.",
@@ -1502,14 +1598,66 @@
           "binary_dim": 6
         }
       },
+      "code_embeddinggemma2_sv": {
+        "type": "code",
+        "description": "Source code semantic search with EmbeddingGemma 2 (one 768-dim vector per code chunk, embedded behind its file and chunk name). Tree-sitter AST chunking by function/class/method.",
+        "default_ranking": "float_float",
+        "schema_name": "code_embeddinggemma2_sv",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "CodeSegmentationStrategy",
+            "params": {
+              "languages": [
+                "python",
+                "typescript",
+                "go",
+                "javascript"
+              ]
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "CodeTextEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "text"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "code_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768
+        }
+      },
       "wiki_semantic": {
         "type": "wiki",
-        "description": "Wiki page hybrid search: DenseOn 768-d dense closeness + BM25 over title/content. Pages are fed directly by WikiManager (not the ingestion pipeline); the hybrid ranking strategy comes from the wiki_pages schema.",
+        "description": "Wiki page hybrid search: 768-d vector closeness + BM25 over title/content. Pages are fed directly by WikiManager (not the ingestion pipeline); the hybrid ranking strategy comes from the wiki_pages schema.",
         "default_ranking": "hybrid",
         "schema_name": "wiki_pages",
-        "embedding_model": "lightonai/DenseOn",
+        "embedding_model": "google/embeddinggemma-2",
         "embedding_type": "single_vector",
-        "encoder": "denseon",
+        "encoder": "semantic",
         "schema_config": {
           "embedding_dims": 768
         }
@@ -1523,16 +1671,16 @@
         "profile": "image_embeddinggemma2_sv"
       },
       "audio": {
-        "profile": "audio_clap_semantic"
+        "profile": "audio_clap_embeddinggemma2"
       },
       "document": {
         "profile": "document_pplx_page_mv",
         "beside": [
-          "document_text_semantic"
+          "document_text_embeddinggemma2_sv"
         ]
       },
       "code": {
-        "profile": "code_lateon_mv"
+        "profile": "code_embeddinggemma2_sv"
       },
       "wiki": {
         "profile": "wiki_semantic"

@@ -760,8 +760,58 @@ class TestEmbeddingPromptPrefix:
         embedder.encode.assert_called_once()
         args, kwargs = embedder.encode.call_args
         assert args[0] == long_text
-        assert kwargs == {"is_query": False}
+        assert kwargs == {"is_query": False, "titles": None}
         assert vec == [1.0, 2.0]
+
+    def test_a_filed_page_is_embedded_as_its_title_question_and_content(self):
+        """The title and question name what the answer is about, often in words
+        the answer itself leaves out."""
+        import numpy as np
+
+        mgr = self._make_manager()
+        embedder = MagicMock()
+        embedder.encode.return_value = np.full(768, 0.5, dtype=np.float32)
+
+        with (
+            patch(
+                "cogniverse_core.common.models.semantic_embedder.get_semantic_embedder",
+                return_value=embedder,
+            ),
+            patch.object(mgr, "_rebuild_index"),
+        ):
+            mgr.file_answer(
+                "Which snow clip goes in the reel?", "The wall clip.", [], "summarizer"
+            )
+            mgr._page_embedding(
+                WikiPage(
+                    tenant_id="acme:production",
+                    page_type="topic",
+                    origin="saved",
+                    title="Snow clip",
+                    content="Chosen in March.",
+                    entities=[],
+                    sources=[],
+                    cross_references=[],
+                )
+            )
+
+        assert [(call.args, call.kwargs) for call in embedder.encode.mock_calls] == [
+            (
+                (
+                    "Session — Which snow clip goes in the reel?\n"
+                    "Which snow clip goes in the reel?\n"
+                    "The wall clip.",
+                ),
+                {
+                    "is_query": False,
+                    "titles": "Session — Which snow clip goes in the reel?",
+                },
+            ),
+            (
+                ("Snow clip\nChosen in March.",),
+                {"is_query": False, "titles": "Snow clip"},
+            ),
+        ]
 
     def test_embedder_outage_raises_instead_of_zero_vector(self):
         """A dead embedder must raise, not return a zero vector — persisting a
@@ -770,7 +820,7 @@ class TestEmbeddingPromptPrefix:
 
         with patch(
             "cogniverse_core.common.models.semantic_embedder.get_semantic_embedder",
-            side_effect=RuntimeError("denseon sidecar unreachable"),
+            side_effect=RuntimeError("text embedder unreachable"),
         ):
             with pytest.raises(RuntimeError, match="embedding generation failed"):
                 mgr._generate_embedding("a stored document body")
@@ -1166,7 +1216,9 @@ class TestWikiFailureContract:
         monkeypatch.setattr(
             "cogniverse_core.common.models.semantic_embedder.get_semantic_embedder",
             lambda *a, **k: MagicMock(
-                encode=lambda text, is_query=False: np.zeros(768, np.float32)
+                encode=lambda text, is_query=False, titles=None: np.zeros(
+                    768, np.float32
+                )
             ),
         )
 

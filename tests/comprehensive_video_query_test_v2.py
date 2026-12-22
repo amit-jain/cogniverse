@@ -518,27 +518,20 @@ def evaluate_profile_with_queries(
 
     # Determine strategies to test
     if test_multiple_strategies:
-        if profile == "video_colpali_smol500_mv_frame":
-            strategies_to_test = [
-                ("binary_binary", "Visual Only"),
-                ("hybrid_binary_bm25_no_description", "Hybrid No Desc"),
+        available = search_service.get_available_strategies(profile, "test:unit")
+        strategies_to_test = [
+            (strategy, name)
+            for strategy, name in (
+                ("float_float", "Float Visual"),
+                ("float_binary", "Float-Binary Hybrid"),
+                ("binary_binary", "Binary Visual"),
+                ("phased", "Phased (Binary→Float)"),
                 ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ("hybrid_binary_bm25_no_description", "Hybrid No Desc"),
                 ("bm25_only", "Text Only"),
-            ]
-        elif "global" in profile:
-            strategies_to_test = [
-                ("binary_binary", "Binary Visual"),
-                ("float_binary", "Float-Binary Hybrid"),
-                ("phased", "Phased (Binary→Float)"),
-                ("float_float", "Float Visual"),
-            ]
-        else:
-            strategies_to_test = [
-                ("float_float", "Float Visual"),
-                ("float_binary", "Float-Binary Hybrid"),
-                ("binary_binary", "Binary Visual"),
-                ("phased", "Phased (Binary→Float)"),
-            ]
+            )
+            if strategy in available
+        ]
     else:
         # Use default strategy for profile
         strategies_to_test = [(None, "Default")]

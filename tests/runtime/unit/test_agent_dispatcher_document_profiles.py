@@ -29,13 +29,13 @@ def _backend(default: dict | None) -> dict:
     return backend
 
 
-def test_the_shipped_defaults_search_page_bands_and_lateon_text():
+def test_the_shipped_defaults_search_page_bands_and_text_pieces():
     assert document_search_target(_shipped_backend(), lambda schema: True) == {
         "visual_profile": "document_pplx_page_mv",
-        "text_profile": "document_text_semantic",
+        "text_profile": "document_text_embeddinggemma2_sv",
         "deployed_document_schemas": (
             "document_pplx_page_mv",
-            "document_text",
+            "document_text_embeddinggemma2_sv",
         ),
     }
 
@@ -43,7 +43,8 @@ def test_the_shipped_defaults_search_page_bands_and_lateon_text():
 @pytest.mark.parametrize(
     ("deployed", "schemas"),
     [
-        ({"document_text"}, ("document_text",)),
+        ({"document_text_embeddinggemma2_sv"}, ("document_text_embeddinggemma2_sv",)),
+        ({"document_text"}, ()),
         ({"document_pplx_page_mv"}, ("document_pplx_page_mv",)),
         ({"document_embeddinggemma2_sv"}, ()),
         ({"document_visual"}, ()),
@@ -53,13 +54,13 @@ def test_the_shipped_defaults_search_page_bands_and_lateon_text():
 def test_only_the_default_profiles_schemas_the_tenant_deployed_are_searched(
     deployed, schemas
 ):
-    """A tenant holding pages only under another page profile's schema has
+    """A tenant holding pages or text only under another profile's schema has
     nothing to search until its content is indexed under the default."""
     target = document_search_target(_shipped_backend(), deployed.__contains__)
 
     assert target == {
         "visual_profile": "document_pplx_page_mv",
-        "text_profile": "document_text_semantic",
+        "text_profile": "document_text_embeddinggemma2_sv",
         "deployed_document_schemas": schemas,
     }
 
@@ -67,15 +68,18 @@ def test_only_the_default_profiles_schemas_the_tenant_deployed_are_searched(
 def test_a_tenants_own_document_defaults_are_followed():
     target = document_search_target(
         _backend(
-            {"profile": "document_text_pplx", "beside": ["document_visual_colpali"]}
+            {"profile": "document_text_pplx", "beside": ["document_embeddinggemma2_sv"]}
         ),
         lambda schema: True,
     )
 
     assert target == {
-        "visual_profile": "document_visual_colpali",
+        "visual_profile": "document_embeddinggemma2_sv",
         "text_profile": "document_text_pplx",
-        "deployed_document_schemas": ("document_visual", "document_text_pplx"),
+        "deployed_document_schemas": (
+            "document_embeddinggemma2_sv",
+            "document_text_pplx",
+        ),
     }
 
 
@@ -112,10 +116,10 @@ def test_no_document_default_searches_nothing():
         (
             {
                 "profile": "document_embeddinggemma2_sv",
-                "beside": ["document_visual_colpali"],
+                "beside": ["document_pplx_page_mv"],
             },
             "backend.default_profiles.document names two page profiles "
-            "('document_embeddinggemma2_sv', 'document_visual_colpali'); a "
+            "('document_embeddinggemma2_sv', 'document_pplx_page_mv'); a "
             "document search reads one page profile and one text profile",
         ),
         (

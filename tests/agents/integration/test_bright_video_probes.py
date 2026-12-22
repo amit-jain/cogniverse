@@ -11,7 +11,7 @@ Corpus seeding strategy
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 The orchestrator corpus is hand-engineered for BM25 retrieval against the
-tenant-scoped ``video_colpali_smol500_mv_frame`` schema. Each
+tenant-scoped ``video_embeddinggemma2_sv_chunk_30s`` schema. Each
 ``segment_id_range`` (per row) gets per-segment text where the
 ground-truth segments carry the query keywords and the out-of-range
 segments are either neutral (for the 24 "hit" rows) or carry STRONGER
@@ -72,7 +72,7 @@ BRIGHT_RECALL_BY_TYPE = {
     "temporal": 7,
 }
 BRIGHT_TRAJECTORY_ITERATIONS = 2
-BRIGHT_BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BRIGHT_BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 BRIGHT_FULL_SCHEMA = schema_full_name(BRIGHT_BASE_SCHEMA, BRIGHT_TENANT_ID)
 
 # ASGI host for the in-process search agent. Production routes through
@@ -721,7 +721,7 @@ def _build_bright_search_app():
     ``/agents/search/process``.
 
     Bypasses the full ``SearchAgent`` stack to avoid loading the
-    ColPali query encoder (BRIGHT scoring is pure BM25 — no embeddings
+    query encoder (BRIGHT scoring is pure BM25 — no embeddings
     needed). The route accepts the orchestrator's raw ``AgentTask``
     payload as a dict (``{agent_name, query, context, ...}``) and
     returns the canonical public agent envelope ``{status, results:

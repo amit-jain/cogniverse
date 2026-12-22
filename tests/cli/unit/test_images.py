@@ -2576,21 +2576,45 @@ class TestDeviceOverlaySidecarTags:
         assert path.exists(), f"missing chart values file: {path}"
         return path
 
-    def test_rocm_overlay_enables_a_sidecar_the_defaults_do_not(self) -> None:
-        """The real chart layering the deploy relies on: the second LateOn
-        service exists only once the device overlay is merged in."""
-        defaults = enabled_sidecars(self.REPO_ROOT, None)
-        with_rocm = enabled_sidecars(self.REPO_ROOT, [self._chart("values.rocm.yaml")])
+    def _late_interaction_on(self, tmp_path: Path) -> Path:
+        """An operator's values file that opts in to both LateOn services."""
+        path = tmp_path / "late_interaction.yaml"
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "inference": {
+                        "colbert_pylate": {"enabled": True},
+                        "code_colbert_pylate": {"enabled": True},
+                    }
+                }
+            )
+        )
+        return path
 
-        assert "code_colbert_pylate" not in defaults
-        assert "colbert_pylate" in defaults
-        assert with_rocm == ["clap_embed", "colbert_pylate", "code_colbert_pylate"]
+    def test_rocm_overlay_enables_a_sidecar_the_defaults_do_not(
+        self, tmp_path: Path
+    ) -> None:
+        """The real chart layering the deploy relies on: the voice detector
+        exists only once the device overlay is merged in, and the LateOn
+        services only once a values file opts in to them."""
+        rocm = self._chart("values.rocm.yaml")
 
-    def test_overrides_cover_every_sidecar_the_overlay_enables(self) -> None:
+        assert enabled_sidecars(self.REPO_ROOT, None) == []
+        assert enabled_sidecars(self.REPO_ROOT, [rocm]) == ["clap_embed"]
+        assert enabled_sidecars(
+            self.REPO_ROOT, [rocm, self._late_interaction_on(tmp_path)]
+        ) == ["clap_embed", "colbert_pylate", "code_colbert_pylate"]
+
+    def test_overrides_cover_every_sidecar_the_overlay_enables(
+        self, tmp_path: Path
+    ) -> None:
         overrides = dev_image_set_values(
             self.REPO_ROOT,
             torch_backend="rocm",
-            values_files=[self._chart("values.rocm.yaml")],
+            values_files=[
+                self._chart("values.rocm.yaml"),
+                self._late_interaction_on(tmp_path),
+            ],
             versions=DEV_VERSIONS,
         )
 
@@ -2615,8 +2639,14 @@ class TestDeviceOverlaySidecarTags:
             self.REPO_ROOT, torch_backend="rocm", versions=DEV_VERSIONS
         )
 
-        assert "inference.colbert_pylate.image.tag" in overrides
-        assert "inference.code_colbert_pylate.image.tag" not in overrides
+        with_overlay = dev_image_set_values(
+            self.REPO_ROOT,
+            torch_backend="rocm",
+            values_files=[self._chart("values.rocm.yaml")],
+            versions=DEV_VERSIONS,
+        )
+        assert with_overlay["inference.clap_embed.image.tag"] == DEV_TAGS["clap_embed"]
+        assert "inference.clap_embed.image.tag" not in overrides
 
     def test_k3s_overlay_enables_the_clap_embed_build(self) -> None:
         """The local stack's acoustic audio search runs through the CLAP
@@ -2631,12 +2661,10 @@ class TestDeviceOverlaySidecarTags:
 
         k3s = [self._chart("values.k3s.yaml")]
 
-        assert enabled_sidecars(self.REPO_ROOT, k3s) == [
-            "clap_embed",
-            "colbert_pylate",
-        ]
+        assert enabled_sidecars(self.REPO_ROOT, k3s) == ["clap_embed"]
         assert device_image_services(self.REPO_ROOT, k3s) == {
             "vllm_asr": "cpu",
+            "vllm_omni_embed": "cpu",
             "gliclass": "cpu",
         }
         overrides = dev_image_set_values(

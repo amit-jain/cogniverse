@@ -1,11 +1,14 @@
 """
 Unit tests for Document Agent
 
-Tests dual-strategy document search with ColPali and text embeddings.
+Tests dual-strategy document search over page images and text embeddings.
 """
 
+import asyncio
 import copy
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -18,7 +21,6 @@ from cogniverse_agents.document_agent import (
 )
 from cogniverse_agents.search.vespa_query import (
     HTTP_TIMEOUT_MARGIN_S,
-    MAXSIM_RANKING_INPUTS,
 )
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import RankingUnavailableError
@@ -81,15 +83,21 @@ def _grouped_response(*hits: dict) -> dict:
 class TestDocumentAgent:
     """Unit tests for DocumentAgent"""
 
+    VISUAL_PROFILE = "document_pplx_page_mv"
+    VISUAL_SCHEMA = "document_pplx_page_mv"
+    DIMENSIONS = 1024
+    # What the visual profile's default ranking is, reads and may take.
+    DEFAULT_RANKING = ("default", ["input.query(qtb)"], "2.0s", 7.0)
+
     def setup_method(self):
         """Set up test fixtures"""
         self.agent = DocumentAgent(
             deps=DocumentAgentDeps(
                 text_profile="document_text_semantic",
-                visual_profile="document_visual_colpali",
+                visual_profile=self.VISUAL_PROFILE,
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
-                deployed_document_schemas=("document_text", "document_visual"),
+                deployed_document_schemas=("document_text", self.VISUAL_SCHEMA),
                 encoder_config=shipped_profiles_config(),
                 schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             ),
@@ -152,13 +160,14 @@ class TestDocumentAgent:
 
         End-to-end retrieval against real Vespa is covered by
         test_document_agent_visual_search_vespa.py; this unit guards the query
-        contract the document_visual schema declares (float_float profile,
-        query(qt) mapped tensor, tenant-scoped schema) and the document_path
-        parse.
+        contract the visual profile's schema declares (its default ranking,
+        the mapped query tensors that reads, the tenant-scoped schema) and the
+        document_path parse.
         """
-        # Tomoro ColQwen3 query encoder → 2 per-token 320-d vectors.
         mock_encoder = MagicMock()
-        mock_encoder.encode.return_value = np.zeros((2, 320), dtype=np.float32)
+        mock_encoder.encode.return_value = np.zeros(
+            (2, self.DIMENSIONS), dtype=np.float32
+        )
         mock_query_encoder.return_value = mock_encoder
 
         # Mock Vespa response
@@ -166,7 +175,7 @@ class TestDocumentAgent:
         mock_response.status_code = 200
         mock_response.json.return_value = _grouped_response(
             {
-                "id": "id:t:document_visual_t::c_doc_001_p1",
+                "id": f"id:t:{self.VISUAL_SCHEMA}_t::c_doc_001_p1",
                 "relevance": 0.95,
                 "fields": {
                     "document_id": "doc_001",
@@ -192,32 +201,41 @@ class TestDocumentAgent:
         assert results[0].strategy_used == "visual"
         assert results[0].relevance_score == 0.95
 
-        # The query must match the document_visual schema's declared contract:
-        # the phased profile (binary recall + float rerank) with both the float
-        # query(qt) and binarized query(qtb) mapped tensors, and the
-        # tenant-scoped schema name.
+        # The query ranks with the profile's default ranking and sends the
+        # query tensors that ranking reads, one entry per token.
+        ranking, inputs, timeout, http_wait = self.DEFAULT_RANKING
         mock_post.assert_called_once()
         sent = mock_post.call_args.kwargs["json"]
-        assert sent["ranking.profile"] == "phased"
-        assert isinstance(sent["input.query(qt)"], dict)
-        assert isinstance(sent["input.query(qtb)"], dict)
-        # qtb is the packed binary form: 320 dimensions -> 40 bytes per token.
-        assert all(len(v) == 40 for v in sent["input.query(qtb)"].values())
-        assert "document_visual_" in sent["yql"]
+        assert sent["ranking.profile"] == ranking
+        assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+        assert [sorted(sent[name]) for name in inputs] == [["0", "1"]] * len(inputs)
+        assert {
+            type(value)
+            for name in inputs
+            for row in sent[name].values()
+            for value in row
+        } <= {int, float}
+        assert all(
+            len(row) == self.DIMENSIONS
+            for row in sent.get("input.query(qt)", {}).values()
+        )
+        # qtb is the packed binary form: one byte per eight dimensions.
+        assert {k: len(v) for k, v in sent["input.query(qtb)"].items()} == {
+            "0": self.DIMENSIONS // 8,
+            "1": self.DIMENSIONS // 8,
+        }
         # One group per document, carrying its best page, for the top 20.
         assert sent["yql"] == (
-            "select * from document_visual_test_tenant_test_tenant where true | "
+            f"select * from {self.VISUAL_SCHEMA}_test_tenant_test_tenant where true | "
             "all(group(document_id) max(20) "
             "order(-max(relevance()), max(document_id)) "
             "each(output(count()) max(1) each(output(summary()))))"
         )
         assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
-        assert "str(" not in str(sent["input.query(qt)"])
-        # The shipped budget of document_visual's phased ranking, and the HTTP
-        # wait it bounds.
+        # The shipped budget of that ranking, and the HTTP wait it bounds.
         assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
-            "5.0s",
-            10.0,
+            timeout,
+            http_wait,
         )
 
     def _default_ranking(self, profile: str, ranking: str) -> None:
@@ -228,12 +246,13 @@ class TestDocumentAgent:
     def _distinct_budgets(self, tmp_path) -> dict:
         """Give every ranking of both document schemas a budget no other
         holds, and the agent the folder declaring them."""
+        loader = FilesystemSchemaLoader(Path("configs/schemas"))
         budgets = {
             schema: {
-                ranking: first + n / 4
-                for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)
+                profile["name"]: first + n / 4
+                for n, profile in enumerate(loader.load_schema(schema)["rank_profiles"])
             }
-            for schema, first in (("document_visual", 3.0), ("document_text", 6.0))
+            for schema, first in ((self.VISUAL_SCHEMA, 3.0), ("document_text", 6.0))
         }
         self.agent.schema_loader = FilesystemSchemaLoader(
             schemas_with_budgets(tmp_path, budgets)
@@ -245,8 +264,8 @@ class TestDocumentAgent:
         ("ranking", "inputs"),
         [
             ("binary_binary", ["input.query(qtb)"]),
-            ("float_float", ["input.query(qt)"]),
-            ("phased", ["input.query(qt)", "input.query(qtb)"]),
+            ("float_binary", ["input.query(qt)"]),
+            ("bm25_only", []),
         ],
     )
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
@@ -254,10 +273,12 @@ class TestDocumentAgent:
     async def test_search_visual_ranks_with_the_visual_profiles_default(
         self, mock_post, mock_query_encoder, ranking, inputs, tmp_path
     ):
-        self._default_ranking("document_visual_colpali", ranking)
-        budget_s = self._distinct_budgets(tmp_path)["document_visual"][ranking]
+        self._default_ranking(self.VISUAL_PROFILE, ranking)
+        budget_s = self._distinct_budgets(tmp_path)[self.VISUAL_SCHEMA][ranking]
         mock_query_encoder.return_value = MagicMock(
-            encode=MagicMock(return_value=np.ones((2, 320), dtype=np.float32))
+            encode=MagicMock(
+                return_value=np.ones((2, self.DIMENSIONS), dtype=np.float32)
+            )
         )
         mock_post.return_value = MagicMock(
             status_code=200, json=MagicMock(return_value=_grouped_response())
@@ -328,6 +349,23 @@ class TestDocumentAgent:
         )
         mock_post.assert_not_called()
 
+    async def _sent_tensors(self, mock_post, mock_query_encoder, embedding) -> dict:
+        """The query tensors a page search sends for ``embedding`` over the
+        ranking that reads the float one and the ranking that reads the bits."""
+        mock_query_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=embedding)
+        )
+        mock_post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value=_grouped_response())
+        )
+        sent = {}
+        for ranking in ("float_binary", "binary_binary"):
+            self._default_ranking(self.VISUAL_PROFILE, ranking)
+            await self.agent._search_visual("q", limit=5)
+            query = mock_post.call_args.kwargs["json"]
+            sent |= {k: v for k, v in query.items() if k.startswith("input.query")}
+        return sent
+
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
     @patch("requests.post")
@@ -336,23 +374,15 @@ class TestDocumentAgent:
     ):
         """A (dim,) query embedding must serialize as a flat list, not a
         dict of scalars keyed by element index."""
-        emb = np.full(320, -1.0, dtype=np.float32)
+        emb = np.full(self.DIMENSIONS, -1.0, dtype=np.float32)
         emb[0] = 1.0
-        mock_encoder = MagicMock()
-        mock_encoder.encode.return_value = emb
-        mock_query_encoder.return_value = mock_encoder
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = _grouped_response()
-        mock_post.return_value = mock_response
+        sent = await self._sent_tensors(mock_post, mock_query_encoder, emb)
 
-        await self.agent._search_visual("q", limit=5)
-
-        sent = mock_post.call_args.kwargs["json"]
-        assert sent["input.query(qt)"] == [1.0] + [-1.0] * 319
+        assert sorted(sent) == ["input.query(qt)", "input.query(qtb)"]
+        assert sent["input.query(qt)"] == [1.0] + [-1.0] * (self.DIMENSIONS - 1)
         # Packed binary of [1, 0, ..., 0]: first byte 0b10000000 as int8.
-        assert sent["input.query(qtb)"] == [-128] + [0] * 39
+        assert sent["input.query(qtb)"] == [-128] + [0] * (self.DIMENSIONS // 8 - 1)
 
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
@@ -362,27 +392,21 @@ class TestDocumentAgent:
     ):
         """A (N, dim) query embedding serializes as {token_index: vector} with
         one packed-binary row per token."""
-        emb = np.zeros((2, 320), dtype=np.float32)
+        dim, packed = self.DIMENSIONS, self.DIMENSIONS // 8
+        emb = np.zeros((2, dim), dtype=np.float32)
         emb[0, 0] = 1.0
         emb[1, 8] = 1.0
-        mock_encoder = MagicMock()
-        mock_encoder.encode.return_value = emb
-        mock_query_encoder.return_value = mock_encoder
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = _grouped_response()
-        mock_post.return_value = mock_response
+        sent = await self._sent_tensors(mock_post, mock_query_encoder, emb)
 
-        await self.agent._search_visual("q", limit=5)
-
-        sent = mock_post.call_args.kwargs["json"]
-        row0 = [1.0] + [0.0] * 319
-        row1 = [0.0] * 8 + [1.0] + [0.0] * 311
-        assert sent["input.query(qt)"] == {"0": row0, "1": row1}
+        assert sorted(sent) == ["input.query(qt)", "input.query(qtb)"]
+        assert sent["input.query(qt)"] == {
+            "0": [1.0] + [0.0] * (dim - 1),
+            "1": [0.0] * 8 + [1.0] + [0.0] * (dim - 9),
+        }
         assert sent["input.query(qtb)"] == {
-            "0": [-128] + [0] * 39,
-            "1": [0, -128] + [0] * 38,
+            "0": [-128] + [0] * (packed - 1),
+            "1": [0, -128] + [0] * (packed - 2),
         }
 
     @pytest.mark.asyncio
@@ -638,8 +662,127 @@ class TestDocumentAgent:
         assert "search_documents" in skill_names
 
 
+@pytest.mark.colpali
+class TestDocumentAgentOnColPaliPages(TestDocumentAgent):
+    """The same searches for a tenant whose pages are on ColPali, whose
+    default ranking recalls by bits and reranks by the float vectors."""
+
+    VISUAL_PROFILE = "document_visual_colpali"
+    VISUAL_SCHEMA = "document_visual"
+    DIMENSIONS = 320
+    DEFAULT_RANKING = (
+        "phased",
+        ["input.query(qt)", "input.query(qtb)"],
+        "5.0s",
+        10.0,
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+TEXT_PROFILE = "document_text_embeddinggemma2_sv"
+
+
+def _window_hit(document_id: str, text: str, score: float) -> SimpleNamespace:
+    return SimpleNamespace(
+        score=score,
+        document=SimpleNamespace(
+            metadata={
+                "document_id": document_id,
+                "document_title": f"{document_id}.md",
+                "document_path": f"/docs/{document_id}.md",
+                "document_type": "md",
+                "full_text": text,
+                "section_headings": "Decision",
+            }
+        ),
+    )
+
+
+class TestTextWithOneVectorPerWindow:
+    """A text profile with one vector per window is searched through the shared
+    backend, with the profile's own ranking and encoder."""
+
+    def _agent(self, search) -> DocumentAgent:
+        agent = DocumentAgent(
+            deps=DocumentAgentDeps(
+                text_profile=TEXT_PROFILE,
+                visual_profile="document_pplx_page_mv",
+                tenant_id="test_tenant",
+                vespa_endpoint="http://localhost:8080",
+                deployed_document_schemas=(TEXT_PROFILE,),
+                encoder_config=shipped_profiles_config(),
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            ),
+            port=8007,
+        )
+        agent.bind_config_manager(_memory_config_manager())
+        agent._search_backend = search
+        return agent
+
+    async def test_each_hit_carries_the_window_that_matched(self):
+        asked = []
+
+        def search(query_dict):
+            asked.append(query_dict)
+            return [
+                _window_hit("plan", "Snow " * 60, 0.9),
+                _window_hit("notes", "The wall clip was chosen.", 0.4),
+            ]
+
+        results = await self._agent(search)._search_text("which clip", limit=2)
+
+        assert asked == [
+            {
+                "query": "which clip",
+                "type": "document",
+                "profile": TEXT_PROFILE,
+                "tenant_id": "test_tenant",
+                "top_k": 2,
+            }
+        ]
+        assert [result.model_dump() for result in results] == [
+            DocumentResult(
+                document_id=document_id,
+                document_url=f"/docs/{document_id}.md",
+                title=f"{document_id}.md",
+                document_type="md",
+                content_preview=text[:200],
+                relevance_score=score,
+                strategy_used="text",
+                metadata={"full_text": text, "section_headings": "Decision"},
+            ).model_dump()
+            for document_id, text, score in (
+                ("plan", "Snow " * 60, 0.9),
+                ("notes", "The wall clip was chosen.", 0.4),
+            )
+        ]
+
+    async def test_a_backend_failure_reaches_the_caller(self):
+        def search(query_dict):
+            raise ConnectionError("vespa is down")
+
+        with pytest.raises(ConnectionError, match="vespa is down"):
+            await self._agent(search)._search_text("which clip", limit=2)
+
+    async def test_two_searches_run_together_and_each_keeps_its_hits(self):
+        barrier = threading.Barrier(2)
+
+        def search(query_dict):
+            barrier.wait(timeout=5)
+            return [_window_hit(query_dict["query"], "text", 1.0)]
+
+        agent = self._agent(search)
+        found = await asyncio.gather(
+            agent._search_text("snow", limit=1), agent._search_text("rain", limit=1)
+        )
+
+        assert [[hit.document_id for hit in hits] for hits in found] == [
+            ["snow"],
+            ["rain"],
+        ]
 
 
 class TestSearchDocumentsEventLoop:
@@ -653,10 +796,10 @@ class TestSearchDocumentsEventLoop:
         agent = DocumentAgent(
             deps=DocumentAgentDeps(
                 text_profile="document_text_semantic",
-                visual_profile="document_visual_colpali",
+                visual_profile="document_pplx_page_mv",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
-                deployed_document_schemas=("document_text", "document_visual"),
+                deployed_document_schemas=("document_text", "document_pplx_page_mv"),
                 encoder_config=shipped_profiles_config(),
             ),
             port=8007,
@@ -732,7 +875,7 @@ class TestDeployedStrategy:
     """Strategy is narrowed to the document schemas a tenant actually has.
 
     Tenant schemas deploy on first ingest, so a tenant that ingested only
-    text documents has no ``document_visual`` schema. Hybrid search fanned
+    text documents has no page schema. Hybrid search fanned
     out to it regardless, and Vespa rejected the whole query with "Could
     not resolve source ref", failing a search the text half could answer.
     """
@@ -742,7 +885,7 @@ class TestDeployedStrategy:
         agent = DocumentAgent(
             deps=DocumentAgentDeps(
                 text_profile="document_text_semantic",
-                visual_profile="document_visual_colpali",
+                visual_profile="document_pplx_page_mv",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=deployed,
@@ -754,7 +897,7 @@ class TestDeployedStrategy:
         return agent
 
     def test_hybrid_stays_hybrid_when_both_schemas_are_deployed(self):
-        agent = self._agent(("document_text", "document_visual"))
+        agent = self._agent(("document_text", "document_pplx_page_mv"))
 
         assert agent._deployed_strategy("hybrid") == "hybrid"
 
@@ -764,7 +907,7 @@ class TestDeployedStrategy:
         assert agent._deployed_strategy("hybrid") == "text"
 
     def test_hybrid_degrades_to_visual_when_only_visual_is_deployed(self):
-        agent = self._agent(("document_visual",))
+        agent = self._agent(("document_pplx_page_mv",))
 
         assert agent._deployed_strategy("hybrid") == "visual"
 
@@ -779,7 +922,7 @@ class TestDeployedStrategy:
         with pytest.raises(ValueError) as excinfo:
             agent._deployed_strategy("visual")
 
-        assert "document_visual" in str(excinfo.value)
+        assert "document_pplx_page_mv" in str(excinfo.value)
         assert "test_tenant" in str(excinfo.value)
 
     @pytest.mark.asyncio
@@ -787,9 +930,9 @@ class TestDeployedStrategy:
         ("deployed", "query", "searched"),
         [
             (("document_text",), "knowledge-graph agents enabled", ["text"]),
-            (("document_visual",), "explain the summary section", ["visual"]),
+            (("document_pplx_page_mv",), "explain the summary section", ["visual"]),
             (
-                ("document_text", "document_visual"),
+                ("document_text", "document_pplx_page_mv"),
                 "knowledge-graph agents enabled",
                 ["visual"],
             ),
@@ -820,7 +963,7 @@ class TestDeployedStrategy:
         assert "No document schema deployed" in str(excinfo.value)
 
     def test_a_deployed_modality_is_returned_unchanged(self):
-        agent = self._agent(("document_text", "document_visual"))
+        agent = self._agent(("document_text", "document_pplx_page_mv"))
 
         assert agent._deployed_strategy("visual") == "visual"
         assert agent._deployed_strategy("text") == "text"

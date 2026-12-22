@@ -54,12 +54,11 @@ class TestE2EDeploymentOverrides:
     def test_enables_face_embed_for_video_ingestion(self, llm_serving):
         assert self._overrides(llm_serving)["inference.face_embed.enabled"] == "true"
 
-    def test_readiness_probes_cover_colpali_and_transcription_on_a_gpu(self):
-        urls = [url for url, _ in inference._e2e_required_model_probes("rocm")]
-        assert urls == [
-            "http://127.0.0.1:33901",
-            "http://127.0.0.1:33905",
-        ], urls
+    def test_readiness_probes_cover_embedding_and_transcription_on_a_gpu(self):
+        assert inference._e2e_required_model_probes("rocm") == [
+            ("http://127.0.0.1:33903", "google/embeddinggemma-2"),
+            ("http://127.0.0.1:33905", "openai/whisper-large-v3-turbo"),
+        ]
 
     def test_readiness_probes_cover_transcription_alone_on_cpu(self):
         urls = [url for url, _ in inference._e2e_required_model_probes("cpu")]

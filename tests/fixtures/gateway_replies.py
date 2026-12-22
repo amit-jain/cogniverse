@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 VIDEO_HITS = [
     {
         "id": "57985f49_seg_3",
-        "document_id": "id:content:video_colpali_smol500_mv_frame_acme_platform"
+        "document_id": "id:content:video_embeddinggemma2_sv_chunk_30s_acme_platform"
         "::57985f49_seg_3",
         "score": 14.826,
         "metadata": {
@@ -28,7 +28,7 @@ VIDEO_HITS = [
     },
     {
         "id": "2bcd2065_seg_0",
-        "document_id": "id:content:video_colpali_smol500_mv_frame_acme_platform"
+        "document_id": "id:content:video_embeddinggemma2_sv_chunk_30s_acme_platform"
         "::2bcd2065_seg_0",
         "score": 10.388,
         "metadata": {
@@ -116,7 +116,7 @@ def gateway_search_reply(wiki: Optional[Dict[str, Any]] = None) -> Dict[str, Any
         "message": "Found 2 results for 'how do pods talk to each other'",
         "results_count": 2,
         "results": VIDEO_HITS,
-        "profile": "video_colpali_smol500_mv_frame",
+        "profile": "video_embeddinggemma2_sv_chunk_30s",
         "profiles": [],
         "degraded_profiles": [],
         "query_rewrite": {"enhanced_query": None, "degraded": None},

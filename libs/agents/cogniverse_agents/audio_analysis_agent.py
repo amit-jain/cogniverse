@@ -102,12 +102,13 @@ class AudioSearchOutput(AgentOutput):
 # Services that embed an audio profile's acoustic_embedding field.
 ACOUSTIC_SERVICES = frozenset({"clap_embed", "vllm_omni_embed"})
 
-# The rank profile each search mode ranks with.
+# The rank profiles each search mode ranks with, the first one the profile's
+# schema declares: token vectors are ranked in two phases, one vector in one.
 SEARCH_MODE_STRATEGIES = {
-    "semantic": "phased_semantic",
-    "transcript": "transcript_search",
-    "hybrid": "hybrid_semantic_bm25",
-    "acoustic": "acoustic_similarity",
+    "semantic": ("phased_semantic", "semantic_float"),
+    "transcript": ("transcript_search",),
+    "hybrid": ("hybrid_semantic_bm25",),
+    "acoustic": ("acoustic_similarity",),
 }
 
 
@@ -626,7 +627,7 @@ class AudioAnalysisAgent(
             logger.info(f"🔍 Searching audio: query='{query}', mode={search_mode}")
             if search_mode is None:
                 ranking = await asyncio.to_thread(self._default_ranking)
-                if ranking == SEARCH_MODE_STRATEGIES["acoustic"]:
+                if ranking in SEARCH_MODE_STRATEGIES["acoustic"]:
                     results = await self._search_acoustic(query, limit)
                 else:
                     results = await self._search_backend_mode(query, ranking, limit)
@@ -636,7 +637,7 @@ class AudioAnalysisAgent(
                     "acoustic, transcript, semantic, hybrid"
                 )
             else:
-                await asyncio.to_thread(self._require_mode_ranking, search_mode)
+                await asyncio.to_thread(self._mode_ranking, search_mode)
                 if search_mode == "acoustic":
                     results = await self._search_acoustic(query, limit)
                 elif search_mode == "transcript":
@@ -809,26 +810,30 @@ class AudioAnalysisAgent(
         )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
 
-    def _require_mode_ranking(self, search_mode: str) -> None:
-        """Refuse ``search_mode`` when the profile's schema declares no rank
-        profile for it. A schema folder is what says so; an agent without one
-        leaves the check to the search itself."""
+    def _mode_ranking(self, search_mode: str) -> str:
+        """The rank profile ``search_mode`` ranks with on this profile's schema.
+        A mode the schema declares none for is refused. A schema folder is what
+        says so; an agent without one leaves the check to the search itself."""
+        rankings = SEARCH_MODE_STRATEGIES[search_mode]
         if self.schema_loader is None:
-            return
+            return rankings[0]
         declared = {
             profile["name"]
             for profile in self.schema_loader.load_schema(self._audio_schema)[
                 "rank_profiles"
             ]
         }
-        ranking = SEARCH_MODE_STRATEGIES[search_mode]
-        if ranking in declared:
-            return
+        for ranking in rankings:
+            if ranking in declared:
+                return ranking
         modes = sorted(
-            mode for mode, name in SEARCH_MODE_STRATEGIES.items() if name in declared
+            mode
+            for mode, names in SEARCH_MODE_STRATEGIES.items()
+            if declared.intersection(names)
         )
         raise ValueError(
-            f"Audio search mode {search_mode!r} ranks with {ranking!r}, which "
+            f"Audio search mode {search_mode!r} ranks with "
+            f"{' or '.join(map(repr, rankings))}, which "
             f"profile {self._audio_profile!r} (schema {self._audio_schema!r}) "
             f"does not declare; its modes: {modes}"
         )
@@ -895,9 +900,8 @@ class AudioAnalysisAgent(
     async def _search_transcript(self, query: str, limit: int) -> List[AudioResult]:
         """Search by transcript text using backend BM25."""
         try:
-            return await self._search_backend_mode(
-                query, SEARCH_MODE_STRATEGIES["transcript"], limit
-            )
+            ranking = await asyncio.to_thread(self._mode_ranking, "transcript")
+            return await self._search_backend_mode(query, ranking, limit)
         except Exception as e:
             logger.error(f"❌ Transcript search failed: {e}")
             raise
@@ -905,9 +909,8 @@ class AudioAnalysisAgent(
     async def _search_semantic(self, query: str, limit: int) -> List[AudioResult]:
         """Search by ColBERT semantic similarity through the backend."""
         try:
-            return await self._search_backend_mode(
-                query, SEARCH_MODE_STRATEGIES["semantic"], limit
-            )
+            ranking = await asyncio.to_thread(self._mode_ranking, "semantic")
+            return await self._search_backend_mode(query, ranking, limit)
         except Exception as e:
             logger.error(f"❌ Semantic search failed: {e}")
             raise
@@ -945,7 +948,7 @@ class AudioAnalysisAgent(
             "acoustic_embedding", "acoustic_query", limit
         )
 
-        ranking = SEARCH_MODE_STRATEGIES["acoustic"]
+        [ranking] = SEARCH_MODE_STRATEGIES["acoustic"]
         params = {
             "yql": yql,
             "hits": limit,
@@ -1005,9 +1008,8 @@ class AudioAnalysisAgent(
     async def _search_hybrid(self, query: str, limit: int) -> List[AudioResult]:
         """Search by semantic+BM25 hybrid text retrieval through the backend."""
         try:
-            return await self._search_backend_mode(
-                query, SEARCH_MODE_STRATEGIES["hybrid"], limit
-            )
+            ranking = await asyncio.to_thread(self._mode_ranking, "hybrid")
+            return await self._search_backend_mode(query, ranking, limit)
         except Exception as e:
             logger.error(f"❌ Hybrid search failed: {e}")
             raise

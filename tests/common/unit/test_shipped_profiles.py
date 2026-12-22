@@ -32,6 +32,23 @@ def test_selects_shipped_video_by_capabilities(tmp_path, monkeypatch, change_cwd
     )
 
 
+def test_selects_distinct_video_only_and_video_audio_profiles():
+    video, video_audio = (
+        helpers.shipped_profile(
+            profile_type="video", embedding_type="single_vector", modalities=modalities
+        )
+        for modalities in (("video",), ("video", "audio"))
+    )
+    assert (video.model_specific, video_audio.model_specific) == (
+        {"chunk_duration": 30.0},
+        {"chunk_duration": 6.0},
+    )
+    source = json.loads(helpers._PROFILES_PATH.read_text())["backend"]["profiles"]
+    assert video.to_dict() == source[video.profile_name]
+    assert video_audio.to_dict() == source[video_audio.profile_name]
+
+
+@pytest.mark.colpali
 def test_selects_distinct_frame_and_chunk_profiles():
     frame = helpers.shipped_profile(
         profile_type="video", embedding_type="multi_vector", extract_keyframes=True

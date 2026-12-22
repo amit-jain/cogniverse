@@ -1,7 +1,7 @@
 """The search planner reads back the outcomes it remembered for similar
 requests.
 
-Real SearchPlanAgent, real Mem0 over real Vespa + DenseOn. An outcome stored
+Real SearchPlanAgent, real Mem0 over real Vespa + EmbeddingGemma 2. An outcome stored
 with the agent's own ``remember_plan`` comes back from ``past_outcomes`` for a
 similar request, as the statement the planner's prompt carries.
 """
@@ -36,7 +36,7 @@ def _dead_port_url() -> str:
 
 
 @pytest.fixture
-def planner(shared_memory_vespa, shared_denseon):
+def planner(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
     agent_name = f"plan_outcomes_{uuid.uuid4().hex[:8]}"
     config_manager = ConfigManager(
@@ -49,7 +49,7 @@ def planner(shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     agent = SearchPlanAgent(deps=SearchPlanDeps())
@@ -65,8 +65,8 @@ def planner(shared_memory_vespa, shared_denseon):
                 llm_model="planoutcomes-unused",
                 llm_base_url=f"{_dead_port_url()}/v1",
                 llm_api_key="planoutcomes-stub",
-                embedding_model="lightonai/DenseOn",
-                embedder_base_url=shared_denseon,
+                embedding_model="google/embeddinggemma-2",
+                embedder_base_url=text_embedder_url,
                 config_manager=config_manager,
                 schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
                 auto_create_schema=False,

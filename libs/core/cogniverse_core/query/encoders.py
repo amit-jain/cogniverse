@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 import numpy as np
 
 from cogniverse_core.common.models import get_or_load_model
+from cogniverse_foundation.config.text_embedding import embedding_service_spec
 
 if TYPE_CHECKING:
     from cogniverse_foundation.config.system_config import SystemConfig
@@ -415,7 +416,17 @@ def is_dense_profile(profile_config: dict) -> bool:
     """Whether the profile's queries are encoded by the semantic embedder."""
     embedding_type = str(profile_config.get("embedding_type") or "").lower()
     encoder_name = str(profile_config.get("encoder") or "").lower()
-    return embedding_type == "dense" or encoder_name == "denseon"
+    return embedding_type == "dense" or encoder_name == "semantic"
+
+
+def query_encoder_service(profile_config: dict) -> Optional[str]:
+    """The inference service that encodes the profile's queries: the one it
+    declares, else the text embedder's for a dense profile. ``None`` when the
+    profile's model loads in process."""
+    declared = (profile_config.get("inference_services") or {}).get("embedding")
+    if declared or not is_dense_profile(profile_config):
+        return declared or None
+    return embedding_service_spec(profile_query_model(profile_config)).name
 
 
 def profile_query_model(profile_config: dict) -> Optional[str]:
@@ -755,7 +766,12 @@ class QueryEncoderFactory:
                 if config is not None
                 else None
             )
-            return DenseQueryEncoder(get_semantic_embedder(remote_url=remote_url))
+            return DenseQueryEncoder(
+                get_semantic_embedder(
+                    model_name=profile_query_model(profile_config),
+                    remote_url=remote_url,
+                )
+            )
 
         if not model_name:
             model_name = profile_query_model(profile_config)

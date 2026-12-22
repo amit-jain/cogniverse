@@ -55,7 +55,7 @@ libs/core/cogniverse_core/
     ├── backend_config.py            # Backend config for Mem0
     ├── backend_vector_store.py      # Backend vector store adapter
     ├── _timestamps.py               # Epoch/ISO timestamp normalization helpers
-    ├── mem0_embedder.py             # DenseOnMem0Embedder (registers DenseOn as a Mem0 embedder provider)
+    ├── mem0_embedder.py             # TextMem0Embedder (registers the text embedder as a Mem0 embedder provider)
     ├── schema.py                    # KnowledgeSchema, KnowledgeRegistry, Retention, Sensitivity, Pinnable
     ├── provenance.py                # Provenance, CitationRef, CitationGraph, ProvenanceWalker
     ├── provenance_store.py          # ProvenanceStore (persisted provenance records)
@@ -178,7 +178,7 @@ flowchart TB
     end
 
     subgraph External
-        Mem0Lib["<span style='color:#000'>Mem0 Library<br/>• LLM: configurable via llm_model (e.g. google/gemma-4-e4b-it)<br/>• Embedder: lightonai/DenseOn (768-dim)<br/>• Vector Store: Vespa</span>"]
+        Mem0Lib["<span style='color:#000'>Mem0 Library<br/>• LLM: configurable via llm_model (e.g. google/gemma-4-e4b-it)<br/>• Embedder: google/embeddinggemma-2 (768-dim)<br/>• Vector Store: Vespa</span>"]
         VespaDB[("<span style='color:#000'>Vespa<br/>Schema per tenant<br/>agent_memories_acme_acme</span>")]
     end
 
@@ -510,7 +510,7 @@ def initialize(
 
     Configuration:
     - LLM: Configured via llm_model param (e.g. "openai/google/gemma-4-e4b-it")
-    - Embedder: Configured via embedding_model + embedder_base_url (DenseOn served via sidecar)
+    - Embedder: Configured via embedding_model + embedder_base_url (EmbeddingGemma 2 on `vllm_omni_embed`)
     - Vector Store: Vespa with schema-per-tenant
 
     The first eight parameters after self are required. The runtime supplies
@@ -533,7 +533,7 @@ def add_memory(
 
     Process:
     1. Mem0 processes content with configured LLM (skipped when infer=False)
-    2. Generates embedding with configured embedding model (768-dim for DenseOn)
+    2. Generates embedding with configured embedding model (768-dim)
     3. Stores in tenant-specific Vespa schema
 
     Args:
@@ -570,7 +570,7 @@ def search_memory(
     Search agent's memory for relevant content.
 
     Process:
-    1. Encode query to embedding (DenseOn)
+    1. Encode query to embedding
     2. Semantic search in tenant's Vespa schema
     3. Return top_k most similar memories
 
@@ -1421,9 +1421,9 @@ from cogniverse_core.memory.manager import Mem0MemoryManager
 # application. The endpoint values come from its validated deployment config.
 memory_settings = {
     "llm_model": "google/gemma-4-e4b-it",
-    "embedding_model": "lightonai/DenseOn",
+    "embedding_model": "google/embeddinggemma-2",
     "llm_base_url": "http://llm.internal:8000",
-    "embedder_base_url": "http://denseon.internal:8000",
+    "embedder_base_url": "http://vllm-omni-embed.internal:8000",
 }
 tenant_id = "acme"
 memory = Mem0MemoryManager(tenant_id=tenant_id)
@@ -1775,9 +1775,9 @@ passed to the production Cogniverse client:
 import pytest
 from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
 
-@pytest.mark.requires_inference("denseon")
+@pytest.mark.requires_inference("vllm_omni_embed")
 def test_remote_embedding(resolved_inference_endpoints):
-    endpoint = resolved_inference_endpoints["denseon"]
+    endpoint = resolved_inference_endpoints["vllm_omni_embed"]
     embedder = get_semantic_embedder(
         model_name=endpoint.model_id,
         remote_url=endpoint.base_url,

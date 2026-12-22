@@ -38,11 +38,13 @@ _BASE_LOCKS: dict[str, threading.Lock] = {}
 # the whole cold-start budget on the same dead endpoint; a job arriving after
 # that wave discovers afresh, so a failure is never sticky.
 _ATTEMPTS: dict[str, int] = {}
-_FAILURES: dict[str, str] = {}
+_FAILURES: dict[str, tuple[str, BaseException | None]] = {}
 
 
 class ServedModelUnavailable(RuntimeError):
-    """An inference endpoint did not report a served model id in time."""
+    """An inference endpoint did not report a served model id in time. Its
+    ``__cause__`` is the last attempt's transport or HTTP error, which decides
+    whether the ingest is retried."""
 
 
 def reset_served_model_cache() -> None:
@@ -105,7 +107,8 @@ def resolve_served_model_id(
             if _ATTEMPTS.get(base_url, 0) != queued_behind:
                 shared_failure = _FAILURES.get(base_url)
                 if shared_failure is not None:
-                    raise ServedModelUnavailable(shared_failure)
+                    message, cause = shared_failure
+                    raise ServedModelUnavailable(message) from cause
         if deadline_seconds is None:
             deadline_seconds = get_inference_service_spec(
                 service_name
@@ -124,7 +127,7 @@ def resolve_served_model_id(
             )
         except ServedModelUnavailable as exc:
             with _CACHE_LOCK:
-                _FAILURES[base_url] = str(exc)
+                _FAILURES[base_url] = (str(exc), exc.__cause__)
                 _ATTEMPTS[base_url] = _ATTEMPTS.get(base_url, 0) + 1
             raise
         with _CACHE_LOCK:
@@ -152,6 +155,7 @@ def _discover(
     while True:
         attempt += 1
         remaining = deadline - now()
+        cause: Exception | None = None
         try:
             resp = requests.get(
                 models_url,
@@ -181,6 +185,7 @@ def _discover(
             raise
         except Exception as exc:  # noqa: BLE001 - reported on deadline expiry
             last_error = f"{type(exc).__name__}: {exc}"
+            cause = exc
 
         remaining = deadline - now()
         if remaining <= 0:
@@ -188,7 +193,7 @@ def _discover(
                 f"Inference endpoint {base_url} ({service_name}) did not report a "
                 f"served model id within {deadline_seconds:g}s over {attempt} "
                 f"attempts; last error: {last_error}"
-            )
+            ) from cause
         wait = min(retry_interval_seconds, remaining)
         logger.info(
             "Inference endpoint %s not ready yet (attempt %d, last error: %s); "

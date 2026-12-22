@@ -7,20 +7,27 @@ Runs dual evaluation strategy:
 
 Results stored as Phoenix datasets per tenant. When quality degrades,
 packages a trigger dataset and submits an Argo optimization workflow.
+
+Alongside both, it counts the tenant's gateway requests that ran on a
+fallback and warns when their share reaches the configured threshold
+(``check_degraded_searches``).
 """
 
 import asyncio
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from numbers import Real
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import httpx
+import numpy as np
 import pandas as pd
 
+from cogniverse_agents.routing.config import DegradedSearchConfig
 from cogniverse_evaluation.evaluators.agent_evaluators import (
     AGENT_EVALUATORS,
     get_agent_evaluator,
@@ -35,6 +42,11 @@ from cogniverse_foundation.config.bootstrap import (
     OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
 )
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
+from cogniverse_foundation.telemetry.span_contract import (
+    DEGRADED_ATTRIBUTE,
+    DEGRADED_REASONS_ATTRIBUTE,
+    GATEWAY_REQUEST_SPAN_NAME,
+)
 from cogniverse_runtime.quality_trigger_hold import active_trigger_holds
 from cogniverse_sdk.document import result_source_title_key
 from cogniverse_sdk.interfaces.config_store import ConfigStore
@@ -283,6 +295,126 @@ async def submit_argo_optimization_workflow(
             await http_client.aclose()
 
 
+class GatewayRequestsUnreadable(RuntimeError):
+    """The tenant's gateway requests of a window could not be read, so
+    whether its searches ran degraded is not known."""
+
+    def __init__(
+        self,
+        tenant_id: str,
+        window_start: datetime,
+        window_end: datetime,
+        cause: BaseException,
+    ):
+        super().__init__(
+            f"Could not read the gateway requests of tenant {tenant_id} between "
+            f"{window_start.isoformat()} and {window_end.isoformat()}: "
+            f"{type(cause).__name__}: {cause}"
+        )
+        self.tenant_id = tenant_id
+        self.window_start = window_start
+        self.window_end = window_end
+
+
+class DegradedSearchWarningNotStored(RuntimeError):
+    """A degraded-search warning was logged but could not be appended to the
+    tenant's warning dataset."""
+
+    def __init__(self, tenant_id: str, dataset: str, cause: BaseException):
+        super().__init__(
+            f"Could not append the degraded-search warning of tenant {tenant_id} "
+            f"to dataset {dataset}: {type(cause).__name__}: {cause}"
+        )
+        self.tenant_id = tenant_id
+        self.dataset = dataset
+
+
+@dataclass(frozen=True)
+class DegradedSearchWindow:
+    """One tenant's gateway requests in one window and how many of them ran
+    on a fallback. ``reasons`` pairs each fallback with the number of requests
+    that ran on it, most first, then by name. ``warns`` when the window held
+    at least ``min_requests`` and the degraded share reached
+    ``share_threshold``."""
+
+    tenant_id: str
+    window_start: datetime
+    window_end: datetime
+    request_count: int
+    degraded_count: int
+    reasons: Tuple[Tuple[str, int], ...]
+    share_threshold: float
+    min_requests: int
+
+    @property
+    def degraded_share(self) -> float:
+        if not self.request_count:
+            return 0.0
+        return self.degraded_count / self.request_count
+
+    @property
+    def warns(self) -> bool:
+        return (
+            self.request_count >= self.min_requests
+            and self.degraded_share >= self.share_threshold
+        )
+
+    def payload(self) -> Dict[str, Any]:
+        """The warning row the monitor stores for this window."""
+        return {
+            "tenant_id": self.tenant_id,
+            "window_start": self.window_start.isoformat(),
+            "window_end": self.window_end.isoformat(),
+            "request_count": self.request_count,
+            "degraded_count": self.degraded_count,
+            "degraded_share": self.degraded_share,
+            "share_threshold": self.share_threshold,
+            "min_requests": self.min_requests,
+            "reasons": [[reason, count] for reason, count in self.reasons],
+        }
+
+
+def degraded_search_dataset_name(tenant_id: str) -> str:
+    """The dataset a tenant's degraded-search warnings are appended to."""
+    return f"quality-degraded-search-{tenant_id}"
+
+
+def request_degradations(frame: "pd.DataFrame") -> List[Tuple[str, ...]]:
+    """The fallbacks of each gateway request span in ``frame``, empty for a
+    request that ran on none. A span without a boolean ``degraded``, or
+    flagged degraded without naming a reason, breaks the span contract and
+    raises ``ValueError``."""
+    flag_column = f"attributes.{DEGRADED_ATTRIBUTE}"
+    reasons_column = f"attributes.{DEGRADED_REASONS_ATTRIBUTE}"
+    if flag_column not in frame.columns:
+        raise ValueError(
+            f"{len(frame)} {GATEWAY_REQUEST_SPAN_NAME} spans carry no "
+            f"{DEGRADED_ATTRIBUTE} attribute"
+        )
+    named = (
+        list(frame[reasons_column])
+        if reasons_column in frame.columns
+        else [None] * len(frame)
+    )
+    degradations: List[Tuple[str, ...]] = []
+    for position, (flag, reasons) in enumerate(zip(frame[flag_column], named)):
+        if not isinstance(flag, (bool, np.bool_)):
+            raise ValueError(
+                f"{GATEWAY_REQUEST_SPAN_NAME} span {position} of the page has "
+                f"{DEGRADED_ATTRIBUTE}={flag!r}, not a boolean"
+            )
+        if not flag:
+            degradations.append(())
+            continue
+        if not isinstance(reasons, (list, tuple, np.ndarray)) or not len(reasons):
+            raise ValueError(
+                f"{GATEWAY_REQUEST_SPAN_NAME} span {position} of the page is "
+                f"degraded with {DEGRADED_REASONS_ATTRIBUTE}={reasons!r}"
+            )
+        degradations.append(tuple(str(reason) for reason in reasons))
+    return degradations
+
+
 def golden_search_profiles(tenant_config: Any) -> Dict[str, str]:
     """Modality -> the tenant's selected default profile (the resolver
     upload, search and the dispatcher share), for every golden-set modality
@@ -324,6 +456,8 @@ class QualityMonitor:
     ``answer_teacher`` builds the tenant's teacher LM; with it, a sample of
     the written answers is also compared with the teacher's reply to the
     same request (``_compare_with_teacher``).
+    ``degraded_search`` sets the window, share threshold and request floor of
+    the degraded-search warning (``check_degraded_searches``).
 
     Composes existing evaluation infrastructure:
     - SpanEvaluator for pulling/evaluating search spans
@@ -356,6 +490,7 @@ class QualityMonitor:
         workflow_template: Optional[str] = None,
         trigger_hold_store: Optional[ConfigStore] = None,
         answer_teacher: Optional[Callable[[], Any]] = None,
+        degraded_search: Optional[DegradedSearchConfig] = None,
     ):
         # Canonical org:tenant form — span writers canonicalize at the request
         # boundary, so every project/dataset name derived here must match.
@@ -375,6 +510,7 @@ class QualityMonitor:
         self.search_profiles = dict(search_profiles or {})
         self.workflow_template = workflow_template
         self.answer_teacher = answer_teacher
+        self.degraded_search = degraded_search or DegradedSearchConfig()
         self._telemetry_provider = telemetry_provider
         self._training_decision_model = None
         self._artifact_manager = None
@@ -524,11 +660,14 @@ class QualityMonitor:
         }
 
     async def run(self):
-        """Main monitoring loop. Runs golden and live evals on different cadences."""
+        """Main monitoring loop. Runs golden and live evals on different
+        cadences, and checks for degraded searches once per window beside
+        them (``_watch_degraded_searches``)."""
         logger.info(
             f"Quality monitor starting for tenant={self.tenant_id} "
             f"(golden every {self.golden_eval_interval}s, "
-            f"live every {self.live_eval_interval}s)"
+            f"live every {self.live_eval_interval}s, degraded searches every "
+            f"{self.degraded_search.window_minutes}m)"
         )
 
         # loop.time() has an arbitrary epoch (often host boot); -inf marks
@@ -536,14 +675,134 @@ class QualityMonitor:
         last_golden = float("-inf")
         last_live = float("-inf")
 
+        watch = asyncio.create_task(self._watch_degraded_searches())
+        try:
+            while True:
+                now = asyncio.get_event_loop().time()
+                last_golden, last_live = await self._run_scheduled_iteration(
+                    now=now,
+                    last_golden=last_golden,
+                    last_live=last_live,
+                )
+                await asyncio.sleep(60)
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+
+    async def _watch_degraded_searches(self) -> None:
+        """Check the tenant's degraded searches once per window for as long
+        as the monitor runs. A check that fails is logged at ERROR, never read
+        as a window without degraded searches, and the next runs a window
+        later."""
+        interval_s = self.degraded_search.window_minutes * 60
         while True:
-            now = asyncio.get_event_loop().time()
-            last_golden, last_live = await self._run_scheduled_iteration(
-                now=now,
-                last_golden=last_golden,
-                last_live=last_live,
+            try:
+                await self.check_degraded_searches()
+            except Exception as exc:
+                logger.error(
+                    "Degraded-search check failed for tenant %s; next check in "
+                    "%ds: %s: %s",
+                    self.tenant_id,
+                    interval_s,
+                    type(exc).__name__,
+                    exc,
+                )
+            await asyncio.sleep(interval_s)
+
+    async def check_degraded_searches(
+        self, now: Optional[datetime] = None
+    ) -> DegradedSearchWindow:
+        """Count the tenant's gateway requests in the window ending at ``now``
+        (the current time when omitted) and those that ran on a fallback.
+
+        When the window warns (``DegradedSearchWindow.warns``) the warning is
+        logged at ERROR with the counts and the top reasons, then appended to
+        the tenant's ``quality-degraded-search-<tenant>`` dataset. Raises
+        ``GatewayRequestsUnreadable`` when the spans cannot be read and
+        ``DegradedSearchWarningNotStored`` when the warning cannot be stored.
+        """
+        window_end = now or datetime.now(timezone.utc)
+        window_start = window_end - timedelta(
+            minutes=self.degraded_search.window_minutes
+        )
+        degradations = await self._gateway_request_degradations(
+            window_start, window_end
+        )
+        flagged = [reasons for reasons in degradations if reasons]
+        counts = Counter(reason for reasons in flagged for reason in reasons)
+        window = DegradedSearchWindow(
+            tenant_id=self.tenant_id,
+            window_start=window_start,
+            window_end=window_end,
+            request_count=len(degradations),
+            degraded_count=len(flagged),
+            reasons=tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0]))),
+            share_threshold=self.degraded_search.share_threshold,
+            min_requests=self.degraded_search.min_requests,
+        )
+        if window.warns:
+            await self._warn_degraded_searches(window)
+        return window
+
+    async def _gateway_request_degradations(
+        self, window_start: datetime, window_end: datetime
+    ) -> List[Tuple[str, ...]]:
+        """The fallbacks of each of the tenant's gateway requests that
+        started in the window, read from its tenant project."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        project = get_telemetry_manager().config.get_project_name(self.tenant_id)
+        degradations: List[Tuple[str, ...]] = []
+        try:
+            pages = self._get_telemetry_provider().traces.iter_spans(
+                project=project,
+                start_time=window_start,
+                end_time=window_end,
+                filters={"name": GATEWAY_REQUEST_SPAN_NAME},
             )
-            await asyncio.sleep(60)
+            frames = [frame async for frame in pages]
+        except Exception as exc:
+            raise GatewayRequestsUnreadable(
+                self.tenant_id, window_start, window_end, exc
+            ) from exc
+        for frame in frames:
+            degradations.extend(request_degradations(frame))
+        return degradations
+
+    async def _warn_degraded_searches(self, window: DegradedSearchWindow) -> None:
+        """Log the warning at ERROR, then append it to the tenant's
+        degraded-search dataset; a store failure raises
+        ``DegradedSearchWarningNotStored``."""
+        logger.error(
+            "Degraded searches for tenant %s: %d of %d gateway requests (%.1f%%) "
+            "between %s and %s ran on a fallback, at or above the %.1f%% "
+            "threshold; top reasons: %s",
+            window.tenant_id,
+            window.degraded_count,
+            window.request_count,
+            100 * window.degraded_share,
+            window.window_start.isoformat(),
+            window.window_end.isoformat(),
+            100 * window.share_threshold,
+            ", ".join(f"{reason} ({count})" for reason, count in window.reasons[:3]),
+        )
+        dataset = degraded_search_dataset_name(window.tenant_id)
+        try:
+            await self._get_dataset_store().create_dataset(
+                name=dataset,
+                data=pd.DataFrame([{"payload": json.dumps(window.payload())}]),
+                metadata={
+                    "description": (
+                        f"Degraded-search warnings for tenant {window.tenant_id}"
+                    ),
+                    "input_keys": ["payload"],
+                    "output_keys": [],
+                },
+            )
+        except Exception as exc:
+            raise DegradedSearchWarningNotStored(
+                window.tenant_id, dataset, exc
+            ) from exc
 
     async def _run_scheduled_iteration(
         self, *, now: float, last_golden: float, last_live: float

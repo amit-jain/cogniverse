@@ -126,7 +126,7 @@ async def test_profile_delete_keeps_loop_responsive_and_preserves_config_on_fail
         profile_name="wiki_delete",
         type="text",
         schema_name="wiki_pages",
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
     )
     env.cm.add_backend_profile(profile, tenant_id=env.tenant)
     env.proxy.arm(

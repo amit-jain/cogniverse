@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,12 +25,14 @@ import pytest
 from cogniverse_core.common.models.model_loaders import (
     OMNI_QUERY_PROMPT,
     ModelLoaderFactory,
+    NoAudioStreamError,
     RemoteInferenceClient,
     _extract_audio_wav_b64,
     _extract_segment_b64,
     audio_windows,
     get_or_load_model,
 )
+from cogniverse_core.ingestion.exceptions import is_transient_failure
 from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
 )
@@ -345,6 +348,123 @@ def test_a_frames_only_profile_sends_no_audio(tmp_path):
     ]
 
 
+def test_a_chunk_of_a_video_without_audio_is_its_frames_alone(tmp_path):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 2.0)
+    with _OmniServer(lambda body: _ok(_vector(3.0, 4.0))) as server:
+        chunk = _loader(server.url, ["video", "audio"]).process_video_segment(
+            video, 0.0, 2.0
+        )
+        _loader(server.url, ["video"]).process_video_segment(video, 0.0, 2.0)
+
+    with_audio_profile, frames_only_profile = server.bodies
+    assert with_audio_profile["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "video_url",
+                    "video_url": {
+                        "url": "data:video/mp4;base64,"
+                        + _extract_segment_b64(video, 0.0, 2.0)
+                    },
+                }
+            ],
+        }
+    ]
+    assert with_audio_profile == frames_only_profile
+    np.testing.assert_allclose(
+        chunk["embeddings_np"], _vector(0.6, 0.8), rtol=0, atol=1e-7
+    )
+
+
+@pytest.mark.parametrize(
+    "embed",
+    (
+        lambda wrapper, video: wrapper.process_video_segment(video, 0.0, 1.0),
+        lambda wrapper, video: wrapper.embed_audio_window(video, 0.0, 1.0),
+        lambda wrapper, video: wrapper.embed_audio_clip(video),
+    ),
+    ids=("segment", "window", "clip"),
+)
+def test_an_audio_profile_refuses_media_without_audio(tmp_path, embed):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    with _OmniServer(lambda body: _ok(_vector(1.0))) as server:
+        with pytest.raises(NoAudioStreamError) as caught:
+            embed(_loader(server.url, ["audio"]), video)
+
+    assert str(caught.value) == f"{video} has no audio stream to embed"
+    assert server.bodies == []
+
+
+def test_a_failed_audio_probe_is_not_read_as_a_silent_video(tmp_path, monkeypatch):
+    video = _tone_video(tmp_path / "tone.mp4", 1.0)
+    run = subprocess.run
+
+    def probe_dies(args, **kwargs):
+        if args[0] == "ffprobe":
+            raise subprocess.CalledProcessError(1, args, stderr="moov atom not found")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", probe_dies)
+    with _OmniServer(lambda body: _ok(_vector(1.0))) as server:
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            _loader(server.url, ["video", "audio"]).process_video_segment(
+                video, 0.0, 1.0
+            )
+
+    assert caught.value.stderr == "moov atom not found"
+    assert server.bodies == []
+
+
+def test_a_silent_chunk_on_a_failing_service_raises_after_one_attempt(tmp_path):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    with _OmniServer(lambda body: (503, {"error": "engine loading"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _loader(server.url, ["video", "audio"]).process_video_segment(
+                video, 0.0, 1.0
+            )
+
+    assert str(caught.value) == (
+        f'vllm_omni_embed at {server.url} failed (503): {{"error": "engine loading"}}'
+    )
+    assert is_transient_failure(caught.value) is True
+    assert [
+        [part["type"] for part in body["messages"][0]["content"]]
+        for body in server.bodies
+    ] == [["video_url"]]
+
+
+def test_concurrent_silent_and_sounding_chunks_each_send_their_own_parts(tmp_path):
+    silent = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    sounding = _tone_video(tmp_path / "tone.mp4", 1.0)
+    in_flight = threading.Barrier(8, timeout=60)
+
+    def answer(body):
+        in_flight.wait()
+        parts = [part["type"] for part in body["messages"][0]["content"]]
+        return _ok(
+            {
+                ("video_url",): _vector(1.0),
+                ("video_url", "input_audio"): _vector(0.0, 1.0),
+            }[tuple(parts)]
+        )
+
+    with _OmniServer(answer) as server:
+        wrapper = _loader(server.url, ["video", "audio"])
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            vectors = list(
+                pool.map(
+                    lambda video: wrapper.process_video_segment(video, 0.0, 1.0)[
+                        "embeddings_np"
+                    ],
+                    [silent, sounding] * 4,
+                )
+            )
+
+    assert [int(np.argmax(vector)) for vector in vectors] == [0, 1] * 4
+    assert len(server.bodies) == 8
+
+
 def test_cached_profiles_on_one_service_send_their_own_modalities(tmp_path):
     # The audio profile and the video+audio profile share the model and the
     # service URL; whichever loads first must not decide what the other sends.
@@ -566,5 +686,75 @@ def test_unknown_modalities_are_refused_at_load():
 
     assert str(caught.value) == (
         "embeddinggemma2 modalities must be a non-empty subset of "
-        "['audio', 'image', 'video'], got ['video', 'smell']"
+        "['audio', 'image', 'text', 'video'], got ['video', 'smell']"
     )
+
+
+def _rows(body: dict) -> tuple[int, dict]:
+    """One vector per text, ``(3, 4 * position)`` before normalization, rows out
+    of order as a batching server may return them."""
+    rows = [
+        {"index": i, "embedding": _vector(3.0, 4.0 * (i % 2))}
+        for i, _ in enumerate(body["input"])
+    ]
+    return 200, {"data": rows[::-1]}
+
+
+def test_document_text_is_sent_behind_its_titles_sixteen_a_request():
+    texts = [f"window {n}" for n in range(18)]
+    titles = [f"report.md > Part {n}\n" for n in range(17)] + [None]
+    with _OmniServer(_rows) as server:
+        vectors = _loader(server.url, ["text"]).encode(texts, titles=titles)
+
+    prompted = [
+        f"title: report.md > Part {n} | text: window {n}" for n in range(17)
+    ] + ["title: none | text: window 17"]
+    assert sorted(server.bodies, key=lambda body: body["input"]) == [
+        {"model": "google/embeddinggemma-2", "input": prompted[:16]},
+        {"model": "google/embeddinggemma-2", "input": prompted[16:]},
+    ]
+    assert (vectors.shape, vectors.dtype) == ((18, 768), np.float32)
+    np.testing.assert_allclose(vectors[:, :2], [[1.0, 0.0], [0.6, 0.8]] * 9, atol=1e-6)
+
+
+def test_text_queries_carry_the_query_prompt_and_are_tried_once():
+    with _OmniServer(lambda body: (503, {"error": "busy"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError):
+            _loader(server.url, ["text"]).encode(["a dog barks"], is_query=True)
+
+    assert server.bodies == [
+        {
+            "model": "google/embeddinggemma-2",
+            "input": ["task: search result | query: a dog barks"],
+        }
+    ]
+
+
+def test_document_text_is_retried_past_a_busy_server():
+    answers = iter([(503, {"error": "busy"}), (503, {"error": "busy"})])
+    with _OmniServer(lambda body: next(answers, None) or _rows(body)) as server:
+        vectors = _loader(server.url, ["text"]).encode(["one"])
+
+    assert [body["input"] for body in server.bodies] == [
+        ["title: none | text: one"]
+    ] * 3
+    np.testing.assert_allclose(vectors[0, :2], [1.0, 0.0], atol=1e-6)
+
+
+def test_text_windows_tile_the_text_at_whole_words():
+    text = "word " * 600
+
+    [spans] = _loader("http://omni.test:8000", ["text"]).text_windows([text])
+
+    assert spans == [(0, 1300), (1300, 2600), (2600, 3000)]
+
+
+def test_encoding_no_text_or_unmatched_titles_raises_before_a_request():
+    with _OmniServer(_rows) as server:
+        loader = _loader(server.url, ["text"])
+        with pytest.raises(ValueError, match="needs at least one text"):
+            loader.encode([])
+        with pytest.raises(ValueError):
+            loader.encode(["one", "two"], titles=["only one"])
+
+    assert server.bodies == []

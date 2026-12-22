@@ -26,6 +26,7 @@ jobs:
             "ignores": [],
             "marker": None,
             "env": {},
+            "colpali": False,
             "unit": True,
         }
     ]
@@ -59,6 +60,7 @@ jobs:
             "ignores": [],
             "marker": None,
             "env": {},
+            "colpali": False,
             "unit": False,
         }
     ]

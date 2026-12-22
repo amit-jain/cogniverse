@@ -8,15 +8,19 @@ content documents in Vespa. This file locks the following:
 - ``relation_ids`` byte-equal to the SHA1-16 prefixes computed from
   ``Edge.edge_id`` against the deterministic inputs.
 - ``claim_ids == relation_ids`` (every relation IS a claim).
-- Each modality (video frame, video chunk, document, code, audio) has
-  its full content document byte-equal to the per-modality golden.
+- Each modality's content document (video chunk, document piece, audio
+  transcript window) carries ``entity_ids`` byte-equal to the
+  per-modality golden; a code chunk carries none, code ingests yielding
+  no graph segments.
 - YQL join ``entity_ids contains "marie_curie"`` returns the locked
   doc_id set, sorted.
 
+Each extraction is handed the results shape the ingest builds for its
+content: a video's chunks and transcript, a document file's text, an audio
+file's transcript, with the windows the embedding stage reports.
+
 Tests run against the project-wide shared_memory_vespa container and a
-real ColBERT/pylate sidecar (in-process fallback when
-INFERENCE_SERVICE_URLS is absent). File-level skip fires when neither
-service is reachable.
+the cluster's text embedder.
 """
 
 from __future__ import annotations
@@ -34,6 +38,14 @@ import requests
 
 from cogniverse_agents.graph.graph_manager import GraphManager
 from cogniverse_agents.graph.graph_schema import Edge, normalize_name
+from cogniverse_foundation.config.text_embedding import text_embedder
+from cogniverse_runtime.ingestion.processors.embedding_generator import (
+    WINDOW_CHARACTERS,
+    fed_window,
+)
+from cogniverse_runtime.ingestion.processors.single_vector_processor import (
+    VideoSegment,
+)
 from tests.utils.vespa_test_helpers import schema_full_name, shipped_profile
 
 logger = logging.getLogger(__name__)
@@ -96,7 +108,7 @@ def _vespa_running() -> bool:
         return False
 
 
-def _colbert_endpoint_from_env() -> Optional[str]:
+def _text_embedder_url_from_env() -> Optional[str]:
     raw = os.environ.get("INFERENCE_SERVICE_URLS")
     if not raw:
         return None
@@ -106,7 +118,7 @@ def _colbert_endpoint_from_env() -> Optional[str]:
         return None
     if not isinstance(parsed, dict):
         return None
-    url = parsed.get("colbert_pylate")
+    url = parsed.get("vllm_omni_embed")
     if not url:
         return None
     try:
@@ -134,19 +146,20 @@ pytestmark = [
 # Marie Curie shared fixture                                            #
 # --------------------------------------------------------------------- #
 
-TENANT_ID = "test"
+# The module's own tenant: test_per_segment_kg_provenance pins the whole graph
+# of the tenant "test" on the same session Vespa.
+TENANT_ID = "content_backrefs"
 VIDEO_ID = "marie_curie_30s"
 GRAPH_BASE_SCHEMA = "knowledge_graph"
-# Deployed name mirrors SchemaRegistry.deploy_schema: tenant_id is
-# canonicalized ("test" -> "test:test") then ":" -> "_", so the suffix
-# is doubled ("..._test_test").
 GRAPH_TENANT_SCHEMA = schema_full_name(GRAPH_BASE_SCHEMA, TENANT_ID)
 
-CONTENT_BASE_FRAME = "video_colpali_smol500_mv_frame"
+CONTENT_BASE_FRAME = "video_embeddinggemma2_sv_chunk_30s"
 CONTENT_TENANT_FRAME = schema_full_name(CONTENT_BASE_FRAME, TENANT_ID)
 
-# The content doc this test PATCHes.
-FRAME_DOC_ID = f"{VIDEO_ID}__seg_3"
+# The content doc this test PATCHes: the fourth chunk of the video, where the
+# sentence is spoken.
+FRAME_DOC_ID = f"{VIDEO_ID}_seg_3"
+CHUNK_SPANS = [(0.0, 4.0), (4.0, 8.0), (8.0, 12.0), (12.0, 18.5)]
 
 TRANSCRIPT_TEXT = "Marie Curie discovered radium in 1898 at the Sorbonne."
 
@@ -248,7 +261,7 @@ def _edge_id_for(subject: str, predicate: str, obj: str) -> str:
         target=obj,
         relation=predicate,
         evidence_span=TRANSCRIPT_TEXT,
-        segment_id="seg_3",
+        segment_id="3",
         ts_start=12.0,
         ts_end=18.5,
         modality="transcript",
@@ -306,20 +319,19 @@ class _DeterministicClaimExtractor:
 
 
 # --------------------------------------------------------------------- #
-# ColBERT endpoint fixture (LateOn served by vLLM)                       #
+# Text embedder fixture                                                  #
 # --------------------------------------------------------------------- #
 
 
 @pytest.fixture(scope="module")
-def colbert_endpoint(request):
-    """LateOn ``/pooling`` endpoint, served by the session-scoped PyLate
-    sidecar ``pylate_server`` fixture. An explicit ``INFERENCE_SERVICE_URLS``
-    colbert_pylate URL takes precedence when set so CI can point at a
+def text_embedder_url(request):
+    """The cluster's text embedder. An explicit ``INFERENCE_SERVICE_URLS``
+    vllm_omni_embed URL takes precedence when set so CI can point at a
     pre-deployed pod."""
-    env_url = _colbert_endpoint_from_env()
+    env_url = _text_embedder_url_from_env()
     if env_url:
         return env_url
-    return request.getfixturevalue("pylate_server")
+    return request.getfixturevalue("served_text_embedder").url
 
 
 # --------------------------------------------------------------------- #
@@ -328,7 +340,7 @@ def colbert_endpoint(request):
 
 
 @pytest.fixture(scope="module")
-def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
+def content_backref_env(shared_memory_vespa, text_embedder_url, gliner_url):
     """Deploy the KG schema + the content frame schema, wire factories.
 
     Returns a dict with everything the back-ref tests need:
@@ -360,7 +372,7 @@ def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
     prior_inference_urls = os.environ.get("INFERENCE_SERVICE_URLS")
     os.environ["VESPA_URL"] = base_url
     inference_urls = json.loads(prior_inference_urls or "{}")
-    inference_urls["colbert_pylate"] = colbert_endpoint
+    inference_urls["vllm_omni_embed"] = text_embedder_url
     inference_urls["gliner"] = gliner_url
     os.environ["INFERENCE_SERVICE_URLS"] = json.dumps(inference_urls)
 
@@ -415,7 +427,7 @@ def content_backref_env(shared_memory_vespa, colbert_endpoint, gliner_url):
             backend_resolver=lambda: backend,
             tenant_id=tenant_id,
             schema_name=schema_full_name(GRAPH_BASE_SCHEMA, tenant_id),
-            colbert_endpoint_url=colbert_endpoint,
+            embedder=text_embedder(cm.get_system_config()),
         )
 
     prior_factory = graph_router._graph_manager_factory
@@ -513,37 +525,89 @@ def _get_content_doc(base_url: str, schema: str, doc_id: str) -> Optional[Dict]:
     return None
 
 
-def _build_processing_results(*, schema: str, doc_id: str) -> Dict[str, Any]:
-    """Construct the ``processing_results`` shape ``_extract_graph_per_segment`` expects."""
+_SPOKEN = {"start": 12.0, "end": 18.5, "text": TRANSCRIPT_TEXT}
+
+
+def _video_results(*, schema: str, video_id: str = VIDEO_ID) -> Dict[str, Any]:
+    """What a chunk-profile ingest of ``video_id`` hands the graph stage: its
+    chunks as the segmentation step serializes them, the Whisper transcript,
+    and the schema the worker stamps."""
     return {
-        "transcript": {
+        "single_vector_processing": {
             "segments": [
-                # Pad seg_0..seg_2 so the seg_3 index matches the fixture anchor.
-                {"text": "", "start": 0.0, "end": 0.0},
-                {"text": "", "start": 0.0, "end": 0.0},
-                {"text": "", "start": 0.0, "end": 0.0},
-                {
-                    "text": TRANSCRIPT_TEXT,
-                    "start": 12.0,
-                    "end": 18.5,
-                },
+                VideoSegment(
+                    segment_id=index,
+                    start_time=start,
+                    end_time=end,
+                    transcript_segments=[],
+                ).to_dict()
+                for index, (start, end) in enumerate(CHUNK_SPANS)
             ]
         },
-        "keyframes": {"keyframes": []},
-        "descriptions": {"descriptions": {}},
-        "document_files": [],
-        "fed_documents": [
-            {
-                "schema": schema,
-                "doc_id": doc_id,
-                "segment_id": "seg_3",
-            }
-        ],
+        "transcript": {"full_text": TRANSCRIPT_TEXT, "segments": [_SPOKEN]},
+        "video_id": video_id,
+        "__schema_name__": schema,
     }
 
 
+def _one_window(content_id: str) -> Dict[str, Any]:
+    """The embedding stage's report of one text window over the transcript
+    text, ``<content_id>_<content_id>_w0000``."""
+    return {
+        "metadata": {
+            "window_unit": WINDOW_CHARACTERS,
+            "windows": [
+                fed_window(
+                    f"{content_id}_{content_id}_w0000",
+                    content_id,
+                    0,
+                    len(TRANSCRIPT_TEXT),
+                )
+            ],
+        }
+    }
+
+
+def _modality_results(label: str, content_id: str, schema: str) -> Dict[str, Any]:
+    """The results an ingest of ``content_id`` builds for a modality."""
+    stamps = {"video_id": content_id, "__schema_name__": schema}
+    if label == "video_chunk":
+        return _video_results(schema=schema, video_id=content_id)
+    if label == "document":
+        return {
+            "document_files": [
+                {"document_id": content_id, "extracted_text": TRANSCRIPT_TEXT}
+            ],
+            "embeddings": _one_window(content_id),
+            **stamps,
+        }
+    if label == "audio":
+        return {
+            "audio_files": [{"audio_id": content_id}],
+            "transcript": {"full_text": TRANSCRIPT_TEXT, "segments": [_SPOKEN]},
+            "embeddings": _one_window(content_id),
+            **stamps,
+        }
+    return {
+        "code_files": [
+            {"document_id": f"{content_id}_marie_curie_1", "extracted_text": "x = 1"}
+        ],
+        **stamps,
+    }
+
+
+_MODALITY_DOC_IDS = {
+    "video_chunk": "{content_id}_seg_3",
+    "document": "{content_id}_{content_id}_w0000",
+    "audio": "{content_id}_{content_id}_w0000",
+    "code": "{content_id}_marie_curie_1",
+}
+
+
 async def _run_extract(
-    processing_results: Dict[str, Any], config_manager: Any
+    processing_results: Dict[str, Any],
+    config_manager: Any,
+    source_doc_id: str = VIDEO_ID,
 ) -> Dict[str, Any]:
     """Invoke ``_extract_graph_per_segment`` with a deterministic ClaimExtractor.
 
@@ -567,7 +631,7 @@ async def _run_extract(
     try:
         result = await ingestion_router._extract_graph_per_segment(
             processing_results=processing_results,
-            source_doc_id=VIDEO_ID,
+            source_doc_id=source_doc_id,
             tenant_id=TENANT_ID,
             config_manager=config_manager,
         )
@@ -592,9 +656,7 @@ class TestContentBackrefsEntityIds:
 
         asyncio.run(
             _run_extract(
-                _build_processing_results(
-                    schema=env["content_frame_schema"], doc_id=FRAME_DOC_ID
-                ),
+                _video_results(schema=env["content_frame_schema"]),
                 env["config_manager"],
             )
         )
@@ -629,9 +691,7 @@ class TestContentBackrefsRelationIds:
 
         asyncio.run(
             _run_extract(
-                _build_processing_results(
-                    schema=env["content_frame_schema"], doc_id=FRAME_DOC_ID
-                ),
+                _video_results(schema=env["content_frame_schema"]),
                 env["config_manager"],
             )
         )
@@ -672,9 +732,7 @@ class TestContentBackrefsClaimIdsEqualRelationIds:
 
         asyncio.run(
             _run_extract(
-                _build_processing_results(
-                    schema=env["content_frame_schema"], doc_id=FRAME_DOC_ID
-                ),
+                _video_results(schema=env["content_frame_schema"]),
                 env["config_manager"],
             )
         )
@@ -762,7 +820,8 @@ class TestContentBackrefsPerModalityCoverage:
         )
 
         tenant_schema = schema_full_name(base_schema, TENANT_ID)
-        doc_id = f"{VIDEO_ID}__seg_3__{modality_label}"
+        content_id = f"{VIDEO_ID}_{modality_label}"
+        doc_id = _MODALITY_DOC_IDS[modality_label].format(content_id=content_id)
 
         # Seed the placeholder with ONLY fields the per-modality schema
         # declares (see ``_MODALITY_FIELD_MAP``). Feeding e.g.
@@ -777,8 +836,9 @@ class TestContentBackrefsPerModalityCoverage:
 
         asyncio.run(
             _run_extract(
-                _build_processing_results(schema=tenant_schema, doc_id=doc_id),
+                _modality_results(modality_label, content_id, tenant_schema),
                 env["config_manager"],
+                source_doc_id=content_id,
             )
         )
 
@@ -796,27 +856,32 @@ class TestContentBackrefsPerModalityCoverage:
 
 
 class TestContentBackrefsYqlJoin:
-    """``select * from sources <frame_schema> where entity_ids contains "marie_curie"``
-    returns the locked set of doc_ids (sorted)."""
+    """``select * from sources <frame_schema> where entity_ids contains
+    "marie_curie"`` over this test's two videos returns the locked set of
+    doc_ids (sorted)."""
 
     def test_yql_join_returns_locked_doc_ids(self, content_backref_env):
         env = content_backref_env
 
-        # Two seg_3 docs under different "videos" both carrying the
-        # marie_curie entity back-ref; the YQL join must surface both.
-        doc_id_primary = FRAME_DOC_ID
-        doc_id_secondary = "marie_curie_60s__seg_3"
+        # The chunk the sentence is spoken in, in two videos, both carrying
+        # the marie_curie entity back-ref; the YQL join must surface both.
+        videos = ["marie_curie_join_30s", "marie_curie_join_60s"]
+        doc_id_primary, doc_id_secondary = (f"{video}_seg_3" for video in videos)
 
-        for doc_id in (doc_id_primary, doc_id_secondary):
+        for video_id in videos:
             _feed_empty_content_doc(
-                env["base_url"], env["content_frame_schema"], doc_id
+                env["base_url"],
+                env["content_frame_schema"],
+                f"{video_id}_seg_3",
+                extra_fields={"video_id": video_id},
             )
             asyncio.run(
                 _run_extract(
-                    _build_processing_results(
-                        schema=env["content_frame_schema"], doc_id=doc_id
+                    _video_results(
+                        schema=env["content_frame_schema"], video_id=video_id
                     ),
                     env["config_manager"],
+                    source_doc_id=video_id,
                 )
             )
 
@@ -831,7 +896,9 @@ class TestContentBackrefsYqlJoin:
         # the internal ``index:...`` identifier.
         yql = (
             f"select * from sources {env['content_frame_schema']} where "
-            f'entity_ids contains "{normalize_name("Marie Curie")}"'
+            f'entity_ids contains "{normalize_name("Marie Curie")}" and ('
+            + " or ".join(f'video_id contains "{video}"' for video in videos)
+            + ")"
         )
         resp = requests.post(
             f"{env['base_url']}/search/",
@@ -863,3 +930,109 @@ class TestContentBackrefsYqlJoin:
             f"(raw hits: {[h.get('id') for h in hits]})"
         )
         assert_golden(doc_ids, "content_backrefs_yql_join.json")
+
+
+# --------------------------------------------------------------------- #
+# A keyframe's transcript and description land on its one document       #
+# --------------------------------------------------------------------- #
+
+
+def _graph_edges(base_url: str, source_doc_id: str) -> List[Dict[str, Any]]:
+    resp = requests.get(
+        f"{base_url}/search/",
+        params={"yql": f"select * from {GRAPH_TENANT_SCHEMA} where true", "hits": 400},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    return [
+        child["fields"]
+        for child in resp.json()["root"].get("children", [])
+        if child["fields"].get("doc_type") == "edge"
+        and child["fields"].get("source_doc_id") == source_doc_id
+    ]
+
+
+class TestKeyframeBackrefsLandOnOneDocument:
+    """A frame profile anchors a keyframe's transcript at the keyframe's index
+    and its description at ``frame_<frame number>``: both are the content
+    document ``<video_id>_seg_<index>``, which receives the ids of both. The
+    first keyframe's frame number is the second keyframe's index, and the
+    first keyframe's document receives none of the second's ids."""
+
+    def test_transcript_and_description_ids_land_together(self, content_backref_env):
+        env = content_backref_env
+        schema = env["content_frame_schema"]
+        video_id = "marie_curie_keyframes"
+        doc_ids = [f"{video_id}_seg_0", f"{video_id}_seg_1"]
+        for doc_id in doc_ids:
+            _feed_empty_content_doc(env["base_url"], schema, doc_id, "video_chunk")
+
+        asyncio.run(
+            _run_extract(
+                {
+                    "keyframes": {
+                        "keyframes": [
+                            {"frame_number": 1, "timestamp": 0.0},
+                            {"frame_number": 2, "timestamp": 12.0},
+                        ]
+                    },
+                    "transcript": {
+                        "segments": [
+                            {"start": 12.0, "end": 12.8, "text": TRANSCRIPT_TEXT}
+                        ]
+                    },
+                    "descriptions": {
+                        "descriptions": {"2": "A woman holds a glass vial of radium."}
+                    },
+                    "video_id": video_id,
+                    "__schema_name__": schema,
+                },
+                env["config_manager"],
+                source_doc_id=video_id,
+            )
+        )
+
+        first, second = (
+            _get_content_doc(env["base_url"], schema, doc_id)["fields"]
+            for doc_id in doc_ids
+        )
+        # Vespa returns no field for an empty array.
+        assert (
+            first.get("entity_ids"),
+            first.get("relation_ids"),
+            first.get("claim_ids"),
+        ) == (None, None, None)
+        # The transcript's names, then the description's: one "radium".
+        assert second["entity_ids"] == [
+            "marie_curie",
+            "radium",
+            "1898",
+            "sorbonne",
+            "a_woman",
+        ]
+
+        claims = sorted(
+            Edge(
+                tenant_id=TENANT_ID,
+                source=claim["subject"],
+                target=claim["object"],
+                relation=claim["predicate"],
+                evidence_span=TRANSCRIPT_TEXT,
+                segment_id="1",
+                ts_start=12.0,
+                ts_end=12.8,
+                modality="transcript",
+                provenance="EXTRACTED",
+                source_doc_id=video_id,
+                confidence=claim["confidence"],
+            ).edge_id
+            for claim in _EXPECTED_CLAIMS
+        )
+        anchored = sorted(
+            edge["doc_id"].rsplit("_", 1)[1]
+            for edge in _graph_edges(env["base_url"], video_id)
+            if edge["segment_id"] in ("1", "frame_2")
+        )
+        assert sorted(second["relation_ids"]) == anchored
+        assert sorted(set(anchored) & set(claims)) == claims
+        assert second["claim_ids"] == second["relation_ids"]

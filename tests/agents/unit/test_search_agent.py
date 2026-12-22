@@ -137,11 +137,11 @@ class TestSearchAgent:
     def mock_config(self):
         """Mock configuration"""
         return {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             },
         }
@@ -879,11 +879,11 @@ class TestSearchAgentAdvancedFeatures:
     def configured_agent(self):
         """Agent configured for advanced testing"""
         mock_config = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             },
         }
@@ -1054,11 +1054,11 @@ class TestSearchAgentAdvancedFeatures:
         from cogniverse_agents.search_agent import SearchInput
 
         mock_config = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             },
         }
@@ -1095,12 +1095,12 @@ class TestSearchAgentEnsembleSearch:
     def mock_config_with_profiles(self):
         """Mock configuration with multiple profiles"""
         return {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "backend": {
                 "profiles": {
                     "profile1": {
-                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                        "embedding_type": "multi_vector",
+                        "embedding_model": "google/embeddinggemma-2",
+                        "embedding_type": "single_vector",
                     },
                     "profile2": {
                         "embedding_model": "vidore/colqwen-omni",
@@ -1432,12 +1432,12 @@ class TestMultiQueryFusion:
     def agent_with_mock_backend(self):
         """SearchAgent with mocked backend for multi-query fusion testing."""
         mock_config = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "backend": {
                 "profiles": {
-                    "video_colpali_smol500_mv_frame": {
-                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                        "embedding_type": "multi_vector",
+                    "video_embeddinggemma2_sv_chunk_30s": {
+                        "embedding_model": "google/embeddinggemma-2",
+                        "embedding_type": "single_vector",
                     }
                 }
             },
@@ -1543,9 +1543,9 @@ class TestMultiQueryFusion:
         from cogniverse_sdk.document import ContentType, Document, SearchResult
 
         agent = agent_with_mock_backend
-        agent.search_config["backend"]["profiles"]["video_colpali_smol500_mv_frame"][
-            "result_granularity"
-        ] = "source"
+        agent.search_config["backend"]["profiles"][
+            "video_embeddinggemma2_sv_chunk_30s"
+        ]["result_granularity"] = "source"
 
         def hit(doc_id: str, source_id: str, score: float) -> SearchResult:
             return SearchResult(
@@ -2017,18 +2017,18 @@ class TestEnsembleVsFusionPaths:
     def agent_with_mock_backend(self):
         """SearchAgent with mocked backend for path exclusivity testing."""
         mock_config = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             },
             "backend": {
                 "profiles": {
-                    "video_colpali_smol500_mv_frame": {
-                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                        "embedding_type": "multi_vector",
+                    "video_embeddinggemma2_sv_chunk_30s": {
+                        "embedding_model": "google/embeddinggemma-2",
+                        "embedding_type": "single_vector",
                     }
                 }
             },
@@ -2578,11 +2578,11 @@ class TestDspyConfidenceGate:
         import types
 
         mock_config = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
-                    "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "embedding_type": "multi_vector",
+                "video_embeddinggemma2_sv_chunk_30s": {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
                 }
             },
         }
@@ -2703,11 +2703,11 @@ class TestProcessImplEventLoopOffload:
         import time
 
         mock_get_config.return_value = {
-            "active_video_profile": "video_colpali_smol500_mv_frame",
+            "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             "video_processing_profiles": {
-                "video_colpali_smol500_mv_frame": {
+                "video_embeddinggemma2_sv_chunk_30s": {
                     "embedding_model": "m",
-                    "embedding_type": "multi_vector",
+                    "embedding_type": "single_vector",
                 }
             },
         }
@@ -3099,7 +3099,7 @@ class _CountingRewriteLM:
 
 def _ensemble_search_config():
     return {
-        "active_video_profile": "video_colpali_smol500_mv_frame",
+        "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
         "backend": {
             "profiles": {
                 "profile1": {"embedding_model": "model_one"},
@@ -3145,6 +3145,111 @@ def _capturing_agent(monkeypatch, captured):
 
     agent._search_by_text = _search_by_text
     return agent
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+class TestFallbacksAreRecordedForTheRequest:
+    """A search that answered with less names each fallback in its request's
+    collection (``request_degradation``)."""
+
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_a_failed_ensemble_leg_is_recorded_with_its_profile(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        captured: dict = {}
+        agent = _capturing_agent(monkeypatch, captured)
+
+        def _search(query_dict):
+            if query_dict["profile"] == "profile2":
+                raise RuntimeError("profile2 backend down")
+            captured[query_dict["profile"]] = query_dict["query"]
+            return []
+
+        from types import SimpleNamespace
+
+        agent._get_backend = lambda: SimpleNamespace(search=_search)
+
+        with (
+            dspy.context(lm=_CountingRewriteLM([dict(_REWRITE_FIELDS)])),
+            collecting_degradations() as collected,
+        ):
+            output = await agent._process_impl(
+                SearchInput(
+                    query=_ORIGINAL_QUERY,
+                    tenant_id="acme:acme",
+                    profiles=list(_ENSEMBLE_PROFILES),
+                    top_k=10,
+                )
+            )
+
+        assert output.degraded_profiles == [
+            {"profile": "profile2", "reason": "search_failed"}
+        ]
+        assert collected == [Degradation("profile_search_failed", "profile2")]
+
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_a_failed_rlm_synthesis_is_recorded(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from cogniverse_core.agents.rlm_options import RLMOptions
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        agent = _capturing_agent(monkeypatch, {})
+
+        def _failing_rlm(**kwargs):
+            raise RuntimeError("rlm sandbox gone")
+
+        agent.process_with_rlm = _failing_rlm
+
+        with (
+            dspy.context(lm=_CountingRewriteLM([dict(_REWRITE_FIELDS)])),
+            collecting_degradations() as collected,
+        ):
+            output = await agent._process_impl(
+                SearchInput(
+                    query=_ORIGINAL_QUERY,
+                    tenant_id="acme:acme",
+                    profiles=["profile1"],
+                    top_k=10,
+                    rlm=RLMOptions(enabled=True),
+                )
+            )
+
+        assert output.rlm_telemetry == {
+            "rlm_enabled": False,
+            "rlm_attempted": True,
+            "rlm_error": "rlm sandbox gone",
+        }
+        assert collected == [
+            Degradation("rlm_synthesis_failed", "RuntimeError: rlm sandbox gone")
+        ]
 
 
 @pytest.mark.unit
@@ -3356,9 +3461,9 @@ class TestSearchAgentResolvesItsTenantsProfiles:
             BackendProfileConfig(
                 profile_name="acme_frames",
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
                 embedding_model="acme/frame-encoder",
-                model_loader="colpali",
+                model_loader="embeddinggemma2",
             ),
             tenant_id="acme:acme",
         )
@@ -3445,9 +3550,9 @@ class TestSearchAgentResolvesItsTenantsProfiles:
             BackendProfileConfig(
                 profile_name="system_frames",
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
                 embedding_model="acme/frame-encoder",
-                model_loader="colpali",
+                model_loader="embeddinggemma2",
             ),
             tenant_id=SYSTEM_TENANT_ID,
         )
@@ -3612,7 +3717,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
 
         config_manager = self._config_manager_with_tenant_profile()
         agent = SearchAgent(
-            deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
+            deps=SearchAgentDeps(profile="video_embeddinggemma2_sv_chunk_30s"),
             schema_loader=mock_schema_loader,
             config_manager=config_manager,
         )
@@ -3625,7 +3730,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
             await agent._search_ensemble(
                 "robots",
                 tenant_id="acme:acme",
-                profiles=["video_colpali_smol500_mv_frame", "acme_frames"],
+                profiles=["video_embeddinggemma2_sv_chunk_30s", "acme_frames"],
                 modality="video",
                 top_k=5,
             )

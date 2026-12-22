@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.fixtures.shipped_config import load_shipped_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -56,6 +57,13 @@ def _fps_sampling(config: dict) -> dict:
 
 
 def test_every_fps_sampling_profile_samples_at_half_fps():
+    sampling = _fps_sampling(_config())
+    assert set(sampling.values()) == {(0.5, 0.5)}
+    assert set(sampling) - COLPALI_PROFILES == set()
+
+
+@pytest.mark.colpali
+def test_the_frame_profile_is_the_one_that_samples_at_half_fps():
     assert _fps_sampling(_config()) == {"video_colpali_smol500_mv_frame": (0.5, 0.5)}
 
 

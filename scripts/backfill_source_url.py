@@ -13,7 +13,7 @@ issues partial updates via Vespa's HTTP API.
 Example:
     uv run python scripts/backfill_source_url.py \\
         --tenant-id acme:prod \\
-        --schema video_colpali_smol500_mv_frame \\
+        --schema video_embeddinggemma2_sv_chunk_30s \\
         --media-root-uri s3://corpus/
 
 Use ``--dry-run`` to inspect the planned updates without writing.

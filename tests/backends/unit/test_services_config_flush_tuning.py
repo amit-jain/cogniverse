@@ -41,7 +41,7 @@ EXPECTED_SERVICES_XML = """<?xml version="1.0" encoding="UTF-8" ?>
     <redundancy>1</redundancy>
     <documents>
       <document type="config_metadata" mode="index"></document>
-      <document type="video_colpali_smol500_mv_frame_acme_acme" mode="index"></document>
+      <document type="video_embeddinggemma2_sv_chunk_30s_acme_acme" mode="index"></document>
     </documents>
     <nodes>
       <node distribution-key="0" hostalias="node1"></node>
@@ -81,7 +81,7 @@ EXPECTED_SERVICES_XML_WITH_CALLER_DISK_LIMIT = """<?xml version="1.0" encoding="
     <redundancy>1</redundancy>
     <documents>
       <document type="config_metadata" mode="index"></document>
-      <document type="video_colpali_smol500_mv_frame_acme_acme" mode="index"></document>
+      <document type="video_embeddinggemma2_sv_chunk_30s_acme_acme" mode="index"></document>
     </documents>
     <nodes>
       <node distribution-key="0" hostalias="node1"></node>
@@ -117,7 +117,7 @@ def _package() -> ApplicationPackage:
         schema=[
             Schema(name="config_metadata", document=Document()),
             Schema(
-                name="video_colpali_smol500_mv_frame_acme_acme", document=Document()
+                name="video_embeddinggemma2_sv_chunk_30s_acme_acme", document=Document()
             ),
         ],
     )

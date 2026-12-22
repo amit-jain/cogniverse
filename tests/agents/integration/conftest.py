@@ -484,14 +484,14 @@ class _SharedVespaManagerAdapter:
 
 
 @pytest.fixture(scope="module")
-def vespa_with_schema(shared_memory_vespa, tomoro_inference_url):
+def vespa_with_schema(shared_memory_vespa, embed_inference_url):
     """Compatibility shim: yields the dict shape the 4 consumer tests
     expect, but backed by the project-wide ``shared_vespa`` container
     (re-exported through ``shared_memory_vespa``).
 
-    Deploys ``video_colpali_smol500_mv_frame`` for tenant ``test_tenant``
+    Deploys ``video_embeddinggemma2_sv_chunk_30s`` for tenant ``test_tenant``
     once per module via SchemaRegistry. Consumers read ``default_schema``
-    as the BASE name (``"video_colpali_smol500_mv_frame"``) and append
+    as the BASE name (``"video_embeddinggemma2_sv_chunk_30s"``) and append
     ``_test_tenant`` themselves — preserved to avoid touching consumer
     code in this phase.
 
@@ -531,7 +531,7 @@ def vespa_with_schema(shared_memory_vespa, tomoro_inference_url):
         deploy_tenant_schema(
             shared_memory_vespa,
             tenant_id=tenant_id,
-            base_schema_name="video_colpali_smol500_mv_frame",
+            base_schema_name="video_embeddinggemma2_sv_chunk_30s",
             config_manager=shared_memory_vespa["config_manager"],
         )
 
@@ -542,7 +542,7 @@ def vespa_with_schema(shared_memory_vespa, tomoro_inference_url):
         registry._backend_instances.clear()
 
     manager = _SharedVespaManagerAdapter(shared_memory_vespa)
-    inject_tomoro_url(manager.config_manager, tomoro_inference_url)
+    inject_embed_url(manager.config_manager, embed_inference_url)
 
     yield {
         "http_port": shared_memory_vespa["http_port"],
@@ -551,44 +551,35 @@ def vespa_with_schema(shared_memory_vespa, tomoro_inference_url):
         "manager": manager,
         # Base name (NOT tenant-scoped) — consumer tests append "_test_tenant"
         # themselves, and config.json profile lookups key on base names.
-        "default_schema": "video_colpali_smol500_mv_frame",
+        "default_schema": "video_embeddinggemma2_sv_chunk_30s",
     }
     # No teardown — shared_vespa owns the container; the deployed schema
     # stays in Vespa until session end. Per-module re-deploy is idempotent
     # at the SchemaRegistry layer (tenant-scoped registry entry already exists).
 
 
-TOMORO_MODEL = "TomoroAI/tomoro-colqwen3-embed-4b"
-
-
 @pytest.fixture(scope="session")
-def tomoro_inference_url(remote_inference):
-    """Session-scoped Tomoro ColQwen3 vLLM sidecar URL.
+def embed_inference_url(remote_inference):
+    """The EmbeddingGemma 2 service's URL, resolved once per session.
 
-    Tomoro (qwen3_vl) is remote-only — any SearchAgent / encoder built from
-    a profile whose ``embedding_model`` is Tomoro must route its query
-    encoding through this sidecar or the production factory falls back to a
-    local load and hits the remote-only guard. Same ``--runner pooling
-    --convert embed`` serving config the runtime / ingestion conftests use;
-    resolved once per session by ``remote_inference``.
+    The model is remote-only: an encoder built from a profile it serves needs
+    this URL, or the factory refuses to build one.
     """
-    return remote_inference.resolve("vllm_colpali").base_url
+    return remote_inference.resolve("vllm_omni_embed").base_url
 
 
-def inject_tomoro_url(config_manager, url: str) -> None:
-    """Point ``SystemConfig.inference_service_urls['vllm_colpali']`` at ``url``.
+def inject_embed_url(config_manager, url: str) -> None:
+    """Point ``SystemConfig.inference_service_urls['vllm_omni_embed']`` at ``url``.
 
-    ``vllm_colpali`` is the service name the production config.json visual
-    profiles (video_colpali / video_colqwen) reference under
-    ``inference_services.embedding``; the QueryEncoderFactory resolves that
-    name against this map to route Tomoro encoding remotely. Drops any
-    encoder cached before the URL existed (it would be a local encoder).
+    ``vllm_omni_embed`` is the service name the shipped video and image
+    profiles reference under ``inference_services.embedding``. Drops any
+    encoder cached before the URL existed.
     """
     from cogniverse_core.query.encoders import QueryEncoderFactory
 
     sys_cfg = config_manager.get_system_config()
     sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["vllm_colpali"] = url
+    sys_cfg.inference_service_urls["vllm_omni_embed"] = url
     config_manager.set_system_config(sys_cfg)
     QueryEncoderFactory._encoder_cache.clear()
 

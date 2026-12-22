@@ -27,10 +27,10 @@ class TestContentTypeForProfile:
         "profile,expected",
         [
             ("document_text_semantic", "document"),
-            ("document_visual_colpali", "document"),
+            ("document_pplx_page_mv", "document"),
             ("audio_clap_semantic", "audio"),
-            ("image_colpali_mv", "image"),
-            ("video_colpali_smol500_mv_frame", "video"),
+            ("image_embeddinggemma2_sv", "image"),
+            ("video_embeddinggemma2_sv_chunk_30s", "video"),
             ("something_unlabelled", "video"),
         ],
     )

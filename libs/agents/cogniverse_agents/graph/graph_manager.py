@@ -3,23 +3,26 @@
 Follows the same pattern as WikiManager: takes a VespaBackend,
 feeds documents via the Document v1 HTTP API, queries via YQL.
 
-Embeddings are multi-vector ColBERT (LateOn 128-dim per token) served
-by the ``colbert_pylate`` sidecar pod. Nodes ship two tensor fields to
-Vespa — ``embedding`` (bfloat16 hex per token) and ``embedding_binary``
-(1-bit packed) — so retrieval can use the standard MaxSim two-phase
-rank: hamming on binary first, full bfloat16 MaxSim rerank.
+A node is embedded by the deployment's text embedder, its name as the title of
+its description, into ``text_embedding``. Search ranks the nodes that share a
+word with the query by vector closeness plus ``nativeRank``
+(``hybrid_text_bm25``).
 
 Upserts are idempotent per node_id / edge_id (deterministic from name
-and relation), so re-indexing the same file is safe.
+and relation), so re-indexing the same file is safe. A node is shared by every
+source naming its entity: an upsert replaces the mentions of its own sources
+and keeps those of the others.
 """
 
+import json
 import logging
+import random
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import numpy as np
 import requests
 
 from cogniverse_agents.graph.code_extractor import CodeExtractor
@@ -35,14 +38,15 @@ from cogniverse_agents.graph.graph_schema import (
     ExtractionResult,
     Node,
     _safe_tenant,
+    _utcnow_iso,
     merge_mentions,
     normalize_name,
 )
 from cogniverse_agents.search.vespa_query import vespa_search_children
-from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
+from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
 from cogniverse_core.registries.backend_registry import leased_backend
+from cogniverse_foundation.config.text_embedding import TextEmbedder
 from cogniverse_vespa._yql import yql_quote
-from cogniverse_vespa.embedding_processor import VespaEmbeddingProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,9 @@ _GRAPH_NAMESPACE = "graph_content"
 _GRAPH_BASE_SCHEMA = "knowledge_graph"
 _EDGE_DELETE_PAGE = 400
 _EDGE_DELETE_ROUNDS = 1000
+ENCODE_BATCH = 32
+# Rereads of a node another writer changes between the read and the write.
+_NODE_MERGE_ATTEMPTS = 20
 
 
 class GraphManager:
@@ -61,8 +68,7 @@ class GraphManager:
         backend_resolver: Callable[[], Any],
         tenant_id: str,
         schema_name: str,
-        colbert_endpoint_url: str,
-        colbert_model: str = "lightonai/LateOn",
+        embedder: TextEmbedder,
         gliner_inference_url: Optional[str] = None,
     ) -> None:
         """
@@ -75,23 +81,12 @@ class GraphManager:
             tenant_id: Tenant identifier.
             schema_name: Tenant-specific schema name
                          (e.g. "knowledge_graph_acme_production").
-            colbert_endpoint_url: URL of the colbert_pylate PyLate service
-                that serves /pooling for ColBERT multi-vector encoding.
-            colbert_model: HF model id the service serves; sent in every
-                /pooling request and validated against the service's
-                pinned model.
+            embedder: The deployment's text model and its endpoint, which
+                embed nodes and queries.
             gliner_inference_url: Explicit remote GLiNER endpoint. ``None``
                 defers to system-configuration discovery, which selects the
                 in-process model only when no endpoint is configured.
         """
-        if not colbert_endpoint_url:
-            raise ValueError(
-                "GraphManager requires a colbert_endpoint_url — KG node "
-                "embeddings route through the colbert_pylate sidecar pod. "
-                "Configure inference.colbert_pylate in the chart, or pass "
-                "the URL explicitly."
-            )
-
         self._resolve_backend = backend_resolver
         self._tenant_id = tenant_id
         self._schema_name = schema_name
@@ -103,19 +98,8 @@ class GraphManager:
             gliner_inference_url=gliner_inference_url,
         )
 
-        loader = RemoteColBERTLoader(
-            model_name=colbert_model,
-            config={"remote_inference_url": colbert_endpoint_url},
-            logger=logger,
-        )
-        self._encoder, _ = loader.load_model()
-        self._embedding_processor = VespaEmbeddingProcessor(
-            logger=logger,
-            model_name=colbert_model,
-            schema_name=schema_name,
-            # knowledge_graph embeddings are ColBERT multi-vector
-            # (tensor(token{}, v[128])).
-            single_vector=False,
+        self._encoder = get_semantic_embedder(
+            model_name=embedder.model, remote_url=embedder.url
         )
 
     # ------------------------------------------------------------------ #
@@ -163,8 +147,7 @@ class GraphManager:
 
         merged_nodes = self._merge_duplicate_nodes(result.nodes)
         if merged_nodes:
-            texts = [f"{node.name}\n{node.description}" for node in merged_nodes]
-            tensor_fields_per_node = self._encode_documents(texts)
+            tensor_fields_per_node = self._encode_documents(merged_nodes)
             for node, tensor_fields in zip(merged_nodes, tensor_fields_per_node):
                 if self._feed_node(node, tensor_fields, retry=retry):
                     nodes_upserted += 1
@@ -188,7 +171,7 @@ class GraphManager:
     def search_nodes(
         self, query: str, top_k: int = 10, trace: str = ""
     ) -> List[Dict[str, Any]]:
-        """MaxSim multi-vector search over nodes with bm25 rerank.
+        """Search over nodes by vector closeness and the words they share.
 
         When ``trace`` is non-empty, the encoder receives ``query + " " + trace``
         as joint input — the agentic CoT-rationale embedding pattern from
@@ -202,7 +185,7 @@ class GraphManager:
 
         effective_query = f"{query} {trace}".strip() if trace else query
         try:
-            qt_blocks, qtb_blocks = self._encode_query_blocks(effective_query)
+            query_vector = self._encoder.encode(effective_query, is_query=True)
         except Exception as exc:
             logger.warning("Query encode failed, falling back to YQL visit: %s", exc)
             return self._visit(doc_type="node", name_contains=query, top_k=top_k)
@@ -217,13 +200,10 @@ class GraphManager:
             "yql": yql,
             "query": effective_query,
             "hits": top_k,
-            "ranking.profile": "hybrid_binary_bm25",
-            "input.query(qtb)": {"blocks": qtb_blocks},
-            "input.query(qt)": {"blocks": qt_blocks},
-            # Scope rank-profile input validation to this schema — other
-            # schemas in the content cluster define hybrid_binary_bm25 with
-            # different query(qt) dims, and an unrestricted query 400s on
-            # the conflicting declarations.
+            "ranking.profile": "hybrid_text_bm25",
+            "input.query(q)": query_vector.tolist(),
+            # Rank-profile inputs are validated against every schema the query
+            # may reach, and other schemas declare query(q) with other widths.
             "model.restrict": self._schema_name,
         }
         url = search_endpoint
@@ -329,63 +309,93 @@ class GraphManager:
                 merged[key] = node
         return list(merged.values())
 
-    def _encode_documents(self, texts: List[str]) -> List[Dict[str, Any]]:
-        """Encode document texts via the ColBERT sidecar; return per-text
-        ``{embedding, embedding_binary}`` tensor field dicts in Vespa wire
-        format (bfloat16 hex per token, 1-bit packed binary per token)."""
+    def _encode_documents(self, nodes: List[Node]) -> List[Dict[str, Any]]:
+        """Each node's ``{text_embedding}`` field, ``ENCODE_BATCH`` nodes a
+        request."""
+        vectors: List[Any] = []
         try:
-            per_text = self._encoder.encode(texts, is_query=False)
+            for start in range(0, len(nodes), ENCODE_BATCH):
+                batch = nodes[start : start + ENCODE_BATCH]
+                vectors.extend(
+                    self._encoder.encode(
+                        [f"{node.name}\n{node.description}" for node in batch],
+                        titles=[node.name for node in batch],
+                    )
+                )
         except Exception as exc:
             logger.warning(
-                "ColBERT encode failed for %d texts; nodes will ship without "
-                "embeddings (semantic recall will degrade until pod recovers): %s",
-                len(texts),
+                "Text embedding failed for %d nodes; nodes will ship without "
+                "embeddings (semantic recall will degrade until it recovers): %s",
+                len(nodes),
                 exc,
             )
-            return [{} for _ in texts]
+            return [{} for _ in nodes]
+        return [{"text_embedding": vector.tolist()} for vector in vectors]
 
-        out: List[Dict[str, Any]] = []
-        for tokens in per_text:
-            arr = np.asarray(tokens, dtype=np.float32)
-            if arr.ndim != 2 or arr.shape[0] == 0:
-                out.append({})
-                continue
-            out.append(self._embedding_processor.process_embeddings(arr))
-        return out
+    def _put_fields(self, backend: Any, doc_id: str, fields: Dict[str, Any]) -> None:
+        backend.put_document_fields(
+            doc_id,
+            fields,
+            schema_name=self._schema_name,
+            namespace=_GRAPH_NAMESPACE,
+        )
 
-    def _encode_query_blocks(self, query: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """Encode a query into the two block-format tensors Vespa expects:
-        ``query(qt)`` (float per-token, 128-dim) and ``query(qtb)`` (1-bit
-        packed binary per token, 16 bytes). Each block keyed by token index."""
-        per_text = self._encoder.encode([query], is_query=True)
-        if not per_text:
-            raise RuntimeError("encoder returned no embeddings for query")
-        arr = np.asarray(per_text[0], dtype=np.float32)
-        if arr.ndim != 2 or arr.shape[0] == 0:
-            raise RuntimeError(
-                f"encoder returned malformed query embedding shape {arr.shape}"
+    def _merge_node_fields(
+        self, backend: Any, doc_id: str, fields: Dict[str, Any]
+    ) -> None:
+        """Write a node, keeping the stored mentions of every source ``fields``
+        has none of. The write applies only to the node as read, so concurrent
+        upserts of one entity each keep the other's mentions."""
+        incoming = json.loads(fields["mentions"])
+        sources = {mention["source_doc_id"] for mention in incoming}
+        updated_at = f"{self._schema_name}.updated_at"
+        for attempt in range(_NODE_MERGE_ATTEMPTS):
+            if attempt:
+                time.sleep(random.uniform(0, 0.05))
+            stored = (
+                backend.get_document_fields(
+                    doc_id, schema_name=self._schema_name, namespace=_GRAPH_NAMESPACE
+                )
+                or {}
             )
-
-        qt_blocks: Dict[str, Any] = {}
-        for token_idx in range(arr.shape[0]):
-            qt_blocks[str(token_idx)] = arr[token_idx].tolist()
-
-        # 1-bit packed binary: pack the sign bits of each 128-d vector into
-        # 16 bytes (int8). Matches Vespa's hamming distance over int8 tensors.
-        signs = (arr > 0).astype(np.uint8)
-        packed = np.packbits(signs, axis=-1).astype(np.int8)
-        qtb_blocks: Dict[str, Any] = {}
-        for token_idx in range(packed.shape[0]):
-            # Vespa expects signed int8; numpy int8 is already correct.
-            qtb_blocks[str(token_idx)] = packed[token_idx].tolist()
-
-        return qt_blocks, qtb_blocks
+            kept = [
+                mention
+                for mention in json.loads(stored.get("mentions") or "[]")
+                if mention["source_doc_id"] not in sources
+            ]
+            read_at = stored.get("updated_at")
+            if backend.conditional_update_document_fields(
+                doc_id,
+                {
+                    **fields,
+                    "mentions": json.dumps(kept + incoming),
+                    "updated_at": _utcnow_iso(),
+                },
+                condition=(
+                    f"{updated_at} == {yql_quote(read_at)}"
+                    if read_at
+                    else f"not {updated_at}"
+                ),
+                schema_name=self._schema_name,
+                namespace=_GRAPH_NAMESPACE,
+                create=True,
+            ):
+                return
+        raise RuntimeError(
+            f"node {doc_id} was changed by another writer on each of "
+            f"{_NODE_MERGE_ATTEMPTS} attempts"
+        )
 
     def _feed_with_retry(
-        self, doc_id: str, fields: dict, kind: str, retry: bool = True
+        self,
+        doc_id: str,
+        fields: dict,
+        kind: str,
+        retry: bool = True,
+        write: Optional[Callable[[Any, str, Dict[str, Any]], None]] = None,
     ) -> bool:
-        """Put a graph node/edge through the backend document API, retrying on
-        schema-convergence races.
+        """Write a graph node/edge through the backend document API (``write``,
+        by default a full put), retrying on schema-convergence races.
 
         Vespa's content-distributor convergence trails the config server by a
         few seconds after a fresh schema deploy. A feed during that window
@@ -400,8 +410,7 @@ class GraphManager:
         Both are transient post-deploy. Retry up to ~30s so the first
         request after a fresh tenant schema deploy doesn't fail the caller.
         """
-        import time as _time
-
+        write = write or self._put_fields
         # retry=False (set once the batch has already seen a failure) collapses
         # to a single attempt so a persistent failure doesn't spend the full
         # ~40s convergence budget on every remaining document.
@@ -410,12 +419,7 @@ class GraphManager:
         for attempt in range(max_attempts):
             try:
                 with leased_backend(self._resolve_backend) as backend:
-                    backend.put_document_fields(
-                        doc_id,
-                        fields,
-                        schema_name=self._schema_name,
-                        namespace=_GRAPH_NAMESPACE,
-                    )
+                    write(backend, doc_id, fields)
                 return True
             except Exception as exc:
                 body = str(exc)
@@ -427,7 +431,7 @@ class GraphManager:
                         "Feed for %s %s failed: %s", kind, doc_id, body[:2000]
                     )
                     return False
-                _time.sleep(backoff)
+                time.sleep(backoff)
                 backoff = min(backoff * 1.5, 8.0)
         return False
 
@@ -436,18 +440,20 @@ class GraphManager:
     ) -> bool:
         payload = node.to_vespa_document()
         # tensor_fields is empty when encoding failed — ship the node
-        # without embeddings rather than blocking the upsert. Mapped
-        # tensor attributes tolerate absent values.
+        # without embeddings rather than blocking the upsert.
         for k, v in tensor_fields.items():
             payload["fields"][k] = v
         return self._feed_with_retry(
-            node.doc_id, payload["fields"], "node", retry=retry
+            node.doc_id,
+            payload["fields"],
+            "node",
+            retry=retry,
+            write=self._merge_node_fields,
         )
 
     def _feed_edge(self, edge: Edge, retry: bool = True) -> bool:
         """Feed an edge document. Edges don't carry embeddings — semantic
-        retrieval is over nodes only — so the mapped embedding fields are
-        omitted entirely (Vespa attribute tensors handle absence)."""
+        retrieval is over nodes only."""
         payload = edge.to_vespa_document()
         return self._feed_with_retry(
             edge.doc_id, payload["fields"], "edge", retry=retry

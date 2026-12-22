@@ -55,34 +55,40 @@ export function fieldsFromTemplate(config: JsonObject): ProfileFields {
   };
 }
 
-/** A blank profile's form: the shipped frame-based ColPali layout to edit
+/** A blank profile's form: the shipped 30-second EmbeddingGemma 2 layout to edit
  * from, with an empty model-specific block. */
 export const BLANK_PROFILE: ProfileFields = {
   type: 'video',
   description: '',
   schemaName: '',
   embeddingModel: '',
-  embeddingType: 'multi_vector',
-  modelLoader: 'colpali',
+  embeddingType: 'single_vector',
+  modelLoader: 'embeddinggemma2',
   processType: '',
   pipeline: jsonText({
-    extract_keyframes: true,
-    transcribe_audio: false,
+    extract_keyframes: false,
+    transcribe_audio: true,
     generate_descriptions: false,
-    keyframe_fps: 0.5,
   }),
   strategies: jsonText({
-    segmentation: { class: 'FrameSegmentationStrategy', params: { fps: 0.5, max_frames: 100 } },
-    embedding: { class: 'MultiVectorEmbeddingStrategy', params: {} },
+    segmentation: {
+      class: 'SingleVectorSegmentationStrategy',
+      params: { strategy: 'chunks', segment_duration: 30, segment_overlap: 1 },
+    },
+    embedding: { class: 'SingleVectorEmbeddingStrategy', params: {} },
   }),
   schemaConfig: jsonText({
-    schema_name: 'video_colpali_smol500_mv_frame',
-    model_name: 'TomoroAI/tomoro-colqwen3-embed-4b',
-    embedding_dim: 320,
-    binary_dim: 40,
+    schema_name: 'video_embeddinggemma2_sv_chunk_30s',
+    model_name: 'google/embeddinggemma-2',
+    embedding_dim: 768,
+    binary_dim: 96,
   }),
   modelSpecific: '{}',
-  extraConfig: jsonText({ default_ranking: 'default' }),
+  extraConfig: jsonText({
+    default_ranking: 'default',
+    modalities: ['video'],
+    inference_services: { embedding: 'vllm_omni_embed' },
+  }),
 };
 
 /** The values the create form's choice fields take, as the runtime lists

@@ -41,7 +41,10 @@ from tests.utils.docker_utils import start_docker_container_with_port_retry
 from tests.utils.pdf_fixture import write_text_pdf
 from tests.utils.vllm_sidecar import OWNER_LABEL
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_inference("colbert_pylate"),
+]
 MODEL = "lightonai/LateOn"
 REVISION = "c01907b70557ee5c7753680d4819a5cce1674b83"
 

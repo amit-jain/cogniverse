@@ -65,9 +65,11 @@ def test_running_session_blocks_the_phoenix_plugin(pytestconfig):
     assert manager.get_plugin(_PLUGIN_NAME) is None
 
 
-def test_repo_has_the_pytest_ini_files_this_guard_checks():
+def test_repo_has_one_pytest_ini():
+    """A nested one makes its directory the rootdir of a run on that directory,
+    which leaves ``tests/conftest.py`` and every plugin it loads out of it."""
     relative = sorted(str(p.relative_to(REPO_ROOT)) for p in _tracked_ini_files())
-    assert relative == ["pytest.ini", "tests/ingestion/pytest.ini"]
+    assert relative == ["pytest.ini"]
 
 
 @pytest.mark.parametrize(

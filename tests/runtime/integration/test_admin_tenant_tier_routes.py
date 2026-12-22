@@ -44,7 +44,7 @@ pytestmark = pytest.mark.integration
 DEAD_VESPA_PORT = 29071
 
 CREATED_AT = 1757000000000
-SEEDED_SCHEMAS = ["video_colpali_smol500_mv_frame"]
+SEEDED_SCHEMAS = ["video_embeddinggemma2_sv_chunk_30s"]
 
 
 @pytest.fixture

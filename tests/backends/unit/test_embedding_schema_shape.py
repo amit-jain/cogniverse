@@ -6,7 +6,10 @@ flat float list even when the schema name lacks the ``_sv_``/``_lvt_`` token
 from the schema's embedding tensor type — overrides the name heuristic.
 """
 
+from pathlib import Path
+
 import numpy as np
+import pytest
 
 from cogniverse_vespa.embedding_processor import (
     VespaEmbeddingProcessor,
@@ -76,9 +79,19 @@ def test_real_schemas_classified_correctly():
         return json.load(open(glob.glob(f"configs/schemas/{name}*.json")[0]))
 
     assert schema_is_single_vector(_load("agent_memories")) is True
-    assert schema_is_single_vector(_load("document_visual")) is False
+    assert schema_is_single_vector(_load("document_pplx_page_mv")) is False
     assert schema_is_single_vector(_load("audio_content")) is False
-    assert schema_is_single_vector(_load("video_colpali_smol500_mv_frame")) is False
+
+
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    "schema", ["document_visual", "video_colpali_smol500_mv_frame"]
+)
+def test_colpali_schemas_are_multi_vector(schema):
+    import json
+
+    definition = json.loads(Path(f"configs/schemas/{schema}_schema.json").read_text())
+    assert schema_is_single_vector(definition) is False
 
 
 def test_authoritative_flag_formats_2d_single_vector_as_float_list():
@@ -104,6 +117,7 @@ def test_authoritative_flag_formats_multi_vector_as_patch_dict():
     assert set(out["embedding"].keys()) == {"0", "1", "2"}
 
 
+@pytest.mark.colpali
 def test_visual_schemas_are_320_dim():
     import glob
 

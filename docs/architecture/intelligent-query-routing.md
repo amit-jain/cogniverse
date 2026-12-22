@@ -336,7 +336,7 @@ sequenceDiagram
 | Agent | Port | Enabled | Role |
 |---|---|---|---|
 | `search_agent` | 8002 | yes | Multi-modal retrieval across video/image/text/audio/document via Vespa; DSPy query-rewrite on the plain-text path, RRF ensemble fusion across profiles or query variants |
-| `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance |
 | `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search (semantic and hybrid BM25+ColPali modes) plus image-to-image lookup |
 | `text_analysis_agent` | 8003 | yes | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config and a `/analyze` endpoint |

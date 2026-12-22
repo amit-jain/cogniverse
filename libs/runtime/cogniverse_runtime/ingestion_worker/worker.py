@@ -47,6 +47,7 @@ from cogniverse_core.ingestion.exceptions import describe_segment_failures
 from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.schema_deploy_lease import LeaseWaitTimeout
 from cogniverse_foundation.config.inference_service import parse_inference_service_urls
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_runtime.cluster_events import (
     CONFIG_EVENT_CHANNEL,
     CONFIG_EVENT_HANDLERS,
@@ -341,14 +342,8 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
                         exc,
                     )
             sys_cfg = config_manager.get_system_config()
-            colbert_url = sys_cfg.inference_service_urls.get("colbert_pylate")
+            embedder = text_embedder(sys_cfg)
             gliner_url = sys_cfg.inference_service_urls.get("gliner")
-            if not colbert_url:
-                raise RuntimeError(
-                    "knowledge_graph requires colbert_pylate in "
-                    "INFERENCE_SERVICE_URLS. Available: "
-                    f"{sorted(sys_cfg.inference_service_urls)}"
-                )
             if not gliner_url:
                 raise RuntimeError(
                     "knowledge_graph requires gliner in INFERENCE_SERVICE_URLS. "
@@ -362,7 +357,7 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
                 backend_resolver=resolve_graph_backend,
                 tenant_id=tenant_id,
                 schema_name=schema_name,
-                colbert_endpoint_url=colbert_url,
+                embedder=embedder,
                 gliner_inference_url=gliner_url,
             )
 
@@ -668,7 +663,8 @@ async def _run_pipeline_and_graph(
     pipeline_envelope = await pipeline.process_video_async(
         Path(local_path), source_uri=job.source_url
     )
-    # The pipeline may already have fed content. Commit the marker before any
+    _raise_if_pipeline_failed(pipeline_envelope)
+    # The pipeline has fed content. Commit the marker before any
     # transformation or graph work so every later crash is resumable.
     try:
         await mark_graph_pending(job)
@@ -694,10 +690,9 @@ async def _run_pipeline_and_graph(
         processing_results = pipeline_envelope or {}
 
     # Tag schema_name + video_id so _write_backrefs_to_content can
-    # derive (schema, doc_id) per segment without needing a top-level
-    # fed_documents list. The schema name follows the convention
-    # <profile>_<tenant_sanitised> applied by the pipeline's Vespa
-    # client.
+    # derive (schema, doc_id) per segment. The schema name follows the
+    # convention <profile>_<tenant_sanitised> applied by the pipeline's
+    # Vespa client.
     safe_tenant = job.tenant_id.replace(":", "_")
     processing_results.setdefault("__schema_name__", f"{job.profile}_{safe_tenant}")
     processing_results.setdefault("__video_id__", processing_results.get("video_id"))

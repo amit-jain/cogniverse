@@ -50,18 +50,26 @@ def _client(schema: str) -> VespaPyClient:
     )
 
 
-def _video_doc(doc_id: str, segment_index: int, description: str | None) -> Document:
+# One 768-value vector: the first half positive, the second half negative, so
+# its sign bits are 48 bytes of ones then 48 of zeros.
+_VECTOR = np.concatenate([np.ones(384), -np.ones(384)]).astype(np.float32)
+_VECTOR_BITS = "ff" * 48 + "00" * 48
+_PATCHES = np.zeros((4, 128), dtype=np.float32)
+
+
+def _video_doc(
+    doc_id: str,
+    segment_index: int,
+    description: str | None,
+    embeddings: np.ndarray = _VECTOR,
+) -> Document:
     doc = Document(
         id=doc_id,
         content_type=ContentType.VIDEO,
         content_id="vid123",
         status=ProcessingStatus.COMPLETED,
     )
-    doc.add_embedding(
-        "embedding",
-        np.zeros((4, 128), dtype=np.float32),
-        {"type": "float", "raw": True},
-    )
+    doc.add_embedding("embedding", embeddings, {"type": "float", "raw": True})
     doc.add_metadata("start_time", 0.0)
     doc.add_metadata("end_time", 30.0)
     doc.add_metadata("segment_index", segment_index)
@@ -75,7 +83,9 @@ def _video_doc(doc_id: str, segment_index: int, description: str | None) -> Docu
     return doc
 
 
-def _image_doc(image_id: str, description: str | None) -> Document:
+def _image_doc(
+    image_id: str, description: str | None, embeddings: np.ndarray = _VECTOR
+) -> Document:
     """Build an image segment Document exactly as the ingestion builder does:
     images ride the keyframe path, so identity metadata arrives under the
     video names and the composite doc id carries a ``_seg_`` suffix."""
@@ -85,11 +95,7 @@ def _image_doc(image_id: str, description: str | None) -> Document:
         content_id=image_id,
         status=ProcessingStatus.COMPLETED,
     )
-    doc.add_embedding(
-        "embedding",
-        np.zeros((4, 128), dtype=np.float32),
-        {"type": "float", "raw": True},
-    )
+    doc.add_embedding("embedding", embeddings, {"type": "float", "raw": True})
     doc.add_metadata("start_time", 0.0)
     doc.add_metadata("end_time", 1.0)
     doc.add_metadata("segment_index", 0)
@@ -115,19 +121,16 @@ def _split_timestamp(fields: dict, schema_has_ts: bool) -> dict:
 
 
 class TestProcessFieldOutput:
-    def test_video_colpali_frame_scalars(self):
-        out = _client("video_colpali_smol500_mv_frame").process(
+    def test_video_chunk_scalars(self):
+        out = _client("video_embeddinggemma2_sv_chunk_30s").process(
             _video_doc("vid123_seg_0", 0, "a cat"), "feed"
         )
-        assert out["put"] == "id:content:video_colpali_smol500_mv_frame::vid123_seg_0"
-        fields = out["fields"]
-        # Multi-vector float + binary embeddings, patch-indexed dicts.
-        assert set(fields["embedding"].keys()) == {"0", "1", "2", "3"}
-        assert set(fields["embedding_binary"].keys()) == {"0", "1", "2", "3"}
-        scalars = _split_timestamp(fields, schema_has_ts=True)
-        scalars.pop("embedding")
-        scalars.pop("embedding_binary")
-        assert scalars == {
+        assert (
+            out["put"] == "id:content:video_embeddinggemma2_sv_chunk_30s::vid123_seg_0"
+        )
+        # The schema stores sign bits alone: no float vector is fed.
+        assert _split_timestamp(out["fields"], schema_has_ts=True) == {
+            "embedding_binary": _VECTOR_BITS,
             "video_id": "vid123",
             "video_title": "vid123",
             "source_url": "s3://b/v.mp4",
@@ -138,18 +141,18 @@ class TestProcessFieldOutput:
             "audio_transcript": "hello world",
         }
 
-    def test_video_chunk30s_drops_absent_segment_description(self):
+    def test_video_chunk_drops_absent_segment_description(self):
         # This schema has segment_id but no segment_description field: the
         # description rename target is gated out, total_segments too.
-        out = _client("video_colqwen_omni_mv_chunk_30s").process(
+        out = _client("video_embeddinggemma2_sv_chunk_6s").process(
             _video_doc("vid123_seg_1", 1, "ignored-no-field"), "feed"
         )
-        assert out["put"] == "id:content:video_colqwen_omni_mv_chunk_30s::vid123_seg_1"
-        fields = out["fields"]
-        scalars = _split_timestamp(fields, schema_has_ts=True)
-        scalars.pop("embedding")
-        scalars.pop("embedding_binary")
-        assert scalars == {
+        assert (
+            out["put"] == "id:content:video_embeddinggemma2_sv_chunk_6s::vid123_seg_1"
+        )
+        assert _split_timestamp(out["fields"], schema_has_ts=True) == {
+            "embedding": _VECTOR.tolist(),
+            "embedding_binary": _VECTOR_BITS,
             "video_id": "vid123",
             "video_title": "vid123",
             "source_url": "s3://b/v.mp4",
@@ -160,17 +163,12 @@ class TestProcessFieldOutput:
         }
 
     def test_image_scalars_land_under_image_field_names(self):
-        out = _client("image_colpali_mv").process(
+        out = _client("image_embeddinggemma2_sv").process(
             _image_doc("img123", "a red kite"), "feed"
         )
-        assert out["put"] == "id:content:image_colpali_mv::img123_seg_0"
-        fields = out["fields"]
-        assert set(fields["embedding"].keys()) == {"0", "1", "2", "3"}
-        assert set(fields["embedding_binary"].keys()) == {"0", "1", "2", "3"}
-        scalars = _split_timestamp(fields, schema_has_ts=True)
-        scalars.pop("embedding")
-        scalars.pop("embedding_binary")
-        assert scalars == {
+        assert out["put"] == "id:content:image_embeddinggemma2_sv::img123_seg_0"
+        assert _split_timestamp(out["fields"], schema_has_ts=True) == {
+            "embedding_binary": _VECTOR_BITS,
             "image_id": "img123",
             "image_title": "img123",
             "image_description": "a red kite",
@@ -178,11 +176,11 @@ class TestProcessFieldOutput:
         }
 
     def test_image_drops_absent_description(self):
-        out = _client("image_colpali_mv").process(_image_doc("img123", None), "feed")
-        scalars = _split_timestamp(out["fields"], schema_has_ts=True)
-        scalars.pop("embedding")
-        scalars.pop("embedding_binary")
-        assert scalars == {
+        out = _client("image_embeddinggemma2_sv").process(
+            _image_doc("img123", None), "feed"
+        )
+        assert _split_timestamp(out["fields"], schema_has_ts=True) == {
+            "embedding_binary": _VECTOR_BITS,
             "image_id": "img123",
             "image_title": "img123",
             "source_url": "s3://b/i.jpg",
@@ -313,11 +311,89 @@ class TestProcessFieldOutput:
         }
 
 
+@pytest.mark.colpali
+class TestColPaliFieldOutput:
+    def test_video_colpali_frame_scalars(self):
+        out = _client("video_colpali_smol500_mv_frame").process(
+            _video_doc("vid123_seg_0", 0, "a cat", _PATCHES), "feed"
+        )
+        assert out["put"] == "id:content:video_colpali_smol500_mv_frame::vid123_seg_0"
+        fields = out["fields"]
+        # Multi-vector float + binary embeddings, patch-indexed dicts.
+        assert set(fields["embedding"].keys()) == {"0", "1", "2", "3"}
+        assert set(fields["embedding_binary"].keys()) == {"0", "1", "2", "3"}
+        scalars = _split_timestamp(fields, schema_has_ts=True)
+        scalars.pop("embedding")
+        scalars.pop("embedding_binary")
+        assert scalars == {
+            "video_id": "vid123",
+            "video_title": "vid123",
+            "source_url": "s3://b/v.mp4",
+            "start_time": 0.0,
+            "end_time": 30.0,
+            "segment_id": 0,
+            "segment_description": "a cat",
+            "audio_transcript": "hello world",
+        }
+
+    def test_video_chunk30s_drops_absent_segment_description(self):
+        # This schema has segment_id but no segment_description field: the
+        # description rename target is gated out, total_segments too.
+        out = _client("video_colqwen_omni_mv_chunk_30s").process(
+            _video_doc("vid123_seg_1", 1, "ignored-no-field", _PATCHES), "feed"
+        )
+        assert out["put"] == "id:content:video_colqwen_omni_mv_chunk_30s::vid123_seg_1"
+        fields = out["fields"]
+        scalars = _split_timestamp(fields, schema_has_ts=True)
+        scalars.pop("embedding")
+        scalars.pop("embedding_binary")
+        assert scalars == {
+            "video_id": "vid123",
+            "video_title": "vid123",
+            "source_url": "s3://b/v.mp4",
+            "start_time": 0.0,
+            "end_time": 30.0,
+            "segment_id": 1,
+            "audio_transcript": "hello world",
+        }
+
+    def test_image_scalars_land_under_image_field_names(self):
+        out = _client("image_colpali_mv").process(
+            _image_doc("img123", "a red kite", _PATCHES), "feed"
+        )
+        assert out["put"] == "id:content:image_colpali_mv::img123_seg_0"
+        fields = out["fields"]
+        assert set(fields["embedding"].keys()) == {"0", "1", "2", "3"}
+        assert set(fields["embedding_binary"].keys()) == {"0", "1", "2", "3"}
+        scalars = _split_timestamp(fields, schema_has_ts=True)
+        scalars.pop("embedding")
+        scalars.pop("embedding_binary")
+        assert scalars == {
+            "image_id": "img123",
+            "image_title": "img123",
+            "image_description": "a red kite",
+            "source_url": "s3://b/i.jpg",
+        }
+
+    def test_image_drops_absent_description(self):
+        out = _client("image_colpali_mv").process(
+            _image_doc("img123", None, _PATCHES), "feed"
+        )
+        scalars = _split_timestamp(out["fields"], schema_has_ts=True)
+        scalars.pop("embedding")
+        scalars.pop("embedding_binary")
+        assert scalars == {
+            "image_id": "img123",
+            "image_title": "img123",
+            "source_url": "s3://b/i.jpg",
+        }
+
+
 class TestProcessUpdateOmitsTimestamp:
     def test_update_does_not_stamp_absent_timestamp(self):
         # A partial update with no caller timestamp must not stamp now() —
         # that would clobber the original creation time on a metadata-only write.
-        out = _client("video_colpali_smol500_mv_frame").process(
+        out = _client("video_embeddinggemma2_sv_chunk_30s").process(
             _video_doc("vid123_seg_0", 0, "a cat"), "update"
         )
         assert "creation_timestamp" not in out["fields"]
@@ -325,7 +401,7 @@ class TestProcessUpdateOmitsTimestamp:
     def test_feed_honours_caller_millisecond_timestamp(self):
         doc = _video_doc("vid123_seg_0", 0, "a cat")
         doc.add_metadata("creation_timestamp", 1_700_000_000_000)
-        out = _client("video_colpali_smol500_mv_frame").process(doc, "feed")
+        out = _client("video_embeddinggemma2_sv_chunk_30s").process(doc, "feed")
         assert out["fields"]["creation_timestamp"] == 1_700_000_000_000
 
 
@@ -334,7 +410,7 @@ class TestMappingDrivesRename:
         # process() reads segment_index's target from the schema's declared
         # metadata_fields. Point the rename at a different real field and the
         # output must follow it — proving the mapping is live, not hardcoded.
-        client = _client("video_colpali_smol500_mv_frame")
+        client = _client("video_embeddinggemma2_sv_chunk_30s")
         client._doc_mapping = DocumentFieldMapping(
             metadata_fields={"segment_index": "segment_description"},
             include_metadata=False,

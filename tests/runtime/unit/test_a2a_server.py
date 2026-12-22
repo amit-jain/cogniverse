@@ -29,9 +29,24 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 from starlette.testclient import TestClient
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    embedding_service_spec,
+)
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+
+
+def _config_manager():
+    """A config manager whose deployment serves its text embedder."""
+    config_manager = MagicMock()
+    system = config_manager.get_system_config.return_value
+    system.embedding_model = DEFAULT_TEXT_EMBEDDING_MODEL
+    system.inference_service_urls = {
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name: "http://embed.test"
+    }
+    return config_manager
 
 
 @pytest.fixture
@@ -39,7 +54,7 @@ def mock_dispatcher():
     """AgentDispatcher with mocked internals."""
     registry = MagicMock()
     registry.refresh = AsyncMock()
-    config_manager = MagicMock()
+    config_manager = _config_manager()
     schema_loader = MagicMock()
     dispatcher = AgentDispatcher(
         agent_registry=registry,

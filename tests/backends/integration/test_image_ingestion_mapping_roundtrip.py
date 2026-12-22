@@ -27,7 +27,7 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
 pytestmark = pytest.mark.integration
 
-BASE_SCHEMA = "image_colpali_mv"
+BASE_SCHEMA = "image_embeddinggemma2_sv"
 # The ingestion feed writes content documents under the "content" namespace
 # (id:content:<schema>::<id>); reads must target the same namespace.
 CONTENT_NS = "content"
@@ -36,7 +36,7 @@ CONTENT_NS = "content"
 def _image_seg_doc(image_id: str, description: str | None = None) -> Document:
     """Build an image segment Document exactly as the keyframe-path ingestion
     builder does: composite id, identity values in metadata under video names,
-    a (patches, 320) ColPali tensor."""
+    one 768-wide vector."""
     doc = Document(
         id=f"{image_id}_seg_0",
         content_type=ContentType.VIDEO,
@@ -45,7 +45,7 @@ def _image_seg_doc(image_id: str, description: str | None = None) -> Document:
     )
     doc.add_embedding(
         "embedding",
-        np.full((4, 320), 0.03, dtype=np.float32),
+        np.full(768, 0.03, dtype=np.float32),
         {"type": "float", "raw": True},
     )
     doc.add_metadata("start_time", 0.0)

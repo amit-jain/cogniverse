@@ -129,7 +129,7 @@ describe('resultGroupsOf', () => {
         result: {
           span_id: '00000000000000ab',
           results: [VIDEO_HIT],
-          profile: 'video_colpali_smol500_mv_frame',
+          profile: 'video_embeddinggemma2_sv_chunk_30s',
           profiles: [],
           search_mode: 'single_profile',
           modality: 'video',
@@ -142,7 +142,7 @@ describe('resultGroupsOf', () => {
         spanId: '00000000000000ab',
         items: resultsOf({ result: { results: [VIDEO_HIT] } }),
         facts: {
-          profile: 'video_colpali_smol500_mv_frame',
+          profile: 'video_embeddinggemma2_sv_chunk_30s',
           profiles: [],
           searchMode: 'single_profile',
           modality: 'video',

@@ -77,7 +77,7 @@ def _backend_config(
 async def test_query_profile_returns_real_vespa_content(
     shared_vespa, config_manager, schema_loader
 ):
-    base_schema = "video_colpali_smol500_mv_frame"
+    base_schema = "video_embeddinggemma2_sv_chunk_30s"
     tenant = f"bq{uuid.uuid4().hex[:6]}"
     decoy_tenant = f"bq{uuid.uuid4().hex[:6]}"
     schemas = {
@@ -133,8 +133,8 @@ async def test_query_profile_returns_real_vespa_content(
         tenant,
         base_schema,
         "video",
-        "multi_vector",
-        {"extract_keyframes": True},
+        "single_vector",
+        {"transcribe_audio": True},
     )
     backend = BackendFactory.create_backend_with_dependencies(
         backend_class=VespaBackend,
@@ -181,7 +181,7 @@ async def test_query_profile_returns_real_vespa_content(
 async def test_diverse_sampling_with_overfetch_past_default_limit(
     shared_vespa, config_manager, schema_loader
 ):
-    base_schema = "video_colpali_smol500_mv_frame"
+    base_schema = "video_embeddinggemma2_sv_chunk_30s"
     tenant = f"bqv{uuid.uuid4().hex[:6]}"
     corpus_count = 90
     sample_size = 90
@@ -218,8 +218,8 @@ async def test_diverse_sampling_with_overfetch_past_default_limit(
         tenant,
         base_schema,
         "video",
-        "multi_vector",
-        {"extract_keyframes": True},
+        "single_vector",
+        {"transcribe_audio": True},
     )
     backend = BackendFactory.create_backend_with_dependencies(
         backend_class=VespaBackend,
@@ -269,7 +269,7 @@ async def test_diverse_sampling_with_overfetch_past_default_limit(
 
 
 @pytest.mark.asyncio
-@pytest.mark.requires_inference("vllm_colpali")
+@pytest.mark.requires_inference("vllm_omni_embed")
 async def test_service_samples_deployed_configured_profile_from_real_vespa(
     shared_vespa,
     config_manager,
@@ -309,7 +309,7 @@ async def test_service_samples_deployed_configured_profile_from_real_vespa(
                 **kwargs,
             )
 
-    base_schema = "video_colpali_smol500_mv_frame"
+    base_schema = "video_embeddinggemma2_sv_chunk_30s"
     tenant = f"bqs{uuid.uuid4().hex[:6]}:media"
     http_port = shared_vespa["http_port"]
     backend_config = _backend_config(
@@ -317,8 +317,8 @@ async def test_service_samples_deployed_configured_profile_from_real_vespa(
         tenant,
         base_schema,
         "video",
-        "multi_vector",
-        {"extract_keyframes": True},
+        "single_vector",
+        {"transcribe_audio": True},
     )
     backend = BackendFactory.create_backend_with_dependencies(
         backend_class=_RecordingVespaBackend,
@@ -432,12 +432,12 @@ async def test_service_samples_deployed_configured_profile_from_real_vespa(
         tenant_id=tenant,
     )
     # Profile selection offers a tenant profile only when its embedding
-    # service is configured; the video profile names vllm_colpali.
+    # service is configured; the video profile names vllm_omni_embed.
     system_config = config_manager.get_system_config()
     configured_urls = dict(system_config.inference_service_urls)
-    system_config.inference_service_urls["vllm_colpali"] = resolved_inference_endpoints[
-        "vllm_colpali"
-    ].base_url
+    system_config.inference_service_urls["vllm_omni_embed"] = (
+        resolved_inference_endpoints["vllm_omni_embed"].base_url
+    )
     config_manager.set_system_config(system_config)
     try:
         response = await service.generate(
@@ -459,8 +459,8 @@ async def test_service_samples_deployed_configured_profile_from_real_vespa(
     assert response.metadata["sampled_content_count"] == 2
     assert len(response.data) == 2
     expected_queries = [
-        "find a video frame showing Cats playing chess",
-        "find a video frame showing Robots playing soccer",
+        "find video content about Cats playing chess",
+        "find video content about Robots playing soccer",
     ]
     assert sorted(item["query"] for item in response.data) == expected_queries
     assert sorted(response.data, key=lambda item: item["query"]) == [
@@ -508,12 +508,12 @@ async def test_routing_service_keeps_real_vespa_sources_and_agents_aligned(
             embedding_type="single_vector",
             pipeline_config={"generate_descriptions": True},
         ),
-        "video_colpali_smol500_mv_frame": BackendProfileConfig(
-            profile_name="video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s": BackendProfileConfig(
+            profile_name="video_embeddinggemma2_sv_chunk_30s",
             type="video",
-            description="Video frames",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_type="multi_vector",
+            description="Video chunks",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
+            embedding_type="single_vector",
             pipeline_config={},
         ),
     }
@@ -544,7 +544,7 @@ async def test_routing_service_keeps_real_vespa_sources_and_agents_aligned(
                 "section_headings": "TensorFlow",
             },
         ),
-        "video_colpali_smol500_mv_frame": (
+        "video_embeddinggemma2_sv_chunk_30s": (
             "pytorch-video-segment-0",
             {
                 "video_id": "pytorch-video",
@@ -699,7 +699,7 @@ async def test_routing_service_keeps_real_vespa_sources_and_agents_aligned(
     )
 
     assert response.selected_profiles == [
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s",
         "document_text",
     ]
     assert response.metadata["sampled_content_count"] == 2
@@ -905,7 +905,7 @@ async def test_entity_extraction_stops_spans_at_the_head_noun(
     ),
     [
         (
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "apollo-launch",
             {
                 "image_id": "apollo-launch",
@@ -1025,7 +1025,7 @@ async def test_default_field_mappings_read_real_non_video_content(
         duplicate_fields["code_id"] = duplicate_document_id
     elif "doc_id" in duplicate_fields:
         duplicate_fields["doc_id"] = duplicate_document_id
-    if base_schema == "image_colpali_mv":
+    if base_schema == "image_embeddinggemma2_sv":
         duplicate_fields["image_title"] = "Falcon V landing"
     elif base_schema == "document_text":
         duplicate_fields["document_title"] = "Gemini 11 flight report"
@@ -1084,7 +1084,7 @@ async def test_default_field_mappings_read_real_non_video_content(
     assert len(samples) == 2
     topics = [sample["topic"] for sample in samples]
     expected_duplicate_topic = {
-        "image_colpali_mv": "Falcon V landing",
+        "image_embeddinggemma2_sv": "Falcon V landing",
         "document_text": "Gemini 11 flight report",
         "code_lateon_mv": "load_runtime_metadata",
         "wiki_pages": "Postgres lease management",

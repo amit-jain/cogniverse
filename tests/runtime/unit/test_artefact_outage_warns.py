@@ -142,3 +142,71 @@ async def test_no_factory_configured_returns_no_overlay():
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_each_outage_is_recorded_for_the_request(monkeypatch):
+    from cogniverse_foundation.telemetry.request_degradation import (
+        Degradation,
+        collecting_degradations,
+    )
+    from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+
+    def _boom(tenant_id):
+        raise DatasetStoreUnavailableError(
+            "store down", endpoint="http://phoenix:6006", dataset="dspy-model-acme-x"
+        )
+
+    failing_load = AsyncMock()
+    failing_load.load_for_request = AsyncMock(
+        side_effect=RuntimeError("Phoenix read failed")
+    )
+    loaded = AsyncMock()
+    loaded.load_for_request = AsyncMock(
+        return_value={
+            "prompts": None,
+            "served_from": "default",
+            "version": None,
+            "variant_id": "default",
+        }
+    )
+    monkeypatch.setattr(
+        admin_router,
+        "cached_signature_variants",
+        AsyncMock(side_effect=ConfigStoreUnavailableError("vespa down")),
+    )
+
+    recorded = []
+    for factory in (_boom, lambda tenant_id: failing_load):
+        with collecting_degradations() as collected:
+            await _dispatcher(factory).resolve_artefact_for_request(
+                "search_agent", "acme:acme", "seed-1"
+            )
+        recorded.append(collected)
+    monkeypatch.setattr(
+        admin_router, "cached_signature_variants", AsyncMock(return_value={})
+    )
+    with collecting_degradations() as collected:
+        await _dispatcher(lambda tenant_id: loaded).resolve_artefact_for_request(
+            "search_agent", "acme:acme", "seed-1"
+        )
+    recorded.append(collected)
+
+    assert recorded == [
+        [
+            Degradation(
+                "artefact_store_unavailable",
+                "search_agent: DatasetStoreUnavailableError: store down",
+            )
+        ],
+        [
+            Degradation(
+                "signature_variant_store_unavailable",
+                "search_agent: ConfigStoreUnavailableError: vespa down",
+            ),
+            Degradation(
+                "artefact_error", "search_agent: RuntimeError: Phoenix read failed"
+            ),
+        ],
+        [],
+    ]

@@ -60,7 +60,7 @@ def start_client(
             "created_at": int(_time.time() * 1000),
             "created_by": "integration-test",
             "status": "active",
-            "schemas_deployed": ["video_colpali_smol500_mv_frame"],
+            "schemas_deployed": ["video_embeddinggemma2_sv_chunk_30s"],
         },
     )
 
@@ -68,10 +68,10 @@ def start_client(
 
     config_manager.add_backend_profile(
         BackendProfileConfig(
-            profile_name="video_colpali_smol500_mv_frame",
+            profile_name="video_embeddinggemma2_sv_chunk_30s",
             type="video",
-            schema_name="video_colpali_smol500_mv_frame",
-            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+            schema_name="video_embeddinggemma2_sv_chunk_30s",
+            embedding_model="google/embeddinggemma-2",
         ),
         tenant_id=COMBINED_TENANT,
     )
@@ -164,7 +164,7 @@ def test_start_routes_combined_tenant_to_real_backend(
         "/ingestion/start",
         json={
             "video_dir": str(tmp_path),
-            "profile": "video_colpali_smol500_mv_frame",
+            "profile": "video_embeddinggemma2_sv_chunk_30s",
             "tenant_id": SIMPLE_TENANT,
             "org_id": ORG_ID,
             "content_type": "video",

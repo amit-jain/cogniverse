@@ -189,17 +189,17 @@ class TestBackendConfigDataclasses:
         """Test that model_loader survives from_dict → to_dict roundtrip"""
         data = {
             "type": "video",
-            "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
-            "schema_name": "video_colpali_smol500_mv_frame",
-            "strategies": {"float_float": {}},
+            "embedding_model": "google/embeddinggemma-2",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+            "strategies": {"float_binary": {}},
         }
         profile = BackendProfileConfig.from_dict("test", data)
-        assert profile.model_loader == "colpali"
+        assert profile.model_loader == "embeddinggemma2"
 
         serialized = profile.to_dict()
-        assert serialized["model_loader"] == "colpali"
+        assert serialized["model_loader"] == "embeddinggemma2"
 
     def test_tenant_profile_merge_preserves_system_model_loader(self):
         """Tenant profiles with empty model_loader must not overwrite system model_loader.

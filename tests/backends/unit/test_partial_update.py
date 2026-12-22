@@ -25,7 +25,7 @@ class TestVespaPartialUpdate:
 
         client = VespaPyClient(
             {
-                "schema_name": "video_colpali_smol500_mv_frame",
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                 "url": "http://localhost",
                 "port": 8080,
                 "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
@@ -46,7 +46,7 @@ class TestVespaPartialUpdate:
 
         client = VespaPyClient(
             {
-                "schema_name": "video_colpali_smol500_mv_frame",
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                 "url": "http://localhost",
                 "port": 8080,
                 "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
@@ -420,7 +420,7 @@ class TestFeedCallbackTallyThreadSafety:
 
         client = VespaPyClient(
             {
-                "schema_name": "video_colpali_smol500_mv_frame",
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                 "url": "http://localhost",
                 "port": 8080,
                 "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),

@@ -18,11 +18,11 @@ Asserts on the OUTPUT, not just structural shape:
     matching ingest_id.
   - Idempotency: re-submit hits the done set, no new Vespa documents.
 
-Profile choice: ``video_colqwen_omni_mv_chunk_30s`` routes through the
-production remote ColQwen loader to the exact session-owned ColQwen
-(``vllm_colpali``) service and sends the real audio track to the exact ASR
-service; neither model loads inside the ingestion worker. It is multi-vector,
-so each 30-second chunk is stored as its own document.
+Profile choice: ``video_embeddinggemma2_sv_chunk_30s``, the shipped default
+video profile, sends each chunk's frames to the EmbeddingGemma 2
+(``vllm_omni_embed``) service, its description request to ``vllm_llm_pro`` and
+the real audio track to the exact ASR service; no model loads inside the
+ingestion worker. Each 30-second chunk is stored as its own document.
 """
 
 from __future__ import annotations
@@ -47,12 +47,13 @@ import pytest_asyncio
 import requests
 from fastapi import FastAPI
 
+from cogniverse_agents.graph.graph_schema import normalize_name
 from tests.system.minio_test_manager import chart_minio_server_image
 from tests.utils.docker_utils import start_docker_container_with_port_retry
 from tests.utils.vllm_sidecar import OWNER_LABEL
 
 TENANT_ID = "test_upload_queue"
-PROFILE = "video_colqwen_omni_mv_chunk_30s"
+PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 SOURCE_VIDEO_PATH = Path("tests/system/resources/videos/v_-D1gdv_gQyw.mp4")
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 UPLOAD_FILENAME = "repeated-real-video.mp4"
@@ -645,9 +646,9 @@ async def real_stack(
             telemetry_url=phoenix_container["http_endpoint"],
             telemetry_collector_endpoint=phoenix_container["otlp_endpoint"],
             # The embedding factory and the worker's GraphManager factory
-            # both resolve endpoints from this dict (vllm_colpali at
-            # embedding-generator build time; gliner/colbert_pylate at graph
-            # extraction). Seed every endpoint this test declared so
+            # both resolve endpoints from this dict (vllm_omni_embed at
+            # embedding-generator build time and for graph nodes; gliner at
+            # graph extraction). Seed every endpoint this test declared so
             # KG-enabled profiles reach the real sidecars.
             inference_service_urls={
                 service: endpoint.base_url
@@ -1488,9 +1489,8 @@ class TestUploadRealStack:
     Vespa + worker + pipeline + actual video bytes."""
 
     @pytest.mark.parametrize("claim_lm_required", [False], indirect=True)
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_omitted_tenant_default_runs_pipeline_to_exact_vespa_documents(
         self,
@@ -1508,13 +1508,18 @@ class TestUploadRealStack:
         from cogniverse_foundation.config.utils import create_default_config_manager
 
         tenant = f"{TENANT_ID}:{TENANT_ID}"
-        selected_profile = f"{PROFILE}_no_transcription"
+        selected_profile = f"{PROFILE}_no_text"
         profile_data = json.loads(Path("configs/config.json").read_text())["backend"][
             "profiles"
         ][PROFILE]
         profile_data["pipeline_config"]["transcribe_audio"] = False
+        profile_data["pipeline_config"]["generate_descriptions"] = False
         profile_data["strategies"]["transcription"] = {
             "class": "NoTranscriptionStrategy",
+            "params": {},
+        }
+        profile_data["strategies"]["description"] = {
+            "class": "NoDescriptionStrategy",
             "params": {},
         }
         profile_override = BackendProfileConfig.from_dict(
@@ -1548,7 +1553,7 @@ class TestUploadRealStack:
         content_digest = hashlib.sha256(video_bytes).hexdigest()
         response = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files={
                 "file": (upload_video_path.name, io.BytesIO(video_bytes), "video/mp4")
             },
@@ -1584,10 +1589,10 @@ class TestUploadRealStack:
             == video_bytes
         )
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_upload_writes_to_minio_queues_runs_pipeline_and_lands_in_vespa(
         self,
@@ -1641,7 +1646,7 @@ class TestUploadRealStack:
         try:
             resp = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files=files,
                 data=data,
             )
@@ -1669,7 +1674,11 @@ class TestUploadRealStack:
             "graph_nodes",
             "graph_edges",
             "transcript_dropped_chunks",
+            "profile",
+            "beside",
         }
+        assert body["profile"] == PROFILE
+        assert body["beside"] == []
         assert body["transcript_dropped_chunks"] == []
         assert body["state"] == "complete"
         assert body["wait_timed_out"] is False
@@ -1699,7 +1708,7 @@ class TestUploadRealStack:
             f"response reports {body['graph_edges']} graph edges but the "
             f"tenant's knowledge_graph schema holds {len(graph_edge_docs)}"
         )
-        graph_node_ids = {n["doc_id"] for n in graph_node_docs}
+        graph_node_ids = {normalize_name(n["name"]) for n in graph_node_docs}
         for edge in graph_edge_docs:
             assert edge["source_node_id"] in graph_node_ids, (
                 f"edge {edge.get('doc_id')!r} references unpersisted source "
@@ -1827,7 +1836,7 @@ class TestUploadRealStack:
         }
         resp2 = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files=files2,
             data=data,
         )
@@ -1849,6 +1858,8 @@ class TestUploadRealStack:
             "graph_nodes": body["graph_nodes"],
             "graph_edges": body["graph_edges"],
             "transcript_dropped_chunks": body["transcript_dropped_chunks"],
+            "profile": PROFILE,
+            "beside": [],
         }
         indexed_titles_2 = _vespa_video_titles(
             real_stack["vespa_http_port"], PROFILE, TENANT_ID
@@ -1866,9 +1877,9 @@ class TestUploadRealStack:
             f"{vespa_doc_count}, now {vespa_doc_count_2}"
         )
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_resubmit_same_source_url_hits_idempotency(
         self, real_stack, worker_task, http_client, upload_video_path
@@ -1886,7 +1897,7 @@ class TestUploadRealStack:
         data = {"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID}
         first_resp = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files=files,
             data=data,
         )
@@ -1919,10 +1930,10 @@ class TestUploadRealStack:
         assert result.ingest_id == first_id
         # No new ingest_id was minted, no new pipeline run.
 
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_a_recreated_tenant_ingests_the_same_upload_afresh(
         self,
@@ -1955,7 +1966,7 @@ class TestUploadRealStack:
         async def _upload():
             response = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files={
                     "file": (
                         upload_video_path.name,
@@ -2592,10 +2603,10 @@ class TestDeleteItem:
     """``DELETE /ingestion/items/{item_id}`` against real Redis, MinIO, Vespa."""
 
     @pytest.mark.slow
-    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.requires_inference("vllm_llm_pro")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
     @pytest.mark.asyncio
     async def test_a_delete_removes_one_item_and_the_same_file_uploads_as_new(
         self,
@@ -2619,7 +2630,7 @@ class TestDeleteItem:
         async def upload(path: Path) -> dict:
             response = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files={"file": (path.name, io.BytesIO(path.read_bytes()), "video/mp4")},
                 data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
             )
@@ -2780,7 +2791,7 @@ class TestDeleteItem:
         assert (removed, left, gone) == (2, {200}, {404})
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_edges_of_one_source_are_deleted_and_the_rest_stay(
         self, real_stack, http_client, graph_factory
@@ -2880,7 +2891,7 @@ class TestDeleteItem:
         )
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_a_failed_store_stops_the_delete_and_a_repeat_finishes_it(
         self, real_stack, graph_stub_worker, http_client, graph_factory, monkeypatch
@@ -2944,7 +2955,7 @@ class TestDeleteItem:
         assert (state(), await real_stack["redis"].exists(done_key)) == (set(), 0)
 
     @pytest.mark.requires_inference("gliner")
-    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.asyncio
     async def test_concurrent_deletes_of_one_item_remove_it_once(
         self, real_stack, graph_stub_worker, http_client, graph_factory

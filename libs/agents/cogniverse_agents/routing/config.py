@@ -1,9 +1,10 @@
 """Pydantic schemas for human-in-the-loop annotation rules.
 
 Hosts ``AnnotationThresholdsConfig`` / ``OptimizationTriggersConfig``
-/ ``FeedbackConfig`` / ``IntervalConfig`` / ``OnlineEvaluationConfig``
-/ ``AutomationRulesConfig`` — used by the annotation agent and the
-online evaluator to drive flag-for-review + auto-optimization-trigger
+/ ``DegradedSearchConfig`` / ``FeedbackConfig`` / ``IntervalConfig`` /
+``OnlineEvaluationConfig`` / ``AutomationRulesConfig`` — used by the
+annotation agent, the online evaluator and the quality monitor to drive
+flag-for-review, auto-optimization-trigger and degraded-search warning
 behaviour.
 
 Routing-system configuration itself lives in
@@ -116,6 +117,31 @@ class OptimizationTriggersConfig(BaseModel):
     )
 
 
+class DegradedSearchConfig(BaseModel):
+    """When the quality monitor warns that a tenant's searches run degraded.
+
+    Every ``window_minutes`` the monitor counts the tenant's gateway requests
+    in the window just past and those that ran on a fallback
+    (``degraded_reasons``). It warns when there were at least
+    ``min_requests`` and the degraded share reached ``share_threshold``.
+    """
+
+    window_minutes: int = Field(
+        15, gt=0, description="Minutes of gateway requests each check counts"
+    )
+    share_threshold: float = Field(
+        0.25,
+        gt=0.0,
+        le=1.0,
+        description="Share of degraded gateway requests at which the monitor warns",
+    )
+    min_requests: int = Field(
+        20,
+        ge=1,
+        description="Fewest gateway requests in a window for a warning to be raised",
+    )
+
+
 class FeedbackConfig(BaseModel):
     """Configuration for the annotation feedback loop."""
 
@@ -197,6 +223,7 @@ class AutomationRulesConfig(BaseModel):
     optimization_triggers: OptimizationTriggersConfig = Field(
         default_factory=OptimizationTriggersConfig
     )
+    degraded_search: DegradedSearchConfig = Field(default_factory=DegradedSearchConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     intervals: IntervalConfig = Field(default_factory=IntervalConfig)
     online_evaluation: OnlineEvaluationConfig = Field(

@@ -58,18 +58,18 @@ class TestImageProfileConfig:
         with open("configs/config.json") as f:
             config = json.load(f)
         profiles = config["backend"]["profiles"]
-        assert "image_colpali_mv" in profiles
+        assert "image_embeddinggemma2_sv" in profiles
 
     def test_image_profile_type_is_image(self):
         with open("configs/config.json") as f:
             config = json.load(f)
-        profile = config["backend"]["profiles"]["image_colpali_mv"]
+        profile = config["backend"]["profiles"]["image_embeddinggemma2_sv"]
         assert profile["type"] == "image"
 
     def test_image_profile_strategies(self):
         with open("configs/config.json") as f:
             config = json.load(f)
-        profile = config["backend"]["profiles"]["image_colpali_mv"]
+        profile = config["backend"]["profiles"]["image_embeddinggemma2_sv"]
         strategies = profile["strategies"]
         assert strategies["segmentation"]["class"] == "ImageSegmentationStrategy"
         assert strategies["transcription"]["class"] == "NoTranscriptionStrategy"
@@ -81,12 +81,12 @@ class TestImageProfileConfig:
 
     def test_the_shipped_profile_describes_nothing_and_needs_no_endpoint(self):
         with open("configs/config.json") as f:
-            profile = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+            profile = json.load(f)["backend"]["profiles"]["image_embeddinggemma2_sv"]
         strategy_set = StrategyFactory.create_from_profile_config(profile)
         manager = ProcessorManager(logging.getLogger("image-profile"))
         manager.initialize_from_strategies(
             strategy_set,
-            {"vllm_colpali": "http://colpali:8000"},
+            {"vllm_omni_embed": "http://omni:8000"},
             generate_descriptions=profile["pipeline_config"]["generate_descriptions"],
         )
         assert isinstance(strategy_set.description, VLMDescriptionStrategy)
@@ -94,7 +94,7 @@ class TestImageProfileConfig:
 
     def test_a_tenant_switches_descriptions_on_at_the_systems_endpoint(self):
         with open("configs/config.json") as f:
-            shipped = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+            shipped = json.load(f)["backend"]["profiles"]["image_embeddinggemma2_sv"]
         system = json.loads(json.dumps(shipped))
         system["strategies"]["description"]["params"]["vlm_endpoint"] = (
             "http://system-llm:8000/v1"
@@ -121,20 +121,20 @@ class TestImageProfileConfig:
 
     def test_descriptions_switched_on_with_no_endpoint_refuse_to_start(self):
         with open("configs/config.json") as f:
-            profile = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+            profile = json.load(f)["backend"]["profiles"]["image_embeddinggemma2_sv"]
         strategy_set = StrategyFactory.create_from_profile_config(profile)
         manager = ProcessorManager(logging.getLogger("image-profile"))
         with pytest.raises(ValueError, match="VLMProcessor requires 'vlm_endpoint'"):
             manager.initialize_from_strategies(
                 strategy_set,
-                {"vllm_colpali": "http://colpali:8000"},
+                {"vllm_omni_embed": "http://omni:8000"},
                 generate_descriptions=True,
             )
 
     def test_image_profile_disables_audio(self):
         with open("configs/config.json") as f:
             config = json.load(f)
-        pipeline_config = config["backend"]["profiles"]["image_colpali_mv"][
+        pipeline_config = config["backend"]["profiles"]["image_embeddinggemma2_sv"][
             "pipeline_config"
         ]
         assert pipeline_config["transcribe_audio"] is False
@@ -143,26 +143,50 @@ class TestImageProfileConfig:
 
 
 class TestImageSchemaFile:
+    """The photo schema's identity fields, and the vector it stores: 768 sign
+    bits and no float field."""
+
     def test_image_schema_exists(self):
-        schema_path = Path("configs/schemas/image_colpali_mv_schema.json")
+        schema_path = Path("configs/schemas/image_embeddinggemma2_sv_schema.json")
         assert schema_path.exists()
 
     def test_image_schema_fields(self):
-        with open("configs/schemas/image_colpali_mv_schema.json") as f:
+        with open("configs/schemas/image_embeddinggemma2_sv_schema.json") as f:
             schema = json.load(f)
         field_names = [f["name"] for f in schema["document"]["fields"]]
         assert "image_id" in field_names
         assert "image_title" in field_names
         assert "image_description" in field_names
-        assert "embedding" in field_names
+        assert "embedding" not in field_names
         assert "embedding_binary" in field_names
 
     def test_image_schema_embedding_dimensions(self):
-        with open("configs/schemas/image_colpali_mv_schema.json") as f:
+        with open("configs/schemas/image_embeddinggemma2_sv_schema.json") as f:
             schema = json.load(f)
-        fields = {f["name"]: f for f in schema["document"]["fields"]}
-        assert "tensor<bfloat16>(patch{}, v[320])" == fields["embedding"]["type"]
-        assert "tensor<int8>(patch{}, v[40])" == fields["embedding_binary"]["type"]
+        types = {f["name"]: f["type"] for f in schema["document"]["fields"]}
+        assert types["embedding_binary"] == "tensor<int8>(v[96])"
+        assert [name for name, kind in types.items() if "tensor" in kind] == [
+            "embedding_binary"
+        ]
+
+    @pytest.mark.colpali
+    def test_colpali_image_schema_stores_float_and_binary_patches(self):
+        schema = json.loads(
+            Path("configs/schemas/image_colpali_mv_schema.json").read_text()
+        )
+        types = {f["name"]: f["type"] for f in schema["document"]["fields"]}
+        assert {
+            name: types[name]
+            for name in ("image_id", "image_title", "image_description")
+        } == {
+            "image_id": "string",
+            "image_title": "string",
+            "image_description": "string",
+        }
+        assert {k: v for k, v in types.items() if "tensor" in v} == {
+            "embedding": "tensor<bfloat16>(patch{}, v[320])",
+            "embedding_binary": "tensor<int8>(patch{}, v[40])",
+        }
 
 
 class TestStrategyFactoryImageProfile:

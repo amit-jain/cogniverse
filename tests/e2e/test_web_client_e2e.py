@@ -80,7 +80,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.browser]
 DEFAULT_AGENT = "gateway_agent"
 
 # The Ingestion view follows the job the worker runs to a terminal state; the
-# worker extracts keyframes, transcribes and embeds the whole video first.
+# worker describes, transcribes and embeds the whole video first.
 INGESTION_TIMEOUT_MS = 1_200_000
 # Vespa answers a freshly fed document within seconds, but the suite's own
 # ingestion helper allows a two-minute settle under load; match it.

@@ -393,7 +393,7 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base
 |---|---|---|---|---|
 | Search & Analysis | `search_agent` | 8002 | yes | Multi-modal Vespa retrieval (video/image/text/audio/document) with DSPy query rewriting and RRF ensemble fusion |
 | Search & Analysis | `text_analysis_agent` | 8003 | yes | Runtime-configurable DSPy sentiment/summary/entity analysis with per-tenant persisted config |
-| Search & Analysis | `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| Search & Analysis | `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance |
 | Search & Analysis | `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | Search & Analysis | `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search, semantic/hybrid modes, image-to-image lookup |
 | Search & Analysis | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search (transcript/acoustic/hybrid modes) |

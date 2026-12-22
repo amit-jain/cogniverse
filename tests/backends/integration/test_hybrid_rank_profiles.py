@@ -52,6 +52,7 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from cogniverse_vespa.ingestion_client import document_namespace
 from cogniverse_vespa.ranking_strategy_extractor import RankingStrategyExtractor
 from cogniverse_vespa.search_backend import VespaSearchBackend
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
 from tests.utils.vespa_test_helpers import make_config_manager
 
 pytestmark = [pytest.mark.integration]
@@ -139,56 +140,88 @@ def _text_first_hybrids(schemas_dir: Path = SCHEMAS_DIR) -> list[tuple[str, str]
 
 FUSED_HYBRIDS = [
     ("agent_memories", "hybrid"),
+    ("audio_clap_embeddinggemma2", "hybrid_semantic_bm25"),
+    ("audio_clap_embeddinggemma2", "hybrid_acoustic_bm25"),
     ("audio_content", "hybrid_semantic_bm25"),
     ("audio_content", "hybrid_acoustic_bm25"),
     ("audio_embeddinggemma2", "hybrid_acoustic_bm25"),
+    ("code_embeddinggemma2_sv", "hybrid_float_bm25"),
     ("code_lateon_mv", "hybrid_float_bm25"),
     ("document_embeddinggemma2_sv", "hybrid_binary_bm25"),
+    ("document_text_embeddinggemma2_sv", "hybrid_float_bm25"),
     ("document_text_pplx", "hybrid_int8_bm25"),
     ("document_text", "hybrid_float_bm25"),
     ("document_text", "hybrid_binary_bm25"),
-    ("document_visual", "hybrid_float_bm25"),
-    ("document_visual", "hybrid_binary_bm25"),
-    ("image_colpali_mv", "hybrid_float_bm25"),
-    ("image_colpali_mv", "hybrid_binary_bm25"),
     ("image_embeddinggemma2_sv", "hybrid_binary_bm25"),
+    ("knowledge_graph", "hybrid_text_bm25"),
     ("knowledge_graph", "hybrid_binary_bm25"),
     ("knowledge_graph", "hybrid_float_bm25"),
     ("lateon_mv", "hybrid_binary_bm25"),
     ("lateon_mv", "hybrid_float_bm25"),
-    ("video_colpali_smol500_mv_frame", "hybrid_float_bm25"),
-    ("video_colpali_smol500_mv_frame", "hybrid_binary_bm25"),
-    ("video_colpali_smol500_mv_frame", "hybrid_float_bm25_no_description"),
-    ("video_colpali_smol500_mv_frame", "hybrid_binary_bm25_no_description"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25_no_description"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25_no_description"),
     ("video_embeddinggemma2_sv_chunk_30s", "hybrid_binary_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_float_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_binary_bm25"),
 ]
 TEXT_FIRST_HYBRIDS = [
-    ("video_colpali_smol500_mv_frame", "hybrid_bm25_binary"),
-    ("video_colpali_smol500_mv_frame", "hybrid_bm25_float"),
-    ("video_colpali_smol500_mv_frame", "hybrid_bm25_binary_no_description"),
-    ("video_colpali_smol500_mv_frame", "hybrid_bm25_float_no_description"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary_no_description"),
-    ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float_no_description"),
     ("video_embeddinggemma2_sv_chunk_30s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_float"),
 ]
 
 
+def _served(hybrids: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [hybrid for hybrid in hybrids if hybrid[0] not in COLPALI_SCHEMAS]
+
+
+def _on_colpali(hybrids: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [hybrid for hybrid in hybrids if hybrid[0] in COLPALI_SCHEMAS]
+
+
+def _with_colpali(served: list[tuple[str, str]], shipped: list[tuple[str, str]]):
+    """``served``, and the hybrids of the ColPali schemas where it is enabled."""
+    return [
+        *served,
+        *(
+            pytest.param(*hybrid, marks=pytest.mark.colpali)
+            for hybrid in _on_colpali(shipped)
+        ),
+    ]
+
+
 def test_every_visual_first_hybrid_fuses_with_native_rank():
-    assert _fused_hybrids() == FUSED_HYBRIDS
+    assert _served(_fused_hybrids()) == FUSED_HYBRIDS
 
 
 def test_every_text_first_hybrid_ranks_text_matches_with_native_rank():
-    assert _text_first_hybrids() == TEXT_FIRST_HYBRIDS
+    assert _served(_text_first_hybrids()) == TEXT_FIRST_HYBRIDS
+
+
+@pytest.mark.colpali
+def test_every_colpali_hybrid_is_one_of_the_two_forms():
+    assert _on_colpali(_fused_hybrids()) == [
+        ("document_visual", "hybrid_float_bm25"),
+        ("document_visual", "hybrid_binary_bm25"),
+        ("image_colpali_mv", "hybrid_float_bm25"),
+        ("image_colpali_mv", "hybrid_binary_bm25"),
+        ("video_colpali_smol500_mv_frame", "hybrid_float_bm25"),
+        ("video_colpali_smol500_mv_frame", "hybrid_binary_bm25"),
+        ("video_colpali_smol500_mv_frame", "hybrid_float_bm25_no_description"),
+        ("video_colpali_smol500_mv_frame", "hybrid_binary_bm25_no_description"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25_no_description"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25_no_description"),
+    ]
+    assert _on_colpali(_text_first_hybrids()) == [
+        ("video_colpali_smol500_mv_frame", "hybrid_bm25_binary"),
+        ("video_colpali_smol500_mv_frame", "hybrid_bm25_float"),
+        ("video_colpali_smol500_mv_frame", "hybrid_bm25_binary_no_description"),
+        ("video_colpali_smol500_mv_frame", "hybrid_bm25_float_no_description"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary_no_description"),
+        ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float_no_description"),
+    ]
 
 
 def test_every_hybrid_with_an_embedding_and_bm25_in_its_name_is_fused():
@@ -219,16 +252,16 @@ def test_a_hybrid_reranking_by_text_alone_is_not_fused(tmp_path):
     in a second phase."""
     mutated = _mutated_schemas(
         tmp_path,
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_6s",
         "hybrid_float_bm25",
-        first_phase="visual_sim_float",
+        first_phase="visual_sim",
         second_phase={"expression": "text_sim", "rerank_count": 100},
     )
 
-    assert _fused_hybrids(mutated) == [
+    assert _served(_fused_hybrids(mutated)) == [
         hybrid
         for hybrid in FUSED_HYBRIDS
-        if hybrid != ("video_colpali_smol500_mv_frame", "hybrid_float_bm25")
+        if hybrid != ("video_embeddinggemma2_sv_chunk_6s", "hybrid_float_bm25")
     ]
 
 
@@ -242,7 +275,7 @@ def test_a_text_first_hybrid_ranking_by_visual_alone_is_not_fused(tmp_path):
         first_phase="visual_sim",
     )
 
-    assert _text_first_hybrids(mutated) == [
+    assert _served(_text_first_hybrids(mutated)) == [
         hybrid
         for hybrid in TEXT_FIRST_HYBRIDS
         if hybrid != ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_float")
@@ -411,8 +444,9 @@ def _shipped_profile(base: str) -> tuple[str, dict]:
 
 
 @pytest.fixture(scope="module")
-def hybrid_corpus(vespa_instance):
-    """A tenant with every schema that ships a hybrid deployed."""
+def hybrid_corpus(request, vespa_instance):
+    """A tenant with every schema that ships a hybrid deployed, ColPali's
+    only when its own cases run."""
     tenant = f"hybridfuse{uuid.uuid4().hex[:8]}:unit"
     config_manager = make_config_manager(vespa_instance)
     ingestion = BackendRegistry.get_instance().get_ingestion_backend(
@@ -428,8 +462,11 @@ def hybrid_corpus(vespa_instance):
         config_manager=config_manager,
         schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
     )
+    hybrids = _fused_hybrids() + _text_first_hybrids()
+    if not any(i.get_closest_marker("colpali") for i in request.session.items):
+        hybrids = _served(hybrids)
     deployed = {}
-    for base in sorted({base for base, _ in FUSED_HYBRIDS + TEXT_FIRST_HYBRIDS}):
+    for base in sorted({base for base, _ in hybrids}):
         deployed[base] = ingestion.schema_registry.deploy_schema(
             tenant_id=tenant, base_schema_name=base
         )
@@ -455,7 +492,9 @@ def _remove(vespa_instance, schema_name: str, doc_id: str):
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize(("base", "strategy"), FUSED_HYBRIDS)
+@pytest.mark.parametrize(
+    ("base", "strategy"), _with_colpali(FUSED_HYBRIDS, _fused_hybrids())
+)
 def test_hybrid_score_is_visual_similarity_plus_native_rank(
     vespa_instance, hybrid_corpus, base, strategy
 ):
@@ -528,7 +567,9 @@ def _backend_search(vespa_instance, config_manager, base, request, port=None):
         search.close()
 
 
-@pytest.mark.parametrize(("base", "strategy"), TEXT_FIRST_HYBRIDS)
+@pytest.mark.parametrize(
+    ("base", "strategy"), _with_colpali(TEXT_FIRST_HYBRIDS, _text_first_hybrids())
+)
 def test_text_first_hybrid_ranks_text_matches_by_visual_plus_native_rank(
     vespa_instance, hybrid_corpus, base, strategy
 ):

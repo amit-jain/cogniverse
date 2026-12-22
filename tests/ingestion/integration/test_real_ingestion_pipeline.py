@@ -44,6 +44,33 @@ class TestRealIngestionPipeline:
         if output_dir.exists():
             shutil.rmtree(output_dir)
 
+    def test_real_strategy_resolution_chunk_based(self):
+        """The shipped default video profile resolves to single-vector chunks,
+        one document per chunk, and its schema's ranking strategies."""
+        from cogniverse_runtime.ingestion.strategy import StrategyConfig
+
+        config = StrategyConfig(Path(__file__).resolve().parents[3] / "configs")
+        strategy = config.get_strategy("video_embeddinggemma2_sv_chunk_30s")
+
+        assert (
+            strategy.processing_type,
+            strategy.segmentation,
+            strategy.storage_mode,
+        ) == ("single_vector", "chunks", "multi_doc")
+        assert strategy.schema_name == "video_embeddinggemma2_sv_chunk_30s"
+        assert strategy.default_ranking == "default"
+        assert sorted(strategy.ranking_strategies) == [
+            "binary_binary",
+            "bm25_only",
+            "default",
+            "float_binary",
+            "hybrid_binary_bm25",
+            "hybrid_bm25_binary",
+            "phased",
+        ]
+        assert config.get_strategy("video_embeddinggemma2_sv_chunk_30s") is strategy
+
+    @pytest.mark.colpali
     def test_real_strategy_resolution_frame_based(self):
         """The shipped ColPali frame profile resolves to frame processing, one
         document per frame, and its schema's ranking strategies."""

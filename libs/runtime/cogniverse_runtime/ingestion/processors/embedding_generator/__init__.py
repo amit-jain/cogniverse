@@ -12,8 +12,11 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
 from .backend_factory import BackendFactory
 from .embedding_generator import (
+    WINDOW_CHARACTERS,
+    WINDOW_SECONDS,
     BaseEmbeddingGenerator,
     EmbeddingResult,
+    fed_window,
 )
 from .embedding_generator_factory import (
     EmbeddingGeneratorFactory,
@@ -27,6 +30,9 @@ __all__ = [
     "EmbeddingGeneratorImpl",
     "EmbeddingGeneratorFactory",
     "EmbeddingResult",
+    "WINDOW_CHARACTERS",
+    "WINDOW_SECONDS",
+    "fed_window",
     "Document",
     "ContentType",
     "ProcessingStatus",

@@ -25,6 +25,7 @@ from cogniverse_core.agents.base import ConfigManagerAware
 from cogniverse_runtime.optimization_cli import build_parser
 from cogniverse_runtime.optimization_options import SyntheticRunOptions
 from cogniverse_sdk.interfaces.workflow_store import WorkflowLearningState
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.utils.vespa_test_helpers import shipped_profile
 
 # Patch targets: these are imported locally inside each function,
@@ -887,8 +888,8 @@ class TestSyntheticRuntimeConfig:
         sections = _synthetic_runtime_sections()
         sections["backend"]["profiles"]["video_fixture"].update(
             {
-                "model": "lightonai/DenseOn",
-                "encoder": "denseon",
+                "model": "google/embeddinggemma-2",
+                "encoder": "semantic",
                 "strategy": "semantic_search",
                 "embedding_dims": 768,
             }
@@ -898,8 +899,8 @@ class TestSyntheticRuntimeConfig:
 
         profile = config.backend_config.profiles["video_fixture"]
         assert profile.extra_config == {
-            "model": "lightonai/DenseOn",
-            "encoder": "denseon",
+            "model": "google/embeddinggemma-2",
+            "encoder": "semantic",
             "strategy": "semantic_search",
             "embedding_dims": 768,
         }
@@ -1498,7 +1499,7 @@ class TestEmptySpanHandling:
             p2,
             patch(
                 "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
-                return_value=["video_colpali_smol500_mv_frame"],
+                return_value=["video_embeddinggemma2_sv_chunk_30s"],
             ),
             patch(
                 "cogniverse_runtime.optimization_cli._profile_selection_label_source",
@@ -1526,7 +1527,6 @@ class TestProfileSelectionTrainingExamples:
     async def test_profile_pairs_use_recorded_pool_and_live_fallback(self):
         from cogniverse_foundation.config.manager import ConfigManager
         from cogniverse_foundation.config.unified_config import (
-            BackendProfileConfig,
             SystemConfig,
             profile_embedding_service,
         )
@@ -1539,22 +1539,19 @@ class TestProfileSelectionTrainingExamples:
             register_deployed_schema,
         )
 
-        frame_profile = shipped_profile(
-            profile_type="video", embedding_type="multi_vector", extract_keyframes=True
+        long_chunks = shipped_profile(
+            profile_type="video", embedding_type="single_vector", modalities=("video",)
         )
-        chunk_profile = shipped_profile(
+        short_chunks = shipped_profile(
             profile_type="video",
-            embedding_type="multi_vector",
-            process_type="video_chunks",
+            embedding_type="single_vector",
+            modalities=("video", "audio"),
         )
-        unavailable_profile = BackendProfileConfig.from_dict(
-            "unavailable_video_profile",
-            shipped_profile(
-                profile_type="video",
-                embedding_type="single_vector",
-                model_loader="embeddinggemma2",
-                modalities=("video", "audio"),
-            ).to_dict(),
+        # Embeds on the page service, which this deployment does not serve.
+        unavailable_profile = shipped_profile(
+            profile_type="document",
+            embedding_type="multi_vector",
+            model_loader="pplx_page",
         )
         config_manager = ConfigManager(store=InMemoryConfigStore())
         config_manager.set_system_config(
@@ -1563,17 +1560,17 @@ class TestProfileSelectionTrainingExamples:
                     profile_embedding_service(
                         profile.to_dict()
                     ): "http://localhost:8000"
-                    for profile in (frame_profile, chunk_profile)
+                    for profile in (long_chunks, short_chunks)
                 }
             )
         )
-        for profile in (frame_profile, chunk_profile, unavailable_profile):
+        for profile in (long_chunks, short_chunks, unavailable_profile):
             config_manager.add_backend_profile(profile, tenant_id="acme:docs")
             # All three schemas are deployed, so the embedding service is the
             # only thing that holds the unavailable profile back.
             register_deployed_schema(config_manager, "acme:docs", profile.schema_name)
 
-        expected_live = [frame_profile.profile_name, chunk_profile.profile_name]
+        expected_live = [long_chunks.profile_name, short_chunks.profile_name]
         recorded_pool = ", ".join(reversed(expected_live))
         assert tenant_usable_profile_names(config_manager, "acme:docs") == (
             expected_live
@@ -1587,7 +1584,7 @@ class TestProfileSelectionTrainingExamples:
                     "attributes.input.value": "find a clip about transformer architecture",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": chunk_profile.profile_name,
+                            "selected_profile": short_chunks.profile_name,
                             "modality": "video",
                             "complexity": "medium",
                             "intent": "video_search",
@@ -1601,7 +1598,7 @@ class TestProfileSelectionTrainingExamples:
                     "attributes.input.value": "find a clip about transformer architecture",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": frame_profile.profile_name,
+                            "selected_profile": long_chunks.profile_name,
                             "modality": "video",
                             "complexity": "medium",
                             "intent": "video_search",
@@ -1620,7 +1617,7 @@ class TestProfileSelectionTrainingExamples:
             {
                 "query": "find a clip about transformer architecture",
                 "available_profiles": recorded_pool,
-                "selected_profile": chunk_profile.profile_name,
+                "selected_profile": short_chunks.profile_name,
                 "modality": "video",
                 "complexity": "medium",
                 "intent": "video_search",
@@ -1630,7 +1627,7 @@ class TestProfileSelectionTrainingExamples:
             {
                 "query": "find a clip about transformer architecture",
                 "available_profiles": ", ".join(expected_live),
-                "selected_profile": frame_profile.profile_name,
+                "selected_profile": long_chunks.profile_name,
                 "modality": "video",
                 "complexity": "medium",
                 "intent": "video_search",
@@ -1693,14 +1690,14 @@ class TestProfileSelectionTrainingExamples:
                     "attributes.input.value": "find a clip",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": "video_colpali_smol500_mv_frame",
+                            "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                             "modality": "video",
                             "complexity": "simple",
                             "intent": "video_search",
                             "confidence": 0.9,
                         }
                     ),
-                    "attributes.available_profiles": "video_colpali_smol500_mv_frame",
+                    "attributes.available_profiles": "video_embeddinggemma2_sv_chunk_30s",
                 }
             ],
         )
@@ -1712,6 +1709,7 @@ class TestProfileSelectionTrainingExamples:
         )
 
     def test_profile_optimizer_source_does_not_embed_a_hardcoded_pool(self):
+        from cogniverse_runtime.optimization_cli import SHIPPED_CONFIG_PATH
 
         source = (
             Path(__file__).resolve().parents[3]
@@ -1721,12 +1719,8 @@ class TestProfileSelectionTrainingExamples:
             / "optimization_cli.py"
         )
         text = source.read_text()
-        hardcoded_pool = (
-            "video_colpali_smol500_mv_frame,"
-            "video_colqwen_omni_mv_chunk_30s,"
-            "video_embeddinggemma2_sv_chunk_6s"
-        )
-        assert hardcoded_pool not in text
+        shipped = json.loads(SHIPPED_CONFIG_PATH.read_text())["backend"]["profiles"]
+        assert [name for name in shipped if name in text] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1803,7 +1797,7 @@ class TestSpansWithNoExamples:
                     "attributes.input.value": "find videos",
                     "attributes.output.value": json.dumps(
                         {
-                            "selected_profile": "video_colpali_smol500_mv_frame",
+                            "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                             "modality": "video",
                             "complexity": "simple",
                             "intent": "video_search",
@@ -1826,7 +1820,7 @@ class TestSpansWithNoExamples:
             p2,
             patch(
                 "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
-                return_value=["video_colpali_smol500_mv_frame"],
+                return_value=["video_embeddinggemma2_sv_chunk_30s"],
             ),
             patch(
                 "cogniverse_runtime.optimization_cli._profile_selection_label_source",
@@ -1946,8 +1940,8 @@ def _profile_selection_query_record(
 _CONTENT_HASH = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 _OTHER_CONTENT_HASH = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 _VIDEO_TITLE_FIELDS = {
-    "video_colpali_smol500_mv_frame": "video_title",
-    "video_colqwen_omni_mv_chunk_30s": "video_title",
+    "video_embeddinggemma2_sv_chunk_30s": "video_title",
+    "video_embeddinggemma2_sv_chunk_6s": "video_title",
 }
 
 
@@ -4597,11 +4591,11 @@ class TestProfileSelectionOptimization:
             {
                 "query": "find basketball highlights",
                 "available_profiles": (
-                    "video_colpali_smol500_mv_frame,video_colqwen_omni_mv_chunk_30s"
+                    "video_embeddinggemma2_sv_chunk_30s,video_embeddinggemma2_sv_chunk_6s"
                 ),
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": "0.9",
-                "reasoning": "Short clip search works best with frame-level ColPali",
+                "reasoning": "Short clip search works best with 30-second chunks",
                 "query_intent": "video_search",
                 "modality": "video",
                 "complexity": "simple",
@@ -4650,7 +4644,7 @@ class TestProfileSelectionOptimization:
                 [
                     {
                         "query": "find basketball highlights",
-                        "expected_videos": ["video_colpali_smol500_mv_frame"],
+                        "expected_videos": ["video_embeddinggemma2_sv_chunk_30s"],
                         "ground_truth": "basketball",
                         "query_type": "question",
                         "source": "fixture",
@@ -4948,8 +4942,8 @@ class TestProfileSelectionOptimization:
         self, use_synthetic_data, expected_loads
     ):
         profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         provider = FakeTelemetryProvider(
             _make_spans_df(
@@ -4997,8 +4991,8 @@ class TestProfileSelectionOptimization:
     @pytest.mark.asyncio
     async def test_profile_selection_imbalanced_labels_still_compile(self):
         profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         rows = [
             _profile_span_row(
@@ -5064,18 +5058,20 @@ class TestProfileSelectionOptimization:
         from cogniverse_runtime.optimization_cli import _profile_selection_quality
 
         ex = _profile_example(
-            selected="video_colpali_smol500_mv_frame",
+            selected="video_embeddinggemma2_sv_chunk_30s",
             available=[
-                "video_colpali_smol500_mv_frame",
+                "video_embeddinggemma2_sv_chunk_30s",
                 "wiki_semantic",
             ],
         )
         assert {
             "exact": _profile_selection_quality(
-                _sel("video_colpali_smol500_mv_frame"), ex
+                _sel("video_embeddinggemma2_sv_chunk_30s"), ex
             ),
             "other_available": _profile_selection_quality(_sel("wiki_semantic"), ex),
-            "not_in_pool": _profile_selection_quality(_sel("image_colpali_mv"), ex),
+            "not_in_pool": _profile_selection_quality(
+                _sel("image_embeddinggemma2_sv"), ex
+            ),
             "empty": _profile_selection_quality(_sel(""), ex),
         } == {
             "exact": 1.0,
@@ -5088,16 +5084,13 @@ class TestProfileSelectionOptimization:
         from cogniverse_runtime.optimization_cli import _profile_selection_quality
 
         ex = _profile_example(
-            selected="video_colpali_smol500_mv_frame",
+            selected="video_embeddinggemma2_sv_chunk_30s",
             available=[
-                "video_colpali_smol500_mv_frame",
-                "video_colqwen_omni_mv_chunk_30s",
+                "video_embeddinggemma2_sv_chunk_30s",
+                "video_embeddinggemma2_sv_chunk_6s",
             ],
         )
-        assert (
-            _profile_selection_quality(_sel("video_embeddinggemma2_sv_chunk_6s"), ex)
-            == 0.0
-        )
+        assert _profile_selection_quality(_sel("image_embeddinggemma2_sv"), ex) == 0.0
 
     def test_profile_selection_floor_gap_is_exact(self):
         from cogniverse_runtime.optimization_cli import (
@@ -5128,18 +5121,18 @@ class TestProfileSelectionOptimization:
             ),
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("q1", "video_colpali_smol500_mv_frame"): [_profile_hit("v1.mp4")],
-            ("q1", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z1.mp4")],
-            ("q2", "video_colpali_smol500_mv_frame"): [_profile_hit("z2.mp4")],
-            ("q2", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("v2.mp4")],
-            ("q3", "video_colpali_smol500_mv_frame"): [_profile_hit("v3.mp4")],
-            ("q3", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z3.mp4")],
-            ("q4", "video_colpali_smol500_mv_frame"): [_profile_hit("z4.mp4")],
-            ("q4", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("v4.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("v1.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z1.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z2.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("v2.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("v3.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z3.mp4")],
+            ("q4", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z4.mp4")],
+            ("q4", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("v4.mp4")],
         }
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -5149,10 +5142,10 @@ class TestProfileSelectionOptimization:
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
         assert labels == {
-            "q1": "video_colpali_smol500_mv_frame",
-            "q2": "video_colqwen_omni_mv_chunk_30s",
-            "q3": "video_colpali_smol500_mv_frame",
-            "q4": "video_colqwen_omni_mv_chunk_30s",
+            "q1": "video_embeddinggemma2_sv_chunk_30s",
+            "q2": "video_embeddinggemma2_sv_chunk_6s",
+            "q3": "video_embeddinggemma2_sv_chunk_30s",
+            "q4": "video_embeddinggemma2_sv_chunk_6s",
         }
         assert labels.excluded_count == 0
         assert labels.excluded_queries == ()
@@ -5166,12 +5159,12 @@ class TestProfileSelectionOptimization:
             for query in queries
         ]
         correct_selector = _ProfileSelectionByQuery(
-            labels, default="video_colpali_smol500_mv_frame"
+            labels, default="video_embeddinggemma2_sv_chunk_30s"
         )
 
         def broken_selector(query: str, available_profiles: str):
             del query, available_profiles
-            return _sel("video_colpali_smol500_mv_frame")
+            return _sel("video_embeddinggemma2_sv_chunk_30s")
 
         scores = {
             "correct": _profile_selection_scores(correct_selector, holdout),
@@ -5200,16 +5193,16 @@ class TestProfileSelectionOptimization:
             ),
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("q1", "video_colpali_smol500_mv_frame"): [_profile_hit("v1.mp4")],
-            ("q1", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z1.mp4")],
-            ("q2", "video_colpali_smol500_mv_frame"): [_profile_hit("z2.mp4")],
-            ("q2", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("v2.mp4")],
-            ("q3", "video_colpali_smol500_mv_frame"): [_profile_hit("z3.mp4")],
-            ("q3", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z4.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("v1.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z1.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z2.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("v2.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z3.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z4.mp4")],
         }
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -5219,8 +5212,8 @@ class TestProfileSelectionOptimization:
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
         assert labels == {
-            "q1": "video_colpali_smol500_mv_frame",
-            "q2": "video_colqwen_omni_mv_chunk_30s",
+            "q1": "video_embeddinggemma2_sv_chunk_30s",
+            "q2": "video_embeddinggemma2_sv_chunk_6s",
         }
         assert labels.excluded_count == 1
         assert labels.excluded_queries == ("q3",)
@@ -5228,7 +5221,7 @@ class TestProfileSelectionOptimization:
     def test_profile_selection_media_type_filter_keeps_video_candidates_only(self):
         from cogniverse_runtime.optimization_cli import derive_profile_labels
 
-        video_profile = "video_colpali_smol500_mv_frame"
+        video_profile = "video_embeddinggemma2_sv_chunk_30s"
         document_profile = "document_text_semantic"
         queries = [
             _profile_selection_query_record(
@@ -5351,8 +5344,8 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -5406,14 +5399,14 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("man lifting", "video_colpali_smol500_mv_frame"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v_-HpCLXdtcas.mp4")
             ],
-            ("man lifting", "video_colqwen_omni_mv_chunk_30s"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_6s"): [
                 _profile_hit("z1.mp4")
             ],
         }
@@ -5425,7 +5418,7 @@ class TestProfileSelectionOptimization:
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
         assert labels == {
-            "man lifting": "video_colpali_smol500_mv_frame",
+            "man lifting": "video_embeddinggemma2_sv_chunk_30s",
         }
         assert labels.records == (
             {
@@ -5438,12 +5431,12 @@ class TestProfileSelectionOptimization:
                 "source": "generic_qa.json",
                 "expected_videos": ["v_-HpCLXdtcas"],
                 "available_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": 1.0,
-                "reasoning": "video_colpali_smol500_mv_frame recovered v_-HpCLXdtcas",
+                "reasoning": "video_embeddinggemma2_sv_chunk_30s recovered v_-HpCLXdtcas",
                 "example_id": "span:profile-label:0",
             },
         )
@@ -5461,8 +5454,8 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -5482,8 +5475,8 @@ class TestProfileSelectionOptimization:
                 "reason": "ambiguous_profile_tie",
                 "expected_videos": ["v1"],
                 "tied_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 "best_score": 1.0,
                 "position": 0,
@@ -5504,16 +5497,16 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("ranked query", "video_colpali_smol500_mv_frame"): [
+            ("ranked query", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v2.mp4", segment=0),
                 _profile_hit("noise.mp4", segment=1),
                 _profile_hit("v1.mp4", segment=2),
             ],
-            ("ranked query", "video_colqwen_omni_mv_chunk_30s"): [
+            ("ranked query", "video_embeddinggemma2_sv_chunk_6s"): [
                 _profile_hit("noise.mp4", segment=0),
                 _profile_hit("v1.mp4", segment=1),
                 _profile_hit("v2.mp4", segment=2),
@@ -5535,7 +5528,7 @@ class TestProfileSelectionOptimization:
         labels = derive_profile_labels(
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
-        assert labels == {"ranked query": "video_colpali_smol500_mv_frame"}
+        assert labels == {"ranked query": "video_embeddinggemma2_sv_chunk_30s"}
         assert labels.records == (
             {
                 "query": "ranked query",
@@ -5544,18 +5537,18 @@ class TestProfileSelectionOptimization:
                 "source": "synthetic.json",
                 "expected_videos": ["v1", "v2"],
                 "available_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": 0.6666666666666666,
-                "reasoning": "video_colpali_smol500_mv_frame recovered v1, v2",
+                "reasoning": "video_embeddinggemma2_sv_chunk_30s recovered v1, v2",
                 "example_id": "span:profile-label:0",
             },
         )
         assert labels.excluded_count == 0
         assert labels.excluded_queries == ()
-        assert labels.labels_by_profile == {"video_colpali_smol500_mv_frame": 1}
+        assert labels.labels_by_profile == {"video_embeddinggemma2_sv_chunk_30s": 1}
 
     def test_profile_selection_label_matches_preserved_upload_basename(self):
         from cogniverse_runtime.optimization_cli import derive_profile_labels
@@ -5568,14 +5561,14 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("man lifting", "video_colpali_smol500_mv_frame"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v_-6dz6tBH77I.mp4")
             ],
-            ("man lifting", "video_colqwen_omni_mv_chunk_30s"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_6s"): [
                 _profile_hit("v_-cAcA8dO7kA.mp4")
             ],
         }
@@ -5586,7 +5579,7 @@ class TestProfileSelectionOptimization:
         labels = derive_profile_labels(
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
-        assert labels == {"man lifting": "video_colpali_smol500_mv_frame"}
+        assert labels == {"man lifting": "video_embeddinggemma2_sv_chunk_30s"}
         assert labels.records == (
             {
                 "query": "man lifting",
@@ -5595,12 +5588,12 @@ class TestProfileSelectionOptimization:
                 "source": "synthetic.json",
                 "expected_videos": ["v_-6dz6tBH77I"],
                 "available_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": 1.0,
-                "reasoning": "video_colpali_smol500_mv_frame recovered v_-6dz6tBH77I",
+                "reasoning": "video_embeddinggemma2_sv_chunk_30s recovered v_-6dz6tBH77I",
                 "example_id": "span:profile-label:0",
             },
         )
@@ -5617,14 +5610,14 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("man lifting", "video_colpali_smol500_mv_frame"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v_-cAcA8dO7kA.mp4")
             ],
-            ("man lifting", "video_colqwen_omni_mv_chunk_30s"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_6s"): [
                 _profile_hit("v_-IMXSEIabMM.mp4")
             ],
         }
@@ -5645,8 +5638,8 @@ class TestProfileSelectionOptimization:
                 "position": 0,
                 "best_score": 0.0,
                 "candidate_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
             },
         )
@@ -5664,15 +5657,15 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("man lifting", "video_colpali_smol500_mv_frame"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v_-6dz6tBH77I.mp4"),
                 _profile_hit(None, content_hash=_OTHER_CONTENT_HASH, segment=4),
             ],
-            ("man lifting", "video_colqwen_omni_mv_chunk_30s"): [
+            ("man lifting", "video_embeddinggemma2_sv_chunk_6s"): [
                 _profile_hit("v_-cAcA8dO7kA.mp4")
             ],
         }
@@ -5693,7 +5686,7 @@ class TestProfileSelectionOptimization:
                 "position": 0,
                 "untitled_results": [
                     {
-                        "profile": "video_colpali_smol500_mv_frame",
+                        "profile": "video_embeddinggemma2_sv_chunk_30s",
                         "title_field": "video_title",
                         "document_ids": [f"{_OTHER_CONTENT_HASH}_seg_4"],
                     }
@@ -5713,13 +5706,16 @@ class TestProfileSelectionOptimization:
                 ground_truth="one",
             )
         ]
-        candidate_profiles = ["video_colpali_smol500_mv_frame", "audio_clap_semantic"]
+        candidate_profiles = [
+            "video_embeddinggemma2_sv_chunk_30s",
+            "audio_clap_semantic",
+        ]
         title_fields = {
-            "video_colpali_smol500_mv_frame": "video_title",
+            "video_embeddinggemma2_sv_chunk_30s": "video_title",
             "audio_clap_semantic": "audio_title",
         }
         corpus = {
-            ("keynote audio", "video_colpali_smol500_mv_frame"): [
+            ("keynote audio", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("talk_01.mp4")
             ],
             ("keynote audio", "audio_clap_semantic"): [
@@ -5741,7 +5737,7 @@ class TestProfileSelectionOptimization:
                 "reason": "ambiguous_profile_tie",
                 "expected_videos": ["talk_01"],
                 "tied_profiles": [
-                    "video_colpali_smol500_mv_frame",
+                    "video_embeddinggemma2_sv_chunk_30s",
                     "audio_clap_semantic",
                 ],
                 "best_score": 1.0,
@@ -5759,13 +5755,16 @@ class TestProfileSelectionOptimization:
                 ground_truth="one",
             )
         ]
-        candidate_profiles = ["video_colpali_smol500_mv_frame", "audio_clap_semantic"]
+        candidate_profiles = [
+            "video_embeddinggemma2_sv_chunk_30s",
+            "audio_clap_semantic",
+        ]
         title_fields = {
-            "video_colpali_smol500_mv_frame": "video_title",
+            "video_embeddinggemma2_sv_chunk_30s": "video_title",
             "audio_clap_semantic": "audio_title",
         }
         corpus = {
-            ("keynote audio", "video_colpali_smol500_mv_frame"): [
+            ("keynote audio", "video_embeddinggemma2_sv_chunk_30s"): [
                 _profile_hit("v_-cAcA8dO7kA.mp4")
             ],
             ("keynote audio", "audio_clap_semantic"): [
@@ -5788,7 +5787,7 @@ class TestProfileSelectionOptimization:
                 "source": "synthetic.json",
                 "expected_videos": ["talk_01"],
                 "available_profiles": [
-                    "video_colpali_smol500_mv_frame",
+                    "video_embeddinggemma2_sv_chunk_30s",
                     "audio_clap_semantic",
                 ],
                 "selected_profile": "audio_clap_semantic",
@@ -5810,8 +5809,8 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -5822,12 +5821,12 @@ class TestProfileSelectionOptimization:
                 queries,
                 candidate_profiles,
                 retrieve,
-                title_fields={"video_colpali_smol500_mv_frame": "video_title"},
+                title_fields={"video_embeddinggemma2_sv_chunk_30s": "video_title"},
             )
 
         assert str(err.value) == (
             "Profile selection derivation has no title field for profile "
-            "'video_colqwen_omni_mv_chunk_30s'"
+            "'video_embeddinggemma2_sv_chunk_6s'"
         )
 
     def test_profile_selection_retrieval_rows_must_be_mappings(self):
@@ -5841,8 +5840,8 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
 
         def retrieve(query: str, profile: str) -> list[str]:
@@ -5859,7 +5858,7 @@ class TestProfileSelectionOptimization:
 
         assert str(err.value) == (
             "Profile selection retrieval row 0 for profile "
-            "'video_colpali_smol500_mv_frame' must be a mapping, got str"
+            "'video_embeddinggemma2_sv_chunk_30s' must be a mapping, got str"
         )
 
     @staticmethod
@@ -5904,24 +5903,29 @@ class TestProfileSelectionOptimization:
             FilesystemSchemaLoader(SHIPPED_CONFIG_PATH.parent / "schemas"),
         )
 
-        assert title_fields == {
-            "video_colpali_smol500_mv_frame": "video_title",
-            "image_colpali_mv": "image_title",
+        assert {
+            name: title
+            for name, title in title_fields.items()
+            if name not in COLPALI_PROFILES
+        } == {
             "image_embeddinggemma2_sv": "image_title",
             "audio_clap_semantic": "audio_title",
             "audio_embeddinggemma2": "audio_title",
             "document_text_semantic": "document_title",
-            "document_visual_colpali": "document_title",
             "document_embeddinggemma2_sv": "document_title",
             "document_pplx_page_mv": "document_title",
             "lateon_mv": "title",
             "document_text_pplx": "document_title",
-            "video_colqwen_omni_mv_chunk_30s": "video_title",
+            "document_text_embeddinggemma2_sv": "document_title",
+            "audio_clap_embeddinggemma2": "audio_title",
+            "code_embeddinggemma2_sv": "chunk_name",
             "video_embeddinggemma2_sv_chunk_6s": "video_title",
             "video_embeddinggemma2_sv_chunk_30s": "video_title",
             "code_lateon_mv": "chunk_name",
             "wiki_semantic": "title",
         }
+        # Every shipped profile has a title field, the opt-in ones included.
+        assert set(title_fields) == set(shipped_profiles)
 
     def test_profile_selection_title_field_requires_document_mapping(self, tmp_path):
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -5982,7 +5986,7 @@ class TestProfileSelectionOptimization:
         from cogniverse_runtime.optimization_cli import _profile_selection_title_fields
 
         config_manager = self._title_field_config_manager(
-            "video_colpali_smol500_mv_frame", "video_colpali_smol500_mv_frame"
+            "video_embeddinggemma2_sv_chunk_30s", "video_embeddinggemma2_sv_chunk_30s"
         )
 
         with pytest.raises(ValueError) as err:
@@ -6043,7 +6047,7 @@ class TestProfileSelectionOptimization:
             ),
             tenant_id="acme:own",
         )
-        candidates = ["cfg20_docs", "video_colpali_smol500_mv_frame"]
+        candidates = ["cfg20_docs", "video_embeddinggemma2_sv_chunk_30s"]
 
         title_fields = _profile_selection_title_fields(
             config_manager,
@@ -6057,17 +6061,17 @@ class TestProfileSelectionOptimization:
 
         assert (
             config_manager.get_backend_profile(
-                "video_colpali_smol500_mv_frame", tenant_id="acme:own"
+                "video_embeddinggemma2_sv_chunk_30s", tenant_id="acme:own"
             )
             is None
         )
         assert title_fields == {
             "cfg20_docs": "document_title",
-            "video_colpali_smol500_mv_frame": "video_title",
+            "video_embeddinggemma2_sv_chunk_30s": "video_title",
         }
         assert profile_types == {
             "cfg20_docs": "document",
-            "video_colpali_smol500_mv_frame": "video",
+            "video_embeddinggemma2_sv_chunk_30s": "video",
         }
 
     def test_profile_selection_profiles_raise_when_the_config_store_is_down(self):
@@ -6090,7 +6094,7 @@ class TestProfileSelectionOptimization:
             _profile_selection_profile_types(
                 ConfigManager(store=DownStore()),
                 "acme:own",
-                ["video_colpali_smol500_mv_frame"],
+                ["video_embeddinggemma2_sv_chunk_30s"],
             )
 
         assert str(err.value) == "config store did not answer"
@@ -6119,8 +6123,8 @@ class TestProfileSelectionOptimization:
         shipped_data_root = Path(__file__).resolve().parents[3] / "data"
 
         profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         config_manager = _video_profile_config_manager(profiles)
         calls: list[tuple[str, str, str, int]] = []
@@ -6224,8 +6228,8 @@ class TestProfileSelectionOptimization:
         from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
 
         profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         config_manager = _video_profile_config_manager(profiles)
         search_service = _search_service_recovering(
@@ -6336,14 +6340,14 @@ class TestProfileSelectionOptimization:
             )
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
             if (
                 query == "clean import query"
-                and profile == "video_colpali_smol500_mv_frame"
+                and profile == "video_embeddinggemma2_sv_chunk_30s"
             ):
                 return [_profile_hit("v1.mp4")]
             return [_profile_hit("z1.mp4")]
@@ -6361,7 +6365,7 @@ class TestProfileSelectionOptimization:
             queries, candidate_profiles, retrieve, title_fields=_VIDEO_TITLE_FIELDS
         )
         assert labels == {
-            "clean import query": "video_colpali_smol500_mv_frame",
+            "clean import query": "video_embeddinggemma2_sv_chunk_30s",
         }
         assert labels.records == (
             {
@@ -6371,12 +6375,12 @@ class TestProfileSelectionOptimization:
                 "source": "synthetic.json",
                 "expected_videos": ["v1"],
                 "available_profiles": [
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                "selected_profile": "video_colpali_smol500_mv_frame",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                 "confidence": 1.0,
-                "reasoning": "video_colpali_smol500_mv_frame recovered v1",
+                "reasoning": "video_embeddinggemma2_sv_chunk_30s recovered v1",
                 "example_id": "span:profile-label:0",
             },
         )
@@ -6390,13 +6394,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {index}",
                 span_id=f"profile-{index}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if index % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for index in range(4)
@@ -6487,18 +6491,18 @@ class TestProfileSelectionOptimization:
             ),
         ]
         candidate_profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         corpus = {
-            ("q1", "video_colpali_smol500_mv_frame"): [_profile_hit("v1.mp4")],
-            ("q1", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z1.mp4")],
-            ("q2", "video_colpali_smol500_mv_frame"): [_profile_hit("z2.mp4")],
-            ("q2", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("v2.mp4")],
-            ("q3", "video_colpali_smol500_mv_frame"): [_profile_hit("v3.mp4")],
-            ("q3", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("z3.mp4")],
-            ("q4", "video_colpali_smol500_mv_frame"): [_profile_hit("z4.mp4")],
-            ("q4", "video_colqwen_omni_mv_chunk_30s"): [_profile_hit("v4.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("v1.mp4")],
+            ("q1", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z1.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z2.mp4")],
+            ("q2", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("v2.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("v3.mp4")],
+            ("q3", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("z3.mp4")],
+            ("q4", "video_embeddinggemma2_sv_chunk_30s"): [_profile_hit("z4.mp4")],
+            ("q4", "video_embeddinggemma2_sv_chunk_6s"): [_profile_hit("v4.mp4")],
         }
 
         def retrieve(query: str, profile: str) -> list[dict[str, Any]]:
@@ -6573,12 +6577,12 @@ class TestProfileSelectionOptimization:
                 {
                     "query": "q4",
                     "available_profiles": (
-                        "video_colpali_smol500_mv_frame, "
-                        "video_colqwen_omni_mv_chunk_30s"
+                        "video_embeddinggemma2_sv_chunk_30s, "
+                        "video_embeddinggemma2_sv_chunk_6s"
                     ),
-                    "selected_profile": "video_colqwen_omni_mv_chunk_30s",
+                    "selected_profile": "video_embeddinggemma2_sv_chunk_6s",
                     "confidence": 0.9,
-                    "reasoning": "Selected video_colqwen_omni_mv_chunk_30s",
+                    "reasoning": "Selected video_embeddinggemma2_sv_chunk_6s",
                     "query_intent": "video_search",
                     "modality": "video",
                     "complexity": "simple",
@@ -6591,12 +6595,12 @@ class TestProfileSelectionOptimization:
             _profile_selection_example(record) for record in captured["holdout_records"]
         ]
         correct_selector = _ProfileSelectionByQuery(
-            labels, default="video_colpali_smol500_mv_frame"
+            labels, default="video_embeddinggemma2_sv_chunk_30s"
         )
 
         def broken_selector(query: str, available_profiles: str):
             del query, available_profiles
-            return _sel("video_colpali_smol500_mv_frame")
+            return _sel("video_embeddinggemma2_sv_chunk_30s")
 
         scores = {
             "correct": _profile_selection_scores(correct_selector, holdout_examples),
@@ -6663,42 +6667,42 @@ class TestProfileSelectionOptimization:
         records = [
             {
                 "query": "find clip alpha",
-                "available_profiles": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "selected_profile": "video_colpali_smol500_mv_frame",
-                "source_text": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "grounding_context": "video_colpali_smol500_mv_frame",
+                "available_profiles": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
+                "source_text": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "grounding_context": "video_embeddinggemma2_sv_chunk_30s",
                 "example_id": "span:profile-selection:0",
             },
             {
                 "query": "find clip beta",
-                "available_profiles": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "selected_profile": "video_colpali_smol500_mv_frame",
-                "source_text": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "grounding_context": "video_colpali_smol500_mv_frame",
+                "available_profiles": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
+                "source_text": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "grounding_context": "video_embeddinggemma2_sv_chunk_30s",
                 "example_id": "span:profile-selection:1",
             },
             {
                 "query": "find clip gamma",
-                "available_profiles": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "selected_profile": "video_colqwen_omni_mv_chunk_30s",
-                "source_text": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "grounding_context": "video_colqwen_omni_mv_chunk_30s",
+                "available_profiles": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_6s",
+                "source_text": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "grounding_context": "video_embeddinggemma2_sv_chunk_6s",
                 "example_id": "span:profile-selection:2",
             },
             {
                 "query": "find clip gamma",
-                "available_profiles": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "selected_profile": "video_colqwen_omni_mv_chunk_30s",
-                "source_text": "video_colpali_smol500_mv_frame, "
-                "video_colqwen_omni_mv_chunk_30s",
-                "grounding_context": "video_colqwen_omni_mv_chunk_30s",
+                "available_profiles": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "selected_profile": "video_embeddinggemma2_sv_chunk_6s",
+                "source_text": "video_embeddinggemma2_sv_chunk_30s, "
+                "video_embeddinggemma2_sv_chunk_6s",
+                "grounding_context": "video_embeddinggemma2_sv_chunk_6s",
                 "example_id": "span:profile-selection:3",
             },
         ]
@@ -6723,13 +6727,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -6764,8 +6768,8 @@ class TestProfileSelectionOptimization:
                 "incomplete_comparison_rate": 0.0,
             },
             "labels_by_profile": {
-                "video_colpali_smol500_mv_frame": 2,
-                "video_colqwen_omni_mv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_6s": 2,
             },
             "dominant_label_share": 0.5,
             "exclusions_by_reason": {},
@@ -6803,8 +6807,8 @@ class TestProfileSelectionOptimization:
                     "distinct_queries": 4,
                     "holdout_queries": 1,
                     "labels_by_profile": {
-                        "video_colpali_smol500_mv_frame": 2,
-                        "video_colqwen_omni_mv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_6s": 2,
                     },
                     "dominant_label_share": 0.5,
                     "exclusions_by_reason": {},
@@ -6823,13 +6827,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -6900,8 +6904,8 @@ class TestProfileSelectionOptimization:
                 "incomplete_comparison_rate": 0.0,
             },
             "labels_by_profile": {
-                "video_colpali_smol500_mv_frame": 2,
-                "video_colqwen_omni_mv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_6s": 2,
             },
             "dominant_label_share": 0.5,
             "exclusions_by_reason": {},
@@ -6937,8 +6941,8 @@ class TestProfileSelectionOptimization:
                 "metric_id": "profile_selection.recorded_label_exact_match.v1",
                 "extra_ledger_fields": {
                     "labels_by_profile": {
-                        "video_colpali_smol500_mv_frame": 2,
-                        "video_colqwen_omni_mv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_6s": 2,
                     },
                     "dominant_label_share": 0.5,
                     "exclusions_by_reason": {},
@@ -6972,13 +6976,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -7020,13 +7024,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -7036,8 +7040,8 @@ class TestProfileSelectionOptimization:
         "distinct_queries": 4,
         "holdout_queries": 1,
         "labels_by_profile": {
-            "video_colpali_smol500_mv_frame": 2,
-            "video_colqwen_omni_mv_chunk_30s": 2,
+            "video_embeddinggemma2_sv_chunk_30s": 2,
+            "video_embeddinggemma2_sv_chunk_6s": 2,
         },
         "dominant_label_share": 0.5,
         "exclusions_by_reason": {},
@@ -7172,13 +7176,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -7214,8 +7218,8 @@ class TestProfileSelectionOptimization:
                 "incomplete_comparison_rate": 0.0,
             },
             "labels_by_profile": {
-                "video_colpali_smol500_mv_frame": 2,
-                "video_colqwen_omni_mv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_6s": 2,
             },
             "dominant_label_share": 0.5,
             "exclusions_by_reason": {},
@@ -7253,8 +7257,8 @@ class TestProfileSelectionOptimization:
                     "distinct_queries": 4,
                     "holdout_queries": 1,
                     "labels_by_profile": {
-                        "video_colpali_smol500_mv_frame": 2,
-                        "video_colqwen_omni_mv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_6s": 2,
                     },
                     "dominant_label_share": 0.5,
                     "exclusions_by_reason": {},
@@ -7271,13 +7275,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -7309,8 +7313,8 @@ class TestProfileSelectionOptimization:
                 "incomplete_comparison_rate": 0.0,
             },
             "labels_by_profile": {
-                "video_colpali_smol500_mv_frame": 2,
-                "video_colqwen_omni_mv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_6s": 2,
             },
             "dominant_label_share": 0.5,
             "exclusions_by_reason": {},
@@ -7326,13 +7330,13 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
                 selected_profile=(
-                    "video_colpali_smol500_mv_frame"
+                    "video_embeddinggemma2_sv_chunk_30s"
                     if i % 2 == 0
-                    else "video_colqwen_omni_mv_chunk_30s"
+                    else "video_embeddinggemma2_sv_chunk_6s"
                 ),
             )
             for i in range(4)
@@ -7369,10 +7373,10 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                selected_profile="video_colpali_smol500_mv_frame",
+                selected_profile="video_embeddinggemma2_sv_chunk_30s",
             )
             for i in range(4)
         ]
@@ -7391,7 +7395,7 @@ class TestProfileSelectionOptimization:
                     "position": i,
                     "failed_profiles": [
                         {
-                            "profile": "video_colqwen_omni_mv_chunk_30s",
+                            "profile": "video_embeddinggemma2_sv_chunk_6s",
                             "attempts": 3,
                             "cause": {
                                 "type": "ConnectionError",
@@ -7433,10 +7437,10 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                selected_profile="video_colpali_smol500_mv_frame",
+                selected_profile="video_embeddinggemma2_sv_chunk_30s",
             )
             for i in range(19)
         ]
@@ -7473,10 +7477,10 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                selected_profile="video_colpali_smol500_mv_frame",
+                selected_profile="video_embeddinggemma2_sv_chunk_30s",
             )
             for i in range(4)
         ]
@@ -7517,10 +7521,10 @@ class TestProfileSelectionOptimization:
                 f"find clip {i}",
                 span_id=f"profile-{i}",
                 available_profiles=[
-                    "video_colpali_smol500_mv_frame",
-                    "video_colqwen_omni_mv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_30s",
+                    "video_embeddinggemma2_sv_chunk_6s",
                 ],
-                selected_profile="video_colpali_smol500_mv_frame",
+                selected_profile="video_embeddinggemma2_sv_chunk_30s",
             )
             for i in range(4)
         ]
@@ -7560,8 +7564,8 @@ class TestProfileSelectionOptimization:
     @pytest.mark.asyncio
     async def test_profile_below_population_floor_persists_without_activating(self):
         profiles = [
-            "video_colpali_smol500_mv_frame",
-            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
         ]
         rows = [
             _profile_span_row(
@@ -7597,8 +7601,8 @@ class TestProfileSelectionOptimization:
                 "incomplete_comparison_rate": 0.0,
             },
             "labels_by_profile": {
-                "video_colpali_smol500_mv_frame": 2,
-                "video_colqwen_omni_mv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_30s": 2,
+                "video_embeddinggemma2_sv_chunk_6s": 2,
             },
             "dominant_label_share": 0.5,
             "exclusions_by_reason": {},
@@ -7623,8 +7627,8 @@ class TestProfileSelectionOptimization:
                 "metric_id": "profile_selection.recorded_label_exact_match.v1",
                 "extra_ledger_fields": {
                     "labels_by_profile": {
-                        "video_colpali_smol500_mv_frame": 2,
-                        "video_colqwen_omni_mv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_30s": 2,
+                        "video_embeddinggemma2_sv_chunk_6s": 2,
                     },
                     "dominant_label_share": 0.5,
                     "exclusions_by_reason": {},
@@ -10697,8 +10701,7 @@ class TestComputeGatewayThresholdsAlgorithm:
         assert result["status"] == "ready"
 
         t = result["thresholds"]
-        # Genuinely lowered from the 0.4 default (the pre-fix 0.5 floor RAISED it).
-        assert t["fast_path_confidence_threshold"] == pytest.approx(0.35)
+        assert t["fast_path_confidence_threshold"] == 0.35
         assert t["fast_path_confidence_threshold"] < 0.4
         # p25 = 0.9 → gliner = round(max(0.15, min(0.72, 0.5)), 3) = 0.5
         assert t["gliner_threshold"] == 0.5
@@ -10708,6 +10711,32 @@ class TestComputeGatewayThresholdsAlgorithm:
         assert a["p25_confidence"] == 0.9
         assert a["simple_error_rate"] == 0.0
         assert a["complex_error_rate"] == 0.0
+
+    def test_all_simple_full_confidence_lowers_threshold_exactly(self):
+        """Branch (2) with no complex spans: the stored threshold is exactly
+        0.35, the value the artifact readers compare against."""
+        from cogniverse_runtime.optimization_cli import _compute_gateway_thresholds
+
+        rows = [{"complexity": "simple", "confidence": 1.0} for _ in range(20)]
+
+        result = _compute_gateway_thresholds(_gateway_spans(rows))
+        assert result == {
+            "status": "ready",
+            "spans_found": 20,
+            "thresholds": {
+                "fast_path_confidence_threshold": 0.35,
+                "gliner_threshold": 0.5,
+                "analysis": {
+                    "total_spans": 20,
+                    "simple_count": 20,
+                    "complex_count": 0,
+                    "simple_error_rate": 0.0,
+                    "complex_error_rate": 0.0,
+                    "mean_confidence": 1.0,
+                    "p25_confidence": 1.0,
+                },
+            },
+        }
 
     def test_moderate_signal_keeps_default_threshold(self):
         """Branch (3): simple_error_rate = 0.1 (not > 0.2), mean_confidence =
@@ -12789,7 +12818,7 @@ class TestModuleOptimization:
                 dataset_name="golden-acme:prod",
             ),
             telemetry_otlp_endpoint="phoenix:4317",
-            embedder_url="http://denseon.test",
+            embedder_url="http://embedder.test",
         )
 
         common = {
@@ -12803,7 +12832,7 @@ class TestModuleOptimization:
                 "entity-extraction",
                 {
                     **common,
-                    "embedder_url": "http://denseon.test",
+                    "embedder_url": "http://embedder.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
                 },
@@ -12812,7 +12841,7 @@ class TestModuleOptimization:
                 "profile",
                 {
                     **common,
-                    "embedder_url": "http://denseon.test",
+                    "embedder_url": "http://embedder.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
                     "run": "unified-run-9",

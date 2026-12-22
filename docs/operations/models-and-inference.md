@@ -16,8 +16,8 @@ Cogniverse runs five classes of inference services:
 | Class | Purpose |
 |---|---|
 | **LLMs** (chat / generation) | Agent reasoning, query enhancement, distillation. Two tiers: a small **student** model used at runtime, and a larger **teacher** model used only during DSPy optimization (`BootstrapFewShot`'s `teacher_settings`). |
-| **Visual / multimodal embeddings** | ColPali/ColQwen (one pod, one model, shared by both retrieval families) for video/image patch embeddings, EmbeddingGemma 2 for single-vector video-chunk and audio embeddings. |
-| **Text embeddings** | ColBERT-style late-interaction (LateOn, served by the PyLate sidecar) for documents/code, DenseOn (ModernBERT, served by vLLM) for query/single-vector text. |
+| **Visual / multimodal embeddings** | ColPali/ColQwen (one pod, one model, shared by both retrieval families) for video/image patch embeddings, EmbeddingGemma 2 for single-vector video-chunk, image and audio embeddings. |
+| **Text embeddings** | EmbeddingGemma 2 for document text, audio transcripts, code, graph nodes, memories, wiki pages and job actions. Opt-in: LateOn and LateOn-Code (ColBERT-style, served by the PyLate sidecar) and DenseOn (ModernBERT, served by vLLM). |
 | **Audio (ASR + acoustic embeddings)** | Whisper transcription of audio files; CLAP for a joint audio/text acoustic embedding space. |
 | **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), GLiClass index routing with per-tenant LoRA adapters, InsightFace face embeddings (knowledge-graph face clustering). |
 
@@ -255,6 +255,11 @@ and for an off-cluster `runtime.primaryLLM.apiBase`.
 
 ### ColPali / ColQwen (visual multi-vector retrieval — one pod)
 
+The vectors of the four ColPali indexes are `paged`: Vespa keeps them on disk
+and reads what a search touches, so an index left from an earlier ColPali
+deployment costs no memory while the model is off. They have no HNSW index; no
+search path uses one on patch vectors.
+
 There is a single chart entry, `inference.vllm_colpali`, that serves both the
 ColPali and ColQwen retrieval families — both route to the same
 `TomoroAI/tomoro-colqwen3-embed-4b` (ColQwen3, 320-dim per-patch multi-vector)
@@ -312,6 +317,41 @@ pipeline start when that service is not deployed.
 
 ## Text embeddings
 
+EmbeddingGemma 2 (`vllm_omni_embed`, above) embeds all text, one 768-dim vector
+per text, with the prompts its model card gives: a query behind
+`task: search result | query: `, a stored text behind
+`title: <title> | text: `. The title is what names the text: a document piece's
+file name and headings, a transcript's file name, a code chunk's file and
+function, a graph node's name, a memory's or page's own title.
+
+| Text | Stored in | Piece |
+|---|---|---|
+| Documents | `document_text_embeddinggemma2_sv` | 1,300 characters, the context line included |
+| Audio transcripts | `audio_clap_embeddinggemma2` | 1,300 characters |
+| Code | `code_embeddinggemma2_sv` | one chunk, at most 6,000 characters |
+| Graph nodes | `knowledge_graph.text_embedding` | name and description |
+| Memories | `agent_memories` | whole, cut to the served window |
+| Wiki pages | `wiki_pages` | title, question and content, cut to the served window |
+
+### Turning on an opt-in text model
+
+`denseon`, `colbert_pylate` and `code_colbert_pylate` are off in every values
+file. Each is turned on by itself, with the setting that uses it:
+
+| Model | Service | Setting that uses it |
+|---|---|---|
+| DenseOn | `inference.denseon.enabled=true` | `config.embeddingModel=lightonai/DenseOn`, with `denseon` out of `argo.optimization.teacherRun.pauses` |
+| LateOn | `inference.colbert_pylate.enabled=true` | `config.secondPass=true`, or `config.defaultProfiles.document=document_text_semantic`, or `config.defaultProfiles.audio=audio_clap_semantic` |
+| LateOn-Code | `inference.code_colbert_pylate.enabled=true` | `config.defaultProfiles.code=code_lateon_mv` |
+
+The render fails when a setting names a model whose service is off. A tenant's
+content is searchable under a profile once it is ingested under it, and vectors
+of two models are not comparable: changing `config.embeddingModel` needs the
+stored memories, wiki pages and graph nodes embedded again. On the
+ROCm host with the chat models served locally, one of the three fits beside
+the release; all three together do not
+(`test_this_host_runs_any_one_opt_in_text_model_but_not_all_three`).
+
 ### ColBERT (late-interaction, multi-vector text)
 
 | Field | Value |
@@ -322,7 +362,7 @@ pipeline start when that service is not deployed.
 | Engine | `pylate` |
 | Endpoint | `POST /pooling` (per-token multi-vector, `{"input", "model", "is_query"}`) |
 | NodePort | 29002 |
-| Default state | enabled |
+| Default state | disabled |
 
 **Serving**: the PyLate sidecar
 (`libs/cli/cogniverse_cli/modal_inference/servers/pylate.py`) runs
@@ -354,11 +394,16 @@ text plus `is_query`; no prefixes or token IDs are built client-side.
 | Engine | `vllm_embed` |
 | Endpoint | `POST /v1/embeddings` (OpenAI-compatible, single dense vector) |
 | NodePort | 29006 |
-| Default state | enabled |
+| Memory | 6Gi under `values.rocm.yaml`: the API and engine processes hold 4.0 GiB at the end of a start |
+| Default state | disabled |
 
 DenseOn uses the same vLLM pooling runner as the ColBERT path, but
 `vllm_embed` pools to a single dense vector per input (no per-token
 reshape), matching DenseOn's dense-retrieval semantics.
+
+`embedding_model` in config.json names the one model that embeds a deployment's
+text; the chart writes `config.embeddingModel` there and to the `wiki_semantic`
+profile.
 
 ### pplx-embed (single-vector text, stored as 8-bit values)
 
@@ -704,7 +749,7 @@ Setting a non-empty `inference.<svc>.externalUrl` (an absolute https URL, e.g.
 `https://<workspace>--cogniverse-<svc>.modal.run`):
 
 - keeps the service's entry in `INFERENCE_SERVICE_URLS`, pointed at the
-  external URL (for denseon, `COGNIVERSE_SEMANTIC_EMBED_URL` follows too);
+  external URL;
 - skips the local Deployment, Service, and model-cache PVC, drops the service
   from the local image build, and removes it as a startup-sequence gate;
 - leaves every other service's rendering unchanged.
@@ -753,44 +798,47 @@ that names none, and `config.defaultProfiles.document` the one for documents.
 beside a type's default (`backend.default_profiles.<type>.beside`): an upload
 naming no profile goes to the default and to each profile beside it that
 reads the file, so a PDF is indexed as page images and as text pieces and a
-Markdown file as text pieces only. The base values enable no visual or
-acoustic embedder and select no video, image or audio profile;
-`values.k3s.yaml` runs `clap_embed` and selects `audio_clap_semantic`.
+Markdown file as text pieces only. The base values run neither the describing
+model nor the voice detector and select no video, image or audio profile;
+`values.k3s.yaml` runs `clap_embed` and selects `audio_clap_embeddinggemma2`.
 
 | Values | `video` | `image` | `audio` | `document` (beside) |
 |---|---|---|---|---|
-| `values.yaml` | none | none | none | `document_text_semantic` |
-| `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
-| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_pplx_page_mv` (`document_text_semantic`) |
-| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
+| `values.yaml` | none | none | none | `document_text_embeddinggemma2_sv` |
+| `values.k3s.yaml` | none | none | `audio_clap_embeddinggemma2` | `document_text_embeddinggemma2_sv` |
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
+| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
 
-On the ROCm host video and photos embed with EmbeddingGemma 2
+Under both GPU overlays video and photos embed with EmbeddingGemma 2
 (`vllm_omni_embed`), and document pages with `pplx_page_embed`:
 `document_pplx_page_mv` stores 8 band vectors per rendered PDF page as sign
 bits. `document_embeddinggemma2_sv` (one EmbeddingGemma 2 vector per page) is
-no values file's default. Audio stays on `audio_clap_semantic`: `clap_embed` is
+no values file's default. Audio is on `audio_clap_embeddinggemma2`: `clap_embed` is
 deployed there as the voice detector of the video and audio profiles, and
 `audio_embeddinggemma2` is deployed beside it without being the default.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
-overlays enable. On the ROCm host the pro model takes ColPali's share of the
-unified pool, so photos there default to the EmbeddingGemma 2 profile;
-`image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
+overlays enable. ColPali is opt-in: no values file enables `vllm_colpali` or
+selects one of its profiles (`video_colpali_smol500_mv_frame`,
+`video_colqwen_omni_mv_chunk_30s`, `image_colpali_mv`,
+`document_visual_colpali`). `inference.vllm_colpali.enabled=true` serves it;
+on the ROCm host that takes the pro model's share of the unified pool.
 
-For each of `video`, `image`, `audio` and `document`, and each profile beside
+For each of `video`, `image`, `audio`, `document` and `code`, and each profile beside
 one of them, the render fails, naming the key, the
 profile and the service, unless the selected profile is of that type, every
 service in its `inference_services` has `enabled: true` or an `externalUrl`,
 and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
 has that service enabled. A beside list that repeats its default
-fails the render too.
+fails the render too, and so does a `config.embeddingModel` no enabled service
+serves, or one a service in `argo.optimization.teacherRun.pauses` serves.
 
 `config.defaultProfiles.audio` names the profile
 `backend.default_profiles.audio` selects when an audio search names none; with
-two shipped audio profiles a type-only search has no other way to pick one.
+several shipped audio profiles a type-only search has no other way to pick one.
 A search mode whose rank profile the profile's schema does not declare
 (`semantic` and `hybrid` on `audio_embeddinggemma2`) is refused naming the
-modes the profile has. `config.defaultProfiles.code` (`code_lateon_mv`) and
+modes the profile has. `config.defaultProfiles.code` (`code_embeddinggemma2_sv`) and
 `config.defaultProfiles.wiki` (`wiki_semantic`) are the profiles
 `code_search_agent` and `wiki_search_agent` search.
 

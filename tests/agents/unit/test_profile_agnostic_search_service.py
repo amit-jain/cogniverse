@@ -292,17 +292,17 @@ class TestBackendCaching:
             mock_reg.return_value.get_search_backend.return_value = MagicMock()
 
             search_service._get_backend(
-                "frame_based_colpali",
+                "chunks_30s",
                 {
                     "embedding_model": "a",
-                    "schema_name": "video_colpali_smol500_mv_frame",
+                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                 },
             )
             search_service._get_backend(
-                "direct_video_colqwen",
+                "chunks_6s",
                 {
                     "embedding_model": "b",
-                    "schema_name": "video_colqwen_omni_mv_chunk_30s",
+                    "schema_name": "video_embeddinggemma2_sv_chunk_6s",
                 },
             )
 
@@ -324,13 +324,13 @@ class TestBackendCaching:
         ]
         assert bound == [
             (
-                "frame_based_colpali",
-                "video_colpali_smol500_mv_frame",
+                "chunks_30s",
+                "video_embeddinggemma2_sv_chunk_30s",
                 backend_config_keys,
             ),
             (
-                "direct_video_colqwen",
-                "video_colqwen_omni_mv_chunk_30s",
+                "chunks_6s",
+                "video_embeddinggemma2_sv_chunk_6s",
                 backend_config_keys,
             ),
         ]
@@ -521,9 +521,9 @@ class TestGetAvailableStrategies:
         config = {
             "backend": {
                 "profiles": {
-                    "video_colpali_smol500_mv_frame": {
-                        "embedding_model": "vidore/colSmol-500M",
-                        "schema_name": "video_colpali_smol500_mv_frame",
+                    "video_embeddinggemma2_sv_chunk_30s": {
+                        "embedding_model": "google/embeddinggemma-2",
+                        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
                     }
                 }
             }
@@ -540,12 +540,21 @@ class TestGetAvailableStrategies:
 
     def test_returns_real_schema_strategies(self, real_service):
         strategies = real_service.get_available_strategies(
-            "video_colpali_smol500_mv_frame", "acme:acme"
+            "video_embeddinggemma2_sv_chunk_30s", "acme:acme"
         )
         # The exact names POST /search accepts for this profile's schema.
+        assert strategies == [
+            "binary_binary",
+            "bm25_only",
+            "default",
+            "float_binary",
+            "hybrid_binary_bm25",
+            "hybrid_bm25_binary",
+            "phased",
+        ]
         assert "default" in strategies
         assert "bm25_only" in strategies
-        assert "float_float" in strategies
+        assert "float_binary" in strategies
         assert "phased" in strategies
         # And NOT the old hardcoded list the endpoint used to advertise.
         assert "semantic" not in strategies

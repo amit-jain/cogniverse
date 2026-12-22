@@ -67,23 +67,25 @@ class TestProfileAPICRUD:
         with open(schema_dir / "video_test_schema.json", "w") as f:
             json.dump(video_schema, f)
 
-        # Create colpali schema template (used in example)
-        colpali_schema = {
-            "name": "video_colpali",
+        # The schema of the request model's own example.
+        example_schema = {
+            "name": "video_embeddinggemma2",
             "document": {
                 "fields": [
                     {"name": "id", "type": "string", "indexing": ["summary"]},
                     {
-                        "name": "patches",
-                        "type": "tensor<float>(patch[1024], x[128])",
+                        "name": "embedding_binary",
+                        "type": "tensor<int8>(v[96])",
                         "indexing": ["attribute"],
                     },
                 ]
             },
         }
 
-        with open(schema_dir / "video_colpali_smol500_mv_frame_schema.json", "w") as f:
-            json.dump(colpali_schema, f)
+        with open(
+            schema_dir / "video_embeddinggemma2_sv_chunk_30s_schema.json", "w"
+        ) as f:
+            json.dump(example_schema, f)
 
         return schema_dir
 
@@ -759,7 +761,7 @@ class TestProfileAPICRUD:
         created = test_client.post(
             "/admin/profiles",
             json={
-                "profile_name": "image_colpali_mv",
+                "profile_name": "image_embeddinggemma2_sv",
                 "tenant_id": "tmpl_tenant",
                 "schema_name": "video_test",
                 "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
@@ -770,7 +772,7 @@ class TestProfileAPICRUD:
         assert created.status_code == 201, created.text
         after = test_client.get("/admin/profile-templates?tenant_id=tmpl_tenant")
         assert [t["profile_name"] for t in after.json()["templates"]] == sorted(
-            (set(shipped) | _system_profile_names()) - {"image_colpali_mv"}
+            (set(shipped) | _system_profile_names()) - {"image_embeddinggemma2_sv"}
         )
 
     def test_templates_carry_the_values_each_choice_field_takes(

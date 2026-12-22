@@ -37,7 +37,6 @@ EXPECTED_PROFILE_QUERY_INTENTS = (
 def _profile_selection_example_profiles() -> dict[str, str]:
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import (
-        BackendProfileConfig,
         SystemConfig,
         profile_embedding_service,
     )
@@ -49,41 +48,38 @@ def _profile_selection_example_profiles() -> dict[str, str]:
         register_deployed_schema,
     )
 
-    frame_profile = shipped_profile(
-        profile_type="video", embedding_type="multi_vector", extract_keyframes=True
+    long_chunks = shipped_profile(
+        profile_type="video", embedding_type="single_vector", modalities=("video",)
     )
-    chunk_profile = shipped_profile(
-        profile_type="video", embedding_type="multi_vector", process_type="video_chunks"
+    short_chunks = shipped_profile(
+        profile_type="video",
+        embedding_type="single_vector",
+        modalities=("video", "audio"),
     )
-    unavailable_profile = BackendProfileConfig.from_dict(
-        "unavailable_video_profile",
-        shipped_profile(
-            profile_type="video",
-            embedding_type="single_vector",
-            model_loader="embeddinggemma2",
-            modalities=("video", "audio"),
-        ).to_dict(),
+    # Embeds on the page service, which this deployment does not serve.
+    unavailable_profile = shipped_profile(
+        profile_type="document", embedding_type="multi_vector", model_loader="pplx_page"
     )
     config_manager = ConfigManager(store=InMemoryConfigStore())
     config_manager.set_system_config(
         SystemConfig(
             inference_service_urls={
                 profile_embedding_service(profile.to_dict()): "http://localhost:8000"
-                for profile in (frame_profile, chunk_profile)
+                for profile in (long_chunks, short_chunks)
             }
         )
     )
-    for profile in (frame_profile, chunk_profile, unavailable_profile):
+    for profile in (long_chunks, short_chunks, unavailable_profile):
         config_manager.add_backend_profile(profile, tenant_id="acme:docs")
         # Servable also requires the tenant's schema; deploy all three so the
         # unavailable profile is held back by its embedding service alone.
         register_deployed_schema(config_manager, "acme:docs", profile.schema_name)
 
     usable = tenant_usable_profile_names(config_manager, "acme:docs")
-    assert usable == [frame_profile.profile_name, chunk_profile.profile_name]
+    assert usable == [long_chunks.profile_name, short_chunks.profile_name]
     return {
         "available_profiles": ", ".join(usable),
-        "selected_profile": chunk_profile.profile_name,
+        "selected_profile": short_chunks.profile_name,
     }
 
 

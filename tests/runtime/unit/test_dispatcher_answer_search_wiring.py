@@ -1331,7 +1331,7 @@ class TestStreamingInputCarriesContext:
                     {"subject": "demo", "relation": "shows", "object": "product"}
                 ],
                 "query_variants": [{"query": "product demo video"}],
-                "profiles": ["video_colpali_smol500_mv_frame"],
+                "profiles": ["video_embeddinggemma2_sv_chunk_30s"],
             },
         )
 
@@ -1345,7 +1345,7 @@ class TestStreamingInputCarriesContext:
             {"subject": "demo", "relation": "shows", "object": "product"}
         ]
         assert typed_input.query_variants == [{"query": "product demo video"}]
-        assert typed_input.profiles == ["video_colpali_smol500_mv_frame"]
+        assert typed_input.profiles == ["video_embeddinggemma2_sv_chunk_30s"]
 
     async def test_streaming_coding_input_carries_context_fields(
         self, dispatcher, monkeypatch
@@ -1503,7 +1503,9 @@ class TestStreamingSearchResolvesTheSelectedProfile:
             {
                 "backend": {
                     "default_profiles": {},
-                    "profiles": {"video_colpali_smol500_mv_frame": {"type": "video"}},
+                    "profiles": {
+                        "video_embeddinggemma2_sv_chunk_30s": {"type": "video"}
+                    },
                 }
             },
         )
@@ -1546,10 +1548,10 @@ class TestStreamingSearchResolvesTheSelectedProfile:
             {
                 "backend": {
                     "default_profiles": {
-                        "video": {"profile": "video_colqwen_omni_mv_chunk_30s"}
+                        "video": {"profile": "video_embeddinggemma2_sv_chunk_6s"}
                     }
                 },
-                "active_video_profile": "video_colpali_smol500_mv_frame",
+                "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
             },
         )
 
@@ -1557,9 +1559,9 @@ class TestStreamingSearchResolvesTheSelectedProfile:
             "search_agent", "find the demo", "acme:acme"
         )
 
-        assert agent.deps.profile == "video_colqwen_omni_mv_chunk_30s"
+        assert agent.deps.profile == "video_embeddinggemma2_sv_chunk_6s"
         assert _RecordingSearchAgent.builds == [
-            ("acme:acme", "video_colqwen_omni_mv_chunk_30s")
+            ("acme:acme", "video_embeddinggemma2_sv_chunk_6s")
         ]
         assert typed_input.query == "find the demo"
 
@@ -1568,7 +1570,7 @@ class TestStreamingSearchResolvesTheSelectedProfile:
     ):
         self._tenant_config(
             monkeypatch,
-            {"active_video_profile": "video_colpali_smol500_mv_frame"},
+            {"active_video_profile": "video_embeddinggemma2_sv_chunk_30s"},
         )
 
         agent, typed_input = await search_dispatcher.create_streaming_agent(
@@ -1586,7 +1588,7 @@ class TestStreamingSearchResolvesTheSelectedProfile:
     ):
         self._tenant_config(
             monkeypatch,
-            {"active_video_profile": "video_colpali_smol500_mv_frame"},
+            {"active_video_profile": "video_embeddinggemma2_sv_chunk_30s"},
         )
         _RecordingSearchAgent.build_delay_s = 0.05
 
@@ -1609,8 +1611,8 @@ class TestStreamingSearchResolvesTheSelectedProfile:
             for tenant in ("acme:acme", "globex:globex")
         }
         assert sorted(_RecordingSearchAgent.builds) == [
-            ("acme:acme", "video_colpali_smol500_mv_frame"),
-            ("globex:globex", "video_colpali_smol500_mv_frame"),
+            ("acme:acme", "video_embeddinggemma2_sv_chunk_30s"),
+            ("globex:globex", "video_embeddinggemma2_sv_chunk_30s"),
         ]
         assert [len(ids) for ids in agents.values()] == [1, 1]
         assert agents["acme:acme"] != agents["globex:globex"]
@@ -1756,7 +1758,7 @@ class TestTypedInputFromContext:
                 "start_date": "2026-01-01",
                 "end_date": "2026-02-01",
                 "top_k": 25,
-                "profiles": ["image_colpali_mv"],
+                "profiles": ["image_embeddinggemma2_sv"],
                 "unknown_key": "dropped",
             },
         )
@@ -1768,7 +1770,7 @@ class TestTypedInputFromContext:
             start_date="2026-01-01",
             end_date="2026-02-01",
             top_k=25,
-            profiles=["image_colpali_mv"],
+            profiles=["image_embeddinggemma2_sv"],
         )
 
     def test_summarizer_summary_type_reachable_and_defaults(self):

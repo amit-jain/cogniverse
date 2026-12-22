@@ -203,9 +203,10 @@ def _graph_factory():
     config_manager = SimpleNamespace(
         get_system_config=lambda: SimpleNamespace(
             inference_service_urls={
-                "colbert_pylate": "http://colbert:9000",
+                "vllm_omni_embed": "http://omni:9000",
                 "gliner": "http://gliner:8000",
-            }
+            },
+            embedding_model="google/embeddinggemma-2",
         )
     )
     with patch("cogniverse_agents.graph.graph_manager.GraphManager", _StubGraphManager):
@@ -234,9 +235,10 @@ class TestGraphManagerCache:
         config_manager = SimpleNamespace(
             get_system_config=lambda: SimpleNamespace(
                 inference_service_urls={
-                    "colbert_pylate": "http://colbert.internal:9000",
+                    "vllm_omni_embed": "http://omni.internal:9000",
                     "gliner": "http://gliner.internal:8000",
-                }
+                },
+                embedding_model="google/embeddinggemma-2",
             )
         )
         with patch(
@@ -269,8 +271,9 @@ class TestGraphManagerCache:
         config_manager = SimpleNamespace(
             get_system_config=lambda: SimpleNamespace(
                 inference_service_urls={
-                    "colbert_pylate": "http://colbert.internal:9000",
-                }
+                    "vllm_omni_embed": "http://omni.internal:9000",
+                },
+                embedding_model="google/embeddinggemma-2",
             )
         )
         manager_type = MagicMock(side_effect=_StubGraphManager)
@@ -481,9 +484,10 @@ class TestGraphManagerSingleColdBuild:
         config_manager = SimpleNamespace(
             get_system_config=lambda: SimpleNamespace(
                 inference_service_urls={
-                    "colbert_pylate": "http://colbert:9000",
+                    "vllm_omni_embed": "http://omni:9000",
                     "gliner": "http://gliner:8000",
-                }
+                },
+                embedding_model="google/embeddinggemma-2",
             )
         )
 
@@ -563,9 +567,10 @@ class TestWorkerGraphManagerAfterSchemaDrop:
         config_manager = SimpleNamespace(
             get_system_config=lambda: SimpleNamespace(
                 inference_service_urls={
-                    "colbert_pylate": "http://colbert:9000",
+                    "vllm_omni_embed": "http://omni:9000",
                     "gliner": "http://gliner:8000",
-                }
+                },
+                embedding_model="google/embeddinggemma-2",
             )
         )
 

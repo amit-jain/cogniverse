@@ -37,7 +37,7 @@ class ProfileCreateRequest(BaseModel):
     )
     embedding_model: str = Field(
         ...,
-        description="Embedding model identifier (e.g., 'TomoroAI/tomoro-colqwen3-embed-4b')",
+        description="Embedding model identifier (e.g., 'google/embeddinggemma-2')",
     )
     pipeline_config: Dict[str, Any] = Field(
         default_factory=dict,
@@ -87,37 +87,43 @@ class ProfileCreateRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "profile_name": "custom_colpali_high_quality",
+                "profile_name": "custom_chunks_15s",
                 "tenant_id": "acme",
                 "type": "video",
-                "description": "High-quality ColPali with 60 FPS keyframe extraction",
-                "schema_name": "video_colpali_smol500_mv_frame",
-                "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+                "description": "EmbeddingGemma 2 on 15-second chunks",
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                "embedding_model": "google/embeddinggemma-2",
                 "pipeline_config": {
-                    "extract_keyframes": True,
+                    "extract_keyframes": False,
                     "transcribe_audio": True,
-                    "generate_descriptions": True,
-                    "keyframe_fps": 60.0,
+                    "generate_descriptions": False,
                 },
                 "strategies": {
                     "segmentation": {
-                        "class": "FrameSegmentationStrategy",
-                        "params": {"fps": 60.0, "max_frames": 5000},
+                        "class": "SingleVectorSegmentationStrategy",
+                        "params": {
+                            "strategy": "chunks",
+                            "segment_duration": 15.0,
+                            "segment_overlap": 1.0,
+                        },
                     },
                     "embedding": {
-                        "class": "MultiVectorEmbeddingStrategy",
+                        "class": "SingleVectorEmbeddingStrategy",
                         "params": {},
                     },
                 },
-                "embedding_type": "multi_vector",
-                "model_loader": "colpali",
-                "extra_config": {"inference_services": {"embedding": "vllm_colpali"}},
+                "embedding_type": "single_vector",
+                "model_loader": "embeddinggemma2",
+                "extra_config": {
+                    "default_ranking": "default",
+                    "modalities": ["video"],
+                    "inference_services": {"embedding": "vllm_omni_embed"},
+                },
                 "schema_config": {
-                    "schema_name": "video_colpali_smol500_mv_frame",
-                    "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "num_patches": 1024,
-                    "embedding_dim": 320,
-                    "binary_dim": 40,
+                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                    "model_name": "google/embeddinggemma-2",
+                    "embedding_dim": 768,
+                    "binary_dim": 96,
                 },
                 "deploy_schema": True,
             }

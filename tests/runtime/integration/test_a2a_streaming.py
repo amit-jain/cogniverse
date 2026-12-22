@@ -26,7 +26,11 @@ from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import get_backend_registry
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
-from tests.runtime.integration.conftest import serve_a2a_on_redis, skip_if_no_lm
+from tests.runtime.integration.conftest import (
+    VIDEO_SCHEMA,
+    serve_a2a_on_redis,
+    skip_if_no_lm,
+)
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     load_raw_schema_json,
@@ -51,12 +55,25 @@ KNOWN_AGENTS = {
 
 
 STREAM_TENANT = "test:unit"
+IMAGE_SCHEMA = "image_embeddinggemma2_sv"
+PAGE_SCHEMA = "document_embeddinggemma2_sv"
 # Vector widths come from the schema definitions rather than literals, so an
 # encoder swap that changes the embedding width surfaces as a mismatch here
 # instead of a 400 from every feed.
-_IMAGE_VEC = [0.05] * schema_tensor_dim("image_colpali_mv", "embedding")
-_DOC_VEC = [0.05] * schema_tensor_dim("document_visual", "colpali_embedding")
-_DOC_VEC_BIN = [-1] * schema_tensor_dim("document_visual", "colpali_embedding_binary")
+_IMAGE_BITS = [-1] * schema_tensor_dim(IMAGE_SCHEMA, "embedding_binary")
+_PAGE_BITS = [-1] * schema_tensor_dim(PAGE_SCHEMA, "embedding_binary")
+
+
+def _backend_config(vespa_instance, config_manager) -> dict:
+    """What builds the shared search backend, as the dispatcher passes it."""
+    from cogniverse_foundation.config.utils import get_config
+
+    return {
+        "url": "http://localhost",
+        "port": vespa_instance["http_port"],
+        "config_port": vespa_instance["config_port"],
+        "backend": get_config(STREAM_TENANT, config_manager).get("backend"),
+    }
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -68,8 +85,8 @@ def content_schemas(vespa_instance, config_manager, schema_loader):
     agents query for tenant ``test:unit``.
 
     Each agent derives its query target from its tenant id —
-    ``image_colpali_mv_test_unit``, ``audio_content_test_unit``,
-    ``document_visual_test_unit``. Without them Vespa answers every search
+    ``{IMAGE_SCHEMA}_test_unit``, ``audio_content_test_unit``,
+    ``{PAGE_SCHEMA}_test_unit``. Without them Vespa answers every search
     with a 400 ("could not resolve source ref"), the agent raises, and the
     stream terminates in an error event instead of a final one.
 
@@ -87,9 +104,9 @@ def content_schemas(vespa_instance, config_manager, schema_loader):
             config_manager=config_manager,
         )
 
-    image_schema = _deploy("image_colpali_mv")
+    image_schema = _deploy(IMAGE_SCHEMA)
     audio_schema = _deploy("audio_content")
-    document_schema = _deploy("document_visual")
+    document_schema = _deploy(PAGE_SCHEMA)
 
     fed: list[tuple[str, str, str]] = []
 
@@ -112,7 +129,7 @@ def content_schemas(vespa_instance, config_manager, schema_loader):
             "image_title": "Cat sitting on a table",
             "source_url": "s3://corpus/stream/cat.jpg",
             "image_description": "a tabby cat sitting on a wooden table",
-            "embedding": {"blocks": {"0": _IMAGE_VEC}},
+            "embedding_binary": {"values": _IMAGE_BITS},
         },
     )
     # Two audio docs: the transcript query terms appear only in the first, so
@@ -156,8 +173,7 @@ def content_schemas(vespa_instance, config_manager, schema_loader):
             "document_type": "pdf",
             "page_number": 3,
             "page_count": 18,
-            "colpali_embedding": {"blocks": {"0": _DOC_VEC}},
-            "colpali_embedding_binary": {"blocks": {"0": _DOC_VEC_BIN}},
+            "embedding_binary": {"values": _PAGE_BITS},
         },
     )
 
@@ -174,9 +190,7 @@ def content_schemas(vespa_instance, config_manager, schema_loader):
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
-    image_schema_exists = backend.schema_exists(
-        "image_colpali_mv", tenant_id=STREAM_TENANT
-    )
+    image_schema_exists = backend.schema_exists(IMAGE_SCHEMA, tenant_id=STREAM_TENANT)
     assert image_schema_exists is True
 
     time.sleep(2)
@@ -470,7 +484,7 @@ class TestOrchestratorAgentStreaming:
         dspy_lm_planning,
         real_telemetry,
         gliner_url,
-        tomoro_search_url,
+        video_search_url,
     ):
         """The tenant serves video (its ColPali profile's encoder resolves),
         so the planner is offered the video search agent."""
@@ -661,7 +675,7 @@ class TestProfileSelectionAgentStreaming:
             ProfileSelectionInput,
         )
 
-        expected_profile = "video_colpali_smol500_mv_frame"
+        expected_profile = VIDEO_SCHEMA
         configured_profile = config_manager.get_backend_profile(
             expected_profile, STREAM_TENANT
         )
@@ -803,7 +817,7 @@ class TestSearchAgentStreaming:
     """SearchAgent streaming with real Vespa + the configured LM."""
 
     def test_stream_phases_and_search_output(
-        self, vespa_instance, config_manager, schema_loader, dspy_lm, tomoro_search_url
+        self, vespa_instance, config_manager, schema_loader, dspy_lm, video_search_url
     ):
         from cogniverse_agents.search_agent import (
             SearchAgent,
@@ -867,7 +881,7 @@ class TestImageSearchAgentStreaming:
         config_manager,
         schema_loader,
         dspy_lm,
-        tomoro_search_url,
+        video_search_url,
         content_schemas,
     ):
         from cogniverse_agents.image_search_agent import (
@@ -878,19 +892,21 @@ class TestImageSearchAgentStreaming:
         from cogniverse_foundation.config.utils import get_config
 
         assert content_schemas["image_schema"] == schema_full_name(
-            "image_colpali_mv", STREAM_TENANT
+            IMAGE_SCHEMA, STREAM_TENANT
         )
 
-        colpali = shipped_profile(profile_type="image", embedding_type="multi_vector")
+        photos = shipped_profile(profile_type="image", embedding_type="single_vector")
         agent = ImageSearchAgent(
             deps=ImageSearchDeps(
                 vespa_endpoint=f"http://localhost:{vespa_instance['http_port']}",
                 tenant_id=STREAM_TENANT,
                 encoder_config=get_config(STREAM_TENANT, config_manager),
-                image_profile=colpali.profile_name,
-                image_schema=colpali.schema_name,
+                image_profile=photos.profile_name,
+                image_schema=photos.schema_name,
                 deployed_image_schema=content_schemas["image_schema_exists"],
                 schema_loader=schema_loader,
+                config_manager=config_manager,
+                backend_config=_backend_config(vespa_instance, config_manager),
             )
         )
 
@@ -927,7 +943,6 @@ class TestAudioAnalysisAgentStreaming:
             AudioAnalysisDeps,
             AudioSearchInput,
         )
-        from cogniverse_foundation.config.utils import get_config
 
         assert content_schemas["audio_schema"] == schema_full_name(
             "audio_content", STREAM_TENANT
@@ -942,12 +957,7 @@ class TestAudioAnalysisAgentStreaming:
                 tenant_id=STREAM_TENANT,
                 config_manager=config_manager,
                 schema_loader=schema_loader,
-                backend_config={
-                    "url": "http://localhost",
-                    "port": vespa_instance["http_port"],
-                    "config_port": vespa_instance["config_port"],
-                    "backend": get_config(STREAM_TENANT, config_manager).get("backend"),
-                },
+                backend_config=_backend_config(vespa_instance, config_manager),
             )
         )
 
@@ -987,7 +997,7 @@ class TestDocumentAgentStreaming:
         config_manager,
         schema_loader,
         dspy_lm,
-        tomoro_search_url,
+        video_search_url,
         content_schemas,
     ):
         from cogniverse_agents.document_agent import (
@@ -998,7 +1008,7 @@ class TestDocumentAgentStreaming:
         from cogniverse_foundation.config.utils import get_config
 
         assert content_schemas["document_schema"] == schema_full_name(
-            "document_visual", STREAM_TENANT
+            PAGE_SCHEMA, STREAM_TENANT
         )
 
         agent = DocumentAgent(
@@ -1007,9 +1017,11 @@ class TestDocumentAgentStreaming:
                 vespa_endpoint=f"http://localhost:{vespa_instance['http_port']}",
                 tenant_id=STREAM_TENANT,
                 encoder_config=get_config(STREAM_TENANT, config_manager),
-                visual_profile="test_colpali",
-                deployed_document_schemas=("document_visual",),
+                visual_profile="document_embeddinggemma2_sv",
+                deployed_document_schemas=(PAGE_SCHEMA,),
                 schema_loader=schema_loader,
+                config_manager=config_manager,
+                backend_config=_backend_config(vespa_instance, config_manager),
             )
         )
 
@@ -1076,7 +1088,7 @@ class TestA2AStreamingFullStack:
     """Full A2A protocol streaming: message/stream → SSE with real services."""
 
     def test_summarizer_streams_through_a2a(
-        self, streaming_a2a_client, tomoro_search_url
+        self, streaming_a2a_client, video_search_url
     ):
         """Real summarization via the configured LM streams through A2A protocol."""
         raw_events = _send_a2a_stream(
@@ -1176,7 +1188,7 @@ class TestA2AStreamingErrorContract:
         )
 
     def test_stream_error_event_names_agent_and_exception(
-        self, streaming_a2a_client, tomoro_search_url, monkeypatch
+        self, streaming_a2a_client, video_search_url, monkeypatch
     ):
         """An exception inside the agent surfaces as a terminal error event
         naming the leaf exception type and the agent — the ExceptionGroup

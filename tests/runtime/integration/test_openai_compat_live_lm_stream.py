@@ -43,6 +43,7 @@ import uvicorn
 
 from cogniverse_agents.summarizer_agent import SummarizerAgent, SummarizerDeps
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.memory.manager import affirm_memory_profile
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.inference_auth import (
@@ -70,15 +71,16 @@ from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.a2a_protocol import a2a_app
 from tests.utils.hermetic_llm import MODEL
 from tests.utils.vespa_docker import VespaDockerManager
+from tests.utils.vespa_test_helpers import TEXT_PROFILE
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS_DIR = REPO_ROOT / "configs" / "schemas"
 SHIPPED_CONFIG = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
-# The profile every tenant here grounds on: a text profile served by the
-# PyLate encoder sidecar, so a grounding search really runs against Vespa.
-GROUNDING_PROFILE = "document_text_semantic"
+# The profile every tenant here grounds on: the shipped text profile, served by
+# the text embedder, so a grounding search really runs against Vespa.
+GROUNDING_PROFILE = TEXT_PROFILE
 GROUNDING_PROFILE_DATA = SHIPPED_CONFIG["backend"]["profiles"][GROUNDING_PROFILE]
 GROUNDING_SCHEMA = GROUNDING_PROFILE_DATA["schema_name"]
 GROUNDING_EMBEDDING_SERVICE = GROUNDING_PROFILE_DATA["inference_services"]["embedding"]
@@ -357,7 +359,7 @@ def _tenant_backend(config_manager: ConfigManager, tenant_id: str):
 
 
 @pytest.fixture(scope="module")
-def dispatcher(stream_vespa, pylate_server):
+def dispatcher(stream_vespa, text_embedder_url):
     """Each tenant configures the document profile; the answering tenants'
     schema is deployed through the production path and holds no documents."""
     config_manager = ConfigManager(
@@ -370,7 +372,7 @@ def dispatcher(stream_vespa, pylate_server):
             backend_url="http://localhost",
             backend_port=stream_vespa["http_port"],
             inference_service_urls={
-                GROUNDING_EMBEDDING_SERVICE: pylate_server,
+                GROUNDING_EMBEDDING_SERVICE: text_embedder_url,
                 UNREACHABLE_EMBEDDING_SERVICE: f"http://127.0.0.1:{_free_port()}",
             },
         )
@@ -391,6 +393,8 @@ def dispatcher(stream_vespa, pylate_server):
             _tenant_backend(config_manager, tenant_id).schema_registry.deploy_schemas(
                 tenant_id, [GROUNDING_SCHEMA]
             )
+    # As startup does: the text embedder is deployed, so agents open memories.
+    affirm_memory_profile(config_manager)
     registry = AgentRegistry(tenant_id=TENANT_A, config_manager=config_manager)
     for name in (AGENT, REPORT_AGENT):
         shipped = SHIPPED_CONFIG["agents"][name]

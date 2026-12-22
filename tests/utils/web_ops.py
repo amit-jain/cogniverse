@@ -15,7 +15,7 @@ server's loop against ``REDIS_URL`` with the same task event store, as a
 worker pod runs it, so a cancelled job stops before it starts.
 
 ``serve_token_embedder`` answers the OpenAI ``/v1/embeddings`` contract the
-memory store's DenseOn client speaks, for hosts that cannot fetch DenseOn.
+memory store's text embedder speaks, for hosts that reach no model.
 ``memory_on_vespa`` builds a Mem0 manager per tenant on real Vespa behind a
 fault proxy, embedding with it.
 """
@@ -268,12 +268,12 @@ def register_tenant(tenant_id: str) -> str:
 
 
 EMBEDDING_DIMS = 768
-_PROMPT = re.compile(r"^(document|query): ")
+_PROMPT = re.compile(r"^(title: .*? \| text|task: search result \| query): ")
 
 
 def token_embedding(text: str) -> list[float]:
     """A unit vector summing one signed hashed axis per word of ``text``,
-    without the DenseOn prompt prefix: texts sharing words lie close."""
+    without the text model's prompt prefix: texts sharing words lie close."""
     vector = [0.0] * EMBEDDING_DIMS
     for word in re.findall(r"[a-z0-9]+", _PROMPT.sub("", text.lower())):
         digest = hashlib.sha256(word.encode()).digest()
@@ -361,7 +361,7 @@ def memory_on_vespa(
                 backend_config_port=vespa_instance["config_port"],
                 base_schema_name="agent_memories",
                 llm_model="memory-test-unused",
-                embedding_model="lightonai/DenseOn",
+                embedding_model="google/embeddinggemma-2",
                 llm_base_url="http://127.0.0.1:9",
                 embedder_base_url=embedder_url,
                 auto_create_schema=False,

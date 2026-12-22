@@ -206,7 +206,7 @@ class TestStartIngestionBodyContract:
             "/ingestion/start",
             json={
                 "video_dir": "/tmp/nonexistent",
-                "profile": "video_colpali_smol500_mv_frame",
+                "profile": "video_embeddinggemma2_sv_chunk_30s",
                 "tenant_id": "unregistered_xyz",
             },
         )
@@ -225,7 +225,7 @@ class TestStartIngestionBodyContract:
             "/ingestion/start",
             json={
                 "video_dir": "/tmp/nonexistent",
-                "profiles": ["video_colpali_smol500_mv_frame"],
+                "profiles": ["video_embeddinggemma2_sv_chunk_30s"],
                 "tenant_id": "unregistered_xyz",
             },
         )
@@ -506,7 +506,7 @@ class TestStartIngestionSuccess:
                 "/ingestion/start",
                 json={
                     "video_dir": str(tmp_path),
-                    "profile": "video_colpali_smol500_mv_frame",
+                    "profile": "video_embeddinggemma2_sv_chunk_30s",
                     "tenant_id": "acme:acme",
                     "content_type": "video",
                 },
@@ -551,7 +551,7 @@ class TestStartIngestionSuccess:
             "tenant_id": "acme:acme",
             "config_manager": cm,
             "schema_loader": sl,
-            "schema_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         }
         # The pipeline reports to the job's own task, which ends with the
         # recorded outcome.
@@ -593,7 +593,7 @@ class TestStartIngestionSuccess:
                 "/ingestion/start",
                 json={
                     "video_dir": str(tmp_path),
-                    "profile": "video_colpali_smol500_mv_frame",
+                    "profile": "video_embeddinggemma2_sv_chunk_30s",
                     "tenant_id": "acme:acme",
                     "content_type": "video",
                 },
@@ -648,7 +648,7 @@ class TestStartIngestionSuccess:
                 "/ingestion/start",
                 json={
                     "video_dir": str(tmp_path),
-                    "profile": "video_colpali_smol500_mv_frame",
+                    "profile": "video_embeddinggemma2_sv_chunk_30s",
                     "tenant_id": "acme",
                     "org_id": "bigcorp",
                     "content_type": "video",
@@ -789,7 +789,7 @@ async def test_partial_batch_failure_lands_in_job_status(
     events = await task_events.open_task(INGESTION, "j-partial", "acme:acme")
     req = ing.IngestionRequest(
         video_dir=str(tmp_path),
-        profile="video_colpali_smol500_mv_frame",
+        profile="video_embeddinggemma2_sv_chunk_30s",
         tenant_id="acme:acme",
         content_type="video",
     )
@@ -870,7 +870,7 @@ async def test_a_cancelled_job_ends_cancelled_after_its_outcome(
     await store.create("j-cancel")
     request = ing.IngestionRequest(
         video_dir=str(tmp_path),
-        profile="video_colpali_smol500_mv_frame",
+        profile="video_embeddinggemma2_sv_chunk_30s",
         tenant_id="acme:acme",
         content_type="video",
     )

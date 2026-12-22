@@ -261,7 +261,7 @@ def _video_payload(searched: str) -> Dict[str, Any]:
         "agent": "search_agent",
         "message": message,
         "results_count": 2,
-        "profile": "video_colpali_smol500_mv_frame",
+        "profile": "video_embeddinggemma2_sv_chunk_30s",
         "modality": "video",
         "results": [
             {
@@ -2806,7 +2806,9 @@ class TestEnsureMemoryForTenant:
     """
 
     def _system_config(self) -> SystemConfig:
-        return SystemConfig(inference_service_urls={"denseon": "http://denseon:8000"})
+        return SystemConfig(
+            inference_service_urls={"vllm_omni_embed": "http://omni:8000"}
+        )
 
     def test_initializes_memory_with_bare_model_name(self, orchestrator_agent):
         orchestrator_agent._config_manager.get_system_config = Mock(
@@ -2838,7 +2840,10 @@ class TestEnsureMemoryForTenant:
         kwargs = init.call_args.kwargs
         assert kwargs["llm_model"] == "google/gemma-4-e4b-it"
         assert kwargs["llm_base_url"] == "http://vllm-llm:8000/v1"
-        assert kwargs["embedder_base_url"] == "http://denseon:8000"
+        assert (kwargs["embedding_model"], kwargs["embedder_base_url"]) == (
+            "google/embeddinggemma-2",
+            "http://omni:8000",
+        )
         assert kwargs["tenant_id"] == "acme:prod"
         assert kwargs["agent_name"] == "orchestrator_agent"
 
@@ -2895,7 +2900,9 @@ class TestEnsureMemoryForTenant:
         config_manager = ConfigManager(store=store)
         affirm_memory_profile(config_manager)
         config_manager.set_system_config(
-            SystemConfig(inference_service_urls={"denseon": f"http://127.0.0.1:{port}"})
+            SystemConfig(
+                inference_service_urls={"vllm_omni_embed": f"http://127.0.0.1:{port}"}
+            )
         )
         orchestrator_agent._config_manager = config_manager
         llm = LLMConfig(

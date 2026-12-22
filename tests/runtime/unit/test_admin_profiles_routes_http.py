@@ -20,6 +20,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -27,6 +28,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from cogniverse_core.validation.profile_validator import ProfileValidator
 from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.config.manager import BackendProfileWrite, ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -47,16 +49,57 @@ _WRITTEN_VERSION = 12
 
 
 def test_profile_create_example_uses_deployed_visual_encoder_contract():
+    """The example embeds with the encoder and the schema the shipped default
+    video profile uses, so it can be created as it stands."""
     example = ProfileCreateRequest.model_json_schema()["example"]
+    shipped = json.loads(Path("configs/config.json").read_text())["backend"]
+    default = shipped["profiles"][shipped["default_profiles"]["video"]["profile"]]
 
-    assert example["embedding_model"] == "TomoroAI/tomoro-colqwen3-embed-4b"
-    assert example["schema_config"] == {
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-        "num_patches": 1024,
-        "embedding_dim": 320,
-        "binary_dim": 40,
+    assert {
+        key: example[key]
+        for key in (
+            "schema_name",
+            "embedding_model",
+            "embedding_type",
+            "model_loader",
+        )
+    } == {
+        key: default[key]
+        for key in (
+            "schema_name",
+            "embedding_model",
+            "embedding_type",
+            "model_loader",
+        )
     }
+    assert (
+        example["extra_config"]["inference_services"]["embedding"]
+        == default["inference_services"]["embedding"]
+        == "vllm_omni_embed"
+    )
+    assert example["schema_config"] == {
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "model_name": "google/embeddinggemma-2",
+        "embedding_dim": 768,
+        "binary_dim": 96,
+    }
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    request = ProfileCreateRequest(**example)
+    fields = request.model_dump(
+        exclude={"tenant_id", "deploy_schema", "embedding_type"}
+    )
+    assert (
+        ProfileValidator(
+            config_manager=ConfigManager(store=store),
+            schema_templates_dir=Path("configs/schemas"),
+        ).validate_profile(
+            BackendProfileConfig(**fields, embedding_type=example["embedding_type"]),
+            request.tenant_id,
+        )
+        == []
+    )
 
 
 def _profile(name: str, schema: str, embedding_model: str) -> BackendProfileConfig:

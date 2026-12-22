@@ -124,7 +124,7 @@ federation agents.
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
 | `search_agent` | yes | Multi-modal retrieval agent that searches Vespa across video/image/text/audio/document modalities with DSPy query rewriting and RRF ensemble fusion. |
-| `code_search_agent` | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance. |
+| `code_search_agent` | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance. |
 | `wiki_search_agent` | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance. |
 | `image_search_agent` | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes and image-to-image lookup. |
 | `document_agent` | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection. |
@@ -344,8 +344,8 @@ cluster. `modal token new` writes `~/.modal.toml`; `MODAL_TOKEN_ID` /
    `face_embed`):
 
    ```bash
-   cogniverse inference modal deploy denseon colbert_pylate
-   cogniverse inference modal warm denseon colbert_pylate   # prints each base URL
+   cogniverse inference modal deploy vllm_llm_student vllm_asr
+   cogniverse inference modal warm vllm_llm_student vllm_asr   # prints each base URL
    ```
 
 4. Point the chart at the printed endpoints: set
@@ -498,7 +498,7 @@ for tenant in acme:production globex:staging; do
     -H 'Content-Type: application/json' \
     -d "{\"tenant_id\": \"$tenant\"}"
   # Add every content profile the tenant needs, e.g.:
-  #   video_colpali_smol500_mv_frame image_colpali_mv document_text_semantic
+  #   video_colpali_smol500_mv_frame image_colpali_mv document_text_embeddinggemma2_sv
   for profile in video_colpali_smol500_mv_frame; do
     curl -sfX POST "$RUNTIME_URL/admin/profiles/$profile/deploy" \
       -H 'Content-Type: application/json' \
@@ -549,11 +549,14 @@ The schema names inside the schema JSON files do not include the
 | `image_colpali_mv_schema.json` | `image_colpali_mv` | `image_colpali_mv` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `image_embeddinggemma2_sv_schema.json` | `image_embeddinggemma2_sv` | `image_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 sign bits (96 bytes) | `_<tenant_id>` |
 | `audio_content_schema.json` | `audio_content` | `audio_clap_semantic` | laion/clap-htsat-unfused | 128 per token + 512 dense | `_<tenant_id>` |
+| `audio_clap_embeddinggemma2_schema.json` | `audio_clap_embeddinggemma2` | `audio_clap_embeddinggemma2` | laion/clap-htsat-unfused, google/embeddinggemma-2 | 512 dense + 768 dense | `_<tenant_id>` |
 | `audio_embeddinggemma2_schema.json` | `audio_embeddinggemma2` | `audio_embeddinggemma2` | google/embeddinggemma-2 | 768 dense | `_<tenant_id>` |
+| `document_text_embeddinggemma2_sv_schema.json` | `document_text_embeddinggemma2_sv` | `document_text_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
 | `document_text_schema.json` | `document_text` | `document_text_semantic` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
 | `document_text_pplx_schema.json` | `document_text_pplx` | `document_text_pplx` | perplexity-ai/pplx-embed-v1-0.6b | 1024 8-bit values | `_<tenant_id>` |
 | `document_visual_schema.json` | `document_visual` | `document_visual_colpali` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `lateon_mv_schema.json` | `lateon_mv` | `lateon_mv` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
+| `code_embeddinggemma2_sv_schema.json` | `code_embeddinggemma2_sv` | `code_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
 | `code_lateon_mv_schema.json` | `code_lateon_mv` | `code_lateon_mv` | lightonai/LateOn-Code-edge | 48 per token | `_<tenant_id>` |
 
 Knowledge/memory schemas (tenant-suffixed, bootstrap-deployed — no

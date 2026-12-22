@@ -46,6 +46,7 @@ from cogniverse_foundation.config.lm_deadline import (
     bound_lm_call_deadline,
 )
 from cogniverse_foundation.config.lm_endpoint_availability import (
+    NOT_SERVING_RECHECK_S,
     lm_endpoint_availability,
 )
 from cogniverse_foundation.config.lm_output_budget import budgeted_call_kwargs
@@ -56,6 +57,10 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     RoutingConfigUnified,
     SemanticRouterConfig,
+)
+from cogniverse_foundation.telemetry.request_degradation import (
+    Degradation,
+    collecting_degradations,
 )
 from cogniverse_foundation.telemetry.span_contract import (
     LLM_ENDPOINT_FAILED_FAST_ATTRIBUTE,
@@ -1073,6 +1078,77 @@ class TestAnUndeployedEndpointSkipsTheRewrite:
             QUERY_REWRITE_FAILED
         ] * 2
         assert len(upstream.arrivals) == 2 * (_ENDPOINT_RETRIES + 1)
+
+
+class TestADegradedRewriteIsRecordedForItsRequest:
+    """A search that ran on the original query names the rewrite's fallback
+    in its request's collection, with what failed."""
+
+    async def test_a_hung_rewrite_records_that_it_timed_out(self):
+        dispatcher, _, _, config_get = _dispatcher()
+        with (
+            patch("cogniverse_foundation.config.utils.get_config") as get_config,
+            dspy.context(lm=_HangingLM([{"enhanced_query": _REWRITTEN}])),
+            collecting_degradations() as collected,
+        ):
+            get_config.return_value = SimpleNamespace(get=config_get)
+            await dispatcher._execute_search_task(_QUERY, _TENANT, top_k=3)
+
+        assert collected == [
+            Degradation(
+                QUERY_REWRITE_TIMED_OUT, f"no rewrite within {_EXPECTED_BOUND_S:g} s"
+            )
+        ]
+
+    async def test_an_undeployed_endpoint_records_that_it_is_not_serving(self):
+        with _ScriptedUpstream([(0.0, 404)]) as upstream:
+            with (
+                _shipped_dispatch(_routed_rewrite_lm(upstream.api_base)) as (
+                    dispatcher,
+                    _,
+                    _,
+                ),
+                collecting_degradations() as collected,
+            ):
+                await dispatcher._execute_search_task(
+                    _unique("undeployed"), _TENANT, top_k=3
+                )
+
+        assert collected == [
+            Degradation(
+                QUERY_REWRITE_LM_NOT_SERVING,
+                "UpstreamNotServing: the model endpoint has nothing deployed for "
+                f"the routed model: tenant={_TENANT} tier=default "
+                f"routed_model={_REWRITE_MODEL} status=404 router_code=None "
+                f"endpoint={upstream.api_base} "
+                f"deadline_s={_SHIPPED_REWRITE_BOUND_S:.2f} failed_fast=False "
+                f"recheck_in_s={NOT_SERVING_RECHECK_S}",
+            )
+        ]
+
+    async def test_a_failing_endpoint_records_a_failed_rewrite(self):
+        with _ScriptedUpstream([(0.0, 503)]) as upstream:
+            with (
+                _shipped_dispatch(_routed_rewrite_lm(upstream.api_base)) as (
+                    dispatcher,
+                    _,
+                    _,
+                ),
+                collecting_degradations() as collected,
+            ):
+                await dispatcher._execute_search_task(
+                    _unique("failing"), _TENANT, top_k=3
+                )
+
+        assert collected == [
+            Degradation(
+                QUERY_REWRITE_FAILED,
+                "UpstreamUnavailable: the model endpoint did not answer: "
+                f"tenant={_TENANT} tier=default routed_model={_REWRITE_MODEL} "
+                f"status=503 router_code=None endpoint={upstream.api_base} "
+                f"deadline_s={_SHIPPED_REWRITE_BOUND_S:.2f}",
+            )
+        ]
 
 
 _CACHE_LOGGER = "cogniverse_foundation.config.lm_response_cache"

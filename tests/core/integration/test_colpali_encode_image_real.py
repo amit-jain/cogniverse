@@ -22,6 +22,7 @@ from PIL import Image
 from cogniverse_core.query.encoders import ColPaliFamilyQueryEncoder
 
 pytestmark = [
+    pytest.mark.colpali,
     pytest.mark.integration,
     pytest.mark.local_only,
     pytest.mark.requires_inference("vllm_colpali"),

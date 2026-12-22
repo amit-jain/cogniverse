@@ -39,6 +39,7 @@ from cogniverse_agents.entity_extraction_agent import (
     EntityExtractionModule,
     EntityExtractionOutput,
 )
+from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_agents.optimizer.artifact_manager import (
     BLOB_VERSION_DECISIONS,
     ArtifactManager,
@@ -502,7 +503,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )
@@ -609,7 +610,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )
@@ -707,7 +708,7 @@ def _selection_summary_in_pod(
                     os.environ.get("INFERENCE_SERVICE_URLS")
                 )
                 embedder_url = (
-                    inference_service_urls.get("denseon")
+                    inference_service_urls.get("vllm_omni_embed")
                     if inference_service_urls is not None
                     else None
                 )
@@ -3138,15 +3139,12 @@ class TestWorkflowOptimization:
         # retrieval agent is the planner LM's free choice (a deep_research plan
         # retrieves via its internal search dispatch just as a search_agent
         # plan does), so the performer set derives from the shipped config's
-        # own capability vocabulary, never a hardcoded roster.
+        # own capability vocabulary, never a hardcoded roster. It must equal
+        # the runtime's per-source retrieval agents plus deep_research.
         retrieval_performers = _retrieval_performing_agents_in_shipped_config()
-        assert retrieval_performers == {
-            "search_agent",
-            "image_search_agent",
-            "audio_analysis_agent",
-            "document_agent",
-            "deep_research_agent",
-        }, retrieval_performers
+        assert retrieval_performers == (
+            set(RETRIEVAL_AGENT_OF_SOURCE.values()) | {"deep_research_agent"}
+        ), retrieval_performers
         assert executed & retrieval_performers, compare_demo
         # ... and synthesize (the query's explicit "then summarize / write a
         # guide" step ran a report/summary agent) ...
@@ -4658,7 +4656,7 @@ class TestProfileLabelRetrievalOutage:
         # Exactly the encoders the candidate profiles query through; every
         # other service keeps the deployment's endpoint.
         assert redirected == services, (redirected, services, deployed)
-        assert services == ["vllm_colpali"], services
+        assert services == ["vllm_omni_embed"], services
 
         label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
@@ -5518,7 +5516,7 @@ class TestArtifactLoadingRoundTrip:
         # strategy (maxSurge=25%, maxUnavailable=25%) it tries to bring
         # up a second 8Gi runtime pod alongside the current one before
         # killing the old. On a memory-pinned k3d laptop (node ~98% of
-        # 48Gi allocated by colpali+llm+vespa+runtime) the surge pod
+        # 48Gi allocated by embed+llm+vespa+runtime) the surge pod
         # never schedules and the rollout times out.
         #
         # ``kubectl delete pod`` replaces 1:1 — the existing pod is
@@ -5563,7 +5561,7 @@ class TestArtifactLoadingRoundTrip:
         # Wait for the replacement pod to be Ready. The deployment
         # controller schedules a new pod almost immediately after the
         # delete; the 60s readiness initialDelaySeconds + schema reload
-        # + colpali probe means /health/live takes ~2 min to respond.
+        # + embedding probe means /health/live takes ~2 min to respond.
         # While the new pod is starting uvicorn can briefly accept a TCP
         # connection through the k3d nginx proxy and then close it before
         # any HTTP response — that surfaces as RemoteProtocolError, not

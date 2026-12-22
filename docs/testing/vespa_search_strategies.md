@@ -120,11 +120,14 @@ The 14 strategy names above are not implemented identically by every schema — 
 | EmbeddingGemma 2 sv_chunk (no description field) | `video_embeddinggemma2_sv_chunk_6s` | 9 of the 14 (`bm25_only`, `float_float`, `binary_binary`, `float_binary`, `phased`, `hybrid_float_bm25`, `hybrid_binary_bm25`, `hybrid_bm25_binary`, `hybrid_bm25_float`) + `default`; `bm25_no_description` and all `*_no_description` hybrids are absent because there is no description field to exclude |
 | EmbeddingGemma 2 image, sign bits only | `image_embeddinggemma2_sv` | 5 of the 14 (`bm25_only`, `binary_binary`, `float_binary`, `phased`, `hybrid_binary_bm25`) + `default`; the schema stores no float vector, so every strategy that scores one is absent |
 | EmbeddingGemma 2 sv_chunk, sign bits only | `video_embeddinggemma2_sv_chunk_30s` | 6 of the 14 (`bm25_only`, `binary_binary`, `float_binary`, `phased`, `hybrid_binary_bm25`, `hybrid_bm25_binary`) + `default`; the schema stores no float vector, so every strategy that scores one is absent |
+| EmbeddingGemma 2 text (`document_text_embeddinggemma2_sv` schema) | `document_text_embeddinggemma2_sv` | `float_float`, `bm25_only`, `hybrid_float_bm25`; no `default` |
+| EmbeddingGemma 2 code (`code_embeddinggemma2_sv` schema) | `code_embeddinggemma2_sv` | `float_float`, `bm25_only`, `hybrid_float_bm25`; no `default` |
 | LateOn text (`document_text` schema) | `document_text_semantic` | 7 of the 14 (`bm25_only`, `float_float`, `binary_binary`, `float_binary`, `phased`, `hybrid_float_bm25`, `hybrid_binary_bm25`) + `default`; no `hybrid_bm25_binary`/`hybrid_bm25_float` or `*_no_description` variants |
 | pplx-embed text, 8-bit values (`document_text_pplx` schema) | `document_text_pplx` | `bm25_only` and two of its own: `int8_int8` (nearest windows by cosine of the 8-bit query and stored vectors) and `hybrid_int8_bm25` (that closeness plus `nativeRank` of title, text and headings); no `default` |
 | LateOn document (`lateon_mv` schema) | `lateon_mv` | `bm25_only`, `float_float`, `float_binary`, `hybrid_binary_bm25`, `hybrid_float_bm25` + `default`; the visual-search-only strategy is named `binary_only`, **not** `binary_binary` |
 | LateOn code (`code_lateon_mv` schema) | `code_lateon_mv` | Only 3: `float_float`, `bm25_only`, `hybrid_float_bm25` — no `default`, no binary/phased/no-description variants |
-| Knowledge graph (`knowledge_graph` schema) | used internally by `GraphManager`, not exposed as a `backend.profiles` entry | `bm25_only`, `float_float`, `hybrid_binary_bm25`, `hybrid_float_bm25` + `default`; like `lateon_mv`, the binary-only strategy is named `binary_only` |
+| Knowledge graph (`knowledge_graph` schema) | used internally by `GraphManager`, not exposed as a `backend.profiles` entry | `hybrid_text_bm25` (closeness to `text_embedding` plus `nativeRank`), which `GraphManager` searches with; and on the LateOn token fields `float_float`, `hybrid_binary_bm25`, `hybrid_float_bm25`, `binary_only`; `bm25_only` + `default` |
+| Audio (`audio_clap_embeddinggemma2` schema) | `audio_clap_embeddinggemma2` | `transcript_search`, `acoustic_similarity`, `semantic_float` (closeness of the transcript vector), `hybrid_semantic_bm25`, `hybrid_acoustic_bm25` + `default` |
 | Audio (`audio_content` schema) | `audio_clap_semantic` | Entirely different naming: `transcript_search` (BM25 on `audio_title`/`audio_transcript`), `acoustic_similarity` (CLAP acoustic embedding, `closeness()`), `semantic_float`/`semantic_binary` (ColBERT-style token embeddings), `phased_semantic`, `hybrid_semantic_bm25`, `hybrid_acoustic_bm25` + `default` |
 | Audio (`audio_embeddinggemma2` schema) | `audio_embeddinggemma2` | `transcript_search`, `acoustic_similarity`, `hybrid_acoustic_bm25` + `default` |
 
@@ -180,7 +183,7 @@ All BM25 strategies use fieldsets to search across:
 ### Embedding Types
 - **Multi-vector float** (ColPali/ColQwen): `tensor<bfloat16>(patch{}, v[D])` where D is embedding dimension (320 for ColPali/ColQwen via `TomoroAI/tomoro-colqwen3-embed-4b`)
 - **Multi-vector binary** (ColPali/ColQwen): `tensor<int8>(patch{}, v[B])` where B = D/8 (40 for ColPali/ColQwen)
-- **Single-vector float** (EmbeddingGemma 2 sv_chunk): `tensor<float>(v[768])` — no patch dimension
+- **Single-vector float** (EmbeddingGemma 2 sv_chunk, `document_text_embeddinggemma2_sv`, `code_embeddinggemma2_sv`, the transcripts of `audio_clap_embeddinggemma2` and `knowledge_graph.text_embedding`): `tensor<float>(v[768])` — no patch dimension
 - **Single-vector binary** (EmbeddingGemma 2 sv_chunk): `tensor<int8>(v[96])` — no patch dimension
 - **Multi-vector token** (LateOn family — `lateon_mv`, `document_text`, `code_lateon_mv`): `tensor<bfloat16>(token{}, v[D])` where D is 128 (`lightonai/LateOn`) or 48 (`lightonai/LateOn-Code-edge`); binary counterpart `tensor<int8>(token{}, v[D/8])`
 
@@ -240,17 +243,17 @@ results = backend.search({
 ```
 
 ### Multi-Modal Support
-`query_dict["type"]` is matched against each profile's `type` value (`cogniverse_sdk.document.ContentType` enumerates VIDEO, AUDIO, IMAGE, TEXT, DATAFRAME, DOCUMENT, but the field is a plain string — `backend.profiles` also declares a `code` type for `code_lateon_mv` that is outside the enum). Coverage per type, using the strategy set that schema family actually implements (see [Schema Family Coverage](#schema-family-coverage)):
+`query_dict["type"]` is matched against each profile's `type` value (`cogniverse_sdk.document.ContentType` enumerates VIDEO, AUDIO, IMAGE, TEXT, DATAFRAME, DOCUMENT, but the field is a plain string — `backend.profiles` also declares a `code` type that is outside the enum). Coverage per type, using the strategy set that schema family actually implements (see [Schema Family Coverage](#schema-family-coverage)):
 
 - VIDEO: Frame/chunk-level visual search with temporal context — ColPali/ColQwen (14 strategies) or EmbeddingGemma 2 (9 strategies)
 
-- AUDIO: Transcript search (`transcript_search`, BM25) plus CLAP acoustic and ColBERT-style semantic embedding strategies — named differently from the 14-strategy set
+- AUDIO: Transcript search (`transcript_search`, BM25) plus CLAP acoustic and transcript embedding strategies (one EmbeddingGemma 2 vector per window, or LateOn token vectors) — named differently from the 14-strategy set
 
 - IMAGE: Visual embedding search via ColPali/ColQwen (`image_colpali_mv`, 7 of the 14 strategies) or EmbeddingGemma 2 sign bits (`image_embeddinggemma2_sv`, 5 of the 14)
 
-- DOCUMENT: Visual (ColPali page-as-image, `document_visual_colpali`) or text (LateOn, `document_text_semantic`/`lateon_mv`, reduced strategy set; pplx-embed 8-bit, `document_text_pplx`) search, or hybrid of both
+- DOCUMENT: Visual (ColPali page-as-image, `document_visual_colpali`) or text (EmbeddingGemma 2, `document_text_embeddinggemma2_sv`, three strategies; LateOn, `document_text_semantic`/`lateon_mv`, reduced strategy set; pplx-embed 8-bit, `document_text_pplx`) search, or hybrid of both
 
-- CODE: LateOn-Code-edge token embeddings (`code_lateon_mv`) — only `float_float`, `bm25_only`, `hybrid_float_bm25`
+- CODE: one EmbeddingGemma 2 vector per chunk (`code_embeddinggemma2_sv`) or LateOn-Code-edge token embeddings (`code_lateon_mv`) — only `float_float`, `bm25_only`, `hybrid_float_bm25`
 
 - TEXT / DATAFRAME: `ContentType` values exist for these but no `backend.profiles` entry in `configs/config.json` currently targets them; a schema deployed for either type would resolve strategies the same way as the other families above
 

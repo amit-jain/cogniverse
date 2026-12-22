@@ -3,15 +3,17 @@
 Backed by the project-wide ``shared_memory_vespa`` container; the
 ``graph_vespa`` fixture co-deploys the tenant-scoped knowledge_graph schema
 through the canonical SchemaRegistry pathway and exercises the full
-extract → upsert → query round-trip against real multi-vector embeddings.
+extract → upsert → query round-trip against real embeddings.
 """
 
 import json
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 import requests
 
@@ -174,7 +176,7 @@ def graph_vespa(shared_memory_vespa):
 
 
 @pytest.fixture(scope="module")
-def graph_manager(graph_vespa, pylate_server):
+def graph_manager(graph_vespa, served_text_embedder):
     """GraphManager wired to the test Vespa via the production VespaBackend
     (BackendRegistry path) and the real PyLate /pooling server."""
     from pathlib import Path
@@ -218,7 +220,7 @@ def graph_manager(graph_vespa, pylate_server):
         backend_resolver=resolve_backend,
         tenant_id=TENANT_ID,
         schema_name=GRAPH_SCHEMA,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
     try:
         yield manager, http_port
@@ -310,6 +312,104 @@ class TestGraphVespaUpsert:
         assert edge.get("relation") == "calls"
         assert edge.get("provenance") == "EXTRACTED"
         assert edge.get("target_node_id") == "edgetarget"
+
+    @staticmethod
+    def _shared_node(source: str, evidence: str) -> ExtractionResult:
+        return ExtractionResult(
+            source_doc_id=source,
+            nodes=[
+                Node(
+                    tenant_id=TENANT_ID,
+                    name="Shared Kitchen Window",
+                    description=f"named by {source}",
+                    mentions=[
+                        _test_mention(
+                            source_doc_id=source,
+                            segment_id="seg_0",
+                            modality="document",
+                            evidence_span=evidence,
+                        )
+                    ],
+                )
+            ],
+        )
+
+    @staticmethod
+    def _stored_mentions(port: int) -> list:
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        response = requests.get(url, timeout=10)
+        assert response.status_code == 200, response.text
+        return [
+            (mention["source_doc_id"], mention["evidence_span"])
+            for mention in json.loads(response.json()["fields"]["mentions"])
+        ]
+
+    def test_a_node_keeps_the_mentions_of_every_source_naming_it(self, graph_manager):
+        """A second source naming a stored entity adds its mention; a source
+        indexed again replaces its own and no other's."""
+        manager, port = graph_manager
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        requests.delete(url, timeout=10).raise_for_status()
+        persisted = {"nodes_upserted": 1, "edges_upserted": 0, "failed_ids": []}
+
+        assert manager.upsert(self._shared_node("a.txt", "a window")) == persisted
+        assert manager.upsert(self._shared_node("b.txt", "the window")) == persisted
+        assert self._stored_mentions(port) == [
+            ("a.txt", "a window"),
+            ("b.txt", "the window"),
+        ]
+
+        assert manager.upsert(self._shared_node("a.txt", "one window")) == persisted
+        assert self._stored_mentions(port) == [
+            ("b.txt", "the window"),
+            ("a.txt", "one window"),
+        ]
+        stored = requests.get(url, timeout=10).json()["fields"]
+        assert (stored["name"], stored["description"]) == (
+            "Shared Kitchen Window",
+            "named by a.txt",
+        )
+        assert len(stored["text_embedding"]["values"]) == 768
+
+    @pytest.mark.parametrize("stored_before", [False, True])
+    def test_concurrent_sources_naming_one_entity_each_keep_their_mention(
+        self, graph_manager, stored_before, monkeypatch
+    ):
+        """Eight sources write the node together, every one having read it
+        before any wrote."""
+        manager, port = graph_manager
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        requests.delete(url, timeout=10).raise_for_status()
+        first = [("first.txt", "a window")] if stored_before else []
+        for source, evidence in first:
+            manager.upsert(self._shared_node(source, evidence))
+
+        backend_type = type(manager.backend_resolver())
+        read = backend_type.get_document_fields
+        together = threading.Barrier(8)
+        waited = threading.local()
+
+        def read_together(self, *args, **kwargs):
+            fields = read(self, *args, **kwargs)
+            if not getattr(waited, "done", False):
+                waited.done = True
+                together.wait(timeout=60)
+            return fields
+
+        monkeypatch.setattr(backend_type, "get_document_fields", read_together)
+        sources = [(f"s{index}.txt", f"window {index}") for index in range(8)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda source: manager.upsert(self._shared_node(*source)), sources
+                )
+            )
+
+        assert (
+            results
+            == [{"nodes_upserted": 1, "edges_upserted": 0, "failed_ids": []}] * 8
+        )
+        assert sorted(self._stored_mentions(port)) == sorted(first + sources)
 
     def test_upsert_merges_duplicate_nodes(self, graph_manager):
         """Two nodes with the same normalized name get merged into one document
@@ -648,12 +748,18 @@ def graph_query_backend(graph_vespa, shared_memory_vespa):
         backend.close()
 
 
+_UNIT_VECTOR = [1.0] + [0.0] * 767
+
+
+class _FixedEncoder:
+    def encode(self, texts, is_query=False, titles=None):
+        return np.asarray(_UNIT_VECTOR, dtype=np.float32)
+
+
 @pytest.mark.integration
 class TestSearchNodesRealVespa:
-    """search_nodes runs its real /search/ MaxSim+bm25 query and returns the
-    node, rather than silently falling back to the substring _visit. Previously
-    this path had only a pylate-sidecar-gated (usually skipped) test plus a unit
-    test asserting the YQL string — nothing proved the real query executes."""
+    """search_nodes runs its real /search/ vector+bm25 query and returns the
+    node, rather than silently falling back to the substring _visit."""
 
     def _feed_node(self, port, doc_id, name, description):
         fields = {
@@ -662,8 +768,7 @@ class TestSearchNodesRealVespa:
             "doc_type": "node",
             "name": name,
             "description": description,
-            "embedding": {"blocks": {"0": [0.1] * 128}},
-            "embedding_binary": {"blocks": {"0": [1] * 16}},
+            "text_embedding": _UNIT_VECTOR,
         }
         r = requests.post(_doc_url(port, doc_id), json={"fields": fields}, timeout=15)
         assert r.status_code in (200, 201), r.text[:300]
@@ -693,13 +798,9 @@ class TestSearchNodesRealVespa:
         # __new__ skips __init__; the /search/ query path needs the session.
         mgr._http = requests.Session()
 
-        # Controlled query blocks bypass the pylate encoder — the encoder
-        # output is exercised elsewhere; here we cover the Vespa query path.
-        monkeypatch.setattr(
-            mgr,
-            "_encode_query_blocks",
-            lambda q: ({"0": [0.1] * 128}, {"0": [1] * 16}),
-        )
+        # A fixed query vector: the encoder is exercised elsewhere; here we
+        # cover the Vespa query path.
+        mgr._encoder = _FixedEncoder()
 
         # The fallback only does substring name matching; "radioactivity" is in
         # the description, not the name, so a fallback would miss it. Asserting
@@ -726,7 +827,8 @@ class TestSearchNodesRealVespa:
     def test_search_nodes_survives_conflicting_query_tensor_schema(
         self, graph_vespa, shared_memory_vespa, graph_query_backend, monkeypatch
     ):
-        """Restrict rank inputs to graph qtb[16] despite the video chunk qtb[96]."""
+        """Rank inputs are read from the graph schema, not from the video chunk
+        schema that ranks with other inputs."""
         from tests.utils.vespa_test_helpers import deploy_tenant_schema
 
         deploy_tenant_schema(
@@ -766,11 +868,7 @@ class TestSearchNodesRealVespa:
         mgr._resolve_backend = lambda: graph_query_backend
         # __new__ skips __init__; the /search/ query path needs the session.
         mgr._http = requests.Session()
-        monkeypatch.setattr(
-            mgr,
-            "_encode_query_blocks",
-            lambda q: ({"0": [0.1] * 128}, {"0": [1] * 16}),
-        )
+        mgr._encoder = _FixedEncoder()
 
         visit_calls = []
         real_visit = mgr._visit
@@ -784,8 +882,8 @@ class TestSearchNodesRealVespa:
         results = mgr.search_nodes("analytical engine program", top_k=10)
 
         assert visit_calls == [], (
-            "search_nodes fell back to _visit — the conflicting query(qtb) "
-            "declaration leaked into the graph query (model.restrict missing)"
+            "search_nodes fell back to _visit — the video chunk schema's query "
+            "inputs leaked into the graph query (model.restrict missing)"
         )
         names = [r.get("name") for r in results]
         assert names == ["Ada Lovelace"]

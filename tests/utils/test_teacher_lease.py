@@ -495,15 +495,13 @@ class TestTeacherRunPlan:
         assert plan.paused == (
             ScaleStep("cogniverse-ingestor", 2),
             ScaleStep("cogniverse-vllm-llm-pro", 1),
-            ScaleStep("cogniverse-vllm-omni-embed", 1),
             ScaleStep("cogniverse-vllm-asr", 1),
-            ScaleStep("cogniverse-code-colbert-pylate", 1),
+            ScaleStep("cogniverse-pplx-page-embed", 1),
         )
         assert plan.services == (
             "vllm_llm_pro",
-            "vllm_omni_embed",
             "vllm_asr",
-            "code_colbert_pylate",
+            "pplx_page_embed",
         )
         pause = plan.make_room[0][0]
         assert (pause.module, pause.config_map, pause.config_key) == (
@@ -524,9 +522,8 @@ class TestTeacherRunPlan:
             GoneStep(f"app.kubernetes.io/instance=cogniverse,{component}", 1800)
             for component in (
                 "app.kubernetes.io/component=inference-vllm_llm_pro",
-                "app.kubernetes.io/component=inference-vllm_omni_embed",
                 "app.kubernetes.io/component=inference-vllm_asr",
-                "app.kubernetes.io/component=inference-code_colbert_pylate",
+                "app.kubernetes.io/component=inference-pplx_page_embed",
             )
         )
         assert plan.make_room[-1] == (ReadyStep("cogniverse-vllm-llm-teacher", 1800),)

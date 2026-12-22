@@ -68,6 +68,10 @@ BOOT_TIMEOUT_S = 600
 STOP_TIMEOUT_S = 120
 # How long a new connection may wait in a worker's accept queue.
 ACCEPT_TIMEOUT_S = 30
+# A worker's writer threads write a record it logged while serving a request
+# soon after the response; the longest single log write measured on the test
+# host took 0.49 s.
+LOG_WRITE_TIMEOUT_S = 10
 _TCP_LISTEN = "0A"
 SHIPPED_PROFILES = json.loads((ROOT / "configs/config.json").read_text())["backend"][
     "profiles"
@@ -83,6 +87,15 @@ def _records(log: Path, logger: str, level: str) -> list[str]:
         for line in log.read_text().splitlines()
         if len(fields := line.split(" - ", 3)) == 4 and fields[1:3] == [logger, level]
     ]
+
+
+def _settled(read, expected, timeout_s: float = LOG_WRITE_TIMEOUT_S):
+    """``read()`` once it returns ``expected``, or its last answer when
+    ``timeout_s`` passes first."""
+    deadline = time.monotonic() + timeout_s
+    while (found := read()) != expected and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return found
 
 
 def _started_worker_pids(log: Path) -> list[int]:
@@ -235,7 +248,13 @@ def _runtime(
     extra_env: dict[str, str] | None = None,
     *,
     embedder_env: dict[str, str],
+    stdout: int | None = None,
 ):
+    """The image's command serving on a free port, its output in ``<name>.log``.
+
+    ``stdout`` is a descriptor the runtime writes its output to instead, for a
+    caller that copies that output into the log itself.
+    """
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -256,11 +275,19 @@ def _runtime(
         COGNIVERSE_MEMORY_LIFECYCLE_DISABLED="1",
         LOG_LEVEL="INFO",
         PYTHONUNBUFFERED="1",
-        **embedder_env,
-        **(extra_env or {}),
+        # Stated on every start: a runtime keeps the URLs of its last start in
+        # the store, and another test's embedder is gone by now.
+        **{
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": embedder_env["COGNIVERSE_SEMANTIC_EMBED_URL"]}
+            ),
+            **embedder_env,
+            **(extra_env or {}),
+        },
     )
     log = tmp_path / f"{name}.log"
-    with log.open("w") as output:
+    with contextlib.ExitStack() as owned:
+        output = stdout if stdout is not None else owned.enter_context(log.open("w"))
         process = subprocess.Popen(
             command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT
         )
@@ -445,7 +472,7 @@ def _conversation_rows(
 
 def _conversation_tenant(shared_vespa) -> tuple[str, str]:
     """A tenant of its own whose memory schema is deployed, and whose one
-    profile embeds through DenseOn but whose schema is never deployed; returns
+    profile embeds through the text embedder but whose schema is never deployed; returns
     the tenant and the summarizer's fixed answer for it."""
     tenant_id = f"workers{uuid.uuid4().hex[:8]}:unit"
     config_manager = make_config_manager(shared_vespa)
@@ -460,7 +487,7 @@ def _conversation_tenant(shared_vespa) -> tuple[str, str]:
             UNDEPLOYED_PROFILE,
             {
                 **SHIPPED_PROFILES[UNDEPLOYED_PROFILE],
-                "inference_services": {"embedding": "denseon"},
+                "inference_services": {"embedding": "vllm_omni_embed"},
             },
         ),
         tenant_id=tenant_id,
@@ -489,7 +516,7 @@ class TestConversationAcrossWorkers:
         redis_url,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """Consecutive turns of one context alternate between the workers; each
@@ -501,7 +528,9 @@ class TestConversationAcrossWorkers:
         # and stay below the turn count that files a wiki page.
         queries = [f"summarize turn {index}" for index in range(3)]
         env = {
-            "INFERENCE_SERVICE_URLS": json.dumps({"denseon": shared_denseon}),
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": text_embedder_url}
+            ),
             "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
         }
         with _runtime(
@@ -600,7 +629,7 @@ class TestOneStateClientPerWorker:
         own_redis,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """Agent registrations and conversation turn order come from one
@@ -612,7 +641,9 @@ class TestOneStateClientPerWorker:
         context_id = f"pool-{uuid.uuid4().hex}"
         agent = f"pool_agent_{uuid.uuid4().hex[:8]}"
         env = {
-            "INFERENCE_SERVICE_URLS": json.dumps({"denseon": shared_denseon}),
+            "INFERENCE_SERVICE_URLS": json.dumps(
+                {"vllm_omni_embed": text_embedder_url}
+            ),
             "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
         }
         with _runtime(
@@ -691,23 +722,23 @@ class TestWorkflowAcrossWorkers:
         redis_url,
         vespa_instance,
         shared_vespa,
-        shared_denseon,
+        text_embedder_url,
         semantic_embedder_env,
     ):
         """A deep-research run on one worker is held at its memory search (its
-        embedding request to DenseOn waits at a gate). The other worker streams
+        embedding request waits at a gate). The other worker streams
         its events and records a cancellation; once the search returns, the
         run stops at its next phase boundary on the first worker, and the
         stream on the second ends with the cancellation."""
         tenant_id, _ = _conversation_tenant(shared_vespa)
         workflow_id = f"wf-cross-{uuid.uuid4().hex}"
-        denseon = urlsplit(shared_denseon)
+        embedder = urlsplit(text_embedder_url)
         with HTTPFaultProxy(
-            lambda path: f"{denseon.scheme}://{denseon.netloc}", hold_s=60
+            lambda path: f"{embedder.scheme}://{embedder.netloc}", hold_s=60
         ) as proxy:
             env = {
                 "INFERENCE_SERVICE_URLS": json.dumps(
-                    {"denseon": f"http://127.0.0.1:{proxy.port}{denseon.path}"}
+                    {"vllm_omni_embed": f"http://127.0.0.1:{proxy.port}{embedder.path}"}
                 ),
                 "VESPA_CONFIG_PORT": str(vespa_instance["config_port"]),
             }
@@ -1549,9 +1580,7 @@ class TestSharedStateOutage:
             ),
         )
         assert down == [unavailable] * WORKERS
-        assert sorted(
-            _records(log, "cogniverse_runtime.http_errors", "ERROR")
-        ) == sorted(
+        logged_errors = sorted(
             [
                 "agent_registry_unavailable: AgentRegistryUnavailableError: "
                 "shared agent registry unavailable: read version",
@@ -1561,6 +1590,15 @@ class TestSharedStateOutage:
                 "ingestion job store unavailable: read job any-job",
             ]
             * WORKERS
+        )
+        assert (
+            _settled(
+                lambda: sorted(
+                    _records(log, "cogniverse_runtime.http_errors", "ERROR")
+                ),
+                logged_errors,
+            )
+            == logged_errors
         )
         # Six requests, each bounded by the shared-state client's command timeout.
         assert elapsed < 6 * SHARED_STATE_REDIS_TIMEOUT_SECONDS + 10, elapsed

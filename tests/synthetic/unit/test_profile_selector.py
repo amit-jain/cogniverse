@@ -20,6 +20,7 @@ from cogniverse_synthetic.profile_selector import (
 )
 from cogniverse_synthetic.registry import OPTIMIZER_REGISTRY
 from cogniverse_synthetic.utils import profile_can_ground_topic
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 
 pytestmark = pytest.mark.unit
 
@@ -90,7 +91,7 @@ def _workflow_video_profile_name() -> str:
 
     scored_profiles: list[tuple[float, str]] = []
     for profile_name, profile_config in config["backend"]["profiles"].items():
-        if profile_config.get("type") != "video":
+        if profile_config.get("type") != "video" or profile_name in COLPALI_PROFILES:
             continue
         score, _ = score_profile_with_configured_rules(
             workflow_rules, profile_name, profile_config
@@ -150,18 +151,67 @@ def test_profile_groundability_is_derived_from_configured_schema_roles() -> None
         name: _shipped_backend_profile(name)
         for name in (
             "document_text_semantic",
-            "document_visual_colpali",
-            "image_colpali_mv",
+            "document_pplx_page_mv",
+            "image_embeddinggemma2_sv",
         )
     }
 
     assert profile_can_ground_topic(profiles["document_text_semantic"]) is True
-    assert profile_can_ground_topic(profiles["document_visual_colpali"]) is False
-    assert profile_can_ground_topic(profiles["image_colpali_mv"]) is False
+    assert profile_can_ground_topic(profiles["document_pplx_page_mv"]) is False
+    assert profile_can_ground_topic(profiles["image_embeddinggemma2_sv"]) is False
 
 
 def test_workflow_video_profile_is_the_configured_top_scorer() -> None:
-    assert _workflow_video_profile_name() == "video_colqwen_omni_mv_chunk_30s"
+    assert _workflow_video_profile_name() == "video_embeddinggemma2_sv_chunk_6s"
+
+
+# The profiles a tenant on the shipped defaults can search, in the order the
+# tenant's profiles are offered: audio first.
+SERVED_DEFAULTS = (
+    "audio_clap_embeddinggemma2",
+    "document_text_embeddinggemma2_sv",
+    "image_embeddinggemma2_sv",
+    "video_embeddinggemma2_sv_chunk_6s",
+    "video_embeddinggemma2_sv_chunk_30s",
+)
+
+
+@pytest.mark.parametrize("optimizer", ["profile", "routing"])
+async def test_shipped_rules_pick_the_profile_with_descriptions_and_speech(
+    optimizer,
+) -> None:
+    """The video profile that stores descriptions and transcripts is the
+    richest source of a query; a model's name scores nothing."""
+    config = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+    profiles = {name: config["backend"]["profiles"][name] for name in SERVED_DEFAULTS}
+
+    selected, reasoning = await ProfileSelector(
+        generator_config=_live_generator_config()
+    ).select_profiles(optimizer, optimizer, profiles, max_profiles=1)
+
+    assert selected == ["video_embeddinggemma2_sv_chunk_30s"]
+    assert reasoning == (
+        f"Rule-based selection for {optimizer}. Selected 1 profiles: "
+        "video_embeddinggemma2_sv_chunk_30s (score: 4.00): rich descriptions, "
+        "text content"
+    )
+
+
+async def test_shipped_cross_modal_rules_pair_described_video_with_audio() -> None:
+    """One profile per modality, the video one that stores descriptions: the
+    six-second profile stores none, and a clip's speech is also the audio
+    profile's, so the two would share the only text either has."""
+    config = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+    profiles = {name: config["backend"]["profiles"][name] for name in SERVED_DEFAULTS}
+
+    selected, _ = await ProfileSelector(
+        generator_config=_live_generator_config()
+    ).select_profiles("cross_modal", "cross_modal", profiles, max_profiles=2)
+
+    assert selected == [
+        "video_embeddinggemma2_sv_chunk_30s",
+        "audio_clap_embeddinggemma2",
+    ]
 
 
 def test_rule_selection_rejects_missing_generator_config() -> None:
@@ -282,16 +332,18 @@ def test_selection_prompt_uses_the_configured_profile_description() -> None:
         optimizer_name="profile",
         optimizer_task="select a visual profile",
         available_profiles={
-            "video_colpali_smol500_mv_frame": {
-                "description": "Tomoro visual embeddings with 320 dimensions.",
-                "embedding_type": "multi_vector",
-                "schema_name": "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s": {
+                "description": "EmbeddingGemma 2 clip embeddings with 768 dimensions.",
+                "embedding_type": "single_vector",
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
             }
         },
         max_profiles=1,
     )
 
-    assert "Description: Tomoro visual embeddings with 320 dimensions." in prompt
+    assert (
+        "Description: EmbeddingGemma 2 clip embeddings with 768 dimensions." in prompt
+    )
     assert "128-dim" not in prompt
 
 
@@ -305,8 +357,8 @@ def test_selection_prompt_rejects_a_profile_without_description() -> None:
             optimizer_task="select an image profile",
             available_profiles={
                 "image_profile": {
-                    "embedding_type": "multi_vector",
-                    "schema_name": "image_colpali_mv",
+                    "embedding_type": "single_vector",
+                    "schema_name": "image_embeddinggemma2_sv",
                 }
             },
             max_profiles=1,
@@ -314,27 +366,57 @@ def test_selection_prompt_rejects_a_profile_without_description() -> None:
 
 
 def test_model_family_matches_only_delimited_tokens() -> None:
-    assert ProfileSelector._model_family("video_colpali_smol500_mv_frame") == "colpali"
-    assert ProfileSelector._model_family("video_colpaliish_mv_frame") == (
-        "video_colpaliish_mv_frame"
+    assert (
+        ProfileSelector._model_family("video_embeddinggemma2_sv_chunk_30s")
+        == "embeddinggemma2"
     )
+    assert ProfileSelector._model_family("video_embeddinggemma2ish_sv") == (
+        "video_embeddinggemma2ish_sv"
+    )
+
+
+@pytest.mark.colpali
+def test_colpali_profiles_fall_into_their_model_families() -> None:
+    assert {name: ProfileSelector._model_family(name) for name in COLPALI_PROFILES} == {
+        "video_colpali_smol500_mv_frame": "colpali",
+        "image_colpali_mv": "colpali",
+        "document_visual_colpali": "colpali",
+        "video_colqwen_omni_mv_chunk_30s": "colqwen",
+    }
 
 
 def test_profile_name_contains_matches_only_delimited_tokens() -> None:
     selector = ProfileSelector()
 
     assert selector._check_condition(
-        {"profile_name_contains": "colpali"},
-        "video_colpali_smol500_mv_frame",
+        {"profile_name_contains": "embeddinggemma2"},
+        "video_embeddinggemma2_sv_chunk_30s",
         {},
     )
     assert not selector._check_condition(
-        {"profile_name_contains": "colpali"},
-        "video_colpaliish_mv_frame",
+        {"profile_name_contains": "embeddinggemma2"},
+        "video_embeddinggemma2ish_sv",
         {},
     )
 
 
+@pytest.mark.parametrize(
+    "config_path",
+    [
+        _REPO_ROOT / "configs/config.json",
+        _REPO_ROOT / "configs/examples/config.example.json",
+    ],
+)
+def test_code_profile_matches_its_48_dimensional_schema(config_path: Path) -> None:
+    code_profile = json.loads(config_path.read_text())["backend"]["profiles"][
+        "code_lateon_mv"
+    ]
+    assert code_profile["schema_config"]["embedding_dim"] == 48
+    assert "48-dim" in code_profile["description"]
+    assert "128-dim" not in code_profile["description"]
+
+
+@pytest.mark.colpali
 @pytest.mark.parametrize(
     "config_path",
     [
@@ -356,11 +438,6 @@ def test_tomoro_profiles_match_the_320_dimensional_schema(config_path: Path) -> 
         assert profile["inference_services"]["embedding"] == "vllm_colpali"
         assert "320-dim" in profile["description"]
         assert "128-dim" not in profile["description"]
-
-    code_profile = profiles["code_lateon_mv"]
-    assert code_profile["schema_config"]["embedding_dim"] == 48
-    assert "48-dim" in code_profile["description"]
-    assert "128-dim" not in code_profile["description"]
 
 
 def test_chart_profile_descriptions_match_their_schema_dimensions() -> None:

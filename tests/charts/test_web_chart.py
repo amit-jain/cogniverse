@@ -11,6 +11,7 @@ import pytest
 import yaml
 from cogniverse_cli.cluster import DEFAULT_PORTS
 
+from cogniverse_runtime.routers.ingestion import MAX_UPLOAD_WAIT_S
 from tests.e2e.cluster import E2E_HOST_PORTS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -255,6 +256,24 @@ def test_nginx_streams_server_sent_events_unbuffered():
         ]
         == "off"
     )
+
+
+@pytest.mark.parametrize("overlay", (None, "values.prod.yaml"))
+def test_nginx_outwaits_the_longest_upload_wait(overlay):
+    """A waited upload sends nothing until its reply, so the ingress must read
+    for longer than the route may hold the request."""
+    annotations = {
+        key: value
+        for name in filter(None, ("values.yaml", overlay))
+        for key, value in yaml.safe_load((CHART_PATH / name).read_text())["ingress"][
+            "annotations"
+        ].items()
+    }
+
+    assert (
+        int(annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]),
+        MAX_UPLOAD_WAIT_S,
+    ) == (600, 540)
 
 
 def test_k3s_publishes_the_web_client_on_the_clusters_host_ports():

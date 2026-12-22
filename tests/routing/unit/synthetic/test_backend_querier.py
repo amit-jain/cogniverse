@@ -633,7 +633,7 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
 ) -> None:
     backend = _SchemaRecordingBackend(
         {
-            "video_colpali_smol500_mv_frame": [
+            "video_embeddinggemma2_sv_chunk_30s": [
                 {
                     "video_title": "Saturn V launch",
                     "segment_description": (
@@ -657,8 +657,8 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
         profiles={
             name: _shipped_backend_profile_dict(name)
             for name in (
-                "image_colpali_mv",
-                "video_colpali_smol500_mv_frame",
+                "image_embeddinggemma2_sv",
+                "video_embeddinggemma2_sv_chunk_30s",
                 "audio_clap_semantic",
             )
         },
@@ -667,8 +667,8 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
     with caplog.at_level(logging.WARNING):
         samples = await querier.query_profiles(
             [
-                _shipped_backend_profile_dict("image_colpali_mv"),
-                _shipped_backend_profile_dict("video_colpali_smol500_mv_frame"),
+                _shipped_backend_profile_dict("image_embeddinggemma2_sv"),
+                _shipped_backend_profile_dict("video_embeddinggemma2_sv_chunk_30s"),
                 _shipped_backend_profile_dict("audio_clap_semantic"),
             ],
             sample_size=2,
@@ -677,11 +677,11 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
         )
 
     assert [sample["profile_name"] for sample in samples] == [
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s",
         "audio_clap_semantic",
     ]
     assert [sample["schema_name"] for sample in samples] == [
-        "video_colpali_smol500_mv_frame",
+        "video_embeddinggemma2_sv_chunk_30s",
         "audio_content",
     ]
     assert [sample["topic"] for sample in samples] == [
@@ -698,9 +698,9 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
     ]
     assert backend.calls == [
         {
-            "schema": "video_colpali_smol500_mv_frame",
+            "schema": "video_embeddinggemma2_sv_chunk_30s",
             "yql": (
-                "select * from sources video_colpali_smol500_mv_frame "
+                "select * from sources video_embeddinggemma2_sv_chunk_30s "
                 "where true order by creation_timestamp desc limit 10"
             ),
             "kwargs": {"hits": 10, "tenant_id": "acme:media"},
@@ -719,7 +719,7 @@ async def test_entity_rich_query_profiles_skips_non_qualifying_shipped_profiles(
     ] == [
         (
             "entity_rich skips non-qualifying backend profiles for tenant "
-            "'acme:media': image_colpali_mv (entity_rich "
+            "'acme:media': image_embeddinggemma2_sv (entity_rich "
             "requires the profile pipeline to generate descriptions or "
             "transcribe audio)"
         )
@@ -736,8 +736,8 @@ async def test_entity_rich_query_profiles_raises_when_no_qualifying_profiles_rem
         profiles={
             name: _shipped_backend_profile_dict(name)
             for name in (
-                "image_colpali_mv",
-                "document_visual_colpali",
+                "image_embeddinggemma2_sv",
+                "document_pplx_page_mv",
             )
         },
     )
@@ -748,18 +748,18 @@ async def test_entity_rich_query_profiles_raises_when_no_qualifying_profiles_rem
             match=(
                 "^entity_rich requires at least one qualifying backend profile "
                 "for tenant 'acme:media'; excluded profiles: "
-                "image_colpali_mv \\("
+                "image_embeddinggemma2_sv \\("
                 "entity_rich requires the profile pipeline to generate "
                 "descriptions or transcribe audio\\), "
-                "document_visual_colpali \\("
+                "document_pplx_page_mv \\("
                 "entity_rich requires the profile pipeline to generate "
                 "descriptions or transcribe audio\\)$"
             ),
         ):
             await querier.query_profiles(
                 [
-                    _shipped_backend_profile_dict("image_colpali_mv"),
-                    _shipped_backend_profile_dict("document_visual_colpali"),
+                    _shipped_backend_profile_dict("image_embeddinggemma2_sv"),
+                    _shipped_backend_profile_dict("document_pplx_page_mv"),
                 ],
                 sample_size=1,
                 strategy="entity_rich",

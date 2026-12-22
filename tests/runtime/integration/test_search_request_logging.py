@@ -28,7 +28,7 @@ from tests.utils.vespa_test_helpers import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
     "profiles"
 ][BASE_SCHEMA]

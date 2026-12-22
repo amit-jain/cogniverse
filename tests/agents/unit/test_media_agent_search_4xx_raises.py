@@ -64,6 +64,7 @@ class _Enc:
         return np.zeros((2, 3), dtype=np.float32)
 
 
+@pytest.mark.colpali
 @pytest.mark.asyncio
 async def test_image_search_raises_on_4xx(patch_vespa_400):
     agent = ImageSearchAgent(

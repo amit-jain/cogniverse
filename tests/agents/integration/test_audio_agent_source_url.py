@@ -1,18 +1,16 @@
 """Real-Vespa execution coverage for AudioAnalysisAgent search paths.
 
-Deploys the tenant-scoped ``audio_content_<tenant>`` schema into the shared
+Deploys the tenant-scoped schema of the shipped audio profile into the shared
 Vespa and feeds the corpus through the production ingestion pipeline
 (``EmbeddingGeneratorImpl`` -> ``VespaPyClient``), so every document carries
-the CLAP ``acoustic_embedding`` and the LateOn ``semantic_embedding`` /
-``semantic_embedding_binary`` the audio rank profiles score against. The
-transcript encoder is the ColBERT-class model the shipped audio profile names
-under ``inference_services.embedding``, served by the test-owned CPU PyLate
-sidecar. ``_search_transcript`` / ``_search_semantic`` / ``_search_acoustic``
+the CLAP ``acoustic_embedding`` and the ``semantic_embedding`` the audio rank
+profiles score against. The transcript encoder is the text model the profile
+names under ``inference_services.embedding``, served by the cluster. ``_search_transcript`` / ``_search_semantic`` / ``_search_acoustic``
 / ``_search_hybrid`` then run against that corpus through the real backend.
 
 Pins that the agent queries the same tenant-scoped schema the ingestion
-pipeline feeds into: ``schema_full_name("audio_content", tenant)``. A bare
-``audio_content`` query hits an undeployed doc type, so Vespa 400s and every
+pipeline feeds into, ``schema_full_name(BASE_SCHEMA, tenant)``. A bare
+``BASE_SCHEMA`` query hits an undeployed doc type, so Vespa 400s and every
 search silently returns ``[]``; ``test_schema_name_matches_agent_query_target``
 locks that down.
 """
@@ -61,7 +59,9 @@ TENANT = "audio_rt"
 # Everything the corpus is fed with comes off the shipped audio profile, so a
 # model/service/schema change in configs/config.json surfaces here instead of
 # being absorbed by a literal.
-AUDIO_PROFILE = shipped_profile(profile_type="audio", embedding_type="multi_vector")
+AUDIO_PROFILE = shipped_profile(
+    profile_type="audio", embedding_type="single_vector", modalities=("text",)
+)
 BASE_SCHEMA = AUDIO_PROFILE.schema_name
 SEMANTIC_MODEL = AUDIO_PROFILE.extra_config["semantic_model"]
 ACOUSTIC_MODEL = AUDIO_PROFILE.embedding_model
@@ -167,18 +167,18 @@ def acoustic_embeddings(audio_wav_files, clap_url):
 
 
 @pytest.fixture(scope="module")
-def audio_schema(shared_vespa, pylate_server, clap_url, audio_wav_files):
+def audio_schema(shared_vespa, text_embedder_url, clap_url, audio_wav_files):
     """Deploy the tenant audio schema and fill it through the ingest pipeline.
 
     Feed path (identical to production ingestion):
       EmbeddingGeneratorImpl._process_audio_segments()
         -> AudioEmbeddingGenerator.generate_acoustic_embedding()  (CLAP 512-d)
-        -> colbert_model.encode(transcript, is_query=False)       (LateOn 128-d)
+        -> segment_loader.encode(transcript windows)              (Gemma 768-d)
         -> VespaPyClient.process() + _feed_prepared_batch()
     """
     config_manager = make_config_manager(
         shared_vespa,
-        inference_service_urls={EMBEDDING_SERVICE: pylate_server},
+        inference_service_urls={EMBEDDING_SERVICE: text_embedder_url},
     )
     full = deploy_tenant_schema(
         shared_vespa,
@@ -203,15 +203,16 @@ def audio_schema(shared_vespa, pylate_server, clap_url, audio_wav_files):
                 "semantic_model": SEMANTIC_MODEL,
                 "embedding_type": AUDIO_PROFILE.embedding_type,
                 "model_loader": AUDIO_PROFILE.model_loader,
+                "modalities": AUDIO_PROFILE.extra_config["modalities"],
                 "schema_name": BASE_SCHEMA,
                 "inference_services": {"embedding": EMBEDDING_SERVICE},
-                "remote_inference_url": pylate_server,
+                "remote_inference_url": text_embedder_url,
                 "acoustic_endpoint_url": clap_url,
             },
             backend_client=IngestionBackendAdapter(client),
         )
-        assert generator.colbert_model.endpoint_url == pylate_server
-        assert generator.colbert_model.model_name == SEMANTIC_MODEL
+        assert generator.segment_loader.client.endpoint_url == text_embedder_url
+        assert generator.segment_loader.modalities == ("text",)
         fed_results[clip_id] = generator.generate_embeddings(
             {
                 "video_id": f"audio_{clip_id}",
@@ -238,7 +239,6 @@ def audio_schema(shared_vespa, pylate_server, clap_url, audio_wav_files):
         "http_port": http_port,
         "config_port": shared_vespa["config_port"],
         "config_manager": config_manager,
-        "pylate_server": pylate_server,
         "fed_results": fed_results,
     }
 
@@ -258,7 +258,7 @@ def audio_schema(shared_vespa, pylate_server, clap_url, audio_wav_files):
 def _build_agent(audio_schema, config_manager) -> AudioAnalysisAgent:
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
-            audio_profile="audio_clap_semantic",
+            audio_profile=AUDIO_PROFILE.profile_name,
             audio_schema=BASE_SCHEMA,
             acoustic_service="clap_embed",
             tenant_id=TENANT,
@@ -290,20 +290,23 @@ def audio_agent(audio_schema):
 
 
 def test_schema_name_matches_agent_query_target(audio_schema, audio_agent):
-    # The agent builds audio_content_<canonical_tenant>; the deployed schema
+    # The agent builds <base schema>_<canonical_tenant>; the deployed schema
     # must carry the same name or every audio query 404s and returns [].
     assert audio_schema["full"] == schema_full_name(BASE_SCHEMA, TENANT)
     assert audio_agent._schema_name == audio_schema["full"]
 
 
-def test_audio_profile_routes_its_semantic_encoder_to_the_pylate_sidecar():
-    """The audio profile's transcript embedding is a ColBERT-class model served
-    by ``colbert_pylate`` — the CPU sidecar this module provisions."""
-    assert EMBEDDING_SERVICE == "colbert_pylate"
-    assert SEMANTIC_MODEL == "lightonai/LateOn"
-    assert AUDIO_PROFILE.model_loader == "colbert"
-    assert AUDIO_PROFILE.schema_config["embedding_dim"] == 128
-    assert AUDIO_PROFILE.schema_config["binary_dim"] == 16
+def test_audio_profile_embeds_transcripts_with_the_text_embedder():
+    """The audio profile's transcript embedding is the text model's, one vector
+    per transcript window."""
+    assert AUDIO_PROFILE.profile_name == "audio_clap_embeddinggemma2"
+    assert EMBEDDING_SERVICE == "vllm_omni_embed"
+    assert SEMANTIC_MODEL == "google/embeddinggemma-2"
+    assert AUDIO_PROFILE.model_loader == "embeddinggemma2"
+    assert AUDIO_PROFILE.schema_config == {
+        "schema_name": "audio_clap_embeddinggemma2",
+        "embedding_dim": 768,
+    }
 
 
 def test_audio_schema_declares_the_rank_profiles_the_agent_requests():
@@ -315,8 +318,6 @@ def test_audio_schema_declares_the_rank_profiles_the_agent_requests():
         "transcript_search",
         "acoustic_similarity",
         "semantic_float",
-        "semantic_binary",
-        "phased_semantic",
         "hybrid_semantic_bm25",
         "hybrid_acoustic_bm25",
     }
@@ -365,9 +366,8 @@ class TestAudioAgentSourceUrl:
 class TestAudioAcousticHybridSearch:
     """``_search_acoustic`` binds its CLAP query vector to the schema's
     ``acoustic_similarity`` profile; ``_search_hybrid`` requests
-    ``hybrid_semantic_bm25``, which ranks every clip by its binary MaxSim
-    against the ColBERT ``semantic_embedding_binary`` the ingest pipeline
-    wrote, averaged over the query tokens, plus
+    ``hybrid_semantic_bm25``, which ranks every clip by its closeness to the
+    ``semantic_embedding`` the ingest pipeline wrote, plus
     ``nativeRank(audio_title, audio_transcript)``.
     """
 
@@ -406,7 +406,7 @@ class TestAudioAcousticHybridSearch:
 
     @pytest.mark.asyncio
     async def test_search_semantic_ranks_by_transcript_embedding(self, audio_agent):
-        """phased_semantic scores the fed ``semantic_embedding``; a query
+        """semantic_float scores the fed ``semantic_embedding``; a query
         lifted from one clip's transcript must rank that clip first."""
         results = await audio_agent._search_semantic(
             "kestrel telemetry is green for launch", limit=5
@@ -442,8 +442,8 @@ class TestAudioAcousticHybridSearch:
 
         assert [r.audio_id for r in results] == [
             "atrium_interview",
-            "harbour_logbook",
             "launch_briefing",
+            "harbour_logbook",
         ]
         assert results[0].language == "nl"
         assert results[0].duration == 61.25
@@ -454,7 +454,7 @@ class TestAudioAcousticHybridSearch:
 class TestAudioSearchEncoderOutage:
     @pytest.fixture
     def unreachable_encoder_agent(self, audio_schema):
-        """An agent whose audio profile resolves the ColBERT sidecar to a port
+        """An agent whose audio profile resolves the text embedder to a port
         nothing listens on. The search backend is a process-wide singleton, so
         the registry is cleared around it to make this agent build its own."""
         registry = BackendRegistry.get_instance()
@@ -488,10 +488,12 @@ class TestAudioSearchEncoderOutage:
         assert error.endpoint == dead_url
         assert error.profile == AUDIO_PROFILE.profile_name
         message = str(error)
+        assert message.startswith(
+            f"Query encoder for profile {AUDIO_PROFILE.profile_name!r} is unavailable"
+        )
         assert dead_url in message
-        assert SEMANTIC_MODEL in message
         assert isinstance(error.__cause__, InferenceServiceUnavailableError)
-        assert error.__cause__.service == "colbert_pooling"
+        assert error.__cause__.service == EMBEDDING_SERVICE
 
     @pytest.mark.asyncio
     async def test_transcript_search_survives_the_encoder_outage(

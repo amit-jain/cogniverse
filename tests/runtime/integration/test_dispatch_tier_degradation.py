@@ -21,7 +21,10 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     SemanticRouterConfig,
 )
-from cogniverse_foundation.telemetry.span_contract import LLM_SERVED_MODEL_ATTRIBUTE
+from cogniverse_foundation.telemetry.span_contract import (
+    LLM_CACHE_HIT_ATTRIBUTE,
+    LLM_SERVED_MODEL_ATTRIBUTE,
+)
 from cogniverse_foundation.telemetry.tenant_context import current_tenant_id
 from tests.foundation.integration.conftest import (
     semantic_router_stack as semantic_router_stack,
@@ -132,7 +135,16 @@ def test_the_http_envelope_names_the_teacher_outage(
         tenant: [(s.name, dict(s.attributes)) for s in exporter.get_finished_spans()]
         for tenant, exporter in exporters.items()
     } == {
-        TENANT_A: [(prompt, {LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat", **DEGRADATION})]
+        TENANT_A: [
+            (
+                prompt,
+                {
+                    LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat",
+                    LLM_CACHE_HIT_ATTRIBUTE: False,
+                    **DEGRADATION,
+                },
+            )
+        ]
     }
 
 
@@ -156,9 +168,24 @@ async def test_concurrent_dispatches_do_not_share_degradation(
         for tenant, exporter in exporters.items()
     } == {
         TENANT_A: [
-            (prompts[0], {LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat", **DEGRADATION})
+            (
+                prompts[0],
+                {
+                    LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat",
+                    LLM_CACHE_HIT_ATTRIBUTE: False,
+                    **DEGRADATION,
+                },
+            )
         ],
-        TENANT_B: [(prompts[1], {LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat"})],
+        TENANT_B: [
+            (
+                prompts[1],
+                {
+                    LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat",
+                    LLM_CACHE_HIT_ATTRIBUTE: False,
+                },
+            )
+        ],
     }
     assert current_tenant_id() is None
 
@@ -182,6 +209,14 @@ async def test_a_permanent_failure_does_not_mark_the_next_dispatch(
         tenant: [(s.name, dict(s.attributes)) for s in exporter.get_finished_spans()]
         for tenant, exporter in exporters.items()
     } == {
-        TENANT_A: [(prompt, {})],
-        TENANT_B: [(answered, {LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat"})],
+        TENANT_A: [(prompt, {LLM_CACHE_HIT_ATTRIBUTE: False})],
+        TENANT_B: [
+            (
+                answered,
+                {
+                    LLM_SERVED_MODEL_ATTRIBUTE: "basic-chat",
+                    LLM_CACHE_HIT_ATTRIBUTE: False,
+                },
+            )
+        ],
     }

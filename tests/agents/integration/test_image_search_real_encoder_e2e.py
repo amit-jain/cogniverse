@@ -39,6 +39,7 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [
+    pytest.mark.colpali,
     pytest.mark.integration,
     pytest.mark.local_only,
     pytest.mark.requires_docker,
@@ -71,12 +72,12 @@ def _horizontal_stripes_png() -> bytes:
 
 
 @pytest.fixture(scope="module")
-def real_encoder(tomoro_inference_url):
+def real_encoder(remote_inference):
     """The production encoder, pointed at a live Tomoro vLLM sidecar."""
     return ColPaliFamilyQueryEncoder(
         model_name=TOMORO_MODEL,
         model_loader="colqwen",
-        inference_service_url=tomoro_inference_url,
+        inference_service_url=remote_inference.resolve("vllm_colpali").base_url,
     )
 
 

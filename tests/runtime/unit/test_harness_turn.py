@@ -284,7 +284,7 @@ class TestAnswerGoldens:
 
         output = ProfileSelectionOutput(
             query="Which profile for a video of a burning castle?",
-            selected_profile="video_colpali_smol500_mv_frame",
+            selected_profile="video_embeddinggemma2_sv_chunk_30s",
             confidence=0.95,
             reasoning="Video search over frames.",
             query_intent="video_search",
@@ -296,7 +296,7 @@ class TestAnswerGoldens:
             **output.model_dump(),
         }
         assert extract_answer_text(envelope) == (
-            "Selected profile video_colpali_smol500_mv_frame for a video search "
+            "Selected profile video_embeddinggemma2_sv_chunk_30s for a video search "
             "(confidence 0.95)."
         )
 
@@ -433,7 +433,7 @@ class TestAnswerGoldens:
             "message": f"Found {output.total_results} results for '{output.query}'",
             "results_count": output.total_results,
             "results": output.results,
-            "profile": "video_colpali_smol500_mv_frame",
+            "profile": "video_embeddinggemma2_sv_chunk_30s",
             "search_mode": "hybrid",
         }
         assert extract_answer_text(envelope) == (
@@ -449,7 +449,7 @@ class TestAnswerGoldens:
         hits = [
             {
                 "id": "57985f49_seg_3",
-                "document_id": "id:content:video_colpali_smol500_mv_frame_t_main"
+                "document_id": "id:content:video_embeddinggemma2_sv_chunk_30s_t_main"
                 "::57985f49_seg_3",
                 "score": 14.826,
                 "metadata": {
@@ -464,7 +464,7 @@ class TestAnswerGoldens:
             },
             {
                 "id": "2bcd2065_seg_3",
-                "document_id": "id:content:video_colpali_smol500_mv_frame_t_main"
+                "document_id": "id:content:video_embeddinggemma2_sv_chunk_30s_t_main"
                 "::2bcd2065_seg_3",
                 "score": 10.388,
                 "metadata": {
@@ -477,7 +477,7 @@ class TestAnswerGoldens:
             },
             {
                 "id": "dd95bb38_seg_0",
-                "document_id": "id:content:video_colpali_smol500_mv_frame_t_main"
+                "document_id": "id:content:video_embeddinggemma2_sv_chunk_30s_t_main"
                 "::dd95bb38_seg_0",
                 "score": 9.129,
                 "metadata": {"video_id": "dd95bb38"},

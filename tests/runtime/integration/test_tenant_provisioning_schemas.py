@@ -458,7 +458,7 @@ def test_telemetry_boundary_failure_exits_without_completion(
 
 
 SHIPPED_PROFILES = [
-    "video_colpali_smol500_mv_frame",
+    "video_embeddinggemma2_sv_chunk_30s",
     "video_embeddinggemma2_sv_chunk_6s",
 ]
 
@@ -515,7 +515,7 @@ def test_a_tenant_with_no_stored_rows_provisions_the_shipped_profiles(
     assert deployed.returncode == 0, deployed.stderr
     assert deployed.stdout.strip() == (
         f"Provisioned schemas for tenant {canonical}: "
-        "video_colpali_smol500_mv_frame_provisionfresh_provisionfresh, "
+        "video_embeddinggemma2_sv_chunk_30s_provisionfresh_provisionfresh, "
         "video_embeddinggemma2_sv_chunk_6s_provisionfresh_provisionfresh"
     )
     for base in profiles:
@@ -530,7 +530,7 @@ def test_a_tenant_with_no_stored_rows_provisions_the_shipped_profiles(
     assert verified.returncode == 0, verified.stderr
     assert verified.stdout.strip() == (
         f"Provisioned verify for tenant {canonical}: "
-        "video_colpali_smol500_mv_frame_provisionfresh_provisionfresh, "
+        "video_embeddinggemma2_sv_chunk_30s_provisionfresh_provisionfresh, "
         "video_embeddinggemma2_sv_chunk_6s_provisionfresh_provisionfresh"
     )
     _peer(app, peer)

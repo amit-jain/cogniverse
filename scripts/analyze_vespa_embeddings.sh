@@ -3,7 +3,7 @@
 # Export one document type from Vespa and check its embeddings.
 # Usage: ./analyze_vespa_embeddings.sh <document_type> [num_slices]
 #   document_type: the deployed (tenant-scoped) schema, e.g.
-#                  video_colpali_smol500_mv_frame_acme_production
+#                  video_embeddinggemma2_sv_chunk_30s_acme_production
 # Exits with scripts/check_embedding_integrity.py's status.
 
 set -euo pipefail

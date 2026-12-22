@@ -15,7 +15,7 @@ VIDEO_A = {
     "topic": "v_-6dz6tBH77I.mp4",
     "description": "An outdoor sporting event viewed through a wire mesh fence, "
     "an athlete spins and throws a discus across the field.",
-    "profile_name": "video_colpali_smol500_mv_frame",
+    "profile_name": "video_embeddinggemma2_sv_chunk_30s",
     "profile_type": "video",
 }
 VIDEO_B = {
@@ -23,7 +23,7 @@ VIDEO_B = {
     "topic": "v_snow01.mp4",
     "description": "People shovel deep snow off a driveway in front of a red house.",
     "transcript": "We have to clear this before the plow comes.",
-    "profile_name": "video_colpali_smol500_mv_frame",
+    "profile_name": "video_embeddinggemma2_sv_chunk_30s",
     "profile_type": "video",
 }
 AUDIO = {
@@ -90,37 +90,57 @@ async def test_each_item_yields_one_query_per_kind_with_its_index_label():
     rows = await generator.generate([VIDEO_A, VIDEO_B, AUDIO], target_count=12)
 
     assert [(r.label, r.kind, r.source_item_id, r.source_profile) for r in rows] == [
-        ("video", "question", VIDEO_A["source_id"], "video_colpali_smol500_mv_frame"),
+        (
+            "video",
+            "question",
+            VIDEO_A["source_id"],
+            "video_embeddinggemma2_sv_chunk_30s",
+        ),
         (
             "video",
             "short_phrase",
             VIDEO_A["source_id"],
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
         ),
-        ("video", "request", VIDEO_A["source_id"], "video_colpali_smol500_mv_frame"),
+        (
+            "video",
+            "request",
+            VIDEO_A["source_id"],
+            "video_embeddinggemma2_sv_chunk_30s",
+        ),
         (
             "video",
             "description",
             VIDEO_A["source_id"],
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
         ),
         ("audio", "question", AUDIO["source_id"], "audio_clap_semantic"),
         ("audio", "short_phrase", AUDIO["source_id"], "audio_clap_semantic"),
         ("audio", "request", AUDIO["source_id"], "audio_clap_semantic"),
         ("audio", "description", AUDIO["source_id"], "audio_clap_semantic"),
-        ("video", "question", VIDEO_B["source_id"], "video_colpali_smol500_mv_frame"),
+        (
+            "video",
+            "question",
+            VIDEO_B["source_id"],
+            "video_embeddinggemma2_sv_chunk_30s",
+        ),
         (
             "video",
             "short_phrase",
             VIDEO_B["source_id"],
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
         ),
-        ("video", "request", VIDEO_B["source_id"], "video_colpali_smol500_mv_frame"),
+        (
+            "video",
+            "request",
+            VIDEO_B["source_id"],
+            "video_embeddinggemma2_sv_chunk_30s",
+        ),
         (
             "video",
             "description",
             VIDEO_B["source_id"],
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
         ),
     ]
     assert [r.query for r in rows[:4]] == list(WRITTEN[VIDEO_A["source_id"]].values())
@@ -216,7 +236,7 @@ async def test_a_writer_outage_raises_naming_the_item():
 
     assert str(raised.value) == (
         f"router query writer failed for item {VIDEO_A['source_id']} "
-        "(video_colpali_smol500_mv_frame)"
+        "(video_embeddinggemma2_sv_chunk_30s)"
     )
     assert type(raised.value.__cause__) is ConnectionError
 
@@ -295,13 +315,15 @@ async def test_an_item_sampled_from_two_profiles_is_written_once():
     )
     writer = _Writer(WRITTEN)
     generator = RouterQueryGenerator(query_writer=writer, writer_timeout_seconds=30)
-    again = {**VIDEO_A, "profile_name": "video_colqwen_omni_mv_chunk_30s"}
+    again = {**VIDEO_A, "profile_name": "video_embeddinggemma2_sv_chunk_6s"}
 
     rows = await generator.generate(
         [VIDEO_A, again], target_count=8, generation_tracker=tracker
     )
 
-    assert [r.source_profile for r in rows] == ["video_colpali_smol500_mv_frame"] * 4
+    assert [r.source_profile for r in rows] == [
+        "video_embeddinggemma2_sv_chunk_30s"
+    ] * 4
     assert len(writer.calls) == 1
     assert [(d.candidate, d.category, d.reason) for d in tracker.dropped_examples] == [
         (

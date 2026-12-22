@@ -842,23 +842,23 @@ class TestSemanticEmbedderResolution:
     def test_the_explicit_url_wins(self, monkeypatch):
         monkeypatch.setenv("COGNIVERSE_SEMANTIC_EMBED_URL", "http://explicit:8000")
         monkeypatch.setenv(
-            "INFERENCE_SERVICE_URLS", '{"denseon": "http://denseon-service:8000"}'
+            "INFERENCE_SERVICE_URLS", '{"vllm_omni_embed": "http://omni-service:8000"}'
         )
 
         resolved = runtime_main._resolve_library_env_defaults()
 
         assert resolved["semantic_embed_url"] == "http://explicit:8000"
 
-    def test_the_service_maps_denseon_entry_is_the_fallback(self, monkeypatch):
+    def test_the_service_map_entry_of_the_text_model_is_the_fallback(self, monkeypatch):
         monkeypatch.delenv("COGNIVERSE_SEMANTIC_EMBED_URL", raising=False)
         monkeypatch.setenv(
             "INFERENCE_SERVICE_URLS",
-            '{"gliner": "http://gliner:8000", "denseon": "http://denseon:8000"}',
+            '{"denseon": "http://denseon:8000", "vllm_omni_embed": "http://omni:8000"}',
         )
 
         resolved = runtime_main._resolve_library_env_defaults()
 
-        assert resolved["semantic_embed_url"] == "http://denseon:8000"
+        assert resolved["semantic_embed_url"] == "http://omni:8000"
 
     def test_neither_setting_resolves_no_url(self, monkeypatch):
         monkeypatch.delenv("COGNIVERSE_SEMANTIC_EMBED_URL", raising=False)
@@ -881,7 +881,7 @@ class TestSemanticEmbedderResolution:
 
         monkeypatch.delenv("COGNIVERSE_SEMANTIC_EMBED_URL", raising=False)
         monkeypatch.setenv(
-            "INFERENCE_SERVICE_URLS", '{"denseon": "http://denseon:8000"}'
+            "INFERENCE_SERVICE_URLS", '{"vllm_omni_embed": "http://omni:8000"}'
         )
         monkeypatch.setattr(
             "cogniverse_core.common.cache.backends.s3.configure_s3_backend_defaults",
@@ -893,8 +893,8 @@ class TestSemanticEmbedderResolution:
 
         assert isinstance(embedder, RemoteOpenAIEmbedder)
         assert (embedder._base_url, embedder._model) == (
-            "http://denseon:8000",
-            "lightonai/DenseOn",
+            "http://omni:8000",
+            "google/embeddinggemma-2",
         )
 
 

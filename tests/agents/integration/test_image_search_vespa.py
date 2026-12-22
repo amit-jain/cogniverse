@@ -23,7 +23,11 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
+pytestmark = [
+    pytest.mark.colpali,
+    pytest.mark.integration,
+    pytest.mark.requires_docker,
+]
 
 TENANT = "img_rt"
 # A query token that aligns with the sunset doc and opposes the cat doc.

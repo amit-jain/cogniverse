@@ -2413,3 +2413,17 @@ def test_published_endpoints_never_outlive_the_test_that_declared_them(
         "PASSED test_scope.py::test_a_later_test_gets_the_cached_endpoint_published_again",
         "PASSED test_scope.py::test_after_the_second_publishing_test",
     ]
+
+
+def test_a_runs_own_urls_outlive_what_a_test_publishes(monkeypatch):
+    """While a test runs, INFERENCE_SERVICE_URLS names that test's services;
+    the session's resolver keeps the ones the run was started with."""
+    monkeypatch.setenv("INFERENCE_SERVICE_URLS", '{"denseon": "http://published:1"}')
+
+    started = explicit_endpoints_from_environment(
+        {"denseon", "pplx_page_embed"}, '{"pplx_page_embed": "http://started:2"}'
+    )
+
+    assert {name: e.base_url for name, e in started.items()} == {
+        "pplx_page_embed": "http://started:2"
+    }

@@ -83,7 +83,7 @@ EXPECTED_RATCHET_KEYS = {
 EXPECTED_KEY_COUNTS = {
     CONFIG_PATHS[0]: 264,
     CONFIG_PATHS[1]: 245,
-    CONFIG_PATHS[2]: 209,
+    CONFIG_PATHS[2]: 213,
 }
 
 EXPECTED_AGENT_MAPPINGS = {
@@ -126,6 +126,10 @@ def _all_keys(node, seen: set[str], path: tuple[str, ...] = ()) -> set[str]:
     return seen
 
 
+# Keys a reader builds from a content type, by the source that builds them.
+DERIVED_KEY_READERS = {"active_video_profile": 'f"active_{modality}_profile"'}
+
+
 def unread_config_keys(config_path: Path, source_roots: Sequence[Path]) -> set[str]:
     keys = _all_keys(load_shipped_config(config_path), set())
     blob = "\n".join(
@@ -135,7 +139,13 @@ def unread_config_keys(config_path: Path, source_roots: Sequence[Path]) -> set[s
         for path in root.rglob("*")
         if path.is_file() and path.suffix in SOURCE_SUFFIXES
     )
-    return {key for key in keys if f'"{key}"' not in blob and f"'{key}'" not in blob}
+    return {
+        key
+        for key in keys
+        if f'"{key}"' not in blob
+        and f"'{key}'" not in blob
+        and DERIVED_KEY_READERS.get(key, f'"{key}"') not in blob
+    }
 
 
 @pytest.mark.unit

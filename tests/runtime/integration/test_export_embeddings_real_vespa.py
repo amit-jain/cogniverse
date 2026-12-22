@@ -25,7 +25,7 @@ def test_export_embeddings_filter_is_applied_and_escaped(
     schema = deploy_tenant_schema(
         shared_vespa,
         tenant_id=tenant,
-        base_schema_name="video_colpali_smol500_mv_frame",
+        base_schema_name="video_embeddinggemma2_sv_chunk_30s",
         config_manager=config_manager,
     )
 
@@ -86,7 +86,7 @@ def configured_export_backend(shared_vespa, config_manager, schema_loader):
         schema = deploy_tenant_schema(
             shared_vespa,
             tenant_id=f"export{label}{tenant_suffix}",
-            base_schema_name="video_colpali_smol500_mv_frame",
+            base_schema_name="video_embeddinggemma2_sv_chunk_30s",
             config_manager=config_manager,
         )
         schemas[label] = schema

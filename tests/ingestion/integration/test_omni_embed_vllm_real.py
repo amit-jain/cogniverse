@@ -8,6 +8,8 @@ Resolves the cluster's service and pins what the production client relies on:
 - every content part the client sends is accepted and lands in one space with
   the query text: a chunk of a snow-shoveling news clip is nearer to a query
   about snow shoveling than to an unrelated one, for each modality;
+- a chunk of a video without an audio stream, embedded from its frames alone,
+  ranks among chunks embedded with their audio;
 - production query vectors, and the bare audio window and video chunk
   documents ingestion sends, match the Sentence-Transformers reference
   recorded on CPU by ``scripts/record_model_references.py`` (cosine >= 0.99);
@@ -176,6 +178,52 @@ def test_each_modality_lands_in_the_query_space(omni_url, modalities):
     assert chunk.shape == (768,)
     assert float(np.linalg.norm(chunk)) == pytest.approx(1.0, abs=1e-5)
     assert float(chunk @ near) > float(chunk @ far)
+
+
+def test_a_chunk_without_audio_ranks_among_chunks_with_audio(omni_url, tmp_path):
+    clips = Path("tests/system/resources/videos")
+    knife, discus = clips / "v_-D1gdv_gQyw.mp4", clips / "v_-6dz6tBH77I.mp4"
+    both, frames = _wrapper(omni_url, ["video", "audio"]), _wrapper(omni_url, ["video"])
+
+    def without_audio(source: Path) -> Path:
+        into = tmp_path / source.name
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:v:0"]
+            + ["-c", "copy", str(into)],
+            check=True,
+        )
+        return into
+
+    def chunk(wrapper, video: Path) -> np.ndarray:
+        return wrapper.process_video_segment(video, 0.0, 6.0)["embeddings_np"]
+
+    chunks = {
+        "knife": chunk(both, knife),
+        "silent knife": chunk(both, without_audio(knife)),
+        "discus": chunk(both, discus),
+        "silent discus": chunk(both, without_audio(discus)),
+    }
+
+    def ranked(query: str) -> list[str]:
+        vector = both.embed_text(query)
+        return sorted(chunks, key=lambda name: -float(chunks[name] @ vector))
+
+    assert [
+        round(float(chunks[f"silent {name}"] @ chunk(frames, video)), 4)
+        for name, video in (("knife", knife), ("discus", discus))
+    ] == [1.0, 1.0]
+    assert ranked("an athlete throwing a discus from a net cage") == [
+        "discus",
+        "silent discus",
+        "knife",
+        "silent knife",
+    ]
+    assert ranked("a man striking sparks with a knife to light a fire outdoors") == [
+        "knife",
+        "silent knife",
+        "discus",
+        "silent discus",
+    ]
 
 
 def _frame(video: Path, at: float, out: Path) -> Path:

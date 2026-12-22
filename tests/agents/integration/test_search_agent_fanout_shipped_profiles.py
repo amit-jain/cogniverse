@@ -30,6 +30,7 @@ from cogniverse_core.common.models.model_loaders import PPLX_PAGE_SERVICE
 from cogniverse_core.query.encoders import SERVICE_TEXT_ENCODERS, QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.text_embedding import embedding_service_spec
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_vespa.query_inputs import query_input_encodings
@@ -38,7 +39,8 @@ from tests.utils.vespa_test_helpers import make_config_manager, serve_search_rou
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-SHIPPED = json.loads(Path("configs/config.json").read_text())["backend"]
+_CONFIG = json.loads(Path("configs/config.json").read_text())
+SHIPPED = _CONFIG["backend"]
 SHIPPED_PROFILES: dict[str, dict] = SHIPPED["profiles"]
 # The shipped audio profile searched as a transcript leg and a sound leg, the
 # several-leg arrangement ``search_strategies`` configures.
@@ -49,14 +51,14 @@ EIGHT_BIT_SERVICES = frozenset({PPLX_PAGE_SERVICE})
 ENSEMBLE_LEGS = ["phased_semantic", "acoustic_similarity"]
 SHIPPED_PROFILES[ENSEMBLE_PROFILE]["search_strategies"] = ENSEMBLE_LEGS
 ACTIVE_PROFILE = SHIPPED["default_profiles"]["video"]["profile"]
-DENSE_SERVICE = "denseon"
+DENSE_SERVICE = embedding_service_spec(_CONFIG["embedding_model"]).name
 TENANT = f"fanout{uuid.uuid4().hex[:8]}:unit"
 QUERY = "red kayak river"
 
 
 def _is_dense(profile: dict) -> bool:
     return profile.get("embedding_type") == "dense" or profile.get("encoder") == (
-        "denseon"
+        "semantic"
     )
 
 
@@ -493,8 +495,12 @@ def test_a_dense_encoder_outage_degrades_only_the_dense_legs(deployment, agent):
 
 
 PAUSED_SERVICE = "vllm_omni_embed"
+# The profiles whose default search asks the paused service. The shipped audio
+# profile is not one: it searches by sound unless a strategy says otherwise.
 PAUSED_PROFILES = sorted(
-    p for p, body in SHIPPED_PROFILES.items() if _encode_service(body) == PAUSED_SERVICE
+    p
+    for p, body in SHIPPED_PROFILES.items()
+    if PAUSED_SERVICE in {service for service, _ in _default_encodes(body)}
 )
 
 
@@ -599,17 +605,20 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
     assert read_back == ServingPause(run=run, services=("vllm_asr", PAUSED_SERVICE))
     assert PAUSED_PROFILES == [
         "audio_embeddinggemma2",
+        "code_embeddinggemma2_sv",
         "document_embeddinggemma2_sv",
+        "document_text_embeddinggemma2_sv",
         "image_embeddinggemma2_sv",
         "video_embeddinggemma2_sv_chunk_30s",
         "video_embeddinggemma2_sv_chunk_6s",
+        "wiki_semantic",
     ]
     assert (paused.searched, paused.degraded) == (
         others,
         tuple((leg, "paused_for_optimization") for leg in _leg_keys(PAUSED_PROFILES)),
     )
     # Every failed leg is judged against one read of the pause record.
-    assert (len(_leg_keys(PAUSED_PROFILES)), reads_by_the_paused_fan_out) == (5, 1)
+    assert (len(_leg_keys(PAUSED_PROFILES)), reads_by_the_paused_fan_out) == (8, 1)
     assert (resumed, cleared) == ({"status": "success", "paused": []}, None)
     assert (outage.searched, outage.degraded) == (
         others,

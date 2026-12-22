@@ -12,6 +12,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.utils.memory_store import InMemoryConfigStore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -153,9 +154,7 @@ class TestExperimentTracker:
         with its schema's common rank profiles in schema order."""
         configs = tracker.get_experiment_configurations(**catalog)
 
-        assert configs == [
-            {"profile": "video_colpali_smol500_mv_frame", "strategies": VIDEO_COMMON},
-            {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+        assert [c for c in configs if c["profile"] not in COLPALI_PROFILES] == [
             {
                 "profile": "image_embeddinggemma2_sv",
                 "strategies": [
@@ -167,7 +166,6 @@ class TestExperimentTracker:
                 ],
             },
             {"profile": "document_text_semantic", "strategies": SIX_COMMON},
-            {"profile": "document_visual_colpali", "strategies": SIX_COMMON},
             {
                 "profile": "document_embeddinggemma2_sv",
                 "strategies": [
@@ -199,7 +197,10 @@ class TestExperimentTracker:
                 "profile": "document_text_pplx",
                 "strategies": [("int8_int8", "8-bit"), ("bm25_only", "Text Only")],
             },
-            {"profile": "video_colqwen_omni_mv_chunk_30s", "strategies": VIDEO_COMMON},
+            {
+                "profile": "document_text_embeddinggemma2_sv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
             {
                 "profile": "video_embeddinggemma2_sv_chunk_6s",
                 "strategies": [
@@ -225,14 +226,32 @@ class TestExperimentTracker:
                 "profile": "code_lateon_mv",
                 "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
             },
+            {
+                "profile": "code_embeddinggemma2_sv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
         ]
         assert tracker.configurations == configs
+
+    @pytest.mark.unit
+    @pytest.mark.colpali
+    def test_get_experiment_configurations_of_the_colpali_profiles(
+        self, tracker, catalog
+    ):
+        configs = tracker.get_experiment_configurations(**catalog)
+
+        assert [c for c in configs if c["profile"] in COLPALI_PROFILES] == [
+            {"profile": "video_colpali_smol500_mv_frame", "strategies": VIDEO_COMMON},
+            {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+            {"profile": "document_visual_colpali", "strategies": SIX_COMMON},
+            {"profile": "video_colqwen_omni_mv_chunk_30s", "strategies": VIDEO_COMMON},
+        ]
 
     @pytest.mark.unit
     def test_get_experiment_configurations_specific_profiles(self, tracker, catalog):
         """Only the named profiles, in the order named."""
         configs = tracker.get_experiment_configurations(
-            profiles=["code_lateon_mv", "image_colpali_mv"], **catalog
+            profiles=["code_lateon_mv", "document_text_semantic"], **catalog
         )
 
         assert configs == [
@@ -240,7 +259,7 @@ class TestExperimentTracker:
                 "profile": "code_lateon_mv",
                 "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
             },
-            {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+            {"profile": "document_text_semantic", "strategies": SIX_COMMON},
         ]
         assert tracker.configurations == configs
 
@@ -248,14 +267,14 @@ class TestExperimentTracker:
     def test_get_experiment_configurations_specific_strategies(self, tracker, catalog):
         """Named strategies the schema has, in schema order; others dropped."""
         configs = tracker.get_experiment_configurations(
-            profiles=["video_colpali_smol500_mv_frame"],
+            profiles=["video_embeddinggemma2_sv_chunk_6s"],
             strategies=["hybrid_bm25_float", "phased", "no_such_strategy"],
             **catalog,
         )
 
         assert configs == [
             {
-                "profile": "video_colpali_smol500_mv_frame",
+                "profile": "video_embeddinggemma2_sv_chunk_6s",
                 "strategies": [
                     ("phased", "Phased"),
                     ("hybrid_bm25_float", "Hybrid Bm25 Float"),
@@ -300,20 +319,20 @@ class TestExperimentTracker:
 
         configs = tracker.get_experiment_configurations(**catalog)
 
-        assert [c["profile"] for c in configs] == [
-            "video_colpali_smol500_mv_frame",
-            "image_colpali_mv",
+        assert [
+            c["profile"] for c in configs if c["profile"] not in COLPALI_PROFILES
+        ] == [
             "image_embeddinggemma2_sv",
             "document_text_semantic",
-            "document_visual_colpali",
             "document_embeddinggemma2_sv",
             "document_pplx_page_mv",
             "lateon_mv",
             "document_text_pplx",
-            "video_colqwen_omni_mv_chunk_30s",
+            "document_text_embeddinggemma2_sv",
             "video_embeddinggemma2_sv_chunk_6s",
             "video_embeddinggemma2_sv_chunk_30s",
             "code_lateon_mv",
+            "code_embeddinggemma2_sv",
             "tenant_lateon",
         ]
         strategies = {c["profile"]: c["strategies"] for c in configs}

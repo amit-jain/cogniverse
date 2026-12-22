@@ -35,7 +35,7 @@ from cogniverse_core.common.media import (
 from tests.ingestion.integration.conftest import feed_document_via_prod_mapping
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 TENANT_ID = "test:pipeline_minio_rt"
 SCHEMA = schema_full_name(BASE_SCHEMA, TENANT_ID)
 SCHEMAS_DIR = Path("configs/schemas")

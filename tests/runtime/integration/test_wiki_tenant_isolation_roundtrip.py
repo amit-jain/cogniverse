@@ -5,6 +5,8 @@ instances bound to distinct ``wiki_pages_<canonical>`` schemas, driven
 through the real wiki router's per-tenant factory.
 """
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -170,12 +172,45 @@ class TestWikiTenantIsolationRoundTrip:
 
 @pytest.mark.integration
 class TestARunNeverRetrievesItsOwnPages:
-    """The dispatcher files an orchestrated run once, after it succeeded. A
+    """The dispatcher files an orchestrated run's written answer once, after it
+    succeeded and the router service found each sentence in what it cites. A
     step of the run files nothing, so the tenant's wiki holds nothing of the
     run for a later step to retrieve while it is still running."""
 
     QUERY = "compare the harbour clips and write a report"
     ANSWER = "Both harbour clips show the same tugboat; the second is at dawn."
+    CLIPS = [
+        {
+            "source": "video",
+            "document_id": "clip-noon",
+            "metadata": {
+                "title": "harbour_noon.mp4",
+                "description": "The tugboat Hercules crosses the harbour at noon.",
+            },
+        },
+        {
+            "source": "video",
+            "document_id": "clip-dawn",
+            "metadata": {
+                "title": "harbour_dawn.mp4",
+                "description": "The tugboat Hercules leaves the harbour at dawn.",
+            },
+        },
+    ]
+    SENTENCES = [
+        {"text": "The tugboat Hercules crosses the harbour at noon.", "cites": [1]},
+        {"text": "The tugboat Hercules leaves the harbour at dawn.", "cites": [2]},
+    ]
+    WRITTEN = {
+        "status": "written",
+        "text": " ".join(sentence["text"] for sentence in SENTENCES),
+        "sentences": SENTENCES,
+        "sources": [
+            {"n": 1, "source": "video", "id": "clip-noon", "title": "harbour_noon.mp4"},
+            {"n": 2, "source": "video", "id": "clip-dawn", "title": "harbour_dawn.mp4"},
+        ],
+        "missing": "",
+    }
     ENTITIES = [
         {"text": "Tugboat Hercules", "type": "CONCEPT", "context": "the tugboat"},
         {"text": "Harbour Lighthouse", "type": "PLACE", "context": "the lighthouse"},
@@ -219,6 +254,8 @@ class TestARunNeverRetrievesItsOwnPages:
                 "status": "success",
                 "agent": "orchestrator_agent",
                 "message": "Orchestrated the comparison",
+                "results": self.CLIPS,
+                "written": self.WRITTEN,
                 "orchestration_result": {
                     "query": query,
                     "agent_results": {
@@ -236,7 +273,7 @@ class TestARunNeverRetrievesItsOwnPages:
 
     @pytest.mark.asyncio
     async def test_steps_file_nothing_and_the_finished_run_is_searchable(
-        self, per_tenant_wiki_app, config_manager
+        self, per_tenant_wiki_app, config_manager, remote_inference
     ):
         import asyncio
         import uuid
@@ -245,6 +282,13 @@ class TestARunNeverRetrievesItsOwnPages:
 
         _, managers = per_tenant_wiki_app
         tenant = f"wikirun{uuid.uuid4().hex[:8]}:t1"
+        system = config_manager.get_system_config()
+        served = system.inference_service_urls
+        system.inference_service_urls = {
+            **(served or {}),
+            "gliclass": remote_inference.resolve("gliclass").base_url,
+        }
+        config_manager.set_system_config(system)
         dispatcher = self._dispatcher(config_manager)
 
         async def drain():
@@ -270,15 +314,15 @@ class TestARunNeverRetrievesItsOwnPages:
         assert index["content"].splitlines()[:3] == [
             f"# Wiki Index — {tenant}",
             "",
-            "_4 pages: 3 topics, 1 sessions._",
+            "_1 pages: 0 topics, 1 sessions._",
         ]
-        assert sorted(
-            (hit["page_type"], hit["title"], hit["content"])
-            for hit in hits
-            if hit is not index
-        ) == [
-            ("session", f"Session — {self.QUERY}", self.ANSWER),
-            ("topic", "Dawn Shift", self.ANSWER),
-            ("topic", "Harbour Lighthouse", self.ANSWER),
-            ("topic", "Tugboat Hercules", self.ANSWER),
-        ]
+        [page] = [hit for hit in hits if hit is not index]
+        assert (page["page_type"], page["title"], page["content"]) == (
+            "session",
+            f"Session — {self.QUERY}",
+            self.WRITTEN["text"],
+        )
+        stored = await asyncio.to_thread(
+            managers[tenant]._get_document_http, page["doc_id"]
+        )
+        assert json.loads(stored.metadata["sources"]) == ["clip-noon", "clip-dawn"]

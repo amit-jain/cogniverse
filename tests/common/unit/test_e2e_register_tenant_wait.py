@@ -129,7 +129,7 @@ def test_named_bases_wait_for_every_one_of_them(served):
 
 
 def test_unnamed_bases_wait_for_the_first_schema_the_runtime_chose(served):
-    chosen = {f"video_colpali_smol500_mv_frame_{_SUFFIX}"}
+    chosen = {f"video_embeddinggemma2_sv_chunk_30s_{_SUFFIX}"}
     state = served(lambda n: set() if n < 1 else chosen)
 
     row = tenants.register_tenant_and_wait(

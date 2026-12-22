@@ -66,6 +66,7 @@ from cogniverse_foundation.config.entrypoint_env import (
     resolve_library_env_defaults as _resolve_library_env_defaults_from_entrypoint,
 )
 from cogniverse_foundation.config.inference_service import parse_inference_service_urls
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_foundation.telemetry.manager import (
     configure_telemetry_endpoints,
@@ -553,15 +554,8 @@ def _build_graph_manager_factory(resolve_graph_backend, config_manager):
                     )
 
             sys_cfg = config_manager.get_system_config()
-            colbert_url = sys_cfg.inference_service_urls.get("colbert_pylate")
+            embedder = text_embedder(sys_cfg)
             gliner_url = sys_cfg.inference_service_urls.get("gliner")
-            if not colbert_url:
-                raise RuntimeError(
-                    "knowledge_graph requires the colbert_pylate inference "
-                    "service to be deployed and present in "
-                    "INFERENCE_SERVICE_URLS. Available services: "
-                    f"{sorted(sys_cfg.inference_service_urls)}"
-                )
             if not gliner_url:
                 raise RuntimeError(
                     "knowledge_graph requires gliner in INFERENCE_SERVICE_URLS. "
@@ -575,7 +569,7 @@ def _build_graph_manager_factory(resolve_graph_backend, config_manager):
                 backend_resolver=resolve_graph_backend,
                 tenant_id=tenant_id,
                 schema_name=schema_name,
-                colbert_endpoint_url=colbert_url,
+                embedder=embedder,
                 gliner_inference_url=gliner_url,
             )
 
@@ -1392,6 +1386,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         and inference_service_urls != system_config.inference_service_urls
     ):
         system_config.inference_service_urls = inference_service_urls
+        updated = True
+    if library_env["semantic_embed_model"] != system_config.embedding_model:
+        system_config.embedding_model = library_env["semantic_embed_model"]
         updated = True
     # Orchestrator iterative-loop knobs. Env reads belong here at the
     # startup boundary — the orchestrator itself reads them from

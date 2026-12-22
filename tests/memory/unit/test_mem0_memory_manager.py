@@ -129,7 +129,7 @@ class TestMem0MemoryManager:
             backend_host="localhost",
             backend_port=8080,
             llm_model="test-llm",
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url="http://cogniverse-vllm-llm-student:8000/v1",
             embedder_base_url="http://localhost:8000",
             base_schema_name="agent_memories",
@@ -155,7 +155,7 @@ class TestMem0MemoryManager:
         assert manager.config["vector_store"]["config"][
             "tenant_id"
         ] == canonical_tenant_id("test_tenant")
-        # Default embedding dimension is DenseOn's 768.
+        # Default embedding dimension is EmbeddingGemma 2's 768.
         assert manager.config["vector_store"]["config"]["embedding_model_dims"] == 768
 
     @patch("cogniverse_core.registries.backend_registry.get_backend_registry")
@@ -167,7 +167,7 @@ class TestMem0MemoryManager:
         manager,
     ):
         """The embedding dimension is config-driven, not hardcoded 768 — a
-        non-DenseOn embedder's dimension flows through to the vector store."""
+        another embedder's dimension flows through to the vector store."""
         from pathlib import Path
 
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -718,7 +718,7 @@ class TestInitializeIdempotent:
             backend_host="localhost",
             backend_port=8080,
             llm_model="test-llm",
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url="http://cogniverse-vllm-llm-student:8000/v1",
             embedder_base_url="http://localhost:8000",
             base_schema_name="agent_memories",
@@ -978,9 +978,9 @@ def test_memory_init_refuses_to_register_the_profile_itself():
                 backend_host="http://localhost",
                 backend_port=8080,
                 llm_model="m",
-                embedding_model="lightonai/DenseOn",
+                embedding_model="google/embeddinggemma-2",
                 llm_base_url="http://lm",
-                embedder_base_url="http://denseon",
+                embedder_base_url="http://embedder",
                 config_manager=config_manager,
                 schema_loader=MagicMock(),
                 llm_api_key="k",

@@ -148,7 +148,7 @@ def test_profile_and_strategy_extracted_from_flattened_columns() -> None:
                 "end_time": aware,
                 "status_code": "OK",
                 "name": "search_service.search",
-                "attributes.profile": "video_colpali_smol500_mv_frame",
+                "attributes.profile": "video_embeddinggemma2_sv_chunk_30s",
                 "attributes.ranking_strategy": "float_float",
             }
         ]
@@ -164,7 +164,7 @@ def test_profile_and_strategy_extracted_from_flattened_columns() -> None:
     metrics = analytics.get_traces(project_name=TEST_PROJECT_NAME)
 
     assert len(metrics) == 1
-    assert metrics[0].profile == "video_colpali_smol500_mv_frame"
+    assert metrics[0].profile == "video_embeddinggemma2_sv_chunk_30s"
     assert metrics[0].strategy == "float_float"
 
 

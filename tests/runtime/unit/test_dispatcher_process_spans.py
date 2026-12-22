@@ -31,6 +31,10 @@ from cogniverse_agents.orchestrator_agent import (
 from cogniverse_agents.orchestrator_agent import OrchestratorInput
 from cogniverse_agents.search_agent import SearchAgent as RealSearchAgent
 from cogniverse_agents.search_agent import SearchInput, SearchOutput
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    embedding_service_spec,
+)
 from cogniverse_foundation.telemetry.config import (
     BatchExportConfig,
     TelemetryConfig,
@@ -99,7 +103,7 @@ class SearchAgent(RealSearchAgent):
         return SearchOutput(
             query=input_data.query,
             results=[{"id": "doc-1", "score": 1.0}],
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             search_mode="single_profile",
         )
 
@@ -150,12 +154,23 @@ class GatewayAgent(RealGatewayAgent):
         )
 
 
+def _config_manager():
+    """A config manager whose deployment serves its text embedder."""
+    config_manager = MagicMock()
+    system = config_manager.get_system_config.return_value
+    system.embedding_model = DEFAULT_TEXT_EMBEDDING_MODEL
+    system.inference_service_urls = {
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name: "http://embed.test"
+    }
+    return config_manager
+
+
 def _dispatcher(config_manager=None):
     registry = MagicMock()
     schema_loader = MagicMock()
     dispatcher = AgentDispatcher(
         agent_registry=registry,
-        config_manager=config_manager or MagicMock(),
+        config_manager=config_manager or _config_manager(),
         schema_loader=schema_loader,
     )
     return dispatcher
@@ -232,7 +247,7 @@ async def test_search_dispatch_roots_process_and_children(monkeypatch):
 
     def _get(key, default=None):
         if key == "active_video_profile":
-            return "video_colpali_smol500_mv_frame"
+            return "video_embeddinggemma2_sv_chunk_30s"
         if key == GROUNDING_SEARCH_TIMEOUT_KEY:
             return _SHIPPED_GROUNDING_BUDGET_S
         return default

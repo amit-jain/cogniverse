@@ -53,28 +53,15 @@ def generate_html_report(test_results_file: str = None):
     with open(test_results_file, "r") as f:
         data = json.load(f)
 
-    # Define profiles with display names
-    profiles = [
-        ("video_colpali_smol500_mv_frame", "ColPali"),
-        ("video_colqwen_omni_mv_chunk_30s", "ColQwen Omni Chunks"),
-    ]
-
-    # Define strategies for each profile
+    # One tab per profile in the results, holding one per strategy it ran.
+    profiles = [(result["profile"], result["profile"]) for result in data["results"]]
     profile_strategies = {
-        "video_colpali_smol500_mv_frame": [
-            ("binary_binary", "Visual Only"),
-            ("hybrid_binary_bm25_no_description", "Hybrid (No Desc)"),
-            ("hybrid_binary_bm25", "Hybrid + Desc"),
-            ("bm25_only", "Text Only"),
-            ("float_float", "Float"),
-            ("phased", "Phased"),
-        ],
-        "video_colqwen_omni_mv_chunk_30s": [
-            ("float_float", "Float"),
-            ("binary_binary", "Binary"),
-            ("hybrid_binary_bm25", "Hybrid"),
-            ("phased", "Phased"),
-        ],
+        result["profile"]: [
+            (key, strategy["name"])
+            for key, strategy in (result.get("strategies") or {}).items()
+        ]
+        or [("default", "Default")]
+        for result in data["results"]
     }
 
     # Generate HTML

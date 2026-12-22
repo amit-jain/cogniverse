@@ -181,6 +181,9 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
     if "searched_with" in data:
         sources.add(data["searched_with"]["source"])
+    # The wiki searched beside the routed source joins the first search.
+    if "degraded" not in data.get("wiki", {"degraded": "not searched"}):
+        sources.add("wiki")
     assert {hit["source"] for hit in hits} <= sources, (sources, hits)
 
 
@@ -640,24 +643,28 @@ def restart_runtime(timeout_s: int = 60) -> bool:
 def _configured_profile_name(
     config: dict,
     *,
-    profile_type: str | None = None,
+    profile_type: str,
     schema_name: str | None = None,
 ) -> str:
-    profiles = config.get("backend", {}).get("profiles", {})
-    for profile_name, profile_config in profiles.items():
-        if not isinstance(profile_config, dict):
-            continue
-        if profile_type is not None and profile_config.get("type") != profile_type:
-            continue
-        if schema_name is not None and profile_config.get("schema_name") != schema_name:
-            continue
-        return profile_name
-    criteria = []
-    if profile_type is not None:
-        criteria.append(f"type={profile_type!r}")
-    if schema_name is not None:
-        criteria.append(f"schema_name={schema_name!r}")
-    raise AssertionError(f"configured profile not found ({', '.join(criteria)})")
+    """The profile of ``profile_type`` on ``schema_name``, or the type's
+    configured default when no schema is named."""
+    backend = config.get("backend", {})
+    if schema_name is None:
+        default = (backend.get("default_profiles") or {}).get(profile_type) or {}
+        if default.get("profile"):
+            return default["profile"]
+        raise AssertionError(f"no default profile configured for {profile_type!r}")
+    for profile_name, profile_config in backend.get("profiles", {}).items():
+        if (
+            isinstance(profile_config, dict)
+            and profile_config.get("type") == profile_type
+            and profile_config.get("schema_name") == schema_name
+        ):
+            return profile_name
+    raise AssertionError(
+        f"configured profile not found (type={profile_type!r}, "
+        f"schema_name={schema_name!r})"
+    )
 
 
 def _active_video_profile_name(config: dict) -> str:
@@ -680,7 +687,7 @@ def _configured_audio_profile_name(config: dict) -> str:
 
 
 def _configured_document_profile_name(
-    config: dict, *, schema_name: str = "document_text"
+    config: dict, *, schema_name: str = "document_text_embeddinggemma2_sv"
 ) -> str:
     return _configured_profile_name(
         config, profile_type="document", schema_name=schema_name
@@ -712,7 +719,7 @@ def _profile_selection_video_profiles(config: dict) -> list[str]:
         _configured_profile_name(
             config,
             profile_type="video",
-            schema_name="video_colqwen_omni_mv_chunk_30s",
+            schema_name="video_embeddinggemma2_sv_chunk_6s",
         ),
     ]
     configured_profiles = config.get("backend", {}).get("profiles", {})
@@ -776,9 +783,7 @@ def _bootstrap_tenant_and_schemas() -> None:
                 *_synthetic_fixture_profiles(config),
                 *_profile_selection_video_profiles(config),
                 _configured_document_profile_name(config),
-                _configured_document_profile_name(
-                    config, schema_name="document_visual"
-                ),
+                _configured_profile_name(config, profile_type="document"),
                 _configured_audio_profile_name(config),
             )
         )
@@ -905,6 +910,12 @@ def _sample_source_location_matches(
     )
 
 
+def _shipped_default_ranking(profile: str) -> str:
+    """The rank profile a search of ``profile`` that names none runs with."""
+    config = json.loads((DATA_ROOT.parent / "configs" / "config.json").read_text())
+    return config["backend"]["profiles"][profile]["default_ranking"]
+
+
 def _matching_sample_results(
     search_body: dict,
     *,
@@ -917,7 +928,7 @@ def _matching_sample_results(
     """Return only hits that prove the exact tenant-scoped fixture identity."""
     assert search_body.get("query") == content_id, search_body
     assert search_body.get("profile") == profile, search_body
-    assert search_body.get("strategy") == "default", search_body
+    assert search_body.get("strategy") == _shipped_default_ranking(profile), search_body
     results = search_body.get("results")
     assert isinstance(results, list), search_body
     assert search_body.get("results_count") == len(results), search_body
@@ -998,6 +1009,8 @@ def _search_sample_content(
     Asks for segment granularity explicitly: the caller counts persisted
     DOCUMENTS against documents_fed, and video profiles default to source
     granularity, which collapses every frame of a video into one result.
+    Names no strategy, so each profile ranks with its own ``default_ranking``:
+    no rank profile is common to every shipped schema.
     """
     try:
         response = httpx.post(
@@ -1005,7 +1018,6 @@ def _search_sample_content(
             json={
                 "query": content_id,
                 "profile": profile,
-                "strategy": "default",
                 "top_k": 1000,
                 "tenant_id": tenant_id,
                 "result_granularity": "segment",
@@ -1981,7 +1993,7 @@ def e2e_stack(request, resolved_inference_endpoints):
         if not _ensure_stack_running():
             pytest.fail("e2e stack did not become healthy after deploy")
 
-        # GPU inference deployments (colpali embed, ASR, student) load
+        # GPU inference deployments (omni embed, ASR, student) load
         # weights from a cold disk for ~12 min each, then profile — the
         # ingest path depends on them and deploy_stack's own pod wait is
         # best-effort at 300s. Without this, the first upload runs while the

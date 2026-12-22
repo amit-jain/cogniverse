@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tests.e2e.cluster import E2E_CLUSTER_NAME, E2E_PHOENIX_UI_URL
 
-_E2E_TOMORO_MODEL = "TomoroAI/tomoro-colqwen3-embed-4b"
+_E2E_EMBED_MODEL = "google/embeddinggemma-2"
 
 
 _E2E_ASR_MODELS = {
@@ -125,7 +125,7 @@ def _e2e_deployment_overrides() -> dict[str, str]:
         "phoenix.uiUrl": E2E_PHOENIX_UI_URL,
     }
     for service in (
-        "vllm_colpali",
+        "vllm_omni_embed",
         "vllm_asr",
         "vllm_llm_student",
         "vllm_llm_teacher",
@@ -136,11 +136,11 @@ def _e2e_deployment_overrides() -> dict[str, str]:
 
 
 def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
-    """Model endpoints this cluster must serve: ColPali on a GPU backend, and
-    transcription."""
+    """Model endpoints this cluster must serve: EmbeddingGemma 2 on a GPU
+    backend, and transcription."""
     probes: list[tuple[str, str]] = []
     if backend in {"cuda", "rocm"}:
-        probes.append(("http://127.0.0.1:33901", _E2E_TOMORO_MODEL))
+        probes.append(("http://127.0.0.1:33903", _E2E_EMBED_MODEL))
     probes.append(
         (
             "http://127.0.0.1:33905",
@@ -150,19 +150,18 @@ def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
     return probes
 
 
-# Sidecars the session fixture's own bootstrap exercises: video embedding
-# (colpali), transcription (asr), document and text embeddings
-# (colbert_pylate, denseon), audio embedding (clap_embed) and graph extraction
-# (gliner). Only the first two speak OpenAI's /v1/models, so the rest were
-# ungated -- on 2026-09-01 a run proceeded with gliner still starting and the
+# Sidecars the session fixture's own bootstrap exercises: video and image
+# embedding (omni_embed), chunk descriptions (llm_pro), transcription (asr),
+# audio embedding (clap_embed) and graph extraction (gliner); omni_embed embeds
+# text too. Some do not speak OpenAI's
+# /v1/models -- on 2026-09-01 a run proceeded with gliner still starting and the
 # seven selected tests ERRORed reporting "ingestion did not complete", which
 # names the symptom rather than the missing model. Every sidecar serves
-# /health, so all six are gateable.
+# /health, so all five are gateable.
 _E2E_GATED_INFERENCE_SERVICES = (
-    "vllm_colpali",
+    "vllm_omni_embed",
+    "vllm_llm_pro",
     "vllm_asr",
-    "colbert_pylate",
-    "denseon",
     "clap_embed",
     "gliner",
 )

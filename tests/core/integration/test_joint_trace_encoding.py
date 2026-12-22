@@ -188,11 +188,11 @@ def test_cosine_pairs_match_golden_and_trace_lifts_similarity(colbert_encoder):
 
 
 @pytest.fixture(scope="module")
-def seeded_graph_manager(pylate_server, shared_vespa):
+def seeded_graph_manager(served_text_embedder, shared_vespa):
     """Deploy knowledge_graph schema for tenant=g4test in live Vespa and
     upsert the Marie Curie node set the search test exercises.
 
-    Real Vespa, real ColBERT — no mocks. The schema deploy uses the same
+    Real Vespa, real embedder — no mocks. The schema deploy uses the same
     SchemaRegistry pathway production ingestion uses, so this is
     re-runnable: deploy is idempotent at the registry layer, upsert is
     idempotent on deterministic node_id.
@@ -261,7 +261,7 @@ def seeded_graph_manager(pylate_server, shared_vespa):
         backend_resolver=lambda: search_backend,
         tenant_id=tenant_id,
         schema_name=schema_name,
-        colbert_endpoint_url=pylate_server,
+        embedder=served_text_embedder,
     )
 
     seg_anchor = Mention(
@@ -327,17 +327,12 @@ def seeded_graph_manager(pylate_server, shared_vespa):
     return mgr
 
 
-def test_top1_swaps_when_trace_supplied(colbert_encoder, seeded_graph_manager):
+def test_top1_swaps_when_trace_supplied(seeded_graph_manager):
     """Without a trace, top-1 for "discover" returns one node; with a
     CoT trace targeting radioactivity research, top-1 swaps. Both pinned."""
     mgr = seeded_graph_manager
 
     no_trace_hits = mgr.search_nodes(query="discover", top_k=1)
-    # ColBERTQueryEncoder.encode now takes ``trace`` but GraphManager's
-    # public search API doesn't yet thread it; tests should call the
-    # method as the design contract specifies. If the kwarg isn't
-    # accepted yet, we surface a clear TypeError so the missing wiring
-    # gets fixed rather than silently fall back to a no-trace encoding.
     with_trace_hits = mgr.search_nodes(
         query="discover",
         trace="medical history involving radioactivity research",

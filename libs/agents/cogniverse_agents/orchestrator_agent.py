@@ -67,6 +67,7 @@ from cogniverse_core.messaging_redis import (
     RedisInboundQueue,
     resolve_inbound_queue_registry,
 )
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
@@ -1039,13 +1040,7 @@ class OrchestratorAgent(
             )
 
         sys_cfg = self._config_manager.get_system_config()
-        denseon_url = sys_cfg.inference_service_urls.get("denseon")
-        if not denseon_url:
-            raise RuntimeError(
-                "orchestrator_agent memory init requires the denseon "
-                "inference service. Available: "
-                f"{sorted(sys_cfg.inference_service_urls)}"
-            )
+        embedder = text_embedder(sys_cfg)
 
         from pathlib import Path
 
@@ -1062,9 +1057,9 @@ class OrchestratorAgent(
             backend_port=backend_port,
             backend_config_port=calculate_config_port(backend_port),
             llm_model=llm_model,
-            embedding_model="lightonai/DenseOn",
+            embedding_model=embedder.model,
             llm_base_url=llm_base_url,
-            embedder_base_url=denseon_url,
+            embedder_base_url=embedder.url,
             config_manager=self._config_manager,
             schema_loader=schema_loader,
         ):

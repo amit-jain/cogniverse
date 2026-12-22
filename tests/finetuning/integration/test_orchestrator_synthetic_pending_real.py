@@ -107,7 +107,7 @@ async def test_run_reports_pending_approval_not_failure(
     provider = telemetry_manager.get_provider(
         tenant_id=tenant_id, project_name=project_name
     )
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     title = "PyTorch was released by Meta AI"
     description = "PyTorch was released by Meta AI."
     config_manager = make_config_manager(shared_vespa)
@@ -122,7 +122,7 @@ async def test_run_reports_pending_approval_not_failure(
                 profile_name=profile_name,
                 type="video",
                 schema_name=profile_name,
-                embedding_type="multi_vector",
+                embedding_type="single_vector",
                 pipeline_config={"generate_descriptions": True},
             )
         },

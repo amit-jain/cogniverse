@@ -273,7 +273,7 @@ def approval_agent(approval_storage, confidence_extractor, feedback_handler):
 def synthetic_service(shared_vespa):
     """Synthetic service grounded in one isolated real Vespa document."""
     tenant_id = f"syn{uuid.uuid4().hex[:8]}:review"
-    base_schema = "video_colpali_smol500_mv_frame"
+    base_schema = "video_embeddinggemma2_sv_chunk_30s"
     config_manager = make_config_manager(shared_vespa)
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     backend_config = BackendConfig(
@@ -285,27 +285,24 @@ def synthetic_service(shared_vespa):
                 profile_name=base_schema,
                 type="video",
                 description=(
-                    "Frame-based ColPali profile with transcript and description "
-                    "content for entity-rich sampling."
+                    "30-second EmbeddingGemma 2 chunks with transcript and "
+                    "description content for entity-rich sampling."
                 ),
                 schema_name=base_schema,
-                embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+                embedding_model="google/embeddinggemma-2",
                 pipeline_config={
-                    "extract_keyframes": True,
+                    "extract_keyframes": False,
                     "transcribe_audio": True,
                     "generate_descriptions": True,
                     "generate_embeddings": True,
-                    "keyframe_strategy": "fps",
-                    "keyframe_fps": 0.5,
                 },
-                embedding_type="multi_vector",
-                model_loader="colpali",
+                embedding_type="single_vector",
+                model_loader="embeddinggemma2",
                 schema_config={
                     "schema_name": base_schema,
-                    "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-                    "num_patches": 1024,
-                    "embedding_dim": 320,
-                    "binary_dim": 40,
+                    "model_name": "EmbeddingGemma-2",
+                    "embedding_dim": 768,
+                    "binary_dim": 96,
                 },
             )
         },
@@ -2283,7 +2280,7 @@ class TestSyntheticApprovalIntegration:
             item_id=item.item_id,
             approved=False,
             feedback="The selected profile cannot retrieve slide text.",
-            corrections={"selected_profile": "video_colpali_smol500_mv_frame"},
+            corrections={"selected_profile": "video_embeddinggemma2_sv_chunk_30s"},
             reviewer="reviewer@example.com",
             timestamp=decision_time,
         )
@@ -2296,7 +2293,7 @@ class TestSyntheticApprovalIntegration:
         expected_decision = {
             "reviewer": "reviewer@example.com",
             "feedback": "The selected profile cannot retrieve slide text.",
-            "corrections": {"selected_profile": "video_colpali_smol500_mv_frame"},
+            "corrections": {"selected_profile": "video_embeddinggemma2_sv_chunk_30s"},
             "timestamp": decision_time.isoformat(),
         }
         assert rejected.status is ApprovalStatus.REJECTED
@@ -2989,8 +2986,8 @@ class TestSyntheticServiceIntegration:
         assert response.selected_profiles == [synthetic_service.base_schema]
         assert response.profile_selection_reasoning == (
             "Rule-based selection for routing. Selected 1 profiles: "
-            "video_colpali_smol500_mv_frame (score: 4.50): rich descriptions, "
-            "text content, ColPali model"
+            "video_embeddinggemma2_sv_chunk_30s (score: 4.00): rich descriptions, "
+            "text content"
         )
         assert response.metadata["backend_query_strategy"] == "entity_rich"
         assert response.metadata["sampled_content_count"] == 2

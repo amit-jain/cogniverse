@@ -144,13 +144,14 @@ cogniverse_runtime/
 │   └── idempotency.py
 ```
 
-LateOn (ColBERT) text embeddings are served by the PyLate sidecar
+Text is embedded by EmbeddingGemma 2 (`vllm_omni_embed`, the `vllm_embed`
+engine on the vLLM audio image). LateOn and LateOn-Code, both opt-in, are
+served by the PyLate sidecar
 (`pylate` chart engine, canonical server in
-`cogniverse_cli/modal_inference/servers/pylate.py`) because LateOn needs
+`cogniverse_cli/modal_inference/servers/pylate.py`) because they need
 PyLate's exact query expansion, which stock vLLM's `/pooling` cannot
-reproduce (no attention-mask input). DenseOn dense embeddings stay on
-stock vLLM (`vllm_embed` engine); EmbeddingGemma 2 (`vllm_omni_embed`) runs the
-same engine from the vLLM audio image. See
+reproduce (no attention-mask input). DenseOn, opt-in too, runs on stock vLLM
+(`vllm_embed` engine). See
 `docs/operations/models-and-inference.md` for the serving details.
 
 The face-embed sidecar runs as its own container: `FaceEmbedConfig` is plain
@@ -303,7 +304,17 @@ failed envelope `transient`, and the worker raises `TransientIngestFailure`:
 it publishes a nonterminal `retrying` event and keeps the in-flight marker,
 tenant concurrency slot and Redis Streams pending entry. The reaper re-drives
 the job like any orphaned entry and dead-letters it past
-`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`.
+`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`. An upload that
+indexed nothing because every segment met an unreachable or failing model
+(connection, timeout, 5xx) is retryable, and a failed upload ends before its
+graph stage.
+
+With the defaults a job whose service stays down is attempted five times, four
+to six minutes apart, and ends `failed` (`MaxDeliveriesExceeded`) 20 to 30
+minutes later; an attempt by a worker that does not know the service's model id
+yet also waits out the service's `boot_deadline_seconds` (600 s). A waited
+upload is answered before that, 202 with the job's state. Another upload of the
+file joins the run while it is retried and starts a new one once it has failed.
 
 The ingestion worker treats content feed and knowledge-graph extraction as one
 durable transaction. Immediately after content is fed, and before entering the
@@ -982,7 +993,7 @@ curl -X POST "http://localhost:8000/ingestion/upload?wait=true&wait_timeout=300&
   -F "backend=vespa" \
   -F "tenant_id=acme"
 ```
-Form fields: `file` (required), `profile` (optional), `backend` (default `"vespa"`), `tenant_id` (required — 400 if missing), `org_id` (optional). An empty file answers 400 `Upload <name> is empty; there is nothing to index.` and queues nothing. An omitted profile resolves by the file's content type: its suffix picks the type (`cogniverse_runtime.ingestion.strategies.upload_content_type` over `UPLOAD_TYPE_EXTENSIONS`: `video`, `image`, `audio`, `document`, `code`), then the canonical tenant's `backend.default_profiles.<type>.profile`, then `active_<type>_profile` — through `cogniverse_foundation.config.utils.resolve_default_profile`, the single resolver `POST /search`, `GET /search/strategies` and the dispatcher's grounding plan also call, so a tenant that named no profile ingests into the corpus it queries. A suffix no type reads answers 400 `<name> is a <suffix> file, which no content type reads; name a profile that ingests it.` The selected profile must exist in that tenant's merged profile catalog and provide processing strategies; an explicitly named profile may be of any modality, while an omitted one must be of the file's type. An invalid explicit profile returns 422; an empty `profile` field is dropped as an omitted form value and resolves the tenant default, while a whitespace-only one is an invalid explicit profile; an omitted profile whose type has no default returns 400 `No profile specified on the request and tenant '<tenant>' has no configured default <type> profile.`, and a default of another type or other missing or unavailable profile configuration returns 503, before the file is read, stored, or queued. The profile's segmentation strategy decides which files its pipeline reads (`cogniverse_runtime.ingestion.strategies.ingested_files`): video segmentation reads `.avi`, `.mkv`, `.mov`, `.mp4`, `.webm`; document text `.doc`, `.docx`, `.md`, `.pdf`, `.rtf`, `.txt`; document pages `.pdf`; audio, image and code segmentation their own suffixes. A file whose suffix (case-insensitive) is not one of them is refused with 400 before it is stored or queued, e.g. `zephyr_kangaroo.txt is a .txt file; profile 'video_colpali_smol500_mv_frame' ingests video files (.avi, .mkv, .mov, .mp4, .webm).`; a profile with no segmentation strategy is 422 when named, 503 when it is the tenant default. Query params: `wait` (default `false` — returns immediately with just `ingest_id`), `wait_timeout` (seconds, `10`-`900`, default `300`, applies only when `wait=true`), `force` (default `false`, bypasses idempotency and re-enqueues even on a cache hit).
+Form fields: `file` (required), `profile` (optional), `backend` (default `"vespa"`), `tenant_id` (required — 400 if missing), `org_id` (optional). An empty file answers 400 `Upload <name> is empty; there is nothing to index.` and queues nothing. An omitted profile resolves by the file's content type: its suffix picks the type (`cogniverse_runtime.ingestion.strategies.upload_content_type` over `UPLOAD_TYPE_EXTENSIONS`: `video`, `image`, `audio`, `document`, `code`), then the canonical tenant's `backend.default_profiles.<type>.profile`, then `active_<type>_profile` — through `cogniverse_foundation.config.utils.resolve_default_profile`, the single resolver `POST /search`, `GET /search/strategies` and the dispatcher's grounding plan also call, so a tenant that named no profile ingests into the corpus it queries. A suffix no type reads answers 400 `<name> is a <suffix> file, which no content type reads; name a profile that ingests it.` The selected profile must exist in that tenant's merged profile catalog and provide processing strategies; an explicitly named profile may be of any modality, while an omitted one must be of the file's type. An invalid explicit profile returns 422; an empty `profile` field is dropped as an omitted form value and resolves the tenant default, while a whitespace-only one is an invalid explicit profile; an omitted profile whose type has no default returns 400 `No profile specified on the request and tenant '<tenant>' has no configured default <type> profile.`, and a default of another type or other missing or unavailable profile configuration returns 503, before the file is read, stored, or queued. The profile's segmentation strategy decides which files its pipeline reads (`cogniverse_runtime.ingestion.strategies.ingested_files`): video segmentation reads `.avi`, `.mkv`, `.mov`, `.mp4`, `.webm`; document text `.doc`, `.docx`, `.md`, `.pdf`, `.rtf`, `.txt`; document pages `.pdf`; audio, image and code segmentation their own suffixes. A file whose suffix (case-insensitive) is not one of them is refused with 400 before it is stored or queued, e.g. `zephyr_kangaroo.txt is a .txt file; profile 'video_colpali_smol500_mv_frame' ingests video files (.avi, .mkv, .mov, .mp4, .webm).`; a profile with no segmentation strategy is 422 when named, 503 when it is the tenant default. Query params: `wait` (default `false` — returns immediately with just `ingest_id`), `wait_timeout` (seconds, `10`-`540`, default `300`, applies only when `wait=true`; a larger value is a 422, because a waited upload sends nothing until its reply and k3d's load balancer and the chart's ingress close a connection silent for 600 s — behind a proxy with a shorter idle timeout, wait less than that or poll `GET /ingestion/{id}/status`), `force` (default `false`, bypasses idempotency and re-enqueues even on a cache hit).
 
 Response always includes `ingest_id`, `sha` (the ingest's idempotency key, `<org:tenant>:<16 hex>`), `state` (the status stream's newest event: `queued`|`in_flight`|`running`|`retrying`|`complete`|`partial`|`failed`|`cancelled`), `existing` (`true` on an idempotency hit, where `state` reports the existing run and its status stream is re-seeded if it has been reclaimed — from the run's terminal record, so its `result` counts survive — and the returned `ingest_id` always resolves through `GET /ingestion/{id}/status`), `filename`, `source_url`, `wait_timed_out`. The object key is the content hash, and the stored object keeps the file name of its first upload, which the worker indexes as the title; `force=true` re-indexes the file under the name of the forced upload. The name the file was uploaded under travels as `filename` on the job's first status event (`queued`, or the re-seeded snapshot), so a client following the ingest by its id shows that name. The `error` of a `failed` or `retrying` event names files by their file name only: the worker reduces every absolute path in it to its last component. Without `wait=true` the response stops there with `status: "queued"`. When `wait=true` reaches a terminal state, the response (200) additionally includes `video_id`, `chunks_created`, `documents_fed`, `status` (`"success"` or the terminal `state`), and `graph_nodes`/`graph_edges` — the worker's per-segment KG-extraction counts carried through the terminal event (the route surfaces them verbatim rather than re-extracting), and, for a transcribed video, `transcript_dropped_chunks`: the chunks sent to speech-to-text that have no text in its transcript, each with what the voice detector `heard` (`voice` or `speech`) and the `reason` (`garbled`, `empty` or `not_speech`). A `failed` terminal additionally carries the worker's `error` and `error_type`. A `partial` terminal — some segments indexed, the rest failed after their attempts — carries `error`, `error_type: "PartialIngestion"` and `segment_errors` (`{segment_id, error_type, error}` per segment not indexed); a partial ingest is not recorded as done, so uploading the same bytes again runs it again. When `wait_timeout` lapses first, the response is **202** with `status: "wait_timeout"`, `wait_timed_out: true`, `state` as the stream last showed it, and the `error`/`error_type` of a `retrying` job; poll `GET /ingestion/{id}/status` for the terminal. 429 on backpressure rejection (`axis`, `current`, `limit`, `message`); 503 if Redis/MinIO aren't configured, or if the job's status stream yielded no event at all during the wait (its state is unknown, never rendered as `queued`).
 
@@ -1124,6 +1135,15 @@ If a pro LM call uses the student after a teacher outage, the dispatch response
 also carries `tier_degraded: pro_model_unavailable`, `upstream_status`, and
 `upstream_exception_type`. These fields come from that request's LM calls,
 including those executed on worker threads.
+
+Each dispatch also opens the request's collection of fallbacks
+(`request_degradation.collecting_degradations`), and `_execute_gateway_task`
+records every gateway request that returns a reply, a refused one included,
+on a `cogniverse.gateway_request` span from its arrival to its reply, with the
+fallbacks it ran on as `degraded` and `degraded_reasons`
+(`request_degradation.record_gateway_request`; the reasons are listed in
+[Telemetry](./telemetry.md)). A span that cannot be recorded is logged as a
+warning and the reply is returned unchanged.
 
 #### Answer grounding
 
@@ -2119,8 +2139,17 @@ UVICORN_WORKERS=4 uv run python -m cogniverse_runtime.runtime_cli \
 `runtime.workers` (default 1, a whole number of at least 1; `values.k3s.yaml`
 sets 4); setting `UVICORN_WORKERS` or `WEB_CONCURRENCY` through `runtime.env`
 fails the render.
-One worker, or `--reload`, runs uvicorn as its command line does. More workers
-run under `RuntimeWorkerSupervisor`:
+`--reload` runs uvicorn as its command line does. One worker serves from the
+`runtime_cli` process; more workers run under `RuntimeWorkerSupervisor`.
+
+Every serving process loads the app before it serves, then writes its log
+records from writer threads (`log_writes_off_the_loop`): the thread that logs
+a record formats it, and one thread per stream writes it. A write to the
+container's output pipe waits while the pipe's reader is behind; the event
+loop, which logs every request, never waits on it. A SIGTERM writes out the
+queued records before it ends the process.
+
+Under `RuntimeWorkerSupervisor`:
 
 - each worker runs the full lifespan and opens its own `SO_REUSEPORT` listener
   on `--host`/`--port` once started, so connections spread across workers and
@@ -2766,6 +2795,8 @@ python -m cogniverse_runtime.quality_monitor_cli \
 
 `--compare-answers-with-teacher` adds the teacher to the check of written answers: each live evaluation samples `--live-sample-count` of them, the tenant's teacher LM (`teacher_lm_or_raise`) answers each accepted one's request from the same items and then judges the request part by part (two teacher calls per accepted answer), and an answer that leaves out a part the items hold, or states one they do not, scores 0.0 and is stored with the teacher's reply and the judged parts as a low-scoring row. A teacher that is not serving leaves the writer unscored for that evaluation and named in `LiveEvalResult.failed`. The chart sets the flag from `runtime.qualityMonitor.compareAnswersWithTeacher` and refuses it for a teacher that runs only during optimization.
 
+The monitor loop reads the tenant's `automation_rules` once: the written-answer floor (`optimization_triggers.cited_answer_accept_floor`, through `_quality_thresholds(rules)`) and the degraded-search warning (`degraded_search`, a `DegradedSearchConfig`), passed to `QualityMonitor` as `thresholds` and `degraded_search`.
+
 `--tenant-id` and `--llm-model` are required. Phoenix is named by `TELEMETRY_OTLP_ENDPOINT` and by `TELEMETRY_HTTP_ENDPOINT` (or `--phoenix-url` when that variable is unset); the process exits 2 naming whichever is missing, after the telemetry configuration store is ready. `--argo-url` defaults to `None`, which disables auto-submission of optimization workflows (the monitor still evaluates and logs, it just won't trigger retraining). `--once` runs a single forced optimization cycle and exits (bypassing the quality-threshold check), for Argo CronWorkflows doing scheduled distillation, instead of looping.
 
 Startup blocks until its dependencies are ready instead of crash-looping on boot ordering: it retries the telemetry configuration store through `startup_wait.wait_for_startup_dependency` while it raises transport errors (`httpr.TransportError` / `requests.RequestException`) or `ConfigStoreUnavailableError`, and, for the monitor loop and `--once` (not the annotation modes), asks the runtime's readiness route (`startup_wait.RUNTIME_READY_ROUTE`, `/health/ready`) until it answers 200 (`_wait_for_runtime_ready`, one probe waiting 10 s at most), then, when the tenant has a golden set and a default profile for every modality its rows name, posts the first golden row's query on its modality's profile to the runtime's `/search/` route until it returns HTTP 200 with a results list. The serving loop itself also retries forever if `monitor.run()` raises or returns unexpectedly, so a broken monitor stays observable in logs without taking the pod out of service. `--startup-timeout` and `--startup-poll-interval` act as grace-window logging for these waits; once that window elapses, each helper keeps retrying until the dependency is ready.
@@ -2829,8 +2860,10 @@ first prompts. `cogniverse_foundation.config.entrypoint_env.resolve_library_env_
 `TELEMETRY_HTTP_ENDPOINT`, `COGNIVERSE_SEMANTIC_EMBED_URL`,
 `COGNIVERSE_SEMANTIC_EMBED_MODEL`, `COGNIVERSE_TENANT_CACHE_CAPACITY`,
 `COGNIVERSE_ORCH_RLM_PROMOTION`, `COGNIVERSE_ORCH_RLM_PROMOTION_FRACTION`,
-and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The semantic embedder
-URL falls back to the `denseon` entry of `INFERENCE_SERVICE_URLS`, and
+and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The text model is
+`embedding_model` in config.json unless `COGNIVERSE_SEMANTIC_EMBED_MODEL` names
+another, its URL falls back to the `INFERENCE_SERVICE_URLS` entry of the service
+that serves it, and
 `cogniverse_runtime.entrypoint_env.configure_runtime_library_defaults` sets it as the embedder default in every
 entrypoint that calls it: the runtime, the ingestion worker, the quality
 monitor, the optimization CLI, tenant provisioning and ACP.

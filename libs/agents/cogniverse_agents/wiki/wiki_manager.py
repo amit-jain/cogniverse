@@ -172,8 +172,7 @@ class WikiManager:
             query=query,
             agent_used=agent_name,
         )
-        embedding = self._generate_embedding(response)
-        self._feed_page(session, embedding)
+        self._feed_page(session, self._page_embedding(session))
 
         try:
             self._rebuild_index()
@@ -209,7 +208,7 @@ class WikiManager:
             query=query,
             agent_used=agent_name,
         )
-        self._feed_page(session, self._generate_embedding(answer))
+        self._feed_page(session, self._page_embedding(session))
         try:
             self._rebuild_index()
         except Exception as exc:
@@ -446,7 +445,7 @@ class WikiManager:
             page, expected_update_count = self._build_topic_page(
                 entity, new_content, sources, existing
             )
-            embedding = self._generate_embedding(page.content)
+            embedding = self._page_embedding(page)
             if self._conditional_feed_topic(page, embedding, expected_update_count):
                 return page
 
@@ -713,11 +712,20 @@ class WikiManager:
                 namespace=_WIKI_NAMESPACE,
             )
 
-    def _generate_embedding(self, text: str, is_query: bool = False) -> List[float]:
+    def _page_embedding(self, page: WikiPage) -> List[float]:
+        """The vector a page is searched by: its title, question and content."""
+        return self._generate_embedding(
+            "\n".join(part for part in (page.title, page.query, page.content) if part),
+            title=page.title,
+        )
+
+    def _generate_embedding(
+        self, text: str, is_query: bool = False, title: Optional[str] = None
+    ) -> List[float]:
         """Return a 768-dim text embedding via the shared SemanticEmbedder.
 
-        ``is_query`` selects the DenseOn ``query:`` prefix for search queries;
-        stored documents use the default ``document:`` prefix.
+        ``is_query`` selects the model's query prompt; otherwise ``text`` is a
+        document named ``title``.
         """
         from cogniverse_core.common.models.semantic_embedder import (
             get_semantic_embedder,
@@ -725,10 +733,8 @@ class WikiManager:
 
         try:
             embedder = get_semantic_embedder()
-            # The shared DenseOn embedder enforces the real token window and
-            # retries with a token-aware truncation only when the sidecar
-            # rejects an oversized request.
-            vec = embedder.encode(text, is_query=is_query)
+            # A text past the model's token window is cut to it there.
+            vec = embedder.encode(text, is_query=is_query, titles=title)
             return vec.tolist() if hasattr(vec, "tolist") else list(vec)
         except Exception as exc:
             # Do NOT persist a zero vector: it poisons the stored page's hybrid

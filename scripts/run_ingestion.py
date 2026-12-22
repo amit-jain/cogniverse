@@ -118,6 +118,7 @@ async def main_async():
     from cogniverse_foundation.config.utils import (
         create_default_config_manager,
         get_config,
+        resolve_default_profiles,
     )
 
     try:
@@ -130,10 +131,14 @@ async def main_async():
     if args.profile:
         profiles_to_process = args.profile
     else:
-        active = app_config.get(
-            "active_video_profile", "video_colpali_smol500_mv_frame"
-        )
-        profiles_to_process = [active]
+        profiles_to_process = resolve_default_profiles(app_config, args.content_type)
+        if not profiles_to_process:
+            print(
+                f"Error: tenant '{args.tenant_id}' has no default "
+                f"{args.content_type} profile "
+                f"(backend.default_profiles.{args.content_type}); pass --profile"
+            )
+            raise SystemExit(2)
 
     all_results = {}
     for profile in profiles_to_process:

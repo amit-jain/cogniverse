@@ -27,7 +27,12 @@ from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_foundation.config.utils import get_config
 from tests.utils.memory_store import InMemoryConfigStore
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_models, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.requires_inference("colbert_pylate"),
+    pytest.mark.integration,
+    pytest.mark.requires_models,
+    pytest.mark.slow,
+]
 
 QUERY = "what is the capital of France"
 ANSWER = "Paris is the capital and largest city of France."

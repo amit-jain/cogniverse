@@ -148,11 +148,11 @@ class TestAtlas:
         )
         undeployed = client.get(
             f"/admin/tenant/{tenant}/embeddings/atlas",
-            params={"profile": "image_colpali_mv"},
+            params={"profile": "image_embeddinggemma2_sv"},
         )
         assert (undeployed.status_code, undeployed.json()["detail"]) == (
             404,
-            f"Schema 'image_colpali_mv' of profile 'image_colpali_mv' is not "
+            f"Schema 'image_embeddinggemma2_sv' of profile 'image_embeddinggemma2_sv' is not "
             f"deployed for tenant '{tenant}'",
         )
 

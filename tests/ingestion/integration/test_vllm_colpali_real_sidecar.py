@@ -20,6 +20,7 @@ from PIL import Image
 from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
 
 pytestmark = [
+    pytest.mark.colpali,
     pytest.mark.requires_docker,
     pytest.mark.requires_models,
     pytest.mark.slow,

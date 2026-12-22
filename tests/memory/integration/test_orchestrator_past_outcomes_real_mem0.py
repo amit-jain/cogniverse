@@ -1,6 +1,6 @@
 """The orchestrator plans from the outcomes it remembered for similar queries.
 
-Real OrchestratorAgent, real Mem0 over real Vespa + DenseOn, and the served
+Real OrchestratorAgent, real Mem0 over real Vespa + EmbeddingGemma 2, and the served
 model with the adapter the runtime installs. An outcome stored with the
 agent's own ``remember_success`` reaches the planner's prompt as its
 ``past_outcomes`` input; the run stops once the plan is made, since what the
@@ -91,7 +91,7 @@ def _children() -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
 
 
-def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
+def _orchestrator(shared_memory_vespa, embedder_url: str, agent_name: str):
     config_manager = ConfigManager(
         store=VespaConfigStore(
             backend_url="http://localhost",
@@ -102,7 +102,7 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": denseon_url},
+            inference_service_urls={"vllm_omni_embed": embedder_url},
         )
     )
     registry = AgentRegistry(tenant_id=MEMORY_TENANT_ID, config_manager=config_manager)
@@ -136,8 +136,8 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
                     llm_model="pastoutcomes-unused",
                     llm_base_url=f"{_dead_port_url()}/v1",
                     llm_api_key="pastoutcomes-stub",
-                    embedding_model="lightonai/DenseOn",
-                    embedder_base_url=denseon_url,
+                    embedding_model="google/embeddinggemma-2",
+                    embedder_base_url=embedder_url,
                     config_manager=config_manager,
                     schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
                     auto_create_schema=False,
@@ -178,10 +178,10 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
 
 
 @pytest.fixture
-def orchestrator(shared_memory_vespa, shared_denseon):
+def orchestrator(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
     agent_name = f"orch_outcomes_{uuid.uuid4().hex[:8]}"
-    agent = _orchestrator(shared_memory_vespa, shared_denseon, agent_name)
+    agent = _orchestrator(shared_memory_vespa, text_embedder_url, agent_name)
     try:
         yield agent
     finally:
@@ -360,7 +360,7 @@ async def test_a_failing_memory_search_plans_without_past_outcomes_naming_the_em
         }
     }
     assert output.metadata["memory_recall_error"].split(" (Caused by ")[0] == (
-        f"ConnectionError: lightonai/DenseOn request to {dead}/v1/embeddings "
+        f"ConnectionError: google/embeddinggemma-2 request to {dead}/v1/embeddings "
         f"failed: HTTPConnectionPool(host='127.0.0.1', port={port}): Max "
         "retries exceeded with url: /v1/embeddings"
     )

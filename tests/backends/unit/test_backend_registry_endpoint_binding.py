@@ -522,8 +522,8 @@ class TestProfileWritesLeaveCachedBackends:
             BackendProfileConfig(
                 profile_name="runtime_added",
                 type="video",
-                schema_name="video_colpali_smol500_mv_frame",
-                embedding_model="vidore/colsmol-500m",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
+                embedding_model="google/embeddinggemma-2",
             ),
             tenant_id=tenant,
         )

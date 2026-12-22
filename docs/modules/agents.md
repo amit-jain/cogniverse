@@ -74,7 +74,7 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 12. **TextAnalysisAgent** - Runtime-configurable text analysis with DSPy
 13. **SearchAgent (Refactored)** - Simplified video search with unified service
 14. **QueryEnhancementAgent** - Enhances queries with synonyms, context, and related terms to improve search recall
-15. **CodingAgent** - Iterative code generation with semantic code search (LateOn-Code-edge) and sandboxed execution
+15. **CodingAgent** - Iterative code generation with semantic code search and sandboxed execution
 16. **DeepResearchAgent** - Multi-step research: decomposes queries, dispatches parallel searches, synthesizes a cited report
 
 **Knowledge Management Agents:**
@@ -548,6 +548,12 @@ It also emits a `cogniverse.routing` span whose `output.value` carries the
 routing decision (`chosen_agent`, `recommended_agent`, `confidence`,
 `reasoning`, `complexity`, `modality`, `generation_type`), read by
 `RoutingEvaluator`.
+
+A GLiNER prediction outage records `entity_extraction_failed`, a router that
+cannot be asked `router_unavailable`, and a router adapter that cannot be
+loaded `router_adapter_unavailable` for the request
+(`request_degradation.record_degradation`), so the dispatcher's
+`cogniverse.gateway_request` span names them.
 
 #### Configuration
 
@@ -2074,7 +2080,10 @@ declares (`build_query_encoder`, the resolution `POST /search` uses); profiles
 with the same `query_encoder_identity` share one `SharedQueryEncoder`, so one
 encode, and a leg encodes only when its ranking strategy needs embeddings. `SearchOutput.profiles` names the legs that ran and
 `SearchOutput.degraded_profiles` the ones that did not, so a caller reports a
-partial ensemble as partial. Every leg failing raises, and so does a profile
+partial ensemble as partial; each also records `profile_<reason>` with its
+profile for the request (`request_degradation`), as a degraded rewrite records
+its `degraded_query_rewrite` value and a failed RLM synthesis
+`rlm_synthesis_failed`. Every leg failing raises, and so does a profile
 the agent's tenant has not configured, before any leg runs. The legs run on a pool
 of their own that is shut down without waiting, so a caller whose budget
 cancels the ensemble gets control back at once while a leg blocked on its
@@ -3093,14 +3102,14 @@ print(output.enhanced_query, output.expansion_terms)
 
 **Location:** `libs/agents/cogniverse_agents/coding_agent.py`
 
-Iterative code generation agent: searches code semantically via the `code_lateon_mv` Vespa profile (LateOn-Code-edge multi-vector embeddings with tree-sitter AST chunking), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
+Iterative code generation agent: searches code semantically with the tenant's default code profile (`code_embeddinggemma2_sv`: one EmbeddingGemma 2 vector per tree-sitter AST chunk), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
 
 Code context comes from `search_fn(query=task, tenant_id=...)`; the runtime
-passes `AgentDispatcher._code_search`, a `SearchService` search of
-`code_lateon_mv` (top 10) with the profile's default ranking. The top five
+passes `AgentDispatcher._code_search`, a `SearchService` search of the
+default code profile (top 10) with the profile's default ranking. The top five
 hits become `# <file_path> :: <chunk_name>` headers over their `source_code`,
-joined by `---`. A tenant with no `code_lateon_mv` schema deployed gets no
-context; any other search failure raises `CodeContextUnavailable` (with
+joined by `---`. A tenant that selects no code profile, or whose code
+profile has no schema deployed, gets no context; any other search failure raises `CodeContextUnavailable` (with
 `tenant_id`, `profile` and the chained cause) and fails the task.
 
 Code generation also yields `file_name`: the file name the task asks for, or a
@@ -3332,7 +3341,7 @@ class MemoryAwareMixin:
         llm_base_url: str,           # Required — the chat model's api_base
         backend_host: str = "localhost",
         backend_port: int = 8080,
-        embedding_model: str = "lightonai/DenseOn",
+        embedding_model: str = "google/embeddinggemma-2",
         llm_api_key: Optional[str] = None,
         config_manager=None,
         schema_loader=None,
@@ -3398,6 +3407,11 @@ take a zero-arg callable resolving the tenant's backend through
 `BackendRegistry` and lease it per operation; the runtime's factories hand
 down that resolver, so a manager cached for the process never holds an
 instance the registry may close.
+
+`GraphManager.upsert(result)` replaces a stored node's mentions of the sources
+the upsert mentions and keeps those of every other source. Each node is a
+conditional write on the version read, repeated when another writer got in
+between, so concurrent uploads naming one entity keep each other's mentions.
 
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
 from one source and returns the count; nodes stay, since a node is shared by
@@ -3984,7 +3998,7 @@ memory.initialize(
     backend_host="localhost",
     backend_port=8080,
     llm_model="google/gemma-4-e4b-it",
-    embedding_model="lightonai/DenseOn",
+    embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
     config_manager=config_manager,

@@ -68,27 +68,20 @@ def test_shipped_config_passes_system_tenant_startup_parse(path: Path):
 _SELECTED_VIDEO = {"video": {"profile": "video_embeddinggemma2_sv_chunk_30s"}}
 # Photos on the encoder the 30-second video profile already holds resident.
 _SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
-_FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
-_CLAP_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
+_CLAP_AUDIO = {"audio": {"profile": "audio_clap_embeddinggemma2"}}
 # A document default; the page profiles index the text profile beside them.
-_TEXT_DOCUMENT = {"document": {"profile": "document_text_semantic"}}
+_TEXT_DOCUMENT = {"document": {"profile": "document_text_embeddinggemma2_sv"}}
 _PAGE_BAND_DOCUMENT = {
     "document": {
         "profile": "document_pplx_page_mv",
-        "beside": ["document_text_semantic"],
-    }
-}
-_COLPALI_DOCUMENT = {
-    "document": {
-        "profile": "document_visual_colpali",
-        "beside": ["document_text_semantic"],
+        "beside": ["document_text_embeddinggemma2_sv"],
     }
 }
 # The profiles the code and wiki search agents search.
-_SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
+_SELECTED_CODE = {"code": {"profile": "code_embeddinggemma2_sv"}}
 _SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
-# What the base values select: no visual or acoustic embedder is enabled there.
+# What the base values select: text and code, on the embedder they run.
 _BASE_SOURCES = {**_TEXT_DOCUMENT, **_SELECTED_TEXT}
 # The memory-limited selection: video, photos and document pages on
 # EmbeddingGemma 2, audio on the CLAP encoder that also detects voice.
@@ -108,7 +101,7 @@ _SELECTED = {
         (SHIPPED, _SELECTED),
         (
             REPO_ROOT / "configs" / "examples" / "config.example.json",
-            {**_FRAME_VIDEO, **_SELECTED_CODE},
+            {**_SELECTED_VIDEO, **_SELECTED_IMAGE, **_SELECTED_CODE},
         ),
     ],
     ids=["config.json", "config.example.json"],
@@ -167,13 +160,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "redis.auth.password=test-redis",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {
-                **_SELECTED_VIDEO,
-                "image": {"profile": "image_colpali_mv"},
-                **_CLAP_AUDIO,
-                **_COLPALI_DOCUMENT,
-                **_SELECTED_TEXT,
-            },
+            _SELECTED,
         ),
         (
             ("values.prod.yaml",),
@@ -182,15 +169,16 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "openshell.server.sshHandshakeSecret=test-handshake",
                 "phoenix.postgres.auth.password=test-postgres",
                 "redis.auth.password=test-redis",
-                "config.defaultProfiles.video=video_colpali_smol500_mv_frame",
-                "inference.vllm_colpali.externalUrl=https://colpali.example.com",
+                "config.defaultProfiles.video=video_embeddinggemma2_sv_chunk_30s",
+                "inference.vllm_omni_embed.externalUrl=https://omni.example.com",
+                "inference.vllm_llm_pro.externalUrl=https://pro.example.com",
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
                 "inference.clap_embed.externalUrl=https://voice.example.com",
-                "config.defaultProfiles.audio=audio_clap_semantic",
+                "config.defaultProfiles.audio=audio_clap_embeddinggemma2",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {**_FRAME_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},
+            {**_SELECTED_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],
@@ -639,13 +627,33 @@ def test_schema_config_names_the_schema_and_model_the_profile_uses(path: Path):
     mismatched_schemas = {
         name: names for name, (names, _) in identity.items() if names[0] != names[1]
     }
-    tomoro_labels = {
+    labels = {
+        (model, label)
+        for _, (label, model) in identity.values()
+        if label is not None
+        and model in ("TomoroAI/tomoro-colqwen3-embed-4b", "google/embeddinggemma-2")
+    }
+    assert mismatched_schemas == {}
+    assert labels == {
+        ("TomoroAI/tomoro-colqwen3-embed-4b", "ColQwen3"),
+        ("google/embeddinggemma-2", "EmbeddingGemma-2"),
+    }
+
+
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    "path",
+    [*CONFIGS, REPO_ROOT / "configs" / "examples" / "config.example.json"],
+    ids=lambda p: f"{p.parent.name}/{p.name}",
+)
+def test_the_profiles_labelled_with_the_tomoro_model(path: Path):
+    identity = _schema_config_identity(load_shipped_config(path))
+
+    assert {
         name: label
         for name, (_, (label, model)) in identity.items()
         if model == "TomoroAI/tomoro-colqwen3-embed-4b" and label is not None
-    }
-    assert mismatched_schemas == {}
-    assert tomoro_labels == {
+    } == {
         "image_colpali_mv": "ColQwen3",
         "video_colpali_smol500_mv_frame": "ColQwen3",
         "video_colqwen_omni_mv_chunk_30s": "ColQwen3",

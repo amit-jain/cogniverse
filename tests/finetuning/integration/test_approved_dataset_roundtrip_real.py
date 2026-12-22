@@ -802,9 +802,9 @@ async def test_approved_synthetic_dataset_roundtrip(
                 data={
                     "query": "find exact text in presentation slides",
                     "available_profiles": (
-                        "video_colpali_smol500_mv_frame,video_search"
+                        "video_embeddinggemma2_sv_chunk_30s,video_search"
                     ),
-                    "selected_profile": "video_colpali_smol500_mv_frame",
+                    "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
                     "reasoning": "Exact slide text requires frame retrieval.",
                     "query_intent": "document_search",
                     "modality": "video",
@@ -922,8 +922,8 @@ async def test_approved_synthetic_dataset_roundtrip(
     assert profile_selection == [
         {
             "query": "find exact text in presentation slides",
-            "available_profiles": "video_colpali_smol500_mv_frame,video_search",
-            "selected_profile": "video_colpali_smol500_mv_frame",
+            "available_profiles": "video_embeddinggemma2_sv_chunk_30s,video_search",
+            "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
             "reasoning": "Exact slide text requires frame retrieval.",
             "query_intent": "document_search",
             "modality": "video",
@@ -971,7 +971,7 @@ async def test_approved_synthetic_dataset_roundtrip(
                 "### Instruction:\nSelect the optimal backend profile(s) for the "
                 "following query.\n\n### Input:\nfind exact text in presentation "
                 "slides\n\n### Response:\n"
-                '{"selected_profile":"video_colpali_smol500_mv_frame"}'
+                '{"selected_profile":"video_embeddinggemma2_sv_chunk_30s"}'
             ),
             "metadata": {
                 "synthetic": True,
@@ -1022,8 +1022,8 @@ async def test_approved_synthetic_dataset_roundtrip(
             "created_at": "2026-08-04T00:00:00+00:00",
             "reviewed_at": "2026-08-05T00:00:00+00:00",
             "query": "find exact text in presentation slides",
-            "available_profiles": "video_colpali_smol500_mv_frame,video_search",
-            "selected_profile": "video_colpali_smol500_mv_frame",
+            "available_profiles": "video_embeddinggemma2_sv_chunk_30s,video_search",
+            "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
             "reasoning": "Exact slide text requires frame retrieval.",
             "query_intent": "document_search",
             "modality": "video",
@@ -1036,7 +1036,7 @@ async def test_approved_synthetic_dataset_roundtrip(
             "metadata.approval_decision_timestamp": "2026-08-05T00:00:00+00:00",
             "metadata.approval_record_json": (
                 '{"available_profiles":'
-                '"video_colpali_smol500_mv_frame,video_search",'
+                '"video_embeddinggemma2_sv_chunk_30s,video_search",'
                 '"complexity":"medium","confidence":0.96,'
                 '"created_at":"2026-08-04T00:00:00+00:00",'
                 '"item_id":"schema_profile",'
@@ -1050,11 +1050,11 @@ async def test_approved_synthetic_dataset_roundtrip(
                 '"query_intent":"document_search",'
                 '"reasoning":"Exact slide text requires frame retrieval.",'
                 '"reviewed_at":"2026-08-05T00:00:00+00:00",'
-                '"selected_profile":"video_colpali_smol500_mv_frame",'
+                '"selected_profile":"video_embeddinggemma2_sv_chunk_30s",'
                 '"status":"approved"}'
             ),
             "metadata.approval_record_sha256": (
-                "01bac8270d158211e37b3861a2dc9bc22af72938e3617268dfcecf737d19f5fa"
+                "50b3bda8b69e009bc00a69fde052079566823b0822f19f5aec36d42ebeee4238"
             ),
         },
     ]

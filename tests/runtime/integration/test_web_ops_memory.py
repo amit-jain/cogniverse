@@ -3,7 +3,7 @@
 The built client's Node server forwards to the runtime's tenant memory routes
 on a real uvicorn socket. Each tenant's Mem0 manager stores in real Vespa
 through a fault proxy; its embedder is ``serve_token_embedder``, which speaks
-DenseOn's ``/v1/embeddings`` contract with a vector that depends only on the
+the text embedder's ``/v1/embeddings`` contract with a vector that depends only on the
 words of the text, so search order is known in advance. Every action is taken
 through the page and its outcome read back from the store.
 """

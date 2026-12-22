@@ -628,8 +628,10 @@ async def test_coding_code_search_offloaded(monkeypatch):
     d._config_manager = MagicMock()
     d._schema_loader = MagicMock()
 
+    shipped_backend = json.loads(Path("configs/config.json").read_text())["backend"]
     monkeypatch.setattr(
-        "cogniverse_foundation.config.utils.get_config", lambda **k: MagicMock()
+        "cogniverse_foundation.config.utils.get_config",
+        lambda **k: {"backend": shipped_backend},
     )
 
     class _SlowService:
@@ -901,8 +903,9 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
     ticks = await _ticks_during(_run)
     assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
     assert [c.args for c in backend.schema_exists.call_args_list] == [
-        ("image_colpali_mv", "acme:acme"),
-        ("image_embeddinggemma2_sv", "acme:acme"),
+        (profile["schema_name"], "acme:acme")
+        for profile in shipped_backend["profiles"].values()
+        if profile["type"] == "image"
     ]
     assert result == {
         "status": "success",
@@ -939,6 +942,7 @@ async def test_audio_search_backend_resolution_offloaded(monkeypatch):
     assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
     assert [c.args for c in backend.schema_exists.call_args_list] == [
         ("audio_content", "acme:acme"),
+        ("audio_clap_embeddinggemma2", "acme:acme"),
         ("audio_embeddinggemma2", "acme:acme"),
     ]
     assert result == {

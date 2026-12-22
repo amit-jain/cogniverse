@@ -113,7 +113,7 @@ slow_started = threading.Event()
 key_points_release = threading.Event()
 EXECUTION_SUMMARY = "Ran search_agent and document_agent in parallel."
 ENSEMBLE_PROFILES = [
-    "video_colpali_smol500_mv_frame",
+    "video_embeddinggemma2_sv_chunk_30s",
     "video_videoprism_base_mv_chunk_30s",
 ]
 THEMES = ["field sports", "ball games", "spectators", "grass"]
@@ -327,7 +327,7 @@ class ProfileAgent(AgentBase[WorkspaceInput, ProfileSelectionOutput, WorkspaceDe
     async def _process_impl(self, input: WorkspaceInput) -> ProfileSelectionOutput:
         return ProfileSelectionOutput(
             query=input.query,
-            selected_profile="video_colpali_smol500_mv_frame",
+            selected_profile="video_embeddinggemma2_sv_chunk_30s",
             confidence=0.95,
             reasoning="Frame-level video search.",
             query_intent="video_search",
@@ -824,7 +824,7 @@ class TestReadableReplies:
         _send(page, "Profile selection", "which profile for a castle video?")
         expect(_assistant_messages(page)).to_have_text(
             [
-                "Selected profile video_colpali_smol500_mv_frame for a video "
+                "Selected profile video_embeddinggemma2_sv_chunk_30s for a video "
                 "search (confidence 0.95)."
             ],
             timeout=60_000,
@@ -834,7 +834,7 @@ class TestReadableReplies:
         )
         expect(panel.locator("dd")).to_have_text(
             [
-                "video_colpali_smol500_mv_frame",
+                "video_embeddinggemma2_sv_chunk_30s",
                 "0.95",
                 "video search",
                 "video",

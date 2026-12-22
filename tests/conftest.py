@@ -1,6 +1,8 @@
 """Global pytest configuration for test isolation"""
 
 pytest_plugins = [
+    "tests.fixtures.colpali_opt_in",
+    "tests.fixtures.text_models_opt_in",
     "tests.fixtures.inference",
     "tests.fixtures.instafail",
     "tests.fixtures.llm",
@@ -27,6 +29,10 @@ import pytest
 import pytest_asyncio
 import requests
 
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    embedding_service_spec,
+)
 from tests.utils.async_polling import simulate_processing_delay
 
 # Every test stand-in server (http.server's servers are socketserver's) takes
@@ -43,23 +49,27 @@ def face_embed_container(remote_inference):
 
 
 @pytest.fixture(scope="session")
-def shared_denseon(remote_inference):
-    """DenseOn served by the cluster's vLLM ``vllm_embed`` engine, exposing
-    the OpenAI-compatible ``/v1/embeddings`` contract Mem0's openai provider
-    expects."""
-    return remote_inference.resolve("denseon").base_url
+def text_embedder_url(remote_inference):
+    """The cluster's text embedder, EmbeddingGemma 2: the OpenAI-compatible
+    ``/v1/embeddings`` route memories, wiki pages and job actions are embedded
+    through."""
+    return remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    ).base_url
 
 
 @pytest.fixture(scope="session")
 def semantic_embedder_env(remote_inference):
     """The environment a runtime subprocess needs to embed text: the
-    cluster's DenseOn, which every entrypoint makes its embedder default.
+    cluster's text embedder, which every entrypoint makes its default.
     The embedder has no in-process fallback, so a runtime started without
     it fails on its first embedding."""
-    denseon = remote_inference.resolve("denseon")
+    served = remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    )
     return {
-        "COGNIVERSE_SEMANTIC_EMBED_URL": denseon.base_url,
-        "COGNIVERSE_SEMANTIC_EMBED_MODEL": denseon.model_id,
+        "COGNIVERSE_SEMANTIC_EMBED_URL": served.base_url,
+        "COGNIVERSE_SEMANTIC_EMBED_MODEL": served.model_id,
     }
 
 

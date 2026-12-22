@@ -69,14 +69,14 @@ def _deployment_config_manager():
     return create_default_config_manager()
 
 
-def _quality_thresholds(tenant_id: str, config_manager):
+def _quality_thresholds(rules):
     """The monitor's thresholds, with the tenant's floor on written answers
-    the citation check accepts (``cited_answer_accept_floor``)."""
+    the citation check accepts (``cited_answer_accept_floor``) from its
+    ``automation_rules``."""
     from cogniverse_runtime.quality_monitor import QualityThresholds
 
-    triggers = _load_automation_rules(tenant_id, config_manager).optimization_triggers
     return QualityThresholds(
-        cited_answer_accept_floor=triggers.cited_answer_accept_floor
+        cited_answer_accept_floor=rules.optimization_triggers.cited_answer_accept_floor
     )
 
 
@@ -1012,13 +1012,16 @@ def main():
     search_profiles: dict[str, str] = {}
     trigger_hold_store = None
     thresholds = None
+    degraded_search = None
     answer_teacher = None
     if not one_shot:
         config_manager = _deployment_config_manager()
         trigger_hold_store = config_manager.store
         if args.compare_answers_with_teacher:
             answer_teacher = _answer_teacher(args.tenant_id, config_manager)
-        thresholds = _quality_thresholds(args.tenant_id, config_manager)
+        rules = _load_automation_rules(args.tenant_id, config_manager)
+        thresholds = _quality_thresholds(rules)
+        degraded_search = rules.degraded_search
         search_profiles = _tenant_search_profiles(args.tenant_id, config_manager)
         if golden_queries is not None:
             asyncio.run(
@@ -1098,6 +1101,7 @@ def main():
         trigger_hold_store=trigger_hold_store,
         thresholds=thresholds,
         answer_teacher=answer_teacher,
+        degraded_search=degraded_search,
     )
     monitor = QualityMonitor(**monitor_kwargs)
 

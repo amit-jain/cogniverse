@@ -144,13 +144,17 @@ def _clap_generator(remote_inference, schema, feeds):
     return generator
 
 
-def _omni_generator(remote_inference, schema, feeds):
-    config = dict(
-        PROFILES["audio_embeddinggemma2"],
-        schema_name=schema,
-        remote_inference_url=remote_inference.resolve("vllm_omni_embed").base_url,
-    )
-    return EmbeddingGeneratorImpl(config, logging.getLogger(__name__), feeds)
+def _omni_generator(profile):
+    def build(remote_inference, schema, feeds):
+        config = dict(
+            PROFILES[profile],
+            schema_name=schema,
+            remote_inference_url=remote_inference.resolve("vllm_omni_embed").base_url,
+            acoustic_endpoint_url=remote_inference.resolve("clap_embed").base_url,
+        )
+        return EmbeddingGeneratorImpl(config, logging.getLogger(__name__), feeds)
+
+    return build
 
 
 def _colbert_generator(profile, service):
@@ -169,6 +173,21 @@ def _colbert_generator(profile, service):
 
 
 PATHS = {
+    "gemma_document_text": (
+        "document_text_embeddinggemma2_sv",
+        _omni_generator("document_text_embeddinggemma2_sv"),
+        _text_source,
+    ),
+    "gemma_code": (
+        "code_embeddinggemma2_sv",
+        _omni_generator("code_embeddinggemma2_sv"),
+        _code_source,
+    ),
+    "gemma_clap_audio": (
+        "audio_clap_embeddinggemma2",
+        _omni_generator("audio_clap_embeddinggemma2"),
+        _audio_source,
+    ),
     "document_text": (
         "document_text",
         _colbert_generator("document_text_semantic", "colbert_pylate"),
@@ -180,11 +199,31 @@ PATHS = {
         _code_source,
     ),
     "clap_audio": ("audio_content", _clap_generator, _audio_source),
-    "omni_audio": ("audio_embeddinggemma2", _omni_generator, _audio_source),
+    "omni_audio": (
+        "audio_embeddinggemma2",
+        _omni_generator("audio_embeddinggemma2"),
+        _audio_source,
+    ),
 }
 
 
-@pytest.mark.parametrize("path", sorted(PATHS))
+# The paths whose text encoder is an opt-in service.
+OPT_IN = {
+    "document_text": "colbert_pylate",
+    "code": "code_colbert_pylate",
+    "clap_audio": "colbert_pylate",
+}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(path, marks=pytest.mark.requires_inference(OPT_IN[path]))
+        if path in OPT_IN
+        else path
+        for path in sorted(PATHS)
+    ],
+)
 def test_a_source_of_many_documents_feeds_in_batches_and_names_a_refused_feed(
     path, shared_vespa, remote_inference, tmp_path
 ):

@@ -905,10 +905,9 @@ class TestGatewayAgentThin:
             assert_complex_reply(data, query, gw)
 
     def test_image_modality_routes_to_image_agent(self):
-        """'find images of neural network architectures' → image, image_search_agent.
-
-        GLiNER score 0.423 on deployed model (above 0.4 threshold).
-        """
+        """'find images of neural network architectures' is answered from
+        images: routed to them, or searched beside the documents the router
+        ranks above them."""
         query = "find images of neural network architectures"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -925,13 +924,17 @@ class TestGatewayAgentThin:
         data = resp.json()
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        if gw["complexity"] == "simple":
+        if gw["complexity"] != "simple":
+            assert_complex_reply(data, query, gw)
+        elif gw["modality"] == "image":
             downstream = data["downstream_result"]
             assert downstream["status"] == "success", downstream
             assert downstream["agent"] == "image_search_agent", downstream
-            assert downstream["results_count"] >= 1, downstream
+            assert downstream["results_count"] == len(downstream["results"])
+            assert downstream["results"] != [], downstream
         else:
-            assert_complex_reply(data, query, gw)
+            groups = assert_searched_beside(data, gw, {gw["modality"], "image"})
+            assert groups["image"] != [], data["searched_with"]
 
     def test_document_modality_routes_to_document_agent(self):
         """'find PDF documents about Python' → document, document_agent.
@@ -1361,16 +1364,20 @@ class TestProfileSelectionAgent:
             f"got: {data['selected_profile']}"
         )
 
-        # Alternatives are exactly the tenant's other registered video-typed
-        # profiles (top 3, registry order); the agent reads the same registry.
+        # Alternatives are the tenant's other usable video-typed profiles, top
+        # 3 in the order they are offered; a profile whose model is off is
+        # registered but not usable.
         with httpx.Client(base_url=RUNTIME, timeout=30.0) as client:
             registry = client.get("/admin/profiles", params={"tenant_id": TENANT_ID})
         assert registry.status_code == 200, registry.text
-        expected_alternatives = [
-            profile["profile_name"]
+        types = {
+            profile["profile_name"]: profile["type"]
             for profile in registry.json()["profiles"]
-            if profile["type"] == "video"
-            and profile["profile_name"] != data["selected_profile"]
+        }
+        expected_alternatives = [
+            name
+            for name in expected_available_profiles
+            if types.get(name) == "video" and name != data["selected_profile"]
         ][:3]
         assert [
             candidate["profile_name"] for candidate in data["alternatives"]

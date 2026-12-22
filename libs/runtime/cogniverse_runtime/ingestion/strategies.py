@@ -407,11 +407,11 @@ class AudioFileSegmentationStrategy(BaseStrategy):
 
 
 class AudioEmbeddingStrategy(BaseStrategy):
-    """Generate acoustic (CLAP 512-dim) and ColBERT semantic (128-dim multi-vector) embeddings for audio.
+    """Generate acoustic (CLAP 512-dim) and transcript embeddings for audio.
 
     Models are loaded through the model loader infrastructure:
     - CLAP: Loaded by AudioEmbeddingGenerator (lazy, via transformers)
-    - ColBERT: Loaded by ModelLoaderFactory → ColBERTModelLoader in EmbeddingGeneratorImpl
+    - Transcripts: the profile's ``model_loader``, in EmbeddingGeneratorImpl
 
     This strategy wraps the results and delegates to the pipeline's embedding generator.
     """
@@ -765,9 +765,9 @@ class CodeSegmentationStrategy(BaseStrategy):
 
 
 class DocumentTextEmbeddingStrategy(BaseStrategy):
-    """Embed document text with the profile's text model: ColBERT token
-    vectors (``model_loader: colbert``) or pplx-embed 8-bit vectors
-    (``model_loader: pplx_embed``).
+    """Embed document text with the profile's text model: one EmbeddingGemma 2
+    vector per piece (``model_loader: embeddinggemma2``), pplx-embed 8-bit
+    vectors (``pplx_embed``) or ColBERT token vectors (``colbert``).
 
     The model is loaded through ModelLoaderFactory in EmbeddingGeneratorImpl.
     This strategy only wraps the results and delegates embedding generation
@@ -924,10 +924,8 @@ class SingleVectorEmbeddingStrategy(BaseStrategy):
 
 
 class CodeTextEmbeddingStrategy(BaseStrategy):
-    """Generate ColBERT multi-vector embeddings (48-dim per token) for source code.
+    """Generate embeddings for source code with the profile's ``model_loader``.
 
-    Uses LateOn-Code-edge (or another ColBERT model) loaded through
-    ModelLoaderFactory → ColBERTModelLoader in EmbeddingGeneratorImpl.
     Wraps code segments and delegates to pipeline_context.generate_embeddings().
     """
 

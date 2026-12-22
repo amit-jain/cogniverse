@@ -32,7 +32,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/admin/test_tenant_manager.py": (
         "Tenant schema prefix assertion",
-        "video_colpali_smol500_mv_frame_",
+        "video_embeddinggemma2_sv_chunk_30s_",
     ),
     "tests/agents/integration/test_content_types_vespa.py": (
         "Constructed by VespaSchemaManager.upload_content_type_schemas",
@@ -96,7 +96,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/backends/unit/test_edge_inputs_vespa.py": (
         "Embedding token and namespace parser inputs",
-        "agent_memories_acme_acme agent_memories_sv_768 agent_memories_sv_x archived_config_metadata knowledge_graph_acme_acme legacy_knowledge_graph_acme_acme tenant_metadata_acme_acme video_colpali_smol500_mv_frame_acme_acme video_test_mv_frame video_x_mv_frame wiki_agent_memories_index",
+        "agent_memories_acme_acme agent_memories_sv_768 agent_memories_sv_x archived_config_metadata knowledge_graph_acme_acme legacy_knowledge_graph_acme_acme tenant_metadata_acme_acme video_embeddinggemma2_sv_chunk_30s_acme_acme video_test_mv_frame video_x_mv_frame wiki_agent_memories_index",
     ),
     "tests/backends/unit/test_embedding_schema_shape.py": (
         "Injected embedding shape and namespace metadata",
@@ -281,7 +281,11 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/runtime/unit/test_admin_reconcile_orphans.py": (
         "Injected deployed schema list for tenant recovery",
-        "knowledge_graph_inflight knowledge_graph_legit video_brand_new_sv_acme video_colpali_smol500_mv_frame_beta",
+        "knowledge_graph_inflight knowledge_graph_legit video_brand_new_sv_acme video_embeddinggemma2_sv_chunk_30s_beta",
+    ),
+    "tests/runtime/unit/test_agent_dispatcher_image_profile.py": (
+        "Undeployed schema a tenant's photo profile names",
+        "image_other_sv",
     ),
     "tests/runtime/unit/test_audio_profile_inference_services.py": (
         "Injected audio inference service configuration",
@@ -306,11 +310,11 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/runtime/unit/test_harness_turn.py": (
         "Tenant-scoped schema in a hit's Vespa document id",
-        "video_colpali_smol500_mv_frame_t_main",
+        "video_embeddinggemma2_sv_chunk_30s_t_main",
     ),
     "tests/runtime/unit/test_main_startup_schema_removal.py": (
         "Tenant schema names in fabricated drift migration outcomes",
-        "document_text_globex_globex video_colpali_smol500_mv_frame_acme_acme video_colpali_smol500_mv_frame_globex_globex",
+        "document_text_globex_globex video_embeddinggemma2_sv_chunk_30s_acme_acme video_embeddinggemma2_sv_chunk_30s_globex_globex",
     ),
     "tests/synthetic/unit/test_agent_inference.py": (
         "Injected modality classification input",
@@ -322,11 +326,11 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/synthetic/unit/test_profile_generator.py": (
         "Injected serving profiles and training corpus metadata",
-        "audio_clap_semantic audio_segments document_pages document_text_semantic document_visual_colpali video_frames video_frames_mv wiki_semantic",
+        "audio_clap_semantic audio_segments document_pages document_text_semantic video_frames video_frames_mv wiki_semantic",
     ),
     "tests/synthetic/unit/test_profile_selector.py": (
         "Adversarial profile token parser input",
-        "video_colpaliish_mv_frame",
+        "video_embeddinggemma2ish_sv",
     ),
     "tests/synthetic/unit/test_routing_generation.py": (
         "Injected content and Pydantic example type identities",
@@ -342,7 +346,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/system/conftest.py": (
         "Documented tenant schema prefix",
-        "video_colpali_smol500_mv_frame_",
+        "video_embeddinggemma2_sv_chunk_30s_",
     ),
     "tests/test_backend_registry.py": (
         "Backend double registration and mutation fixtures",
@@ -354,7 +358,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/utils/test_vllm_sidecar.py": (
         "Injected deployment return values for fixture wiring checks",
-        "video_colpali_smol500_mv_frame_bright_probe_test video_colpali_smol500_mv_frame_bright_probe_test_bright_probe_test video_colpali_smol500_mv_frame_test_tenant",
+        "video_embeddinggemma2_sv_chunk_30s_bright_probe_test video_embeddinggemma2_sv_chunk_30s_bright_probe_test_bright_probe_test video_embeddinggemma2_sv_chunk_30s_test_tenant",
     ),
 }
 

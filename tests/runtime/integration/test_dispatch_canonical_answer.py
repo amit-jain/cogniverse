@@ -26,6 +26,7 @@ from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_FILED
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_foundation.config.text_embedding import DEFAULT_TEXT_EMBEDDING_MODEL
 from cogniverse_foundation.config.utils import create_default_config_manager, get_config
 from cogniverse_runtime.agent_dispatcher import _SCHEME_PORTS, AgentDispatcher
 from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
@@ -923,6 +924,7 @@ class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
             backend_url = "http://localhost"
             backend_port = "not-a-port"
             inference_service_urls: Dict[str, str] = {}
+            embedding_model = DEFAULT_TEXT_EMBEDDING_MODEL
 
         dispatcher._config_manager = _BrokenConfigManager(_BrokenSystemConfig())
 

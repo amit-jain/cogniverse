@@ -521,7 +521,7 @@ Defines the interface between generators and LLMs for query generation. Signatur
 **Available Signatures**:
 
 - `GenerateModalityQuery(modality, topics, context) -> query`
-- `GenerateEntityQuery(topics, entities, entity_types) -> reasoning, query`
+- `GenerateEntityQuery(topics, topic_words, entities, entity_types, rejected_queries) -> reasoning, query`
 - `InferAgentFromModality(modality, query, available_agents) -> agent_name, reasoning`
 
 **DSPy Modules** (`dspy_modules.py`):
@@ -547,9 +547,9 @@ def generate_entity_query(lm: dspy.LM) -> dspy.Prediction:
 **Key Features**:
 
 - **ChainOfThought**: LLM reasons before generating (better quality)
-- **Validation**: Ensures output meets requirements (e.g., entity presence)
-- **Retry Logic**: Up to the explicitly configured `max_retries` attempts to generate a query containing every supplied entity as a complete span
-- **Explicit Failure**: If every retry fails validation (including empty LM output), raises with the retry count and attempted entities instead of emitting fabricated training data
+- **Validation**: The query must contain every supplied entity as a complete span and every topic word (`topic_content_words(topics)`: the distinct topic words longer than three characters) as a whole word; the prompt lists those topic words
+- **Retry Logic**: Up to the explicitly configured `max_retries` attempts; each retry passes the rejected queries, with the entities and topic words each left out, back to the LM as `rejected_queries`
+- **Explicit Failure**: If every retry fails validation (including empty LM output), raises with the retry count, the entities, the topic words, and every rejected query instead of emitting fabricated training data
 - **Optimization Ready**: Can be compiled with DSPy optimizers (BootstrapFewShot, MIPRO, etc.)
 
 #### 8. Approval System (`approval/`)
@@ -1222,7 +1222,7 @@ tests/
 | `profile_selector` | `ProfileSelector(llm_client=None, generator_config=None)` and async `select_profiles(optimizer_name, optimizer_task, available_profiles, max_profiles=3)` |
 | `backend_querier` | `BackendQuerier(backend, backend_config, field_mappings)`, async `query_profiles(...)`, and async `query_by_modality(...)` |
 | `utils` | `AgentInferrer(agents_config, agent_mappings)` with configuration validation and exact workflow-sequence inference; canonical topic extraction is provided by `cogniverse_synthetic.generators.base.extract_topic(...)` |
-| `dspy_signatures` / `dspy_modules` | `GenerateModalityQuery`, `GenerateEntityQuery`, `RegenerateSyntheticExample`, `InferAgentFromModality`, `ValidatedEntityQueryGenerator(max_retries).forward(topics, entities, entity_types)`, and `ValidatedSyntheticExampleRegenerator(max_retries)` |
+| `dspy_signatures` / `dspy_modules` | `GenerateModalityQuery`, `GenerateEntityQuery`, `RegenerateSyntheticExample`, `InferAgentFromModality`, `ValidatedEntityQueryGenerator(max_retries).forward(topics, entities, entity_types)`, `topic_content_words(topic)`, and `ValidatedSyntheticExampleRegenerator(max_retries)` |
 | `approval` | `SyntheticDataConfidenceExtractor()` with `extract` / `get_confidence_breakdown`; `SyntheticDataFeedbackHandler(generator, generation_timeout_seconds, max_regeneration_attempts=2)` with async `process_rejection` |
 
 `QueryEnhancementExampleSchema` and `EntityExtractionExampleSchema` are public

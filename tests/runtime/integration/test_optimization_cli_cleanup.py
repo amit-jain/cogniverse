@@ -5,7 +5,7 @@ Pin the contract that the daily-cleanup CronWorkflow exercises end to
 end: schema-driven retention is enforced per kind, soft-delete fires at
 TTL, hard-delete fires at 2× TTL, ``PERMANENT`` kinds survive
 indefinitely. No mocks — the CLI runs against the live ``memory_manager``
-fixture (real Mem0, real DenseOn, real LM, real Vespa).
+fixture (real Mem0, real EmbeddingGemma 2, real LM, real Vespa).
 """
 
 from __future__ import annotations
@@ -248,9 +248,9 @@ class TestRunCleanupEnforcesSchemaRetention:
         from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
         sys_cfg = config_manager.get_system_config()
-        embedder_base_url = sys_cfg.inference_service_urls.get("denseon")
+        embedder_base_url = sys_cfg.inference_service_urls.get("vllm_omni_embed")
         assert embedder_base_url, (
-            "config_manager fixture must seed inference_service_urls['denseon']"
+            "config_manager fixture must seed inference_service_urls['vllm_omni_embed']"
         )
 
         seeded_mm = Mem0MemoryManager(tenant_id=seeded_full_id)
@@ -259,7 +259,7 @@ class TestRunCleanupEnforcesSchemaRetention:
             backend_port=vespa_instance["http_port"],
             backend_config_port=vespa_instance["config_port"],
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
             embedder_base_url=embedder_base_url,
             config_manager=config_manager,

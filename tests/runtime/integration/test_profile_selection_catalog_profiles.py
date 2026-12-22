@@ -30,7 +30,7 @@ from tests.utils.vespa_test_helpers import deploy_tenant_schema, make_config_man
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 SHIPPED = json.loads(Path("configs/config.json").read_text())["backend"]["profiles"]
-VIDEO = "video_colpali_smol500_mv_frame"
+VIDEO = "video_embeddinggemma2_sv_chunk_30s"
 OWN = "cfg20_docs"
 TENANT = f"profcat{uuid.uuid4().hex[:8]}:main"
 
@@ -44,7 +44,7 @@ def tenant(shared_vespa):
         dataclasses.replace(
             system,
             inference_service_urls={
-                SHIPPED[VIDEO]["inference_services"]["embedding"]: "http://colpali",
+                SHIPPED[VIDEO]["inference_services"]["embedding"]: "http://omni",
                 SHIPPED["document_text_semantic"]["inference_services"][
                     "embedding"
                 ]: "http://colbert",

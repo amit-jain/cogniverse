@@ -1,21 +1,14 @@
-"""Real-Vespa, real-ColPali integration coverage for every ranking strategy.
+"""Real-Vespa integration coverage for every ranking strategy of the default
+video profile, embedded by the served model.
 
-Replaces the dormant ``tests/test_search_client.py`` and
-``tests/test_colpali_search.py`` ad-hoc scripts with a parametrized
-test that:
-
-- Spins up a real Vespa container via the existing ``vespa_instance``
-  fixture (deploys ``video_colpali_smol500_mv_frame_test_unit``).
-- Resolves the cluster's vLLM ColPali service via ``remote_inference`` and binds
-  ``RemoteColPaliLoader`` against it.
-- Seeds three documents with real per-token ColPali embeddings.
+- Deploys the video schema for tenant ``test:unit`` via ``vespa_instance``.
+- Seeds three documents embedded by the cluster's EmbeddingGemma 2 service.
 - Drives every rank profile in the schema through the production
   ``VespaSearchBackend.search`` against the real backend and asserts the
   returned results are non-empty, descending-ranked, and shape-correct.
 
 The strategy names below are the schema's rank-profile names — the same
-values the backend validates each query's ``strategy`` against. This is
-the proper integration test the dormant scripts intended to be.
+values the backend validates each query's ``strategy`` against.
 """
 
 from __future__ import annotations
@@ -33,43 +26,34 @@ import pytest
 import requests
 from PIL import Image
 
-from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
+from cogniverse_core.query.encoders import EmbeddingGemma2QueryEncoder
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_foundation.config.utils import RankingUnavailableError, get_config
 from cogniverse_vespa.search_backend import VespaSearchBackend
+from tests.fixtures.colpali_opt_in import COLPALI_SCHEMAS
+from tests.runtime.integration.conftest import VIDEO_SCHEMA
+from tests.utils.omni_stand_in import DIMENSIONS, sign_bits
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_tensor_dim
 
 logger = logging.getLogger(__name__)
 
-COLPALI_MODEL_NAME = "TomoroAI/tomoro-colqwen3-embed-4b"
 TENANT_ID = "test:unit"
-TENANT_SCHEMA_NAME = "video_colpali_smol500_mv_frame_test_unit"
-PROFILE_NAME = "test_colpali"
+TENANT_SCHEMA_NAME = f"{VIDEO_SCHEMA}_test_unit"
+PROFILE_NAME = "test_chunks"
 SOURCE_COLLAPSE_TENANT_ID = "source_collapse:unit"
-SOURCE_COLLAPSE_PROFILE_NAME = "test_colpali_source_collapse"
-SOURCE_COLLAPSE_SCHEMA_NAME = "video_colpali_smol500_mv_frame"
+SOURCE_COLLAPSE_PROFILE_NAME = "test_source_collapse"
+(SOURCE_COLLAPSE_SCHEMA_NAME,) = {s for s in COLPALI_SCHEMAS if s.endswith("_mv_frame")}
 
-TEXT_ONLY_STRATEGIES = [
-    "bm25_only",
-    "bm25_no_description",
-]
-VISUAL_STRATEGIES = [
-    "float_float",
-    "binary_binary",
-    "float_binary",
-    "phased",
-]
-HYBRID_STRATEGIES = [
-    "hybrid_float_bm25",
-    "hybrid_binary_bm25",
-    "hybrid_bm25_binary",
-    "hybrid_bm25_float",
-    "hybrid_float_bm25_no_description",
-    "hybrid_binary_bm25_no_description",
-    "hybrid_bm25_binary_no_description",
-    "hybrid_bm25_float_no_description",
-]
+TEXT_ONLY_STRATEGIES = ["bm25_only"]
+VISUAL_STRATEGIES = ["default", "binary_binary", "float_binary", "phased"]
+HYBRID_STRATEGIES = ["hybrid_binary_bm25", "hybrid_bm25_binary"]
+
+
+def test_every_ranking_of_the_schema_is_exercised():
+    assert sorted(
+        TEXT_ONLY_STRATEGIES + VISUAL_STRATEGIES + HYBRID_STRATEGIES
+    ) == sorted(_shipped_rank_profiles())
 
 
 def _embeddings_to_vespa_tensors(embeddings: np.ndarray):
@@ -82,12 +66,23 @@ def _embeddings_to_vespa_tensors(embeddings: np.ndarray):
     return float_dict, binary_dict
 
 
-def _single_patch_rank_tensors(float_score: float, first_binary_byte: int):
-    float_vec = np.zeros((1, 320), dtype=np.float32)
-    float_vec[0, 0] = float_score
-    binary_vec = np.full((1, 40), -1, dtype=np.int8)
-    binary_vec[0, 0] = np.int8(first_binary_byte)
-    return {"0": float_vec[0].tolist()}, {"0": binary_vec[0].tolist()}
+FLOAT_ORDER = ["default_rank_high", "default_rank_mid", "default_rank_low"]
+BINARY_ORDER = ["default_rank_low", "default_rank_mid", "default_rank_high"]
+
+# The query of the default-ranking corpus: its first 8 values weigh most, the
+# 24 from 24 on almost nothing, every other one 1.
+RANKING_QUERY = np.ones(DIMENSIONS, dtype=np.float32)
+RANKING_QUERY[0:8] = 10.0
+RANKING_QUERY[24:48] = 0.01
+
+
+def _bits_against_the_query_on(negated: slice) -> dict:
+    """The sign bits of a document that opposes ``RANKING_QUERY`` on
+    ``negated``: as many bits apart as it spans, and the lower scored by the
+    float ranking the more the query weighs those values."""
+    vector = np.ones(DIMENSIONS, dtype=np.float32)
+    vector[negated] = -1.0
+    return {"values": sign_bits(vector)}
 
 
 def _manual_embedding(scale_x: float, scale_y: float, dim: int) -> np.ndarray:
@@ -99,24 +94,15 @@ def _manual_embedding(scale_x: float, scale_y: float, dim: int) -> np.ndarray:
 
 
 @pytest.fixture(scope="module")
-def vllm_colpali_url(remote_inference):
-    return remote_inference.resolve("vllm_colpali").base_url
-
-
-@pytest.fixture(scope="module")
-def colpali_client(vllm_colpali_url):
-    loader = RemoteColPaliLoader(
-        model_name=COLPALI_MODEL_NAME,
-        config={"remote_inference_url": vllm_colpali_url},
-        logger=logger,
+def encoder(remote_inference):
+    return EmbeddingGemma2QueryEncoder(
+        remote_inference.resolve("vllm_omni_embed").base_url
     )
-    client, _ = loader.load_model()
-    return client
 
 
 @pytest.fixture(scope="module")
-def seeded_ranking_corpus(vespa_instance, colpali_client):
-    """Feed three real-ColPali-embedded docs into Vespa for ranking tests."""
+def seeded_ranking_corpus(vespa_instance, encoder):
+    """Feed three docs embedded by the served model into Vespa."""
     test_docs = [
         {
             "color": (255, 0, 0),
@@ -142,10 +128,6 @@ def seeded_ranking_corpus(vespa_instance, colpali_client):
 
     for i, doc_info in enumerate(test_docs):
         img = Image.new("RGB", (224, 224), color=doc_info["color"])
-        result = colpali_client.process_images([img], model_name=COLPALI_MODEL_NAME)
-        embeddings_np = np.asarray(result["embeddings"]).astype(np.float32)
-        float_dict, binary_dict = _embeddings_to_vespa_tensors(embeddings_np)
-
         doc_id = f"ranking_strat_doc_{i}"
         vespa_doc = {
             "fields": {
@@ -156,8 +138,7 @@ def seeded_ranking_corpus(vespa_instance, colpali_client):
                 "end_time": 5.0,
                 "segment_description": doc_info["title"],
                 "audio_transcript": doc_info["transcript"],
-                "embedding": float_dict,
-                "embedding_binary": binary_dict,
+                "embedding_binary": {"values": sign_bits(encoder.encode_image(img))},
             }
         }
         resp = requests.post(
@@ -190,30 +171,23 @@ def phased_default_ranking_corpus(vespa_instance):
         {
             "doc_id": "phased_default_doc_0",
             "source_id": "default_rank_low",
-            "float_score": 1.0,
-            "binary_first_byte": -1,
+            "negated": slice(0, 8),
         },
         {
             "doc_id": "phased_default_doc_1",
             "source_id": "default_rank_mid",
-            "float_score": 2.0,
-            "binary_first_byte": -2,
+            "negated": slice(8, 24),
         },
         {
             "doc_id": "phased_default_doc_2",
             "source_id": "default_rank_high",
-            "float_score": 3.0,
-            "binary_first_byte": -4,
+            "negated": slice(24, 48),
         },
     ]
 
     http_port = vespa_instance["http_port"]
 
     for doc_info in docs:
-        float_dict, binary_dict = _single_patch_rank_tensors(
-            doc_info["float_score"], doc_info["binary_first_byte"]
-        )
-
         vespa_doc = {
             "fields": {
                 "video_id": doc_info["source_id"],
@@ -223,8 +197,7 @@ def phased_default_ranking_corpus(vespa_instance):
                 "end_time": 5.0,
                 "segment_description": doc_info["source_id"],
                 "audio_transcript": "",
-                "embedding": float_dict,
-                "embedding_binary": binary_dict,
+                "embedding_binary": _bits_against_the_query_on(doc_info["negated"]),
             }
         }
         resp = requests.post(
@@ -237,10 +210,7 @@ def phased_default_ranking_corpus(vespa_instance):
         )
 
     time.sleep(5)
-    yield [
-        doc["source_id"]
-        for doc in sorted(docs, key=lambda d: d["float_score"], reverse=True)
-    ]
+    yield FLOAT_ORDER
 
     for doc_info in docs:
         try:
@@ -260,7 +230,7 @@ def source_collapse_schema(vespa_instance, config_manager):
             profile_name=SOURCE_COLLAPSE_PROFILE_NAME,
             type="video",
             schema_name=SOURCE_COLLAPSE_SCHEMA_NAME,
-            embedding_model=COLPALI_MODEL_NAME,
+            embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
             model_loader="colpali",
         ),
         tenant_id=SOURCE_COLLAPSE_TENANT_ID,
@@ -363,8 +333,8 @@ def search_backend(vespa_instance, config_manager, schema_loader):
     """Production VespaSearchBackend wired to the real test Vespa + config.
 
     Profiles come from the same ConfigManager the search router uses, so
-    ``profile=test_colpali`` resolves to the seeded
-    ``video_colpali_smol500_mv_frame_test_unit`` schema and each query's
+    ``profile=test_chunks`` resolves to the seeded
+    ``{VIDEO_SCHEMA}_test_unit`` schema and each query's
     ``strategy`` is validated against that schema's rank profiles.
     """
     cfg = get_config(tenant_id=TENANT_ID, config_manager=config_manager)
@@ -423,9 +393,9 @@ def _assert_results_well_formed(results, strategy):
 
 @pytest.mark.integration
 @pytest.mark.requires_vespa
-@pytest.mark.requires_inference("vllm_colpali")
+@pytest.mark.requires_inference("vllm_omni_embed")
 class TestRankingStrategiesReal:
-    """Every rank profile in the schema exercised against real Vespa + ColPali."""
+    """Every rank profile in the schema exercised against real Vespa and the served model."""
 
     @pytest.mark.parametrize("strategy", TEXT_ONLY_STRATEGIES)
     def test_text_only_strategy(self, strategy, search_backend, seeded_ranking_corpus):
@@ -447,16 +417,11 @@ class TestRankingStrategiesReal:
         self,
         strategy,
         search_backend,
-        colpali_client,
+        encoder,
         seeded_ranking_corpus,
     ):
         """Visual strategies require pre-computed query embeddings."""
-        result = colpali_client.process_queries(
-            ["ocean waves coastal"], model_name=COLPALI_MODEL_NAME
-        )
-        embeddings = np.asarray(result["embeddings"]).astype(np.float32)
-        if embeddings.ndim == 3:
-            embeddings = embeddings.squeeze(0)
+        embeddings = encoder.encode("ocean waves coastal")
 
         results = search_backend.search(
             {
@@ -476,16 +441,11 @@ class TestRankingStrategiesReal:
         self,
         strategy,
         search_backend,
-        colpali_client,
+        encoder,
         seeded_ranking_corpus,
     ):
         """Hybrid strategies use both text query and visual embeddings."""
-        result = colpali_client.process_queries(
-            ["ocean waves coastal"], model_name=COLPALI_MODEL_NAME
-        )
-        embeddings = np.asarray(result["embeddings"]).astype(np.float32)
-        if embeddings.ndim == 3:
-            embeddings = embeddings.squeeze(0)
+        embeddings = encoder.encode("ocean waves coastal")
 
         results = search_backend.search(
             {
@@ -501,8 +461,6 @@ class TestRankingStrategiesReal:
         _assert_results_well_formed(results, strategy)
 
 
-FLOAT_ORDER = ["default_rank_high", "default_rank_mid", "default_rank_low"]
-BINARY_ORDER = ["default_rank_low", "default_rank_mid", "default_rank_high"]
 RANKED_FLOAT = "ranked_float"
 RANKED_BINARY = "ranked_binary"
 UNRANKED = "ranked_by_nothing"
@@ -515,7 +473,7 @@ def _shipped_rank_profiles() -> list[str]:
             Path(__file__).resolve().parents[3]
             / "configs"
             / "schemas"
-            / "video_colpali_smol500_mv_frame_schema.json"
+            / f"{VIDEO_SCHEMA}_schema.json"
         ).read_text()
     )
     return [profile["name"] for profile in schema["rank_profiles"]]
@@ -532,7 +490,7 @@ def _default_ranking_backend(vespa_instance, config_manager, schema_loader, port
             "url": "http://localhost",
             "port": port or vespa_instance["http_port"],
             "profiles": {
-                RANKED_FLOAT: {**base, "default_ranking": "float_float"},
+                RANKED_FLOAT: {**base, "default_ranking": "float_binary"},
                 RANKED_BINARY: {**base, "default_ranking": "binary_binary"},
                 UNRANKED: {k: v for k, v in base.items() if k != "default_ranking"},
                 MISRANKED: {**base, "default_ranking": "acoustic_similarity"},
@@ -561,7 +519,7 @@ def _query(profile: str, **extra) -> dict:
         "profile": profile,
         "top_k": 50,
         "tenant_id": TENANT_ID,
-        "query_embeddings": np.ones((1, 320), dtype=np.float32),
+        "query_embeddings": RANKING_QUERY,
         **extra,
     }
 
@@ -582,7 +540,7 @@ class TestProfileDefaultRanking:
     @pytest.mark.parametrize(
         ("profile", "ranking", "order"),
         [
-            (RANKED_FLOAT, "float_float", FLOAT_ORDER),
+            (RANKED_FLOAT, "float_binary", FLOAT_ORDER),
             (RANKED_BINARY, "binary_binary", BINARY_ORDER),
         ],
     )
@@ -597,9 +555,9 @@ class TestProfileDefaultRanking:
     def test_a_named_strategy_wins_over_the_profile_default(
         self, backend, phased_default_ranking_corpus
     ):
-        results = backend.search(_query(RANKED_BINARY, strategy="float_float"))
+        results = backend.search(_query(RANKED_BINARY, strategy="float_binary"))
 
-        assert results.ranking_strategy == "float_float"
+        assert results.ranking_strategy == "float_binary"
         assert _owned_order(results) == FLOAT_ORDER
 
     @pytest.mark.parametrize(
@@ -651,7 +609,7 @@ class TestProfileDefaultRanking:
         assert answers == [
             (
                 profile,
-                "float_float" if profile == RANKED_FLOAT else "binary_binary",
+                "float_binary" if profile == RANKED_FLOAT else "binary_binary",
                 expected[profile],
             )
             for profile in profiles
@@ -694,7 +652,7 @@ class TestDefaultPhasedRanking:
                 "strategy": "default",
                 "top_k": 50,
                 "tenant_id": TENANT_ID,
-                "query_embeddings": np.ones((1, 320), dtype=np.float32),
+                "query_embeddings": RANKING_QUERY,
             }
         )
 
@@ -710,6 +668,7 @@ class TestDefaultPhasedRanking:
 
 @pytest.mark.integration
 @pytest.mark.requires_vespa
+@pytest.mark.colpali
 class TestSourceGranularityCollapse:
     """Source granularity keeps only the best document per source."""
 

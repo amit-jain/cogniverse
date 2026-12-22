@@ -867,7 +867,7 @@ def main():
 flowchart TB
     User(["<span style='color:#000'>User Command</span>"])
     Entry["<span style='color:#000'>run_ingestion.py<br/>Parse args: video_dir, profiles, backend</span>"]
-    GetProfiles["<span style='color:#000'>Resolve profiles<br/>(--profile or config default:<br/>video_colpali_smol500_mv_frame)</span>"]
+    GetProfiles["<span style='color:#000'>Resolve profiles<br/>(--profile or config default:<br/>the type's default_profiles entry)</span>"]
     Build["<span style='color:#000'>Build Pipeline<br/>Test → build_test_pipeline()<br/>Simple → build_simple_pipeline()<br/>Advanced → create_pipeline().with_*().build()</span>"]
     Discover["<span style='color:#000'>Discover content files<br/>video_dir.glob('*.mp4') etc.</span>"]
     Concurrent["<span style='color:#000'>process_videos_concurrent<br/>max_concurrent=3 (default), async</span>"]

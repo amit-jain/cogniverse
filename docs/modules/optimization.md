@@ -777,7 +777,7 @@ returns `{"status": "skipped", "reason": "insufficient_failures_to_reflect", "ne
 
 After the per-agent loop, it **also** runs strategy distillation: builds (or reuses) a
 `Mem0MemoryManager` for the tenant (requires `SystemConfig.backend_url`/`backend_port`, an `api_base` on
-the resolved LLM endpoint, and a configured `denseon` inference-service URL — raises `ValueError` if any
+the resolved LLM endpoint, and the text embedder's inference-service URL — fails the stage if any
 are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config=llm_config, config_manager=config_manager).learn_from_trigger_dataset(trigger_df)`.
 It records `results["strategy_distillation"]`: `{"status": "success", "strategies_distilled": N}`, or
 `{"status": "failed", "error": "<ExceptionType>: <message>"}` when distillation fails (including a

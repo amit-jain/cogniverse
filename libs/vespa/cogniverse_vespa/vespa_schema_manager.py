@@ -947,9 +947,6 @@ class VespaSchemaManager:
 
         try:
             deployed_schemas = self._schema_registry._get_all_schemas(strict=True)
-            self._logger.warning(
-                f"🔍 SchemaRegistry._get_all_schemas() returned {len(deployed_schemas) if deployed_schemas else 0} schemas"
-            )
 
             if not deployed_schemas:
                 self._logger.warning(
@@ -965,10 +962,11 @@ class VespaSchemaManager:
             parser = JsonSchemaParser()
             pyvespa_schemas = []
 
+            self._logger.info(
+                f"Rebuilding {len(deployed_schemas)} registered tenant schemas "
+                "for the package"
+            )
             for schema_info in deployed_schemas:
-                self._logger.warning(
-                    f"🔄 Converting schema: {schema_info.full_schema_name}"
-                )
                 try:
                     # Parse schema definition JSON to pyvespa Schema
                     # schema_definition might be a string or already a dict
@@ -991,9 +989,6 @@ class VespaSchemaManager:
 
                     schema_obj = parser.parse_schema(schema_json)
                     pyvespa_schemas.append(schema_obj)
-                    self._logger.warning(
-                        f"✅ Preserving tenant schema: {schema_info.full_schema_name}"
-                    )
                 except Exception as e:
                     raise RuntimeError(
                         f"Cannot rebuild schema {schema_info.full_schema_name} for "
@@ -1001,9 +996,6 @@ class VespaSchemaManager:
                         "drop the schema and its documents from Vespa."
                     ) from e
 
-            self._logger.warning(
-                f"✅ Found {len(pyvespa_schemas)} tenant schemas to preserve"
-            )
             return pyvespa_schemas
 
         except Exception as e:

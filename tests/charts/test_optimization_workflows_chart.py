@@ -20,11 +20,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 EXPECTED_INFERENCE_SERVICE_URLS = {
-    "colbert_pylate": "http://cogniverse-colbert-pylate:8000",
-    "denseon": "http://cogniverse-denseon:8000",
     "gliner": "http://cogniverse-gliner:8080",
     "vllm_asr": "http://cogniverse-vllm-asr:8000",
     "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
+    "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
 }
 
 pytestmark = pytest.mark.skipif(
@@ -311,7 +310,7 @@ class TestSyntheticGenerationUsesOnlyApprovedOptimizers:
     ],
 )
 def test_optimizer_workloads_carry_inference_service_urls(kind: str, name_suffix: str):
-    """Every optimizer pod needs the denseon URL map entry.
+    """Every optimizer pod needs the inference URL map.
 
     The shared WorkflowTemplate feeds agent-optimization and daily-gateway
     through templateRef, while the direct CronWorkflows here launch their own
@@ -356,7 +355,7 @@ def test_a_serving_pause_pod_carries_the_optimizers_backend_and_inference_env(
 
 
 def test_job_workflow_template_carries_inference_service_urls():
-    """job_executor routes post-actions through denseon using the same map."""
+    """job_executor routes post-actions with the text embedder of the same map."""
     docs = _render()
     workload = _find_workflow_template(docs, "-job-runner")
     env = _container_env(workload)

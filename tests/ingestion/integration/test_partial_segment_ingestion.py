@@ -5,6 +5,9 @@ test-owned EmbeddingGemma 2 endpoint (OpenAI-compatible ``/v1/embeddings``)
 and feeds the session's Vespa; the ingest worker publishes the terminal state
 to a test-owned Redis. The endpoint answers each segment with a vector of its
 own and answers 503 for the segment a test names.
+
+A video without an audio stream runs through the same pipeline against the
+served EmbeddingGemma 2 and voice detector.
 """
 
 from __future__ import annotations
@@ -28,7 +31,10 @@ import requests
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from cogniverse_core.common.models.model_loaders import _extract_audio_wav_b64
+from cogniverse_core.common.models.model_loaders import (
+    ModelLoaderFactory,
+    _extract_audio_wav_b64,
+)
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.inference_specs import get_inference_service_spec
@@ -158,7 +164,14 @@ async def job_redis(monkeypatch):
         subprocess.run(["docker", "rm", "-f", name], check=True, capture_output=True)
 
 
-def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipeline:
+def _pipeline(
+    shared_vespa,
+    tenant: str,
+    endpoint: str,
+    *,
+    transcribe_audio: bool = False,
+    voice_endpoint: str = "http://127.0.0.1:9",
+) -> VideoIngestionPipeline:
     """The production pipeline for the shipped EmbeddingGemma 2 chunk profile,
     its embedding service resolved to ``endpoint`` as the runtime resolves it."""
     config_manager = make_config_manager(
@@ -166,7 +179,7 @@ def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipelin
         inference_service_urls={
             "vllm_omni_embed": endpoint,
             "vllm_asr": "http://127.0.0.1:9",
-            "clap_embed": "http://127.0.0.1:9",
+            "clap_embed": voice_endpoint,
         },
     )
     deploy_tenant_schema(
@@ -181,7 +194,7 @@ def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipelin
         schema_name=PROFILE,
         config=PipelineConfig(
             extract_keyframes=False,
-            transcribe_audio=False,
+            transcribe_audio=transcribe_audio,
             generate_descriptions=False,
             generate_embeddings=True,
         ),
@@ -228,11 +241,9 @@ async def _run_job(redis, pipeline: VideoIngestionPipeline):
     return submitted, [json.loads(fields["data"]) for _, fields in events]
 
 
-def _stored_vectors(
-    shared_vespa, tenant: str, video_id: str = VIDEO.stem
-) -> dict[str, np.ndarray]:
-    """Every document the tenant's schema holds for ``video_id``: id → the
-    stored vector, read back from the document itself."""
+def _stored_documents(shared_vespa, tenant: str, video_id: str) -> dict[str, dict]:
+    """Every document the tenant's schema holds for ``video_id``: id → its
+    fields, read back from the document itself."""
     base = f"http://127.0.0.1:{shared_vespa['http_port']}"
     schema = schema_full_name(PROFILE, tenant)
     response = requests.post(
@@ -255,10 +266,17 @@ def _stored_vectors(
             timeout=30,
         )
         assert document.status_code == 200, document.text
-        stored[docid] = np.asarray(
-            document.json()["fields"]["embedding"], dtype=np.float64
-        )
+        stored[docid] = document.json()["fields"]
     return stored
+
+
+def _stored_vectors(
+    shared_vespa, tenant: str, video_id: str = VIDEO.stem
+) -> dict[str, np.ndarray]:
+    return {
+        docid: np.asarray(fields["embedding"], dtype=np.float64)
+        for docid, fields in _stored_documents(shared_vespa, tenant, video_id).items()
+    }
 
 
 def _segment_ids(count: int) -> list[str]:
@@ -359,6 +377,66 @@ async def test_a_rejected_segment_is_not_retried(shared_vespa, job_redis):
         f"{VIDEO.stem}_seg_{FAILING_SEGMENT}",
         "ValueError",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_video_without_audio_is_indexed_from_its_frames(
+    shared_vespa, remote_inference, tmp_path
+):
+    """Every chunk of a video with no audio stream is indexed with the vector
+    of its frames and an empty transcript. The speech service is a dead port:
+    there is nothing to transcribe, so it is not asked."""
+    silent = tmp_path / "screen_recording.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(VIDEO), "-map", "0:v:0"]
+        + ["-c", "copy", str(silent)],
+        check=True,
+    )
+    omni = remote_inference.resolve("vllm_omni_embed").base_url
+    tenant = f"silent{uuid.uuid4().hex[:8]}:unit"
+    pipeline = _pipeline(
+        shared_vespa,
+        tenant,
+        omni,
+        transcribe_audio=True,
+        voice_endpoint=remote_inference.resolve("clap_embed").base_url,
+    )
+
+    result = await pipeline.process_video_async_with_strategies(silent)
+
+    assert (result["status"], result["results"]["transcript"]["full_text"]) == (
+        "completed",
+        "",
+    ), result
+    embeddings = result["results"]["embeddings"]
+    assert (embeddings["documents_fed"], embeddings["errors"]) == (4, [])
+    stored = _stored_documents(shared_vespa, tenant, silent.stem)
+    assert sorted(stored) == [f"{silent.stem}_seg_{index}" for index in range(4)]
+    # Vespa leaves a string field holding "" out of the document it returns.
+    assert ["audio_transcript" in fields for fields in stored.values()] == [False] * 4
+
+    # The original clip has audio, so a profile that sends frames only gives
+    # the vectors its silent copy must be stored with.
+    frames_only = ModelLoaderFactory.create_loader(
+        "google/embeddinggemma-2",
+        {
+            "model_loader": "embeddinggemma2",
+            "remote_inference_url": omni,
+            "modalities": ["video"],
+        },
+    ).load_model()[0]
+    assert {
+        docid: round(
+            float(
+                np.asarray(fields["embedding"], dtype=np.float32)
+                @ frames_only.process_video_segment(
+                    VIDEO, fields["start_time"], fields["end_time"]
+                )["embeddings_np"]
+            ),
+            4,
+        )
+        for docid, fields in stored.items()
+    } == dict.fromkeys(stored, 1.0)
 
 
 OTHER_VIDEO = VIDEO.with_name("v_-6dz6tBH77I.mp4")

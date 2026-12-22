@@ -46,12 +46,12 @@ def tomoro_client(remote_inference):
 
 
 @pytest.fixture(scope="module")
-def denseon_embedder(remote_inference):
-    """The cluster's DenseOn, the 768-d semantic encoder the content-type
+def text_embedder(remote_inference):
+    """The cluster's text model, the 768-d semantic encoder the content-type
     schemas' text and transcript embeddings hold."""
     from cogniverse_core.common.models.semantic_embedder import RemoteOpenAIEmbedder
 
-    endpoint = remote_inference.resolve("denseon")
+    endpoint = remote_inference.resolve("vllm_omni_embed")
     embedder = RemoteOpenAIEmbedder(
         endpoint.base_url,
         endpoint.model_id,
@@ -242,6 +242,8 @@ class TestContentTypeVespaSchemas:
         except Exception as e:
             pytest.fail(f"Failed to verify schemas: {e}")
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_image_content_document_ingestion(self, test_vespa_manager, tomoro_client):
         """Test ingesting sample image documents with real ColPali embeddings"""
         print("\n" + "-" * 80)
@@ -312,7 +314,7 @@ class TestContentTypeVespaSchemas:
         print("✅ Image document retrieved successfully")
 
     def test_audio_content_document_ingestion(
-        self, test_vespa_manager, remote_inference, denseon_embedder
+        self, test_vespa_manager, remote_inference, text_embedder
     ):
         """Ingest an audio document transcribed and embedded by the served models"""
         print("\n" + "-" * 80)
@@ -365,7 +367,7 @@ class TestContentTypeVespaSchemas:
         language = result.get("language", "unknown")
         print(f"✅ Transcription complete: '{transcript}' (language: {language})")
 
-        # Embed with the cluster's CLAP (acoustic) and DenseOn (semantic)
+        # Embed with the cluster's CLAP (acoustic) and text model (semantic)
         embedding_generator = AudioEmbeddingGenerator(
             clap_endpoint_url=remote_inference.resolve("clap_embed").base_url
         )
@@ -374,7 +376,7 @@ class TestContentTypeVespaSchemas:
             audio_path=Path(temp_audio.name)
         )
         semantic_embedding = np.asarray(
-            denseon_embedder.encode(
+            text_embedder.encode(
                 [transcript if transcript else "Test audio with silence"],
                 is_query=False,
             )[0],
@@ -529,6 +531,8 @@ class TestContentTypeVespaSchemas:
             )
             # This is okay - the important test is that schema works and document was ingested
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_document_visual_ingestion(self, test_vespa_manager, tomoro_client):
         """Test ingesting document pages with real ColPali embeddings"""
         print("\n" + "-" * 80)
@@ -607,7 +611,7 @@ class TestContentTypeVespaSchemas:
         assert doc_data["fields"]["page_number"] == 1
         print("✅ Document page retrieved successfully (visual strategy)")
 
-    def test_document_text_ingestion(self, test_vespa_manager, denseon_embedder):
+    def test_document_text_ingestion(self, test_vespa_manager, text_embedder):
         """Test ingesting documents with text extraction and semantic embeddings"""
         print("\n" + "-" * 80)
         print("Test: Document Text Strategy Ingestion (Extraction + Semantic)")
@@ -626,10 +630,10 @@ class TestContentTypeVespaSchemas:
         clustering, and neural networks.
         """
 
-        # Generate the semantic embedding with the cluster's DenseOn
+        # Generate the semantic embedding with the cluster's text model
         print("\n🔢 Generating semantic embedding...")
         document_embedding = np.asarray(
-            denseon_embedder.encode([sample_text], is_query=False)[0],
+            text_embedder.encode([sample_text], is_query=False)[0],
             dtype=np.float32,
         )
         assert document_embedding.shape == (768,)
@@ -689,6 +693,8 @@ class TestContentTypeVespaSchemas:
         assert len(doc_data["fields"]["section_headings"]) == 3
         print("✅ Document retrieved successfully (text strategy)")
 
+    @pytest.mark.colpali
+    @pytest.mark.requires_inference("vllm_colpali")
     def test_document_visual_search(self, test_vespa_manager, tomoro_client):
         """Test searching documents with visual strategy (ColPali)"""
         print("\n" + "-" * 80)
@@ -753,7 +759,7 @@ class TestContentTypeVespaSchemas:
         assert hits[0].get("relevance", 0.0) > 0
         print("✅ Ingested document page found in visual search results")
 
-    def test_document_text_search(self, test_vespa_manager, denseon_embedder):
+    def test_document_text_search(self, test_vespa_manager, text_embedder):
         """Test searching documents with text strategy (semantic + BM25)"""
         print("\n" + "-" * 80)
         print("Test: Document Text Search (Semantic + BM25)")
@@ -765,11 +771,11 @@ class TestContentTypeVespaSchemas:
         print("\n⏳ Waiting for indexing to complete...")
         wait_for_vespa_indexing(delay=3)
 
-        # Encode query with the cluster's DenseOn
+        # Encode query with the cluster's text model
         query = "machine learning algorithms"
         print(f"\n🔍 Encoding query: '{query}'")
         query_embedding = np.asarray(
-            denseon_embedder.encode([query], is_query=True)[0], dtype=np.float32
+            text_embedder.encode([query], is_query=True)[0], dtype=np.float32
         )
         print(f"✅ Query embedding generated: shape {query_embedding.shape}")
 

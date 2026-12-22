@@ -84,7 +84,7 @@ def monitor(golden_dataset):
     """
     m = QualityMonitor(
         tenant_id="test_tenant",
-        search_profiles={"video": "video_colpali_smol500_mv_frame"},
+        search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
         runtime_url="http://localhost:28000",
         phoenix_http_endpoint="http://localhost:6006",
         llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -116,7 +116,7 @@ class TestSpanEvaluatorEndpoint:
         the default endpoint is unreachable and every span query fails."""
         monitor = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://cogniverse-phoenix:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -162,7 +162,7 @@ class TestGoldenDatasetLoading:
         )
         m = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://localhost:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -486,7 +486,7 @@ class TestArgoSubmission:
 
         monitor = QualityMonitor(
             tenant_id="acme",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://runtime:8000",
             phoenix_http_endpoint="http://phoenix:6006",
             llm_base_url="http://llm:8000/v1",
@@ -2397,7 +2397,7 @@ class TestGoldenScoringRobustness:
         )
         monitor = QualityMonitor(
             tenant_id="test_tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://localhost:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -2682,7 +2682,7 @@ class TestRunLoop:
 
         present = QualityMonitor(
             tenant_id="second:tenant",
-            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            search_profiles={"video": "video_embeddinggemma2_sv_chunk_30s"},
             runtime_url=monitor.runtime_url,
             phoenix_http_endpoint=monitor.phoenix_http_endpoint,
             llm_base_url=monitor.llm_base_url,
@@ -2902,3 +2902,100 @@ class TestRunLoop:
         store.assert_awaited_once()
         submit.assert_awaited_once()
         assert submit.await_args.kwargs["trigger_dataset"] == "opt-trigger-ds"
+
+
+class TestGatewayRequestSpansAreReadStrictly:
+    """``request_degradations`` reads the gateway request span contract; a
+    page that breaks it raises instead of counting as undegraded."""
+
+    def test_each_request_reads_as_its_fallbacks(self):
+        import numpy as np
+        import pandas as pd
+
+        from cogniverse_runtime.quality_monitor import request_degradations
+
+        frame = pd.DataFrame(
+            {
+                "attributes.degraded": [True, False, np.bool_(True)],
+                "attributes.degraded_reasons": [
+                    ["entity_extraction_failed", "wiki_search_timed_out"],
+                    [],
+                    np.array(["router_unavailable"]),
+                ],
+            }
+        )
+
+        assert request_degradations(frame) == [
+            ("entity_extraction_failed", "wiki_search_timed_out"),
+            (),
+            ("router_unavailable",),
+        ]
+
+    def test_a_page_of_undegraded_requests_needs_no_reasons_column(self):
+        import pandas as pd
+
+        from cogniverse_runtime.quality_monitor import request_degradations
+
+        frame = pd.DataFrame({"attributes.degraded": [False, False]})
+
+        assert request_degradations(frame) == [(), ()]
+
+    @pytest.mark.parametrize(
+        "columns, message",
+        [
+            (
+                {"attributes.degraded_reasons": [["router_unavailable"]]},
+                "1 cogniverse.gateway_request spans carry no degraded attribute",
+            ),
+            (
+                {"attributes.degraded": ["true"]},
+                "cogniverse.gateway_request span 0 of the page has "
+                "degraded='true', not a boolean",
+            ),
+            (
+                {"attributes.degraded": [True], "attributes.degraded_reasons": [[]]},
+                "cogniverse.gateway_request span 0 of the page is degraded with "
+                "degraded_reasons=[]",
+            ),
+            (
+                {"attributes.degraded": [True]},
+                "cogniverse.gateway_request span 0 of the page is degraded with "
+                "degraded_reasons=None",
+            ),
+        ],
+        ids=["no-flag", "flag-not-boolean", "no-reasons", "no-reasons-column"],
+    )
+    def test_a_span_that_breaks_the_contract_raises(self, columns, message):
+        import pandas as pd
+
+        from cogniverse_runtime.quality_monitor import request_degradations
+
+        with pytest.raises(ValueError) as raised:
+            request_degradations(pd.DataFrame(columns))
+
+        assert str(raised.value) == message
+
+
+class TestDegradedSearchWindow:
+    @pytest.mark.parametrize(
+        "requests, degraded, warns",
+        [(20, 5, True), (20, 4, False), (19, 19, False), (0, 0, False)],
+        ids=["at-threshold", "under-threshold", "under-floor", "no-requests"],
+    )
+    def test_it_warns_at_the_threshold_with_enough_requests(
+        self, requests, degraded, warns
+    ):
+        from cogniverse_runtime.quality_monitor import DegradedSearchWindow
+
+        window = DegradedSearchWindow(
+            tenant_id="acme:prod",
+            window_start=datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc),
+            window_end=datetime(2026, 12, 22, 6, 15, tzinfo=timezone.utc),
+            request_count=requests,
+            degraded_count=degraded,
+            reasons=(("router_unavailable", degraded),) if degraded else (),
+            share_threshold=0.25,
+            min_requests=20,
+        )
+
+        assert window.warns is warns

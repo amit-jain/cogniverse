@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -21,13 +23,14 @@ pytestmark = pytest.mark.skipif(
 # The ROCm overlay runs vllm_llm_pro in vllm_colpali's pool share. ColPali
 # serves in its place with the pro model off and a video default that needs
 # no pro model to describe chunks.
+(FRAME_PROFILE,) = {p for p in COLPALI_PROFILES if p.endswith("_mv_frame")}
 COLPALI_IN_PLACE_OF_PRO = (
     "--set",
     "inference.vllm_colpali.enabled=true",
     "--set",
     "inference.vllm_llm_pro.enabled=false",
     "--set",
-    "config.defaultProfiles.video=video_colpali_smol500_mv_frame",
+    f"config.defaultProfiles.video={FRAME_PROFILE}",
 )
 
 
@@ -66,6 +69,7 @@ def _rocm_inference_containers(*extra: str) -> dict[str, dict]:
     return containers
 
 
+@pytest.mark.colpali
 def test_tomoro_rocm_serve_args():
     container = _rocm_inference_containers(*COLPALI_IN_PLACE_OF_PRO)["vllm_colpali"]
 
@@ -171,6 +175,7 @@ def test_vision_items_per_step_counts_the_images_vllm_batches():
     assert items(1536, 16) == 1
 
 
+@pytest.mark.colpali
 def test_tomoro_step_batches_queries_but_encodes_one_image():
     """Batching text queries must not multiply the vision workspace.
 
@@ -208,6 +213,7 @@ def test_tomoro_step_batches_queries_but_encodes_one_image():
     assert image_tokens + IMAGE_TEMPLATE_TOKENS <= max_model_len
 
 
+@pytest.mark.colpali
 def test_tomoro_query_steps_run_at_a_fixed_set_of_gemm_sizes():
     """Every query step pads to a captured size, so its GEMM shapes repeat.
 
@@ -241,6 +247,8 @@ def test_tomoro_query_steps_run_at_a_fixed_set_of_gemm_sizes():
 
 
 def test_whisper_rocm_startup_caps_sequences_and_batched_tokens():
+    """The KV pool is a fixed size: one sized from free device memory goes
+    negative when another model loads during this startup, and vLLM exits."""
     container = _rocm_inference_containers()["vllm_asr"]
     assert container["image"] == "cogniverse/vllm-audio-rocm:0.1.0"
     assert [*container["command"], *container["args"]] == [
@@ -257,6 +265,8 @@ def test_whisper_rocm_startup_caps_sequences_and_batched_tokens():
         "generate",
         "--max-model-len",
         "448",
+        "--kv-cache-memory-bytes",
+        "256M",
         "--gpu-memory-utilization",
         "0.04",
         "--max-num-seqs",

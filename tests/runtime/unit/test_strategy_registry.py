@@ -14,7 +14,7 @@ import pytest
 
 pytestmark = [pytest.mark.unit]
 
-PROFILE = "video_colpali_smol500_mv_frame"
+PROFILE = "video_embeddinggemma2_sv_chunk_6s"
 
 
 @pytest.fixture()
@@ -52,7 +52,7 @@ def registry(tmp_path, monkeypatch):
 def test_list_profiles_returns_the_configured_profiles(registry):
     profiles = registry.list_profiles()
     assert PROFILE in profiles
-    assert "video_colqwen_omni_mv_chunk_30s" in profiles
+    assert "video_embeddinggemma2_sv_chunk_30s" in profiles
 
 
 def test_ranking_strategies_come_from_the_real_schema(registry):

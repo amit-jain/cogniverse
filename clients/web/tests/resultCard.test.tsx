@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResultPanel } from '../src/client/ResultCards';
 
 const HASH = '7a3f548576b6e9070d4604e883c6a98c78e22c2862a21af70d57e887457f047d';
-const DOCUMENT_ID = `id:content:video_colpali_smol500_mv_frame_walkthrough_demo::${HASH}_seg_0`;
+const DOCUMENT_ID = `id:content:video_embeddinggemma2_sv_chunk_30s_walkthrough_demo::${HASH}_seg_0`;
 
 /** A single-profile video search's final state as the AG-UI route snapshots
  * it: ``SearchOutput`` with each Vespa hit reshaped by
@@ -19,7 +19,7 @@ const STATE = {
     enhanced_query: null,
     modality: 'video',
     search_mode: 'single_profile',
-    profile: 'video_colpali_smol500_mv_frame',
+    profile: 'video_embeddinggemma2_sv_chunk_30s',
     profiles: null,
     rrf_k: null,
     degraded_profiles: [],
@@ -117,7 +117,7 @@ describe('a video search result card', () => {
 const VIDEO_HITS = [
   {
     id: '57985f49_seg_3',
-    document_id: 'id:content:video_colpali_smol500_mv_frame_acme_platform::57985f49_seg_3',
+    document_id: 'id:content:video_embeddinggemma2_sv_chunk_30s_acme_platform::57985f49_seg_3',
     score: 14.826,
     metadata: {
       video_id: '57985f49',
@@ -129,7 +129,7 @@ const VIDEO_HITS = [
   },
   {
     id: '2bcd2065_seg_0',
-    document_id: 'id:content:video_colpali_smol500_mv_frame_acme_platform::2bcd2065_seg_0',
+    document_id: 'id:content:video_embeddinggemma2_sv_chunk_30s_acme_platform::2bcd2065_seg_0',
     score: 10.388,
     metadata: {
       video_id: '2bcd2065',
@@ -189,7 +189,7 @@ function gatewayState(wiki?: unknown) {
     message: "Found 2 results for 'how do pods talk to each other'",
     results_count: 2,
     results: VIDEO_HITS,
-    profile: 'video_colpali_smol500_mv_frame',
+    profile: 'video_embeddinggemma2_sv_chunk_30s',
     profiles: [],
     degraded_profiles: [],
     search_mode: 'single_profile',

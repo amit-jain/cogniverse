@@ -671,7 +671,12 @@ class TestProfileQueryEncoderResolution:
             "colbert_pylate",
             128,
         )
-        assert identities["wiki_semantic"] == (True, "lightonai/DenseOn", None, None)
+        assert identities["wiki_semantic"] == (
+            True,
+            "google/embeddinggemma-2",
+            None,
+            None,
+        )
         assert identities["audio_clap_semantic"] == identities["document_text_semantic"]
         assert identities["code_lateon_mv"] != identities["lateon_mv"]
 
@@ -686,7 +691,7 @@ class TestProfileQueryEncoderResolution:
             semantic_embedder._CONFIGURED_MODEL_NAME,
         )
         semantic_embedder.configure_semantic_embedder_defaults(
-            remote_url="http://denseon.test:8000", model_name=None
+            remote_url="http://embedder.test:8000", model_name=None
         )
         try:
             via_name = QueryEncoderFactory.create_encoder(
@@ -734,5 +739,29 @@ class TestProfileQueryEncoderResolution:
             "Profile 'wiki_semantic' declares a query encoder that could not be "
             "built: SemanticEmbedderNotConfiguredError: No semantic embedder "
             "endpoint is configured: set COGNIVERSE_SEMANTIC_EMBED_URL or the "
-            "'denseon' entry of INFERENCE_SERVICE_URLS"
+            "INFERENCE_SERVICE_URLS entry of the service that serves embedding_model"
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("profile", "service"),
+    [
+        ({"inference_services": {"embedding": "pplx_page_embed"}}, "pplx_page_embed"),
+        (
+            {"encoder": "semantic", "embedding_model": "google/embeddinggemma-2"},
+            "vllm_omni_embed",
+        ),
+        (
+            {"embedding_type": "dense", "embedding_model": "lightonai/DenseOn"},
+            "denseon",
+        ),
+        ({"embedding_model": "vidore/colpali-v1.3"}, None),
+    ],
+)
+def test_a_profiles_query_service_is_declared_or_its_text_models(profile, service):
+    """A search whose service is stopped is reported by this name, so a profile
+    on the shared text embedder has one although it declares none."""
+    from cogniverse_core.query.encoders import query_encoder_service
+
+    assert query_encoder_service(profile) == service

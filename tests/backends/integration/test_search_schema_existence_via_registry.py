@@ -186,7 +186,7 @@ def corpus(vespa_instance):
                 profile_name=profile_name,
                 type="document",
                 schema_name=BASE_SCHEMA,
-                embedding_model="lightonai/DenseOn",
+                embedding_model="google/embeddinggemma-2",
                 embedding_type="single_vector",
                 schema_config={"embedding_dims": 768},
             ),
@@ -367,7 +367,7 @@ def _direct_backend(env, reader):
                 env["profile_name"]: {
                     "type": "document",
                     "schema_name": BASE_SCHEMA,
-                    "embedding_model": "lightonai/DenseOn",
+                    "embedding_model": "google/embeddinggemma-2",
                     "embedding_type": "single_vector",
                 }
             },
@@ -386,7 +386,7 @@ def _profiled_tenant(env, label):
             profile_name=env["profile_name"],
             type="document",
             schema_name=BASE_SCHEMA,
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             embedding_type="single_vector",
             schema_config={"embedding_dims": 768},
         ),
@@ -585,7 +585,7 @@ class TestRegistryOutageIsNotNotDeployed:
             env["profile_name"]: {
                 "type": "document",
                 "schema_name": BASE_SCHEMA,
-                "embedding_model": "lightonai/DenseOn",
+                "embedding_model": "google/embeddinggemma-2",
                 "embedding_type": "single_vector",
             }
         }

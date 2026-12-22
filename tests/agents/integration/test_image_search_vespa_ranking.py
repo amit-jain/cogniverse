@@ -35,7 +35,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from tests.fixtures.shipped_config import shipped_profiles_config
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.colpali, pytest.mark.integration]
 
 BASE_SCHEMA = "image_colpali_mv"
 PATCH_DIM = 320  # image_colpali_mv: tensor<bfloat16>(patch{}, v[320])

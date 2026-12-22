@@ -124,15 +124,15 @@ def _placeholder_rows_last_one_test(config_manager):
 def _video_tenant(config_manager) -> str:
     """Registered: the built-in video schema deployed, no stored profile."""
     tenant_id = _tenant("video")
-    _register(config_manager, tenant_id, "video_colpali_smol500_mv_frame")
+    _register(config_manager, tenant_id, "video_embeddinggemma2_sv_chunk_30s")
     return tenant_id
 
 
 def _two_video_profile_tenant(config_manager) -> str:
     """Registered with two built-in video schemas deployed."""
     tenant_id = _tenant("two_video")
-    _register(config_manager, tenant_id, "video_colpali_smol500_mv_frame")
-    _register(config_manager, tenant_id, "video_colqwen_omni_mv_chunk_30s")
+    _register(config_manager, tenant_id, "video_embeddinggemma2_sv_chunk_30s")
+    _register(config_manager, tenant_id, "video_embeddinggemma2_sv_chunk_6s")
     return tenant_id
 
 
@@ -454,9 +454,9 @@ def _config_manager_on_dead_port() -> ConfigManager:
     )
 
 
-VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
-# Three frames of two videos.
-FED_FRAMES = [("clip_a", 0), ("clip_a", 1), ("clip_b", 0)]
+VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
+# Three chunks of two videos.
+FED_CHUNKS = [("clip_a", 0), ("clip_a", 1), ("clip_b", 0)]
 
 
 @pytest.fixture(scope="module")
@@ -469,7 +469,7 @@ def inventory_config_manager(shared_memory_vespa):
 
 @pytest.fixture(scope="module")
 def fed_video_tenant(shared_memory_vespa, inventory_config_manager):
-    """A tenant with the built-in video schema deployed and three frames of
+    """A tenant with the built-in video schema deployed and three chunks of
     two videos fed into it."""
     tenant_id = _tenant("fed")
     schema = deploy_tenant_schema(
@@ -478,9 +478,9 @@ def fed_video_tenant(shared_memory_vespa, inventory_config_manager):
         base_schema_name=VIDEO_PROFILE,
         config_manager=inventory_config_manager,
     )
-    dim = schema_tensor_dim(VIDEO_PROFILE, "embedding")
+    dim = schema_tensor_dim(VIDEO_PROFILE, "embedding_binary")
     port = shared_memory_vespa["http_port"]
-    for video_id, segment in FED_FRAMES:
+    for video_id, segment in FED_CHUNKS:
         response = requests.post(
             f"http://localhost:{port}/document/v1/video/{schema}/docid/"
             f"{video_id}_{segment}",
@@ -491,8 +491,7 @@ def fed_video_tenant(shared_memory_vespa, inventory_config_manager):
                     "segment_id": segment,
                     "start_time": float(segment),
                     "end_time": float(segment + 1),
-                    "embedding": {"blocks": {"0": [0.5] * dim}},
-                    "embedding_binary": {"blocks": {"0": [1] * (dim // 8)}},
+                    "embedding_binary": {"values": [1] * dim},
                 }
             },
             timeout=10,
@@ -505,10 +504,10 @@ def fed_video_tenant(shared_memory_vespa, inventory_config_manager):
             json={"yql": f"select * from {schema} where true", "hits": 0},
             timeout=10,
         ).json()["root"]["fields"]["totalCount"]
-        if found == len(FED_FRAMES):
+        if found == len(FED_CHUNKS):
             break
         time.sleep(0.5)
-    assert found == len(FED_FRAMES)
+    assert found == len(FED_CHUNKS)
     return tenant_id
 
 

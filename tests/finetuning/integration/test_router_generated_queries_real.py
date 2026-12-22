@@ -131,7 +131,7 @@ async def test_below_the_floor_generated_examples_are_requested_through_approval
     assert len(
         await settled_examples(provider, project, expected=len(reviewed))
     ) == len(reviewed)
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     config_manager = make_config_manager(shared_vespa)
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     backend_config = BackendConfig(
@@ -144,7 +144,7 @@ async def test_below_the_floor_generated_examples_are_requested_through_approval
                 profile_name=profile_name,
                 type="video",
                 schema_name=profile_name,
-                embedding_type="multi_vector",
+                embedding_type="single_vector",
             )
         },
     )

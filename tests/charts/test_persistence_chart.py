@@ -98,11 +98,10 @@ def _inference_pod_specs(docs: list[dict]) -> dict[str, dict]:
 # Default-enabled inference services that load Hub weights. GLiNER serves an
 # ONNX export baked into its image, so it has nothing to warm.
 _WARMED_BY_DEFAULT = {
-    "colbert_pylate",
-    "denseon",
     "vllm_asr",
     "vllm_llm_student",
     "vllm_llm_teacher",
+    "vllm_omni_embed",
 }
 
 
@@ -182,8 +181,8 @@ def test_persistence_mode_creates_pvc_per_pod():
     # Runtime + ingestor + each enabled inference svc each get their own PVC.
     assert "cogniverse-runtime-model-cache" in pvcs
     assert "cogniverse-ingestor-model-cache" in pvcs
-    assert "cogniverse-colbert-pylate-model-cache" in pvcs
-    assert "cogniverse-denseon-model-cache" in pvcs
+    assert "cogniverse-vllm-omni-embed-model-cache" in pvcs
+    assert "cogniverse-vllm-asr-model-cache" in pvcs
 
     runtime_pvc = pvcs["cogniverse-runtime-model-cache"]
     assert runtime_pvc["spec"]["accessModes"] == ["ReadWriteOnce"]

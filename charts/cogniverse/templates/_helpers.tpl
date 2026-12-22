@@ -221,7 +221,8 @@ optimization-teacher
 The deployments a teacher run stops for room, as a JSON list of
 {deployment, replicas[, service]}: replicas is the chart's count to restore,
 service the inference service key when the deployment is one. Entries that
-are disabled, external or absent are skipped: nothing runs to pause.
+are disabled, external or absent are skipped: nothing runs to pause. Fails
+when an entry serves config.embeddingModel, which the run embeds text with.
 */}}
 {{- define "cogniverse.teacherRunPauses" -}}
 {{- $fullName := include "cogniverse.fullname" . -}}
@@ -234,6 +235,9 @@ are disabled, external or absent are skipped: nothing runs to pause.
 {{- else -}}
 {{- $cfg := (index $.Values.inference .) | default dict -}}
 {{- if and $cfg.enabled (not $cfg.externalUrl) -}}
+{{- if eq (toString $cfg.model) $.Values.config.embeddingModel -}}
+{{- fail (printf "argo.optimization.teacherRun.pauses names %s, which serves config.embeddingModel=%s: an optimization run embeds text with it" . $.Values.config.embeddingModel) -}}
+{{- end -}}
 {{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" . "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-%s" $.Release.Name .)) -}}
 {{- end -}}
 {{- end -}}
@@ -702,16 +706,17 @@ true
 {{- end -}}
 
 {{/*
-Fails the render when config.defaultProfiles.video, .image, .audio or
-.document, or a config.defaultProfilesBeside entry of one of them, selects a
+Fails the render when config.defaultProfiles.video, .image, .audio, .document
+or .code, or a config.defaultProfilesBeside entry of one of them, selects a
 profile this composition cannot serve. Reads each profile from the rendered config.json:
 it must be a profile of that type, and every inference_services key it binds
 needs an enabled service or an externalUrl. A beside list needs a default to
-sit beside and does not repeat it.
+sit beside and does not repeat it. config.embeddingModel and, with
+config.secondPass on, the second pass's profile need theirs too.
 */}}
 {{- define "cogniverse.validateDefaultProfiles" -}}
 {{- $selections := list -}}
-{{- range $modality := list "video" "image" "audio" "document" -}}
+{{- range $modality := list "video" "image" "audio" "document" "code" -}}
 {{- $beside := index ($.Values.config.defaultProfilesBeside | default dict) $modality | default list -}}
 {{- $name := index $.Values.config.defaultProfiles $modality -}}
 {{- if $name -}}
@@ -726,11 +731,12 @@ sit beside and does not repeat it.
 {{- fail (printf "config.defaultProfilesBeside.%s is set but config.defaultProfiles.%s selects no profile" $modality $modality) -}}
 {{- end -}}
 {{- end -}}
-{{- $config := dict -}}
-{{- range $selection := $selections -}}
-{{- if not $config -}}
-{{- $config = tpl ($.Files.Get "files/config.json") $ | fromJson -}}
+{{- $config := tpl (.Files.Get "files/config.json") . | fromJson -}}
+{{- if .Values.config.secondPass -}}
+{{- $name := $config.reranking.second_pass.profile -}}
+{{- $selections = append $selections (dict "key" "config.secondPass=true with reranking.second_pass.profile" "modality" (index $config.backend.profiles $name).type "name" $name) -}}
 {{- end -}}
+{{- range $selection := $selections -}}
 {{- $profile := index $config.backend.profiles $selection.name -}}
 {{- if not $profile -}}
 {{- fail (printf "%s=%s is not a profile in backend.profiles" $selection.key $selection.name) -}}
@@ -747,6 +753,16 @@ sit beside and does not repeat it.
 {{- fail (printf "%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $selection.key $selection.name $role $key $key $key) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- $embedder := .Values.config.embeddingModel -}}
+{{- $embedded := false -}}
+{{- range $key, $svc := .Values.inference -}}
+{{- if and (kindIs "map" $svc) (eq (toString $svc.model) $embedder) (or $svc.enabled $svc.externalUrl) -}}
+{{- $embedded = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $embedded -}}
+{{- fail (printf "config.embeddingModel=%s is served by no enabled inference service or externalUrl" $embedder) -}}
 {{- end -}}
 {{- end -}}
 

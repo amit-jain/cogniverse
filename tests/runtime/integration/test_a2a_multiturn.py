@@ -806,7 +806,7 @@ class TestA2AMultiTurnHistoryAccumulation:
         dspy_lm,
         vespa_instance,
         dispatch_history_spy,
-        tomoro_search_url,
+        video_search_url,
     ):
         """3 A2A calls with same contextId -> turn 3 carries history from turns 1+2."""
         context_id = f"test-accumulate-{uuid.uuid4()}"
@@ -893,7 +893,7 @@ class TestA2AMultiTurnHistoryAccumulation:
         dspy_lm,
         vespa_instance,
         dispatch_history_spy,
-        tomoro_search_url,
+        video_search_url,
     ):
         """Messages to different contextIds don't cross-contaminate history."""
         ctx_a = f"test-iso-a-{uuid.uuid4()}"
@@ -932,7 +932,7 @@ class TestA2AMultiTurnHistoryAccumulation:
         assert not any("dog videos" in c for c in a2_contents), a2_contents
 
     def test_task_stays_alive_input_required(
-        self, a2a_client, dspy_lm, vespa_instance, tomoro_search_url
+        self, a2a_client, dspy_lm, vespa_instance, video_search_url
     ):
         """TaskState.input_required keeps task non-terminal for subsequent turns."""
         context_id = f"test-alive-{uuid.uuid4()}"
@@ -965,7 +965,7 @@ class TestA2AMultiTurnHistoryAccumulation:
         dspy_lm,
         vespa_instance,
         dispatch_history_spy,
-        tomoro_search_url,
+        video_search_url,
     ):
         """Turn 1 agent response appears in turn 2's conversation context."""
         context_id = f"test-agent-hist-{uuid.uuid4()}"
@@ -1022,7 +1022,7 @@ class TestA2AMultiTurnHistoryAccumulation:
         dspy_lm,
         vespa_instance,
         dispatch_history_spy,
-        tomoro_search_url,
+        video_search_url,
     ):
         """Turn 1: 'cat videos' -> Turn 2: 'show me longer ones' -> rewritten query."""
         context_id = f"test-rewrite-e2e-{uuid.uuid4()}"

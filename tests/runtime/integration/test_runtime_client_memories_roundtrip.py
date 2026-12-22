@@ -3,7 +3,7 @@
 The unit suite in tests/messaging/unit/test_runtime_client_crud.py mocks
 RuntimeClient's httpx transport and asserts only the URL/params the client
 builds. Here RuntimeClient drives the real tenant router over
-httpx.ASGITransport against a real Mem0 backend (Vespa + denseon), so
+httpx.ASGITransport against a real Mem0 backend (Vespa + text embedder), so
 list/clear must resolve to the real handlers and round-trip a persisted
 user memory.
 """

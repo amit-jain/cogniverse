@@ -64,7 +64,7 @@ def _registry_with_short_ttl() -> "object":
 
 
 @pytest.fixture(scope="module")
-def lifecycle_mm(shared_memory_vespa, shared_denseon):
+def lifecycle_mm(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
     config_store = VespaConfigStore(
         backend_url="http://localhost",
@@ -75,7 +75,7 @@ def lifecycle_mm(shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     mm = Mem0MemoryManager(tenant_id=TENANT)
@@ -85,9 +85,9 @@ def lifecycle_mm(shared_memory_vespa, shared_denseon):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

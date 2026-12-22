@@ -45,6 +45,7 @@ from cogniverse_core.common.router_vocabulary import (
 )
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
+from cogniverse_foundation.telemetry.request_degradation import record_degradation
 from cogniverse_foundation.telemetry.span_contract import (
     OP_GATEWAY,
     OP_ROUTING,
@@ -52,6 +53,15 @@ from cogniverse_foundation.telemetry.span_contract import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The fallbacks a gateway decision records for its request
+# (``request_degradation``): GLiNER could not predict, so the source was
+# chosen by keyword; the router could not be asked, or its adapter could not
+# be loaded, so GLiNER chose the source and the query was taken as one search
+# for items.
+ENTITY_EXTRACTION_FAILED = "entity_extraction_failed"
+ROUTER_UNAVAILABLE = "router_unavailable"
+ROUTER_ADAPTER_UNAVAILABLE = "router_adapter_unavailable"
 
 # ---------------------------------------------------------------------------
 # GLiNER label mappings
@@ -571,6 +581,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 "one search for items: %s",
                 exc,
             )
+            record_degradation(
+                ROUTER_ADAPTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
+            )
             failed = "adapter_unavailable"
         except Exception as exc:
             logger.error(
@@ -578,6 +591,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 "search for items: %s",
                 exc,
             )
+            record_degradation(ROUTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}")
             failed = "router_unavailable"
         else:
             failed = None
@@ -781,6 +795,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             # A prediction outage: surface it so the caller can flag the routing
             # decision as service-degraded rather than genuinely low-confidence.
             logger.error("GLiNER prediction failed: %s", e)
+            record_degradation(ENTITY_EXTRACTION_FAILED, f"{type(e).__name__}: {e}")
             return [], True
         return [
             {"text": e["text"], "label": e["label"], "score": e["score"]}

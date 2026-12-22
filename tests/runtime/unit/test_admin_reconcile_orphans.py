@@ -87,7 +87,7 @@ class TestReconcileOrphansDryRun:
             "config_metadata",
             "adapter_registry",
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
             "knowledge_graph_legit",
         ]
         legit = MagicMock()
@@ -102,7 +102,7 @@ class TestReconcileOrphansDryRun:
         assert data["dry_run"] is True
         assert sorted(data["orphan_schemas"]) == [
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
         ]
         assert sorted(data["orphan_tenants"]) == ["alpha", "beta"]
         assert data["deleted"] == []
@@ -315,7 +315,7 @@ class TestReconcileOrphansConfirm:
             "config_metadata",
             "adapter_registry",
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
             "knowledge_graph_legit",
         ]
         # A realistic orphan scenario: the registry HAS active schemas; alpha
@@ -327,7 +327,7 @@ class TestReconcileOrphansConfirm:
         schema_registry._get_all_schemas.return_value = [legit]
         schema_manager.delete_orphan_schemas.return_value = [
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
         ]
 
         resp = client.post("/admin/reconcile-orphans?dry_run=false")
@@ -338,12 +338,12 @@ class TestReconcileOrphansConfirm:
         schema_manager.delete_orphan_schemas.assert_called_once_with(
             [
                 "knowledge_graph_alpha",
-                "video_colpali_smol500_mv_frame_beta",
+                "video_embeddinggemma2_sv_chunk_30s_beta",
             ]
         )
         assert sorted(data["deleted"]) == [
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
         ]
 
     def test_confirm_drops_an_orphan_no_shipped_base_attributes(self, admin_client):
@@ -442,7 +442,7 @@ class TestReconcileOrphansSafetyGuard:
             "config_metadata",
             "adapter_registry",
             "knowledge_graph_alpha",
-            "video_colpali_smol500_mv_frame_beta",
+            "video_embeddinggemma2_sv_chunk_30s_beta",
         ]
         # Registry loaded empty (storage read failed) while Vespa has schemas.
         schema_registry._get_all_schemas.return_value = []

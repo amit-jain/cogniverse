@@ -61,6 +61,7 @@ from cogniverse_foundation.config.token_budget import (
     resolve_context_window,
     shared_served_message_counter,
 )
+from cogniverse_foundation.telemetry.request_degradation import record_degradation
 from cogniverse_foundation.telemetry.span_contract import (
     LLM_TIER_DEGRADED_ATTRIBUTE,
     LLM_UPSTREAM_EXCEPTION_TYPE_ATTRIBUTE,
@@ -376,6 +377,7 @@ def _record_degradation(failure: RoutedLMCallFailed) -> dict[str, Any]:
     request = _request_degradation.get()
     if request is not None:
         request.update(metadata)
+    record_degradation(PRO_MODEL_UNAVAILABLE, f"{type(failure).__name__}: {failure}")
     logger.warning("pro model unavailable; trying the student: %s", failure)
     return metadata
 

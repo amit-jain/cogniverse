@@ -187,7 +187,7 @@ def test_get_document_data_raises_on_outage_and_none_on_404() -> None:
 
     client = VespaPyClient(
         {
-            "schema_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
             "url": "http://localhost",
             "port": 8080,
             "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
@@ -219,7 +219,7 @@ def test_document_existence_raises_on_outage_and_false_only_on_404() -> None:
 
     client = VespaPyClient(
         {
-            "schema_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
             "url": "http://localhost",
             "port": 8080,
             "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
@@ -250,7 +250,7 @@ def test_get_document_data_rejects_returned_non_success_status() -> None:
 
     client = VespaPyClient(
         {
-            "schema_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
             "url": "http://localhost",
             "port": 8080,
             "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
@@ -291,7 +291,9 @@ def test_document_namespace_matches_anchored_base_schema_tokens() -> None:
     assert document_namespace("config_metadata") == "metadata"
     assert document_namespace("tenant_metadata_acme_acme") == "metadata"
     assert document_namespace("organization_metadata") == "metadata"
-    assert document_namespace("video_colpali_smol500_mv_frame_acme_acme") == "content"
+    assert (
+        document_namespace("video_embeddinggemma2_sv_chunk_30s_acme_acme") == "content"
+    )
 
 
 def test_document_namespace_rejects_embedded_base_schema_names() -> None:

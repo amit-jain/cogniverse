@@ -108,8 +108,8 @@ def _records() -> list[dict[str, str]]:
         {
             "topic": path.name,
             "description": path.read_text(encoding="utf-8-sig"),
-            "schema_name": "video_colpali_smol500_mv_frame",
-            "profile_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+            "profile_name": "video_embeddinggemma2_sv_chunk_30s",
         }
         for path in files
     ]
@@ -219,8 +219,8 @@ def _ingested_segment_records() -> list[dict[str, str]]:
         {
             "topic": f"seg_{segment_id}",
             "description": captions[segment_id],
-            "schema_name": "video_colpali_smol500_mv_frame",
-            "profile_name": "video_colpali_smol500_mv_frame",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+            "profile_name": "video_embeddinggemma2_sv_chunk_30s",
         }
         for segment_id in sorted(captions, key=int)
     ]

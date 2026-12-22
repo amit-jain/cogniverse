@@ -171,6 +171,19 @@ async def _redrive_graph_pending(
     return True
 
 
+async def _last_attempt_reason(redis: aioredis.Redis, ingest_id: str) -> str:
+    """``; last attempt: <type>: <error>`` from the newest ``retrying`` status,
+    empty when no attempt reported one (a run killed before it could)."""
+    retried = [
+        event
+        for _, event in await queue.read_status_since(redis, ingest_id)
+        if event.get("state") == "retrying"
+    ]
+    if not retried:
+        return ""
+    return f"; last attempt: {retried[-1]['error_type']}: {retried[-1]['error']}"
+
+
 async def _dead_letter(
     redis: aioredis.Redis, config: WorkerConfig, job, delivered: int
 ) -> None:
@@ -219,7 +232,10 @@ async def _dead_letter(
         {
             "state": "failed",
             "ingest_id": job.ingest_id,
-            "error": (f"abandoned after {delivered} deliveries without completing"),
+            "error": (
+                f"abandoned after {delivered} deliveries without completing"
+                + await _last_attempt_reason(redis, job.ingest_id)
+            ),
             "error_type": "MaxDeliveriesExceeded",
         },
         tenant_id=job.tenant_id,

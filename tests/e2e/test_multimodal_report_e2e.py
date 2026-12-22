@@ -1,15 +1,17 @@
-"""End-to-end: retrieved video keyframes reach the answer LLM.
+"""End-to-end: what a retrieved video shows reaches the answer LLM.
 
 The full multimodal flow against the live cluster, in one test:
 
-  upload a frame-profile video
-    -> real ingestion extracts keyframes, uploads them to MinIO, and indexes
-       every segment with an ``s3://`` source_url in Vespa
+  upload a video
+    -> real ingestion indexes every segment with an ``s3://`` source_url in
+       Vespa and, for a keyframe profile, uploads its keyframes to MinIO
     -> POST the detailed-report agent
     -> the agent runs a real search, resolves each hit's keyframe from object
        storage, and attaches the frames to the answer LLM
 
-and asserts the frames actually reached the model
+and asserts what reached the model. The default profile stores chunks and no
+keyframes, so its report is grounded in the chunk's description and transcript
+alone; ColPali's frame profile, where it is enabled, attaches the frames
 (``keyframes_attached == min(len(search_results), 4)``).
 The unit tests only exercise this with a faked MediaLocator / LM; this proves the
 contract end to end across the real ingestion pipeline, MinIO, Vespa, the search
@@ -26,16 +28,16 @@ import httpx
 import pytest
 import requests
 
+from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_runtime.ingestion_worker.status_api import TERMINAL_STATES
-from tests.e2e.test_api_e2e import PROFILE
-from tests.e2e.test_ingestion_upload_e2e import EXPECTED_KEYFRAMES
+from tests.e2e.sample_corpus import _expected_sample_documents_fed
+from tests.e2e.tenants import _tenant_schema_name, register_tenant_and_wait, unique_id
+from tests.e2e.test_api_e2e import PROFILE, _deploy_profile_for_tenant
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_VIDEO = REPO_ROOT / "tests/system/resources/videos/v_-D1gdv_gQyw.mp4"
 RUNTIME_URL = "http://localhost:33000"
 VESPA_URL = "http://localhost:33080"
-TENANT_FULL_ID = "flywheel_org:production"
-SCHEMA_NAME = f"{PROFILE}_{TENANT_FULL_ID.replace(':', '_')}"
 
 
 pytestmark = pytest.mark.e2e
@@ -68,8 +70,7 @@ def _require_multimodal_prerequisites() -> None:
 def _wait_terminal(ingest_id: str, deadline_s: int = 2400) -> dict:
     # Same bound as the ingestion-upload e2e: a fresh force=true ingest of
     # the sample video re-runs the full pipeline, whose per-segment KG claim
-    # extraction spends 60-90s of LM time per segment (~19 segments ≈
-    # 20-30 min). 600s timed out mid-pipeline.
+    # extraction spends 60-90s of LM time per segment.
     deadline = time.time() + deadline_s
     last = None
     while time.time() < deadline:
@@ -85,17 +86,30 @@ def _wait_terminal(ingest_id: str, deadline_s: int = 2400) -> dict:
     pytest.fail(f"ingest {ingest_id} did not reach terminal in {deadline_s}s: {last}")
 
 
-@pytest.fixture(scope="module")
-def ingested_video() -> dict:
-    """Upload the frame-profile video, wait for terminal, return its identity.
-
-    ``force=true`` so a prior ingest of the same bytes doesn't dedupe this run
-    (the whole point is a fresh ingest that writes keyframes to MinIO)."""
+@pytest.fixture(
+    scope="module",
+    params=[
+        pytest.param((PROFILE, 0), id="chunks"),
+        pytest.param(
+            ("video_colpali_smol500_mv_frame", 10),
+            id="colpali-frames",
+            marks=pytest.mark.colpali,
+        ),
+    ],
+)
+def ingested_video(request) -> dict:
+    """Upload the video to its own tenant under the profile, wait for terminal,
+    return its identity and the keyframes the profile extracted from it."""
+    profile, keyframes = request.param
+    tenant_id = canonical_tenant_id(unique_id("ingest_e2e"))
+    register_tenant_and_wait(tenant_id, created_by="e2e-test")
+    with httpx.Client(base_url=RUNTIME_URL, timeout=600.0) as client:
+        _deploy_profile_for_tenant(client, profile, tenant_id)
     with open(SAMPLE_VIDEO, "rb") as f:
         resp = requests.post(
             f"{RUNTIME_URL}/ingestion/upload",
             files={"file": (SAMPLE_VIDEO.name, f, "video/mp4")},
-            data={"profile": PROFILE, "tenant_id": TENANT_FULL_ID},
+            data={"profile": profile, "tenant_id": tenant_id},
             params={"force": "true"},
             timeout=60,
         )
@@ -103,16 +117,21 @@ def ingested_video() -> dict:
         f"upload failed: {resp.status_code} {resp.text[:300]}"
     )
     upload = resp.json()
-    assert upload["source_url"].startswith(f"s3://cogniverse-ingest/{TENANT_FULL_ID}/")
+    assert upload["source_url"].startswith(f"s3://cogniverse-ingest/{tenant_id}/")
     final = _wait_terminal(upload["ingest_id"])
     assert final["state"] == "complete", final
     result = final["latest"]["result"]
-    assert result["keyframes"] == EXPECTED_KEYFRAMES, (
-        f"expected {EXPECTED_KEYFRAMES} keyframes, got {result}"
+    documents = _expected_sample_documents_fed(SAMPLE_VIDEO, profile, "video/mp4")
+    assert (result["keyframes"], result["documents_fed"]) == (keyframes, documents), (
+        f"expected {keyframes} keyframes and {documents} documents, got {result}"
     )
     return {
         "video_id": result["video_id"],
         "source_url": upload["source_url"],
+        "profile": profile,
+        "tenant_id": tenant_id,
+        "keyframes": keyframes,
+        "documents": documents,
     }
 
 
@@ -122,8 +141,8 @@ def _search_results_for_ingested_video(ingested_video: dict) -> list[dict]:
         f"{RUNTIME_URL}/search",
         json={
             "query": "describe the outdoor scene and what the person is doing",
-            "profile": PROFILE,
-            "tenant_id": TENANT_FULL_ID,
+            "profile": ingested_video["profile"],
+            "tenant_id": ingested_video["tenant_id"],
             "top_k": 20,
             "result_granularity": "segment",
             "filters": {"video_id": ingested_video["video_id"]},
@@ -147,7 +166,10 @@ def test_indexed_segments_carry_s3_source_url(ingested_video):
     ``s3://`` source_url the answer path derives the keyframe bucket from —
     not the worker's local temp path."""
     video_id = ingested_video["video_id"]
-    yql = f'select source_url from sources {SCHEMA_NAME} where video_id contains "{video_id}"'
+    schema = _tenant_schema_name(ingested_video["profile"], ingested_video["tenant_id"])
+    yql = (
+        f'select source_url from sources {schema} where video_id contains "{video_id}"'
+    )
     resp = httpx.post(f"{VESPA_URL}/search/", json={"yql": yql, "hits": 50}, timeout=15)
     resp.raise_for_status()
     children = resp.json().get("root", {}).get("children", [])
@@ -159,18 +181,19 @@ def test_indexed_segments_carry_s3_source_url(ingested_video):
     )
 
 
-def test_report_agent_attaches_retrieved_keyframes_to_llm(ingested_video):
+def test_report_agent_answers_from_the_retrieved_video(ingested_video):
     """Answer side of the contract: the report agent resolves a supplied hit
-    list, attaches the hits' keyframes from MinIO, and grounds the summary in
+    list, attaches the keyframes MinIO holds for it, and grounds the summary in
     the firewood/fire clip."""
     search_results = _search_results_for_ingested_video(ingested_video)
+    assert len(search_results) == ingested_video["documents"], search_results
     resp = requests.post(
         f"{RUNTIME_URL}/agents/detailed_report_agent/process",
         json={
             "agent_name": "detailed_report_agent",
             "query": "describe the outdoor scene and what the person is doing",
             "context": {
-                "tenant_id": TENANT_FULL_ID,
+                "tenant_id": ingested_video["tenant_id"],
                 "search_results": search_results,
             },
         },
@@ -190,8 +213,9 @@ def test_report_agent_attaches_retrieved_keyframes_to_llm(ingested_video):
         "detailed-report dispatch must analyze the supplied hits exactly; "
         f"got metadata={metadata}, supplied={len(search_results)}"
     )
-    assert metadata["keyframes_attached"] == min(len(search_results), 4), (
-        "keyframes attached to the LLM must equal min(len(search_results), 4); "
+    keyframes = min(ingested_video["keyframes"], len(search_results), 4)
+    assert metadata["keyframes_attached"] == keyframes, (
+        f"{keyframes} keyframes must be attached to the LLM; "
         f"got metadata={metadata}, supplied={len(search_results)}"
     )
 
@@ -209,8 +233,8 @@ def test_report_agent_attaches_retrieved_keyframes_to_llm(ingested_video):
     # person is doing" over the tracked clip (ground truth: a man in a yellow
     # t-shirt kneels in a wooded area and lights a stack of firewood with a
     # knife and fire starter), so the grounded summary must describe the
-    # person, the outdoor setting, and the firewood/fire activity the attached
-    # keyframes show — not just be 50+ chars of anything. Robust to phrasing
+    # person, the outdoor setting, and the firewood/fire activity the clip
+    # shows — not just be 50+ chars of anything. Robust to phrasing
     # via concept membership. (The query is stripped first so a bare echo of
     # it can't satisfy these on its own.)
     summary_lc = (

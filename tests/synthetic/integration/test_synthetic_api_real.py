@@ -36,14 +36,14 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.requires_lm,
     pytest.mark.local_only,
-    pytest.mark.requires_inference("vllm_colpali"),
+    pytest.mark.requires_inference("vllm_omni_embed"),
 ]
 
 
 @pytest.fixture(scope="module")
 def real_service(shared_vespa, resolved_inference_endpoints):
     tenant_id = f"synapi{uuid.uuid4().hex[:8]}:media"
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     records = [
         {
             "data_id": "api-curie-radium-segment",
@@ -65,7 +65,7 @@ def real_service(shared_vespa, resolved_inference_endpoints):
     config_manager = make_config_manager(
         shared_vespa,
         inference_service_urls={
-            "vllm_colpali": resolved_inference_endpoints["vllm_colpali"].base_url
+            "vllm_omni_embed": resolved_inference_endpoints["vllm_omni_embed"].base_url
         },
     )
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
@@ -79,8 +79,8 @@ def real_service(shared_vespa, resolved_inference_endpoints):
                 profile_name=profile_name,
                 type="video",
                 schema_name=profile_name,
-                embedding_type="multi_vector",
-                pipeline_config={"extract_keyframes": True},
+                embedding_type="single_vector",
+                pipeline_config={"extract_keyframes": False},
             )
         },
     )
@@ -175,8 +175,8 @@ def real_service(shared_vespa, resolved_inference_endpoints):
             tenant_id=tenant_id,
             profile_name=profile_name,
             expected_queries={
-                "find a video frame showing Marie Curie and Pierre Curie isolated",
-                "find a video frame showing Tesla demonstrated an alternating-current motor",
+                "find video content about Marie Curie and Pierre Curie isolated",
+                "find video content about Tesla demonstrated an alternating-current motor",
             },
         )
     finally:

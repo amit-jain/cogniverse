@@ -59,6 +59,7 @@ from cogniverse_core.durable import (
     PipelineCheckpointStatus,
     PipelineCheckpointStorage,
 )
+from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_PROFILE_SELECTION,
@@ -1733,13 +1734,7 @@ async def _distill_strategies(
             raise ValueError(
                 "LLMEndpointConfig.api_base is required for strategy distillation"
             )
-        denseon_url = system_config.inference_service_urls.get("denseon")
-        if not denseon_url:
-            raise ValueError(
-                "Mem0 strategy distillation requires the denseon inference "
-                "service. Available: "
-                f"{sorted(system_config.inference_service_urls)}"
-            )
+        embedder = text_embedder(system_config)
 
         mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
         if mem_manager.memory is None:
@@ -1747,9 +1742,9 @@ async def _distill_strategies(
                 backend_host=system_config.backend_url,
                 backend_port=system_config.backend_port,
                 llm_model=llm_endpoint.model,
-                embedding_model="lightonai/DenseOn",
+                embedding_model=embedder.model,
                 llm_base_url=llm_endpoint.api_base,
-                embedder_base_url=denseon_url,
+                embedder_base_url=embedder.url,
                 config_manager=config_manager,
                 schema_loader=FilesystemSchemaLoader(schemas_dir),
             )
@@ -5285,7 +5280,7 @@ def _compute_gateway_thresholds(spans_df) -> dict:
         "status": "ready",
         "spans_found": len(df),
         "thresholds": {
-            "fast_path_confidence_threshold": optimized_threshold,
+            "fast_path_confidence_threshold": round(optimized_threshold, 3),
             "gliner_threshold": round(optimized_gliner_threshold, 3),
             "analysis": {
                 "total_spans": len(df),
@@ -8138,7 +8133,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--embedder-url",
         default=None,
-        help="DenseOn embeddings endpoint for training selection.",
+        help="Text embeddings endpoint for training selection.",
     )
     # pause-serving records that --run stops --services (comma-separated
     # inference service keys); resume-serving clears the record. The label
@@ -8295,9 +8290,6 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     from cogniverse_foundation.config.entrypoint_env import (
         resolve_library_env_defaults,
     )
-    from cogniverse_foundation.config.inference_service import (
-        parse_inference_service_urls,
-    )
     from cogniverse_foundation.telemetry.manager import configure_telemetry_endpoints
     from cogniverse_runtime.entrypoint_env import (
         configure_runtime_library_defaults,
@@ -8311,12 +8303,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         otlp_endpoint=telemetry_otlp_endpoint,
         http_endpoint=runtime_env["telemetry_http_endpoint"],
     )
-    inference_service_urls = parse_inference_service_urls(
-        os.environ.get("INFERENCE_SERVICE_URLS")
-    )
-    embedder_url = args.embedder_url
-    if embedder_url is None and inference_service_urls is not None:
-        embedder_url = inference_service_urls.get("denseon")
+    embedder_url = args.embedder_url or runtime_env["semantic_embed_url"]
 
     if (
         args.mode

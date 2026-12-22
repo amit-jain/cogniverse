@@ -585,6 +585,58 @@ class TestReaperRecovery:
         assert "cleanup_error" not in events[-1]
 
     @pytest.mark.asyncio
+    async def test_a_job_given_up_names_its_last_attempts_reason(self, redis):
+        """A job retried until the cap ends ``failed`` with the reason its last
+        attempt recorded, so a waiting caller learns which service was down."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        config.reaper_max_deliveries = 1
+        tenant, sha, ingest_id = "acme:acme", "sha_outage", "ing_outage"
+        job = await _orphan_job(
+            redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant
+        )
+        for attempt, reason in enumerate(
+            ("speech service timed out", "speech service refused the connection")
+        ):
+            await queue.publish_status(
+                redis,
+                ingest_id,
+                {
+                    "state": "retrying",
+                    "ingest_id": ingest_id,
+                    "error": f"Required transcription failed: {reason}",
+                    "error_type": "TransientIngestFailure",
+                },
+                tenant_id=tenant,
+            )
+        await redis.xclaim(
+            queue.QUEUE_STREAM,
+            config.consumer_group,
+            "dead-2",
+            min_idle_time=0,
+            message_ids=[job.message_id],
+        )
+
+        async def _proc(j):
+            raise AssertionError("a job past the cap is not processed")
+
+        assert (
+            await reaper.run_reaper_once(redis, config, min_idle_ms=0, processor=_proc)
+            == 1
+        )
+
+        assert await queue.read_terminal_record(redis, ingest_id) == {
+            "state": "failed",
+            "ingest_id": ingest_id,
+            "error": (
+                "abandoned after 3 deliveries without completing; last attempt: "
+                "TransientIngestFailure: Required transcription failed: speech "
+                "service refused the connection"
+            ),
+            "error_type": "MaxDeliveriesExceeded",
+        }
+
+    @pytest.mark.asyncio
     async def test_reaper_dead_letters_poison_job_after_max_deliveries(self, redis):
         """A job that keeps getting redelivered without ever completing (a
         pod-killing poison message — e.g. an OOM-sized video) must not be

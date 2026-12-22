@@ -3,9 +3,8 @@
 Ingestion stores a text file as several windows and a PDF as several pages,
 each its own Vespa document sharing ``document_id``. The corpus is verbatim
 keyframe descriptions from ``data/testset``: text files ingested through the
-production segmentation and embedding path (LateOn windows from the cluster's
-PyLate service) and PDFs whose pages print one description each, rendered and
-embedded as one EmbeddingGemma 2 vector a page on the cluster's vLLM. The
+production segmentation and embedding path and PDFs whose pages print one
+description each, rendered and embedded by the page profile's model. The
 agent is built as the runtime builds it, on the shipped default document
 profiles, its query encoders and search backend resolved through the
 configured inference services. The top ``limit`` windows (and
@@ -19,16 +18,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import textwrap
 import threading
 import uuid
 from pathlib import Path
 
+import httpr
 import numpy as np
 import pytest
 import requests
 
-import cogniverse_agents.search.vespa_query as vespa_query_module
 from cogniverse_agents.document_agent import (
     DOCUMENT_ID_FIELD,
     DocumentAgent,
@@ -56,12 +56,14 @@ from cogniverse_runtime.ingestion.strategies import (
     NoDescriptionStrategy,
     NoTranscriptionStrategy,
 )
+from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_vespa.config_utils import calculate_config_port
 from cogniverse_vespa.ingestion_client import VespaPyClient
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     load_raw_schema_json,
     make_config_manager,
+    schema_full_name,
 )
 
 pytestmark = [
@@ -102,12 +104,8 @@ VISUAL_DOCUMENTS = {
     "gym": ("v_-HpCLXdtcas", ("0",)),
 }
 
-# This corpus for QUERY, per document: which window (page) the ungrouped
-# query ranks best, the documents' order by best page, and the order LateOn's
-# score of each best window puts the text documents in (the ungrouped query
-# puts stonewall's best window first).
-TEXT_ORDER = ["driveway", "stonewall", "gym", "campfire", "kitchen"]
-BEST_WINDOW = {"stonewall": 0, "driveway": 0, "campfire": 1, "kitchen": 0, "gym": 1}
+# This corpus for QUERY: the documents' order by best page, and which page that
+# is.
 VISUAL_ORDER = ["driveway", "yard", "stonewall", "gym", "campfire"]
 BEST_PAGE = {"driveway": 1, "yard": 1, "stonewall": 3, "campfire": 1, "gym": 1}
 
@@ -405,23 +403,22 @@ def agent(corpus, config_manager) -> DocumentAgent:
     return _agent(corpus["http_port"], config_manager)
 
 
-def _query_tensor(embedding: np.ndarray) -> dict[str, list]:
-    return {str(i): row.tolist() for i, row in enumerate(embedding)}
-
-
-def _ungrouped_hits(corpus, agent, strategy: str) -> list[dict]:
+def _ungrouped_hits(corpus, agent, strategy: str, query: str = QUERY) -> list[dict]:
     """Every window (or page) from a plain, ungrouped query with the agent's
     own query encoder, best first."""
     schema = corpus[f"{strategy}_schema"]
     params = {"model.restrict": schema, "hits": 400}
     if strategy == "text":
-        embedding = np.asarray(agent.text_query_encoder.encode(QUERY))
+        embedding = np.asarray(agent.text_query_encoder.encode(query))
         params.update(
-            yql=f"select * from {schema} where userQuery()",
-            query=QUERY,
+            yql=(
+                f"select * from {schema} where "
+                "({targetHits: 400}nearestNeighbor(embedding, qt)) or userQuery()"
+            ),
+            query=query,
             **{
-                "ranking.profile": "hybrid_float_bm25",
-                "input.query(qt)": _query_tensor(embedding),
+                "ranking.profile": PROFILES[TEXT_PROFILE]["default_ranking"],
+                "input.query(qt)": embedding.tolist(),
             },
         )
     else:
@@ -446,8 +443,26 @@ def _ungrouped(corpus, agent, strategy: str) -> dict[str, dict]:
     }
 
 
-def _window_id(document_id: str, window_index: int) -> str:
-    return f"{CONTENT_ID}_{document_id}_w{window_index:04d}"
+def _best_windows(corpus, agent, query: str = QUERY) -> list[tuple[str, dict]]:
+    """Each text document with its best window, in the order of those windows,
+    read off the ungrouped query."""
+    best: dict[str, dict] = {}
+    for hit in _ungrouped_hits(corpus, agent, "text", query):
+        best.setdefault(hit["fields"][DOCUMENT_ID_FIELD], hit)
+    return list(best.items())
+
+
+def _fused(text_order: list[str], limit: int) -> list[tuple[str, float]]:
+    """The hybrid search's documents and scores for ``limit``: each document on
+    the better of its two ranks, the text search's first on a tie."""
+    ranks: dict[str, tuple[int, int]] = {}
+    for source, order in enumerate((text_order[:limit], VISUAL_ORDER[:limit])):
+        for rank, document_id in enumerate(order, 1):
+            ranks[document_id] = min(
+                ranks.get(document_id, (rank, source)), (rank, source)
+            )
+    ordered = sorted(ranks, key=ranks.__getitem__)[:limit]
+    return [(document_id, 1 / (60 + ranks[document_id][0])) for document_id in ordered]
 
 
 def _page_id(document_id: str, page_number: int) -> str:
@@ -456,7 +471,7 @@ def _page_id(document_id: str, page_number: int) -> str:
 
 def test_agent_groups_by_each_document_schema_identity_field():
     assert (TEXT_SCHEMA, VISUAL_SCHEMA) == (
-        "document_text",
+        "document_text_embeddinggemma2_sv",
         "document_pplx_page_mv",
     )
     for base in (TEXT_SCHEMA, VISUAL_SCHEMA):
@@ -466,15 +481,12 @@ def test_agent_groups_by_each_document_schema_identity_field():
 
 
 def test_corpus_puts_top_windows_and_pages_in_fewer_documents(agent, corpus):
-    top_windows = [
-        hit["id"].rsplit("::", 1)[1]
-        for hit in _ungrouped_hits(corpus, agent, "text")[:3]
-    ]
-    assert top_windows == [
-        _window_id("stonewall", 0),
-        _window_id("driveway", 0),
-        _window_id("stonewall", 1),
-    ]
+    windows = _ungrouped_hits(corpus, agent, "text")
+    assert len(windows) == len(corpus["text_ids"])
+    documents = [hit["fields"][DOCUMENT_ID_FIELD] for hit in windows]
+    assert set(documents) == set(TEXT_DOCUMENTS)
+    # Asked for five windows, a search sees fewer than five documents.
+    assert len(set(documents[: len(TEXT_DOCUMENTS)])) < len(TEXT_DOCUMENTS)
     top_pages = [
         hit["id"].rsplit("::", 1)[1]
         for hit in _ungrouped_hits(corpus, agent, "visual")[:4]
@@ -492,23 +504,23 @@ def test_corpus_puts_top_windows_and_pages_in_fewer_documents(agent, corpus):
 async def test_text_returns_limit_distinct_documents_by_best_window(
     agent, corpus, limit
 ):
-    windows = _ungrouped(corpus, agent, "text")
-    best = [windows[_window_id(doc, BEST_WINDOW[doc])] for doc in TEXT_ORDER[:limit]]
-    sources = {
-        doc: (corpus["text_dir"] / f"{doc}.txt").read_text() for doc in TEXT_ORDER
-    }
+    ranked = _best_windows(corpus, agent)
+    order = [doc for doc, _ in ranked]
+    best = [hit for _, hit in ranked[:limit]]
+    sources = {doc: (corpus["text_dir"] / f"{doc}.txt").read_text() for doc in order}
     results = await agent.search_documents(QUERY, strategy="text", limit=limit)
 
-    assert [r.document_id for r in results] == TEXT_ORDER[:limit]
+    assert sorted(order) == sorted(TEXT_DOCUMENTS)
+    assert [r.document_id for r in results] == order[:limit]
     assert [r.relevance_score for r in results] == [hit["relevance"] for hit in best]
     assert [r.content_preview for r in results] == [
         sources[doc][hit["fields"]["chunk_start"] : hit["fields"]["chunk_end"]][:200]
-        for doc, hit in zip(TEXT_ORDER, best)
+        for doc, hit in zip(order, best)
     ]
     # The whole matched window rides the hit, past where the preview stops.
     passages = [
         sources[doc][hit["fields"]["chunk_start"] : hit["fields"]["chunk_end"]]
-        for doc, hit in zip(TEXT_ORDER, best)
+        for doc, hit in zip(order, best)
     ]
     assert [r.metadata for r in results] == [
         {"full_text": passage, "section_headings": ""} for passage in passages
@@ -518,7 +530,7 @@ async def test_text_returns_limit_distinct_documents_by_best_window(
         (r.document_url, r.title, r.document_type, r.strategy_used) for r in results
     ] == [
         (str(corpus["text_dir"] / f"{doc}.txt"), f"{doc}.txt", "txt", "text")
-        for doc in TEXT_ORDER[:limit]
+        for doc in order[:limit]
     ]
 
 
@@ -549,39 +561,35 @@ async def test_visual_returns_limit_distinct_documents_by_best_page(
 
 
 @pytest.mark.asyncio
-async def test_hybrid_fuses_per_document_rankings(agent):
-    results = await agent.search_documents(QUERY, strategy="hybrid", limit=3)
+@pytest.mark.parametrize("limit", [2, 3])
+async def test_hybrid_fuses_per_document_rankings(agent, corpus, limit):
+    text_order = [doc for doc, _ in _best_windows(corpus, agent)]
+    results = await agent.search_documents(QUERY, strategy="hybrid", limit=limit)
 
-    # visual [driveway, yard, stonewall] and text [stonewall, driveway, gym]:
-    # each document on the better of its ranks, the text search's first on a
-    # tie, is [stonewall, driveway, yard]; the two with text then trade places
-    # into LateOn's order of them and the page-only one keeps its place.
-    assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 61),
-        ("stonewall", 1 / 61),
-        ("yard", 1 / 62),
-    ]
+    assert [(r.document_id, r.relevance_score) for r in results] == _fused(
+        text_order, limit
+    )
+    paged = set(VISUAL_ORDER[:limit])
     assert [(r.strategy_used, r.page_number) for r in results] == [
-        ("hybrid", 1),
-        ("hybrid", 3),
-        ("hybrid", 1),
+        ("hybrid", BEST_PAGE[r.document_id] if r.document_id in paged else 1)
+        for r in results
     ]
 
 
 @pytest.mark.asyncio
-async def test_text_query_matching_no_window_returns_no_documents(agent):
-    assert await agent.search_documents("zulu", strategy="text", limit=3) == []
+async def test_a_word_no_window_holds_returns_the_nearest_documents(agent, corpus):
+    query = "zulu"
+    assert [
+        doc
+        for doc in TEXT_DOCUMENTS
+        if query in (corpus["text_dir"] / f"{doc}.txt").read_text().lower()
+    ] == []
 
+    results = await agent.search_documents(query, strategy="text", limit=3)
 
-@pytest.mark.asyncio
-async def test_hybrid_with_limit_two_keeps_two_documents(agent):
-    results = await agent.search_documents(QUERY, strategy="hybrid", limit=2)
-
-    # the three-document fusion above, cut to two after LateOn's order
-    assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 61),
-        ("stonewall", 1 / 61),
-    ]
+    assert [r.document_id for r in results] == [
+        doc for doc, _ in _best_windows(corpus, agent, query)
+    ][:3]
 
 
 @pytest.mark.asyncio
@@ -590,26 +598,21 @@ async def test_concurrent_searches_each_get_their_own_documents(
 ):
     """Twelve searches in flight on one agent at once each get exactly the
     documents their own strategy and limit select."""
-    # 10 single-strategy + 2 hybrid (a text post and a page search each)
-    requests_in_flight = 14
-    barrier = threading.Barrier(requests_in_flight, timeout=120)
-    real_post = vespa_query_module.vespa_search_post
-
-    def _post_after_all_arrive(endpoint, params, *, timeout_s, correlation_id):
-        barrier.wait()
-        return real_post(
-            endpoint, params, timeout_s=timeout_s, correlation_id=correlation_id
-        )
-
-    monkeypatch.setattr(vespa_query_module, "vespa_search_post", _post_after_all_arrive)
     agent = _agent(corpus["http_port"], config_manager)
-    search_pages = agent._search_backend
+    text_order = [doc for doc, _ in _best_windows(corpus, agent)]
+    # 10 single-strategy + 2 hybrid (a text and a page search each)
+    requests_in_flight = 14
+    barrier = asyncio.Barrier(requests_in_flight)
 
-    def _search_pages_after_all_arrive(query_dict):
-        barrier.wait()
-        return search_pages(query_dict)
+    def _after_all_arrive(search):
+        async def _search(*args):
+            await asyncio.wait_for(barrier.wait(), timeout=120)
+            return await search(*args)
 
-    monkeypatch.setattr(agent, "_search_backend", _search_pages_after_all_arrive)
+        return _search
+
+    for name in ("_search_text", "_search_visual"):
+        monkeypatch.setattr(agent, name, _after_all_arrive(getattr(agent, name)))
     calls = [("text", limit) for limit in (1, 2, 3, 4, 5)]
     calls += [("visual", limit) for limit in (1, 2, 3, 4, 2)]
     calls += [("hybrid", 3), ("hybrid", 2)]
@@ -622,34 +625,40 @@ async def test_concurrent_searches_each_get_their_own_documents(
     )
 
     expected = {
-        "text": TEXT_ORDER,
+        "text": text_order,
         "visual": VISUAL_ORDER,
     }
     assert [[r.document_id for r in batch] for batch in results] == [
         expected[strategy][:limit]
         if strategy != "hybrid"
-        else {
-            3: ["driveway", "stonewall", "yard"],
-            2: ["driveway", "stonewall"],
-        }[limit]
+        else [document_id for document_id, _ in _fused(text_order, limit)]
         for strategy, limit in calls
     ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("strategy", ["text", "hybrid"])
-async def test_vespa_down_raises_with_the_endpoint(strategy, config_manager):
-    dead_port = 29071
-    agent = _agent(dead_port, config_manager)
+@pytest.mark.parametrize(
+    ("strategy", "refused"),
+    [
+        ("text", httpr.ConnectError),
+        # Whichever of the two searches is refused first.
+        ("hybrid", (httpr.ConnectError, requests.ConnectionError)),
+    ],
+)
+async def test_vespa_down_raises_with_the_endpoint(
+    strategy, refused, corpus, config_manager
+):
+    # The corpus registers the tenant's schemas; the search then finds no Vespa.
+    agent = _agent(29071, config_manager)
 
-    with pytest.raises(requests.ConnectionError) as excinfo:
+    with pytest.raises(refused) as excinfo:
         await agent.search_documents(QUERY, strategy=strategy, limit=3)
 
-    assert f"port={dead_port}" in str(excinfo.value)
+    assert re.search(r"localhost(:|\', port=)29071", str(excinfo.value))
 
 
 @pytest.mark.asyncio
-async def test_vespa_down_fails_a_page_search_with_the_endpoint(config_manager):
+async def test_vespa_down_fails_a_page_search_with_the_endpoint(corpus, config_manager):
     dead_port = 29071
     agent = _agent(dead_port, config_manager)
 
@@ -665,15 +674,17 @@ async def test_vespa_down_fails_a_page_search_with_the_endpoint(config_manager):
 
 
 @pytest.mark.asyncio
-async def test_undeployed_tenant_schema_raises_the_vespa_error(corpus, config_manager):
+async def test_an_undeployed_tenant_schema_is_named(corpus, config_manager):
+    tenant = f"docdistinct_missing{uuid.uuid4().hex[:6]}"
     agent = _agent(
-        corpus["http_port"],
-        config_manager,
-        tenant=f"docdistinct_missing{uuid.uuid4().hex[:6]}",
-        deployed=(TEXT_SCHEMA,),
+        corpus["http_port"], config_manager, tenant=tenant, deployed=(TEXT_SCHEMA,)
     )
 
-    with pytest.raises(vespa_query_module.VespaSearchError) as excinfo:
+    with pytest.raises(SchemaNotDeployedError) as excinfo:
         await agent.search_documents(QUERY, strategy="text", limit=3)
 
-    assert str(excinfo.value).startswith("Vespa search returned 400: ")
+    assert (
+        f"has no deployed schema '{schema_full_name(TEXT_SCHEMA, tenant)}' (base "
+        f"schema '{TEXT_SCHEMA}', profile '{TEXT_PROFILE}'); deploy it before "
+        "searching this profile"
+    ) in str(excinfo.value)

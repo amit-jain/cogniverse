@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,8 +23,12 @@ import numpy as np
 import pytest
 
 from cogniverse_core.common.models.whisper_transcription import wav_bytes
+from cogniverse_core.ingestion.exceptions import is_transient_failure
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
-from cogniverse_runtime.ingestion.processors.served_model import ServedModelUnavailable
+from cogniverse_runtime.ingestion.processors.served_model import (
+    ServedModelUnavailable,
+    resolve_served_model_id,
+)
 from cogniverse_runtime.ingestion.processors.vlm_descriptor import VLMDescriptor
 from tests.utils.voice_detection_http import SCRIPTED_RULE, ScriptedVoiceDetector
 
@@ -268,6 +273,34 @@ class TestColdEndpointDiscovery:
             f"404 for {server.base}/v1/models; waiting cannot repair that, so "
             f"discovery is not retried"
         )
+        assert is_transient_failure(raised.value) is False
+
+    def test_an_endpoint_that_is_down_is_worth_another_attempt(self, endpoint):
+        """A service that refuses connections or answers 5xx for the whole
+        budget is an outage, as it is to a job whose worker already knows the
+        model id: the failure carries the cause a retry is decided on."""
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            down = f"http://127.0.0.1:{closed.getsockname()[1]}/v1"
+        failing = f"{endpoint(models_status=503).base}/v1"
+
+        failures = {}
+        for url in (down, failing):
+            with pytest.raises(ServedModelUnavailable) as raised:
+                resolve_served_model_id(
+                    url,
+                    service_name="vllm_asr",
+                    headers={},
+                    logger=logging.getLogger("test"),
+                    deadline_seconds=0.2,
+                    retry_interval_seconds=0.05,
+                )
+            failures[url] = raised.value
+
+        assert {
+            url: (type(failure.__cause__).__name__, is_transient_failure(failure))
+            for url, failure in failures.items()
+        } == {down: ("ConnectionError", True), failing: ("HTTPError", True)}
 
     def test_two_concurrent_jobs_resolve_the_model_id_once(self, tmp_path, endpoint):
         """Concurrency invariant: two jobs against one endpoint issue a single
@@ -342,6 +375,7 @@ class TestColdEndpointDiscovery:
             assert isinstance(failures[index], ServedModelUnavailable)
             assert f"{server.base}/v1 (vllm_llm_student)" in str(failures[index])
             assert "did not report a served model id within 2s" in str(failures[index])
+            assert is_transient_failure(failures[index]) is True
         assert server.models_request_count == 1
         assert elapsed < 3.0
         assert server.chat_models_seen == []

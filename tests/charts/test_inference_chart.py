@@ -54,6 +54,8 @@ from cogniverse_foundation.inference_specs import (
 from cogniverse_runtime.admin.profile_models import SchemaDeploymentResponse
 from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
 from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
+from tests.fixtures.chart_models import TEXT_MODELS_ON
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -158,27 +160,31 @@ def _teacher_api_base(docs: list[dict]) -> str:
     return json.loads(cm["data"]["config.json"])["llm_config"]["teacher"]["api_base"]
 
 
-def test_default_runs_colbert_pylate_and_denseon_services():
-    """Default-enabled inference services: colbert_pylate (LateOn text
-    multi-vector), denseon (DenseOn dense single-vector), gliner
-    (zero-shot NER), and vllm_asr (Whisper transcription). Mem0 needs
-    denseon for memory embeddings, the slim runtime image excludes
-    torch+gliner, and the default video-ingestion profiles hard-require
-    vllm_asr for transcription, so all four ship enabled by default. The
-    teacher (vllm_llm_teacher) also renders by default, at scale-to-zero,
-    because the semantic router serves pro-reasoning from it. The student
-    (vllm_llm_student) serves the chat model."""
+def test_default_runs_the_services_the_defaults_bind():
+    """Default-enabled inference services: vllm_omni_embed (EmbeddingGemma 2,
+    which embeds all text), gliner (zero-shot NER, which the slim runtime
+    image excludes) and vllm_asr (Whisper transcription, which every video and
+    audio profile needs). The teacher (vllm_llm_teacher) also renders by
+    default, at scale-to-zero, because the semantic router serves pro-reasoning
+    from it. The student (vllm_llm_student) serves the chat model. The opt-in
+    text models each render once switched on."""
     deps = _inference_deployments(_render())
     assert set(deps.keys()) == {
-        "colbert_pylate",
-        "denseon",
         "gliner",
         "vllm_asr",
         "vllm_llm_student",
         "vllm_llm_teacher",
+        "vllm_omni_embed",
     }
-    assert deps["colbert_pylate"]["metadata"]["name"] == "cogniverse-colbert-pylate"
-    assert deps["denseon"]["metadata"]["name"] == "cogniverse-denseon"
+    opted_in = _inference_deployments(_render(*TEXT_MODELS_ON))
+    assert {
+        name: opted_in[name]["metadata"]["name"] for name in set(opted_in) - set(deps)
+    } == {
+        "colbert_pylate": "cogniverse-colbert-pylate",
+        "code_colbert_pylate": "cogniverse-code-colbert-pylate",
+        "denseon": "cogniverse-denseon",
+    }
+    assert deps["vllm_omni_embed"]["metadata"]["name"] == "cogniverse-vllm-omni-embed"
     assert deps["gliner"]["metadata"]["name"] == "cogniverse-gliner"
     assert deps["vllm_asr"]["metadata"]["name"] == "cogniverse-vllm-asr"
     assert deps["vllm_llm_teacher"]["metadata"]["name"] == "cogniverse-vllm-llm-teacher"
@@ -386,12 +392,12 @@ def test_model_sidecars_separate_model_readiness_from_process_liveness(
     }
 
 
-def test_default_colbert_pylate_serves_lateon_via_pylate():
-    """Default colbert_pylate service runs the PyLate sidecar image with the
+def test_colbert_pylate_serves_lateon_via_pylate():
+    """The colbert_pylate service runs the PyLate sidecar image with the
     pinned LateOn revision. LateOn needs PyLate's exact encode (query
     expansion over masked padding), which stock vLLM cannot reproduce, so
     the pod must not carry a vLLM launch command."""
-    deps = _inference_deployments(_render())
+    deps = _inference_deployments(_render("inference.colbert_pylate.enabled=true"))
     container = deps["colbert_pylate"]["spec"]["template"]["spec"]["containers"][0]
     assert container["image"] == "cogniverse/pylate:0.1.0"
     assert "command" not in container
@@ -680,31 +686,29 @@ def test_enabled_code_colbert_pylate_pins_lateon_code_edge():
     assert env["MODEL_REVISION"] == "07ef20f406c86badca122464808f4cac2f6e4b25"
 
 
-def test_default_inference_service_urls_contains_colbert_pylate_and_denseon():
+def test_default_inference_service_urls_name_the_running_services():
     urls = _service_urls(_render())
     assert urls == {
-        "colbert_pylate": "http://cogniverse-colbert-pylate:8000",
-        "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
         "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
     }
 
 
-def test_enabling_code_runs_three_parallel_services():
-    """code_colbert_pylate adds a third pod alongside the defaults."""
+def test_enabling_code_adds_one_service():
+    """code_colbert_pylate adds one pod alongside the defaults."""
     docs = _render("inference.code_colbert_pylate.enabled=true")
     deps = _inference_deployments(docs)
     assert set(deps.keys()) == {
-        "colbert_pylate",
-        "denseon",
         "gliner",
         "vllm_asr",
         "vllm_llm_student",
         "vllm_llm_teacher",
+        "vllm_omni_embed",
         "code_colbert_pylate",
     }
-    assert deps["colbert_pylate"]["metadata"]["name"] == "cogniverse-colbert-pylate"
+    assert deps["vllm_omni_embed"]["metadata"]["name"] == "cogniverse-vllm-omni-embed"
     assert (
         deps["code_colbert_pylate"]["metadata"]["name"]
         == "cogniverse-code-colbert-pylate"
@@ -714,19 +718,18 @@ def test_enabling_code_runs_three_parallel_services():
 def test_enabling_code_adds_to_url_map():
     urls = _service_urls(_render("inference.code_colbert_pylate.enabled=true"))
     assert urls == {
-        "colbert_pylate": "http://cogniverse-colbert-pylate:8000",
         "code_colbert_pylate": "http://cogniverse-code-colbert-pylate:8000",
-        "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
         "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
     }
 
 
 def test_overriding_one_service_model_does_not_affect_another():
     """Overriding one service's model must not bleed into a sibling pod."""
     docs = _render(
-        "inference.code_colbert_pylate.enabled=true",
+        *TEXT_MODELS_ON,
         "inference.colbert_pylate.model=lightonai/Reason-ModernColBERT",
     )
     deps = _inference_deployments(docs)
@@ -739,9 +742,9 @@ def test_overriding_one_service_model_does_not_affect_another():
     assert _env("code_colbert_pylate")["MODEL_NAME"] == "lightonai/LateOn-Code-edge"
 
 
-def test_default_denseon_serves_via_vllm_embed():
-    """Default denseon service serves DenseOn via vLLM's dense embed runner."""
-    deps = _inference_deployments(_render())
+def test_denseon_serves_via_vllm_embed():
+    """The denseon service serves DenseOn via vLLM's dense embed runner."""
+    deps = _inference_deployments(_render("inference.denseon.enabled=true"))
     container = deps["denseon"]["spec"]["template"]["spec"]["containers"][0]
     assert container["image"].startswith("vllm/vllm-openai")
     args = container["args"]
@@ -762,6 +765,7 @@ def test_disabling_colbert_pylate_drops_service_and_url():
     assert "colbert_pylate" not in _service_urls(docs)
 
 
+@pytest.mark.colpali
 def test_vllm_colpali_serves_tomoro_token_embed():
     docs = _render("inference.vllm_colpali.enabled=true")
     dep = _inference_deployments(docs)["vllm_colpali"]
@@ -968,6 +972,7 @@ def test_vllm_asr_serves_whisper_turbo_transcription():
 
 def test_denseon_uses_vllm_embed_engine():
     docs = _render(
+        "inference.denseon.enabled=true",
         "inference.denseon.engine=vllm_embed",
         "inference.denseon.model=lightonai/DenseOn",
     )
@@ -1001,7 +1006,7 @@ def test_service_keys_in_url_map_match_deployment_names():
 def test_k3s_exposes_every_stateless_inference_service_on_a_unique_node_port():
     docs = _render(
         "inference.vllm_colpali.enabled=true",
-        "inference.code_colbert_pylate.enabled=true",
+        *TEXT_MODELS_ON,
         "inference.vllm_llm_student.enabled=true",
         "inference.clap_embed.enabled=true",
         "inference.face_embed.enabled=true",
@@ -1073,6 +1078,7 @@ def test_chart_config_profiles_match_local_config():
     )
 
 
+@pytest.mark.colpali
 def test_chart_visual_profiles_serve_tomoro():
     """Every col* visual profile in the deployed config must bind vllm_colpali
     to Tomoro ColQwen3 — the model the chart actually serves."""
@@ -1098,14 +1104,10 @@ def test_chart_visual_profiles_serve_tomoro():
 # still lost MRR (-0.028, -0.030). The chunk corpus (34 documents) was level
 # with its binary strategies trending the same way, and the image and
 # document-visual profiles have no evaluation corpus.
-SHIPPED_TOKEN_POOL_FACTORS = {
-    "video_colpali_smol500_mv_frame": 1,
-    "video_colqwen_omni_mv_chunk_30s": 1,
-    "image_colpali_mv": 1,
-    "document_visual_colpali": 1,
-}
+SHIPPED_TOKEN_POOL_FACTORS = dict.fromkeys(sorted(COLPALI_PROFILES), 1)
 
 
+@pytest.mark.colpali
 def test_shipped_visual_profiles_declare_their_token_pool_factor():
     local = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
     example = json.loads(
@@ -1130,6 +1132,7 @@ def test_shipped_visual_profiles_declare_their_token_pool_factor():
     assert set(SHIPPED_TOKEN_POOL_FACTORS) <= set(chart["backend"]["profiles"])
 
 
+@pytest.mark.colpali
 def test_shipped_video_chunk_profile_has_one_exact_colqwen3_contract():
     profile_name = "video_colqwen_omni_mv_chunk_30s"
     local = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
@@ -1168,7 +1171,7 @@ def test_shipped_video_chunk_profile_has_one_exact_colqwen3_contract():
 _DEFAULT_VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 # Keyframes embedded by ColPali, each described by VLMDescriptionStrategy at the
 # student endpoint.
-_FRAME_VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+(_FRAME_VIDEO_PROFILE,) = {p for p in COLPALI_PROFILES if p.endswith("_mv_frame")}
 # On ROCm, ColPali holds the pool share vllm_llm_pro holds by default.
 _COLPALI_IN_PLACE_OF_PRO = (
     "inference.vllm_colpali.enabled=true",
@@ -1195,22 +1198,23 @@ def _shipped_default_profiles() -> dict:
 
 
 def test_base_values_select_no_video_image_or_audio_profile():
-    """The base values enable no visual or acoustic embedder, so they select
-    no video, image or audio profile rather than one nothing serves."""
+    """The base values run neither the describing model nor the voice
+    detector, so they select no video, image or audio profile rather than one
+    something undeployed serves."""
     config = _chart_config(_render())
 
     assert _values("values.yaml")["config"]["defaultProfiles"] == {
         "video": "",
         "image": "",
         "audio": "",
-        "document": "document_text_semantic",
-        "code": "code_lateon_mv",
+        "document": "document_text_embeddinggemma2_sv",
+        "code": "code_embeddinggemma2_sv",
         "wiki": "wiki_semantic",
     }
     assert _values("values.yaml")["config"]["defaultProfilesBeside"] == {}
     assert config["backend"]["default_profiles"] == {
-        "document": {"profile": "document_text_semantic"},
-        "code": {"profile": "code_lateon_mv"},
+        "document": {"profile": "document_text_embeddinggemma2_sv"},
+        "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
     }
     assert "active_video_profile" not in config
@@ -1232,12 +1236,12 @@ def test_rocm_overlay_selects_the_shipped_default_video_and_image_profiles():
     assert shipped == {
         "video": {"profile": _DEFAULT_VIDEO_PROFILE},
         "image": {"profile": "image_embeddinggemma2_sv"},
-        "audio": {"profile": "audio_clap_semantic"},
+        "audio": {"profile": "audio_clap_embeddinggemma2"},
         "document": {
             "profile": "document_pplx_page_mv",
-            "beside": ["document_text_semantic"],
+            "beside": ["document_text_embeddinggemma2_sv"],
         },
-        "code": {"profile": "code_lateon_mv"},
+        "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
     }
     assert config["active_video_profile"] == _DEFAULT_VIDEO_PROFILE
@@ -1379,6 +1383,7 @@ def test_rocm_composition_with_the_external_student_serves_its_default_video_pro
     }
 
 
+@pytest.mark.colpali
 @_ROCM_MODAL_STACKS
 def test_rocm_composition_with_the_external_student_serves_the_selected_frame_profile(
     values: tuple[str, ...],
@@ -1422,7 +1427,7 @@ def test_rocm_composition_with_the_external_student_serves_the_selected_frame_pr
     )
 
 
-_CLAP_AUDIO_DEFAULT = {"audio": {"profile": "audio_clap_semantic"}}
+_CLAP_AUDIO_DEFAULT = {"audio": {"profile": "audio_clap_embeddinggemma2"}}
 
 
 @pytest.mark.parametrize(
@@ -1442,8 +1447,8 @@ def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...], audio: 
 
     assert config["backend"]["default_profiles"] == {
         **audio,
-        "document": {"profile": "document_text_semantic"},
-        "code": {"profile": "code_lateon_mv"},
+        "document": {"profile": "document_text_embeddinggemma2_sv"},
+        "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
     }
     assert "active_video_profile" not in config
@@ -1520,83 +1525,151 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
 
 
 @_CUDA_STACKS
-def test_cuda_composition_selects_the_colpali_image_profile(
+def test_cuda_composition_defaults_to_profiles_served_without_colpali(
     values: tuple[str, ...],
 ):
-    """Photos default to image_colpali_mv, served by the in-cluster ColPali
-    pod on the model the profile names."""
+    """Photos encode on the omni embedder and pages on the page embedder, each
+    in-cluster on a GPU node and serving the model its profile names; ColPali
+    is not deployed."""
     docs = _render(*_PROD_SECRETS, values=values)
     config = _chart_config(docs)
-    profile = config["backend"]["profiles"]["image_colpali_mv"]
+    profiles = config["backend"]["profiles"]
+    deployments = _inference_deployments(docs)
 
     assert config["backend"]["default_profiles"] == {
         "video": {"profile": _DEFAULT_VIDEO_PROFILE},
-        "image": {"profile": "image_colpali_mv"},
-        "audio": {"profile": "audio_clap_semantic"},
+        "image": {"profile": "image_embeddinggemma2_sv"},
+        "audio": {"profile": "audio_clap_embeddinggemma2"},
         "document": {
-            "profile": "document_visual_colpali",
-            "beside": ["document_text_semantic"],
+            "profile": "document_pplx_page_mv",
+            "beside": ["document_text_embeddinggemma2_sv"],
         },
-        "code": {"profile": "code_lateon_mv"},
+        "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
     }
-    assert profile["inference_services"] == {"embedding": "vllm_colpali"}
-    assert _service_urls(docs)["vllm_colpali"] == "http://cogniverse-vllm-colpali:8000"
+    assert {
+        name: profiles[name]["inference_services"]["embedding"]
+        for name in ("image_embeddinggemma2_sv", "document_pplx_page_mv")
+    } == {
+        "image_embeddinggemma2_sv": "vllm_omni_embed",
+        "document_pplx_page_mv": "pplx_page_embed",
+    }
+    assert {
+        key: _service_urls(docs)[key] for key in ("vllm_omni_embed", "pplx_page_embed")
+    } == {
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
+        "pplx_page_embed": "http://cogniverse-pplx-page-embed:8080",
+    }
+    pods = {
+        key: deployments[key]["spec"]["template"]["spec"]
+        for key in ("vllm_omni_embed", "pplx_page_embed")
+    }
+    assert [pod["nodeSelector"] for pod in pods.values()] == [
+        {"nvidia.com/gpu.present": "true"}
+    ] * 2
     assert (
-        _served_model_arg(_inference_deployments(docs)["vllm_colpali"])
-        == profile["embedding_model"]
+        _served_model_arg(deployments["vllm_omni_embed"])
+        == profiles["image_embeddinggemma2_sv"]["embedding_model"]
     )
+    page = pods["pplx_page_embed"]["containers"][0]
+    env = {entry["name"]: entry.get("value") for entry in page["env"]}
+    assert (env["MODEL_NAME"], env["DEVICE"]) == (
+        profiles["document_pplx_page_mv"]["embedding_model"],
+        "cuda",
+    )
+    assert page["image"].startswith("cogniverse/pplx-page-embed-cuda:")
+    assert "vllm_colpali" not in deployments
+    assert "vllm_colpali" not in _service_urls(docs)
 
 
-def test_fully_external_composition_renders_without_local_model_pods():
+@pytest.mark.parametrize(
+    ("profile", "external"),
+    [
+        (
+            _DEFAULT_VIDEO_PROFILE,
+            {
+                "vllm_omni_embed": "https://omni.example.com",
+                "vllm_llm_pro": "https://pro.example.com",
+                "vllm_asr": "https://asr.example.com",
+                "clap_embed": "https://voice.example.com",
+            },
+        ),
+        pytest.param(
+            _FRAME_VIDEO_PROFILE,
+            {
+                "vllm_colpali": "https://colpali.example.com",
+                "vllm_asr": "https://asr.example.com",
+                "clap_embed": "https://voice.example.com",
+            },
+            marks=pytest.mark.colpali,
+        ),
+    ],
+    ids=["chunk-profile", "frame-profile"],
+)
+def test_fully_external_composition_renders_without_local_model_pods(
+    profile: str, external: dict[str, str]
+):
     """The CLI's existing-cluster composition with every selected key
     off-cluster and its ``--llm external`` overrides: no local Deployment
     serves any of them."""
     docs = _render(
         *_PROD_SECRETS,
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE}",
-        "inference.vllm_colpali.externalUrl=https://colpali.example.com",
+        f"config.defaultProfiles.video={profile}",
+        *(f"inference.{key}.externalUrl={url}" for key, url in external.items()),
         "inference.vllm_asr.enabled=false",
-        "inference.vllm_asr.externalUrl=https://asr.example.com",
-        "inference.clap_embed.externalUrl=https://voice.example.com",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
         "inference.vllm_llm_student.enabled=false",
         values=_cli_values_stack(None, use_k3d=False),
     )
     config = _chart_config(docs)
-    bound = config["backend"]["profiles"][_FRAME_VIDEO_PROFILE]["inference_services"]
+    bound = config["backend"]["profiles"][profile]["inference_services"]
 
-    assert resolve_default_profile(config) == _FRAME_VIDEO_PROFILE
-    assert {key: _service_urls(docs)[key] for key in bound.values()} == {
-        "vllm_colpali": "https://colpali.example.com",
-        "vllm_asr": "https://asr.example.com",
-        "clap_embed": "https://voice.example.com",
-    }
-    assert (_VISUAL_SERVICES | {"clap_embed"}) & set(
+    assert resolve_default_profile(config) == profile
+    assert {key: _service_urls(docs)[key] for key in bound.values()} == external
+    assert (_VISUAL_SERVICES | set(external)) & set(
         _inference_deployments(docs)
     ) == set()
-    assert _description_endpoint(config, _FRAME_VIDEO_PROFILE) == _STUDENT_API_BASE
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), _STUDENT_API_BASE
+    )
 
 
 @pytest.mark.parametrize(
     ("set_args", "role", "key"),
     [
-        ((), "embedding", "vllm_colpali"),
+        ((), "description", "vllm_llm_pro"),
         (
             (
-                "inference.vllm_colpali.enabled=true",
+                "inference.vllm_llm_pro.enabled=true",
+                "inference.vllm_omni_embed.enabled=false",
+            ),
+            "embedding",
+            "vllm_omni_embed",
+        ),
+        (
+            (
+                "inference.vllm_llm_pro.enabled=true",
+                "inference.vllm_omni_embed.enabled=true",
                 "inference.vllm_asr.enabled=false",
             ),
             "transcription",
             "vllm_asr",
         ),
         (
-            ("inference.vllm_colpali.enabled=true",),
+            (
+                "inference.vllm_llm_pro.enabled=true",
+                "inference.vllm_omni_embed.enabled=true",
+            ),
             "voice_detection",
             "clap_embed",
         ),
     ],
-    ids=["colpali-disabled", "asr-disabled", "voice-detector-disabled"],
+    ids=[
+        "describer-disabled",
+        "embedder-disabled",
+        "asr-disabled",
+        "voice-detector-disabled",
+    ],
 )
 def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
     set_args: tuple[str, ...], role: str, key: str
@@ -1604,13 +1677,13 @@ def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
     stderr = _composition_failure(
         _cli_values_stack(None, use_k3d=False),
         *_PROD_SECRETS,
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE}",
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE}",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
         *set_args,
     )
 
     assert stderr == (
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE} binds "
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE} binds "
         f"inference_services.{role} to {key}: set inference.{key}.enabled=true "
         f"or inference.{key}.externalUrl"
     ), stderr
@@ -1619,13 +1692,12 @@ def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
 def test_a_selected_profile_bound_to_an_undefined_service_is_refused():
     stderr = _composition_failure(
         ("values.rocm.yaml",),
-        *_FRAME_PROFILE_ON_ROCM,
-        "inference.vllm_colpali=null",
+        "inference.vllm_omni_embed=null",
     )
 
     assert stderr == (
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE} binds "
-        "inference_services.embedding to vllm_colpali, which is not a service "
+        f"config.defaultProfiles.video={_DEFAULT_VIDEO_PROFILE} binds "
+        "inference_services.embedding to vllm_omni_embed, which is not a service "
         "under inference"
     ), stderr
 
@@ -1642,14 +1714,36 @@ def test_an_unknown_selected_profile_is_refused():
 
 
 def test_an_image_default_bound_to_an_undeployed_service_is_refused():
-    """The ROCm overlay leaves ColPali off, so the ColPali image profile has
-    no embedder there."""
     stderr = _composition_failure(
-        ("values.rocm.yaml",), "config.defaultProfiles.image=image_colpali_mv"
+        (),
+        "inference.vllm_omni_embed.enabled=false",
+        "config.defaultProfiles.image=image_embeddinggemma2_sv",
     )
 
     assert stderr == (
-        "config.defaultProfiles.image=image_colpali_mv binds "
+        "config.defaultProfiles.image=image_embeddinggemma2_sv binds "
+        "inference_services.embedding to vllm_omni_embed: set "
+        "inference.vllm_omni_embed.enabled=true or "
+        "inference.vllm_omni_embed.externalUrl"
+    ), stderr
+
+
+@pytest.mark.colpali
+@pytest.mark.parametrize(
+    ("content", "profile"),
+    [("image", "image_colpali_mv"), ("document", "document_visual_colpali")],
+)
+def test_a_colpali_default_is_refused_where_the_service_is_off(
+    content: str, profile: str
+):
+    """The ROCm overlay leaves ColPali off, so its profiles have no embedder
+    there."""
+    stderr = _composition_failure(
+        ("values.rocm.yaml",), f"config.defaultProfiles.{content}={profile}"
+    )
+
+    assert stderr == (
+        f"config.defaultProfiles.{content}={profile} binds "
         "inference_services.embedding to vllm_colpali: set "
         "inference.vllm_colpali.enabled=true or inference.vllm_colpali.externalUrl"
     ), stderr
@@ -1667,17 +1761,17 @@ def test_an_image_default_naming_a_video_profile_is_refused():
 
 
 def test_a_document_default_bound_to_an_undeployed_service_is_refused():
-    """The ROCm overlay leaves ColPali off, so the ColPali page profile has no
-    embedder there."""
+    """The ROCm overlay leaves ``pplx_embed`` off, so the pplx text profile has
+    no embedder there."""
     stderr = _composition_failure(
         ("values.rocm.yaml",),
-        "config.defaultProfiles.document=document_visual_colpali",
+        "config.defaultProfiles.document=document_text_pplx",
     )
 
     assert stderr == (
-        "config.defaultProfiles.document=document_visual_colpali binds "
-        "inference_services.embedding to vllm_colpali: set "
-        "inference.vllm_colpali.enabled=true or inference.vllm_colpali.externalUrl"
+        "config.defaultProfiles.document=document_text_pplx binds "
+        "inference_services.embedding to pplx_embed: set "
+        "inference.pplx_embed.enabled=true or inference.pplx_embed.externalUrl"
     ), stderr
 
 
@@ -1835,10 +1929,13 @@ def test_an_api_base_naming_the_undeployed_student_is_refused(api_base: str):
     "composition",
     [
         (),
-        _FRAME_PROFILE_ON_ROCM,
-        (
-            "inference.vllm_colpali.enabled=true",
-            "config.defaultProfiles.image=image_colpali_mv",
+        pytest.param(_FRAME_PROFILE_ON_ROCM, marks=pytest.mark.colpali),
+        pytest.param(
+            (
+                "inference.vllm_colpali.enabled=true",
+                "config.defaultProfiles.image=image_colpali_mv",
+            ),
+            marks=pytest.mark.colpali,
         ),
     ],
     ids=["shipped-defaults", "frame-video-default", "colpali-image-default"],
@@ -1878,9 +1975,17 @@ def test_an_api_base_naming_another_endpoint_renders_without_the_student(
         )
     )
 
-    assert _description_endpoint(config, _FRAME_VIDEO_PROFILE) == api_base
-    assert _description_endpoint(config, "image_colpali_mv") == api_base
-    assert _description_endpoint(config, "image_embeddinggemma2_sv") == api_base
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), api_base
+    )
+    assert "image_embeddinggemma2_sv" in _described_profiles(config)
+
+
+def _description_endpoints(config: dict) -> dict[str, str]:
+    return {
+        name: _description_endpoint(config, name)
+        for name in _described_profiles(config)
+    }
 
 
 def _described_profiles(config: dict) -> set[str]:
@@ -1897,15 +2002,22 @@ def test_every_description_step_renders_the_in_cluster_chat_model(values: str):
     config = _chart_config(_render(values=values))
     student = "http://cogniverse-vllm-llm-student:8000/v1"
 
-    assert _described_profiles(config) == {
-        _FRAME_VIDEO_PROFILE,
-        "image_colpali_mv",
-        "image_embeddinggemma2_sv",
+    assert _described_profiles(config) - COLPALI_PROFILES == {
+        "image_embeddinggemma2_sv"
     }
-    assert {
-        name: _description_endpoint(config, name)
-        for name in _described_profiles(config)
-    } == dict.fromkeys(_described_profiles(config), student)
+    assert _description_endpoints(config) == dict.fromkeys(
+        _described_profiles(config), student
+    )
+
+
+@pytest.mark.colpali
+def test_the_frame_and_colpali_image_profiles_describe_at_the_chat_model():
+    config = _chart_config(_render(values="values.rocm.yaml"))
+
+    assert _described_profiles(config) & COLPALI_PROFILES == {
+        "video_colpali_smol500_mv_frame",
+        "image_colpali_mv",
+    }
 
 
 def _schema_deployment_calls(docs: list[dict]) -> list[tuple[str, str]]:
@@ -1968,21 +2080,29 @@ def test_schema_deployment_job_registers_every_chart_tenant(values: tuple[str, .
         ),
         (
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
+            ("config.defaultProfiles.video=video_embeddinggemma2_sv_chunk_6s",),
+            [("video_embeddinggemma2_sv_chunk_6s", "default")],
+        ),
+        pytest.param(
+            _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             _FRAME_PROFILE_ON_ROCM,
             [(_FRAME_VIDEO_PROFILE, "default")],
+            marks=pytest.mark.colpali,
         ),
-        (
+        pytest.param(
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             (
                 *_COLPALI_IN_PLACE_OF_PRO,
                 "config.defaultProfiles.video=video_colqwen_omni_mv_chunk_30s",
             ),
             [("video_colqwen_omni_mv_chunk_30s", "default")],
+            marks=pytest.mark.colpali,
         ),
     ],
     ids=[
         "cli-k3d-cpu",
         "cli-k3d-rocm-modal",
+        "cli-k3d-rocm-modal-6s-chunk-profile",
         "cli-k3d-rocm-modal-frame-profile",
         "cli-k3d-rocm-modal-colqwen-chunk-profile",
     ],
@@ -2006,7 +2126,7 @@ def test_the_removed_schema_deployment_profiles_key_fails_the_render():
             "--set",
             "runtime.qualityMonitor.tenantId=test-tenant",
             "--set",
-            "initJobs.schemaDeployment.profiles[0]=image_colpali_mv",
+            "initJobs.schemaDeployment.profiles[0]=image_embeddinggemma2_sv",
         ],
         capture_output=True,
         text=True,
@@ -2465,7 +2585,7 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     PyLate sidecars opt out explicitly, and CPU sidecars in the same render
     (e.g. gliner) carry none. ColPali, off in the overlay, gets the same
     wiring when it serves in the pro model's place."""
-    deps = _inference_deployments(_render(values="values.rocm.yaml"))
+    deps = _inference_deployments(_render(*TEXT_MODELS_ON, values="values.rocm.yaml"))
     rocm_pods = [k for k, d in deps.items() if _is_rocm(d)]
     assert set(rocm_pods) == {
         "vllm_asr",
@@ -2502,6 +2622,10 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     for key, dep in deps.items():
         if not _is_rocm(dep):
             assert not (set(_inference_env(deps, key)) & _TUNABLEOP_VARS), key
+
+
+@pytest.mark.colpali
+def test_colpali_rocm_pod_reuses_its_tuning_and_never_tunes():
     colpali = _inference_env(
         _inference_deployments(
             _render(*_FRAME_PROFILE_ON_ROCM, values="values.rocm.yaml")
@@ -2559,7 +2683,11 @@ def test_tunableop_tuning_follows_the_per_service_toggle():
     The results file is still read and applied; only benchmarking an unseen
     shape at request time is switched off. Unset, tuning stays on.
     """
-    base = ("inference.denseon.device=rocm", "runtime.tunableOp=true")
+    base = (
+        "inference.denseon.enabled=true",
+        "inference.denseon.device=rocm",
+        "runtime.tunableOp=true",
+    )
 
     tuned = _inference_env(_inference_deployments(_render(*base)), "denseon")
     replayed = _inference_env(
@@ -2583,7 +2711,7 @@ def test_tunableop_tuning_follows_the_per_service_toggle():
 
 def test_tunableop_env_absent_by_default():
     """Default (non-rocm) render carries no TunableOp env on any pod."""
-    for key, dep in _inference_deployments(_render()).items():
+    for key, dep in _inference_deployments(_render(*TEXT_MODELS_ON)).items():
         names = {
             e["name"]
             for e in dep["spec"]["template"]["spec"]["containers"][0].get("env", [])
@@ -2595,12 +2723,18 @@ def test_tunableop_requires_both_rocm_device_and_toggle():
     """Both conditions are necessary: a rocm pod with the toggle off, and a
     cpu pod with the toggle on, each carry no TunableOp env."""
     rocm_no_toggle = _inference_env(
-        _inference_deployments(_render("inference.denseon.device=rocm")), "denseon"
+        _inference_deployments(
+            _render("inference.denseon.enabled=true", "inference.denseon.device=rocm")
+        ),
+        "denseon",
     )
     assert not (set(rocm_no_toggle) & _TUNABLEOP_VARS)
 
     toggle_no_rocm = _inference_env(
-        _inference_deployments(_render("runtime.tunableOp=true")), "denseon"
+        _inference_deployments(
+            _render("inference.denseon.enabled=true", "runtime.tunableOp=true")
+        ),
+        "denseon",
     )
     assert not (set(toggle_no_rocm) & _TUNABLEOP_VARS)
 
@@ -2648,6 +2782,7 @@ def test_chart_model_pins_match_inference_service_specs():
     }
 
 
+@pytest.mark.colpali
 def test_vllm_token_embed_serve_args_pin_the_revision():
     """vllm_colpali serves the pinned ColQwen3 artifact, so /v1/models reports
     the revision the identity gate demands."""
@@ -2688,9 +2823,9 @@ def test_vllm_chat_serve_args_pin_the_revision():
 def test_vllm_embed_serve_args_pin_the_revision():
     """denseon serves the pinned DenseOn artifact; the revision precedes the
     engine's own conversion flags."""
-    c = _inference_deployments(_render())["denseon"]["spec"]["template"]["spec"][
-        "containers"
-    ][0]
+    c = _inference_deployments(_render("inference.denseon.enabled=true"))["denseon"][
+        "spec"
+    ]["template"]["spec"]["containers"][0]
     assert c["args"] == [
         "serve",
         "lightonai/DenseOn",
@@ -2840,34 +2975,38 @@ _COLBERT_MODAL_URL = "https://amit--cogniverse-colbert-pylate.modal.run"
 
 def test_external_url_replaces_the_cluster_internal_url_in_both_url_maps():
     """Strategy B: a Modal-hosted service keeps its key in the URL map but
-    resolves to the external endpoint, for the runtime and the ingestor."""
+    resolves to the external endpoint, for the runtime and the ingestor, with
+    no in-cluster pod enabled."""
     docs = _render(f"inference.colbert_pylate.externalUrl={_COLBERT_MODAL_URL}")
     expected = {
         "colbert_pylate": _COLBERT_MODAL_URL,
-        "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
         "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
     }
     assert _service_urls(docs) == expected
     assert json.loads(_ingestor_env(docs)["INFERENCE_SERVICE_URLS"]) == expected
 
 
 def test_external_url_skips_the_local_deployment_and_service():
-    docs = _render(f"inference.colbert_pylate.externalUrl={_COLBERT_MODAL_URL}")
+    docs = _render(
+        "inference.colbert_pylate.enabled=true",
+        f"inference.colbert_pylate.externalUrl={_COLBERT_MODAL_URL}",
+    )
     assert set(_inference_deployments(docs)) == {
-        "denseon",
         "gliner",
         "vllm_asr",
         "vllm_llm_student",
         "vllm_llm_teacher",
+        "vllm_omni_embed",
     }
     assert set(_inference_services(docs)) == {
-        "denseon",
         "gliner",
         "vllm_asr",
         "vllm_llm_student",
         "vllm_llm_teacher",
+        "vllm_omni_embed",
     }
 
 
@@ -2877,11 +3016,10 @@ def test_no_external_url_renders_the_default_env_byte_identical():
     docs = _render()
     expected = (
         "{\n"
-        '  "colbert_pylate": "http://cogniverse-colbert-pylate:8000",\n'
-        '  "denseon": "http://cogniverse-denseon:8000",\n'
         '  "gliner": "http://cogniverse-gliner:8080",\n'
         '  "vllm_asr": "http://cogniverse-vllm-asr:8000",\n'
-        '  "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000"}'
+        '  "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",\n'
+        '  "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000"}'
     )
     assert _runtime_env(docs)["INFERENCE_SERVICE_URLS"] == expected
     assert _ingestor_env(docs)["INFERENCE_SERVICE_URLS"] == expected
@@ -2890,13 +3028,14 @@ def test_no_external_url_renders_the_default_env_byte_identical():
 def test_external_url_skips_the_model_cache_pvc():
     docs = _render(
         "hfCache.persistence.enabled=true",
+        "inference.colbert_pylate.enabled=true",
         f"inference.colbert_pylate.externalUrl={_COLBERT_MODAL_URL}",
     )
     pvcs = {
         d["metadata"]["name"] for d in docs if d.get("kind") == "PersistentVolumeClaim"
     }
     assert "cogniverse-colbert-pylate-model-cache" not in pvcs
-    assert "cogniverse-denseon-model-cache" in pvcs
+    assert "cogniverse-vllm-omni-embed-model-cache" in pvcs
 
 
 def test_external_url_predecessor_is_skipped_by_its_successors_gate():
@@ -2905,6 +3044,7 @@ def test_external_url_predecessor_is_skipped_by_its_successors_gate():
     entry with a pod (vllm_omni_embed) rather than on a /health that can
     never answer, and rather than starting ungated."""
     docs = _render(
+        "inference.denseon.enabled=true",
         "inference.vllm_asr.externalUrl=https://amit--cogniverse-vllm-asr.modal.run",
         values="values.rocm.yaml",
     )
@@ -2917,12 +3057,17 @@ def test_external_url_predecessor_is_skipped_by_its_successors_gate():
     ] == ["http://cogniverse-vllm-omni-embed:8000/health"]
 
 
-def test_external_url_on_denseon_redirects_the_semantic_embed_url():
-    """COGNIVERSE_SEMANTIC_EMBED_URL is derived from the same service; a
-    Modal-hosted denseon must not leave it pointing at the skipped pod."""
+def test_an_external_text_embedder_is_reached_at_its_own_url():
+    """Text is embedded at the service map's entry for config.embeddingModel's
+    service; hosted elsewhere, the entry must not name the skipped pod."""
     modal_url = "https://amit--cogniverse-denseon.modal.run"
-    docs = _render(f"inference.denseon.externalUrl={modal_url}")
-    assert _runtime_env(docs)["COGNIVERSE_SEMANTIC_EMBED_URL"] == modal_url
+    docs = _render(
+        "config.embeddingModel=lightonai/DenseOn",
+        f"inference.denseon.externalUrl={modal_url}",
+    )
+    assert _chart_config(docs)["embedding_model"] == "lightonai/DenseOn"
+    assert _service_urls(docs)["denseon"] == modal_url
+    assert "denseon" not in _inference_deployments(docs)
 
 
 def test_teacher_endpoint_uses_the_in_cluster_url_when_not_external():
@@ -3179,7 +3324,10 @@ def _shipped_inference_engines() -> dict[str, str]:
 def test_each_engine_renders_the_container_its_branch_names():
     for engine, container_name in _ENGINE_CONTAINER_NAMES.items():
         deps = _inference_deployments(
-            _render(f"inference.{_ENGINE_CARRIER}.engine={engine}")
+            _render(
+                f"inference.{_ENGINE_CARRIER}.enabled=true",
+                f"inference.{_ENGINE_CARRIER}.engine={engine}",
+            )
         )
         containers = deps[_ENGINE_CARRIER]["spec"]["template"]["spec"]["containers"]
         assert [c["name"] for c in containers] == [container_name], (
@@ -3318,7 +3466,10 @@ def test_the_colpali_native_engine_is_refused():
     engine. Nothing in the image tooling produces a standalone ColPali sidecar
     image, so the name must fail the render rather than schedule a pod that can
     only ImagePullBackOff."""
-    stderr = _render_failure(f"inference.{_ENGINE_CARRIER}.engine=colpali_native")
+    stderr = _render_failure(
+        f"inference.{_ENGINE_CARRIER}.enabled=true",
+        f"inference.{_ENGINE_CARRIER}.engine=colpali_native",
+    )
 
     assert "colpali_native" in stderr
     assert f"inference.{_ENGINE_CARRIER}.engine" in stderr
@@ -3327,7 +3478,10 @@ def test_the_colpali_native_engine_is_refused():
 def test_an_unrecognised_engine_is_refused_rather_than_served_as_plain_vllm():
     """Generic over the engine name: a typo must fail the render rather than
     quietly serve a plain vLLM pod from whatever image the service names."""
-    stderr = _render_failure(f"inference.{_ENGINE_CARRIER}.engine=vllm_token_embeb")
+    stderr = _render_failure(
+        f"inference.{_ENGINE_CARRIER}.enabled=true",
+        f"inference.{_ENGINE_CARRIER}.engine=vllm_token_embeb",
+    )
 
     assert "vllm_token_embeb" in stderr
     assert f"inference.{_ENGINE_CARRIER}.engine" in stderr
@@ -3356,36 +3510,30 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
 
     assert per_profile == {
         "default": {
-            "colbert_pylate": "pylate",
-            "denseon": "vllm-embed",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
+            "vllm_omni_embed": "vllm-embed",
         },
         "devMode": {
-            "colbert_pylate": "pylate",
-            "denseon": "vllm-embed",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
+            "vllm_omni_embed": "vllm-embed",
         },
         "k3s": {
             "clap_embed": "clap-embed",
-            "colbert_pylate": "pylate",
-            "denseon": "vllm-embed",
             "gliclass": "gliclass",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
+            "vllm_omni_embed": "vllm-embed",
         },
         "modal-llm": {
             "clap_embed": "clap-embed",
-            "code_colbert_pylate": "pylate",
-            "colbert_pylate": "pylate",
-            "denseon": "vllm-embed",
             "gliner": "gliner",
             "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
@@ -3394,9 +3542,6 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
         },
         "rocm": {
             "clap_embed": "clap-embed",
-            "code_colbert_pylate": "pylate",
-            "colbert_pylate": "pylate",
-            "denseon": "vllm-embed",
             "gliner": "gliner",
             "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
@@ -3461,13 +3606,13 @@ def test_every_vllm_service_serves_the_revision_its_spec_pins():
     revision INFERENCE_SERVICE_SPECS pins, so the endpoint the clients
     verify against the spec is the artifact they expect. Rendered with the
     on-demand teacher scaled up, since its pod is what a teacher run starts,
-    and with ColPali on, since the frame and ColPali image profiles select
-    it."""
+    and with the opt-in ColPali and DenseOn on."""
     from cogniverse_foundation.inference_specs import INFERENCE_SERVICE_SPECS
 
     docs = _render(
         "inference.vllm_llm_teacher.replicaCount=1",
         "inference.vllm_colpali.enabled=true",
+        "inference.denseon.enabled=true",
         values=("values.k3s.yaml", "values.rocm.yaml"),
     )
     served = {}

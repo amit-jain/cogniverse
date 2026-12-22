@@ -148,25 +148,21 @@ def test_binary_conversion_zero_collapses_to_zero_bit(processor):
 
 @pytest.mark.unit
 class TestSchemaNameAuthority:
-    """A single-row (1, N) embedding fed to a ``_mv_`` schema must still be
+    """A single-row (1, N) embedding fed to an ``_mv`` schema must still be
     encoded as a mapped {patch_idx: hex} dict — the previous row-count
     heuristic produced a bare list / hex string which Vespa rejects as the
     wrong tensor shape."""
 
     @pytest.fixture
     def mv_profile(self):
-        profile = shipped_profile(
-            profile_type="video",
-            embedding_type="multi_vector",
-            process_type="video_chunks",
-        )
+        profile = shipped_profile(profile_type="code", embedding_type="multi_vector")
         schema = load_raw_schema_json(profile.schema_name)
         fields = {
             field["name"]: field["type"] for field in schema["document"]["fields"]
         }
         assert schema["name"] == profile.schema_name
-        assert fields["embedding"] == "tensor<bfloat16>(patch{}, v[320])"
-        assert fields["embedding_binary"] == "tensor<int8>(patch{}, v[40])"
+        assert fields["embedding"] == "tensor<bfloat16>(token{}, v[48])"
+        assert fields["embedding_binary"] == "tensor<int8>(token{}, v[6])"
         return profile
 
     def test_single_row_mv_float_returns_mapped_dict(self, mv_profile):

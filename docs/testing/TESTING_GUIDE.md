@@ -301,10 +301,26 @@ integration and end-to-end run has finished.
 ### Test Markers
 
 Static markers are registered in the root `pytest.ini` (`--strict-markers`
-rejects any unregistered marker) plus a per-package override in
-`tests/ingestion/pytest.ini`. Exact inference markers are registered by
+rejects any unregistered marker), the only one in the repository. Exact
+inference markers are registered by
 `tests/fixtures/inference.py`. The commonly used ones:
 
+- `colpali` — tests of ColPali itself, an opt-in service. They are deselected
+  unless the chart values this host deploys with set
+  `inference.vllm_colpali.enabled: true`, or the session is run with
+  `--colpali` (`tests/fixtures/colpali_opt_in.py`). A test of behaviour other
+  profiles share uses a default profile instead of the marker, and
+  `tests/common/unit/test_colpali_references_guard.py` refuses a ColPali
+  profile name outside a marked test. In CI,
+  `.github/workflows/colpali-tests.yml` runs the marked tests that need no
+  served model; one that calls a model carries its `requires_inference` marker.
+- Tests of the opt-in text models carry no marker of their own. A test that names
+  `denseon`, `colbert_pylate` or `code_colbert_pylate` with
+  `requires_inference`, or uses the `pylate_server` or `served_code_colbert`
+  fixture, is deselected unless the chart values this host deploys with enable
+  that service, or the session is run with `--text-model <service>`
+  (repeatable; `tests/fixtures/text_models_opt_in.py`). Behaviour other
+  profiles share is tested on a default profile.
 - `unit`, `integration`, `e2e`, `system` — test tier. `unit` and
   `integration` are also applied automatically from the test's location
   (`tests/<pkg>/unit/` or `tests/<pkg>/integration/`) by
@@ -335,7 +351,7 @@ rejects any unregistered marker) plus a per-package override in
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
   `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
-  `vllm_omni_embed` and `colbert_pylate`; `vllm_llm_pro` too for
+  `vllm_omni_embed`; `vllm_llm_pro` too for
   `vllm_omni_embed`). Cluster
   discovery reads `--revision` from rendered workload args: a pinned workload
   is tagged `identity_evidence=DEPLOYMENT`, and an unpinned one stays
@@ -1053,9 +1069,7 @@ uv run pytest tests/ \
 
 Coverage is not configured in `pyproject.toml` or the root `pytest.ini` — it's
 specified per invocation via `--cov=<path>` flags, either on the command line
-or in a workflow's test step. The per-package `tests/ingestion/pytest.ini`
-explicitly notes this in its `addopts` comment ("no coverage here — handled
-by CI/Make targets").
+or in a workflow's test step.
 
 ### Coverage Targets
 
@@ -1087,7 +1101,7 @@ and two manual/release workflows not tied to a single module:
 | `agents-tests.yml` | cogniverse-agents | unit + integration | Vespa (ci_fast subset) |
 | `chart-validation.yml` | Helm chart (`charts/cogniverse`) | lint + template + kubeconform | None |
 | `cli-tests.yml` | cogniverse-cli | unit + integration | None |
-| `core-tests.yml` | cogniverse-core (incl. `tests/core/*`, `tests/memory/*` and the `ci_fast` files under `tests/utils/`; the rest of memory integration is local-tier — it needs the cluster's DenseOn service) | unit + integration | Vespa |
+| `core-tests.yml` | cogniverse-core (incl. `tests/core/*`, `tests/memory/*` and the `ci_fast` files under `tests/utils/`; the rest of memory integration is local-tier — it needs the cluster's text embedder) | unit + integration | Vespa |
 | `evaluation-tests.yml` | cogniverse-evaluation | unit + integration | Phoenix |
 | `finetuning-tests.yml` | cogniverse-finetuning | unit + integration | Vespa |
 | `ingestion-tests.yml` | cogniverse-runtime (ingestion) | unit + integration | Vespa |

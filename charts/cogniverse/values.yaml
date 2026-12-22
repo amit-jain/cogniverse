@@ -60,8 +60,9 @@ argo:
     teacherRun:
       modes: [entity-extraction, profile, routing, simba, triggered, unified]
       # On a unified-memory host the teacher's GPU share must come out of
-      # these; see test_gpu_memory_budget.
-      pauses: [vllm_colpali, vllm_llm_pro, vllm_omni_embed, vllm_asr, code_colbert_pylate, pplx_page_embed, ingestor]
+      # these; see test_gpu_memory_budget. The service serving
+      # config.embeddingModel stays up: the run embeds text with it.
+      pauses: [vllm_colpali, vllm_llm_pro, denseon, vllm_asr, code_colbert_pylate, pplx_page_embed, ingestor]
       # How long a run waits for the teacher, and after it for each paused
       # service, to report ready before the step fails.
       readyTimeout: 30m
@@ -953,9 +954,9 @@ inference:
   # Swap model via ``model:`` + ``modelRevision:`` — the same image serves
   # any PyLate-loadable ColBERT checkpoint. If you want a second ColBERT
   # pod (e.g. for a different model in parallel), add another entry with a
-  # distinct key.
+  # distinct key. Off: no default profile uses it.
   colbert_pylate:
-    enabled: true
+    enabled: false
     externalUrl: ""
     engine: pylate
     model: lightonai/LateOn
@@ -1058,14 +1059,12 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 5
 
-  # Dense single-vector embedding service: the SAME colbert_pylate
-  # sidecar image, run in ``mode: dense`` so it loads via
-  # SentenceTransformer and exposes POST /v1/embeddings
-  # (OpenAI-compatible). Used by Mem0 + SemanticEmbedder + the
-  # job-executor delivery router. Profiles route here via
-  # ``inference_service: "denseon"``.
+  # DenseOn over POST /v1/embeddings (OpenAI-compatible). Off: text is embedded
+  # by config.embeddingModel, which vllm_omni_embed serves. To embed with
+  # DenseOn, turn this on, set config.embeddingModel to its model and take it
+  # out of argo.optimization.teacherRun.pauses.
   denseon:
-    enabled: true
+    enabled: false
     externalUrl: ""
     engine: vllm_embed
     model: lightonai/DenseOn       # ModernBERT-base, 768-dim, CLS pooling, 512 ctx
@@ -1182,9 +1181,9 @@ inference:
   # or any interleaving of them, from vLLM's pooling runner over
   # /v1/embeddings. Served only by the cluster (no Modal app). Video is
   # sampled at 1 fps, at most 32 frames; each frame costs 122 tokens of the
-  # 8192 context.
+  # 8192 context. It also embeds all text (``embedding_model`` in config.json).
   vllm_omni_embed:
-    enabled: false
+    enabled: true
     externalUrl: ""
     engine: vllm_embed
     model: google/embeddinggemma-2
@@ -1905,12 +1904,11 @@ ingress:
   className: "nginx"
   annotations:
     cert-manager.io/cluster-issuer: "letsencrypt-prod"
-    # Long-running answer routes (detailed report, deep research) hold the
-    # request for LM calls that legitimately run past nginx's 60s default
-    # read timeout. Align with the semantic-router envoy route timeout
-    # (files/semantic-router/envoy.yaml, 300s) so the proxy never cuts a
-    # request the backend is still serving.
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    # Requests the runtime holds past nginx's 60s default read timeout: answer
+    # routes (detailed report, deep research) for the semantic-router envoy
+    # route timeout (files/semantic-router/envoy.yaml, 300s), and an upload
+    # with wait=true for at most 540s, silent until its reply.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/proxy-body-size: "100m"
@@ -1946,19 +1944,28 @@ config:
 
   # Profiles that backend.default_profiles selects per type when a search or
   # an upload names none; video also sets active_video_profile. Empty selects
-  # no profile. These values enable no visual or acoustic embedder, so the
-  # overlays that do make the video, image and audio selections.
+  # no profile. The overlays make the video, image and audio selections, whose
+  # profiles need the describing model or the voice detector they enable.
   defaultProfiles:
     video: ""
     image: ""
     audio: ""
-    document: document_text_semantic
-    code: code_lateon_mv
+    document: document_text_embeddinggemma2_sv
+    code: code_embeddinggemma2_sv
     wiki: wiki_semantic
 
   # Profiles indexed and searched beside a type's default, per content type:
   # an upload goes to each of them that reads the file.
   defaultProfilesBeside: {}
+
+  # The model that embeds memories, wiki pages, graph nodes and job actions:
+  # the model of an enabled inference service. Stored vectors are comparable
+  # only with queries of the same model.
+  embeddingModel: google/embeddinggemma-2
+
+  # Re-orders the first document hits by LateOn's MaxSim score
+  # (reranking.second_pass in config.json). Needs inference.colbert_pylate.
+  secondPass: false
 
   # Model configuration
   models:

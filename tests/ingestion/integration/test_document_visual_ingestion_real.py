@@ -39,6 +39,7 @@ from tests.utils.vespa_test_helpers import (
 )
 
 pytestmark = [
+    pytest.mark.colpali,
     pytest.mark.integration,
     pytest.mark.requires_docker,
     pytest.mark.requires_models,

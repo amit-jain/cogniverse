@@ -28,6 +28,7 @@ from tests.runtime.integration.test_runtime_worker_processes import (
     _runtime,
     _serving,
     _serving_worker,
+    _settled,
 )
 
 pytestmark = pytest.mark.integration
@@ -292,10 +293,10 @@ class TestProfilesAcrossWorkers:
                     "profile_name": name,
                     "tenant_id": tenant,
                     "type": "video",
-                    "schema_name": "video_colpali_smol500_mv_frame",
-                    "embedding_model": "vidore/colsmol-500m",
-                    "embedding_type": "multi_vector",
-                    "model_loader": "colpali",
+                    "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                    "embedding_model": "google/embeddinggemma-2",
+                    "embedding_type": "single_vector",
+                    "model_loader": "embeddinggemma2",
                     "extra_config": {"default_ranking": "default"},
                     "deploy_schema": False,
                 },
@@ -402,18 +403,25 @@ class TestInviteAcrossWorkers:
                 }
             },
         )
-        assert [
-            record
-            for record in _records(
-                runtime.log, "cogniverse_runtime.http_errors", "ERROR"
-            )
-            if record.startswith("registration_unavailable:")
-        ] == [
+        unavailable = [
             "registration_unavailable: RuntimeError: Failed to lazy-init Mem0 for "
-            "tenant __system__: Mem0 lazy-init requires the 'denseon' inference "
-            "service to be present in system_config.inference_service_urls. "
+            "tenant __system__: google/embeddinggemma-2 embeds text and is served by "
+            "the 'vllm_omni_embed' inference service, which is not deployed. "
             "Available: []"
         ]
+        assert (
+            _settled(
+                lambda: [
+                    record
+                    for record in _records(
+                        runtime.log, "cogniverse_runtime.http_errors", "ERROR"
+                    )
+                    if record.startswith("registration_unavailable:")
+                ],
+                unavailable,
+            )
+            == unavailable
+        )
         assert record["used"] is False
 
 
@@ -541,7 +549,7 @@ class TestTenantDeleteAcrossWorkers:
             refused = _request(
                 pinned[second][0],
                 "POST",
-                "/admin/profiles/video_colpali_smol500_mv_frame/deploy",
+                "/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy",
                 {"tenant_id": tenant, "force": True},
             )
         finally:
@@ -562,7 +570,7 @@ class TestTenantDeleteAcrossWorkers:
                     "again.",
                     "failure": "TenantDeletedError",
                     "tenant_id": tenant,
-                    "profile_name": "video_colpali_smol500_mv_frame",
+                    "profile_name": "video_embeddinggemma2_sv_chunk_30s",
                 }
             },
         )
@@ -571,12 +579,15 @@ class TestTenantDeleteAcrossWorkers:
         assert _phoenix_names(phoenix) & {*_telemetry_projects(tenant), survivor} == {
             survivor
         }
-        assert [
-            record
-            for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
-            if record.startswith("Deleted the telemetry projects")
-            and record.endswith(f" {tenant}")
-        ] == [_deleted_projects_record(tenant)]
+        assert _settled(
+            lambda: [
+                record
+                for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
+                if record.startswith("Deleted the telemetry projects")
+                and record.endswith(f" {tenant}")
+            ],
+            [_deleted_projects_record(tenant)],
+        ) == [_deleted_projects_record(tenant)]
         assert store.get_immutable_config(
             "__system__", ConfigScope.SYSTEM, "tenant_deletions", tenant
         ).config_value == {"deleted": True}
@@ -628,14 +639,16 @@ class TestTenantDeleteAcrossWorkers:
             *_telemetry_projects(tenants[1]),
             bystander,
         } == {bystander}
-        records = _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
         for tenant in tenants:
-            assert [
-                record
-                for record in records
-                if record.startswith("Deleted the telemetry projects")
-                and record.endswith(f" {tenant}")
-            ] == [_deleted_projects_record(tenant)]
+            assert _settled(
+                lambda: [
+                    record
+                    for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "INFO")
+                    if record.startswith("Deleted the telemetry projects")
+                    and record.endswith(f" {tenant}")
+                ],
+                [_deleted_projects_record(tenant)],
+            ) == [_deleted_projects_record(tenant)]
             assert _pending(store, tenant) is None
 
     def test_a_delete_while_phoenix_hangs_stays_pending_until_its_retry(
@@ -665,15 +678,22 @@ class TestTenantDeleteAcrossWorkers:
             "deleted",
             [f"provenance_{name}_{name}"],
         )
-        assert [
-            record
-            for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "ERROR")
-            if f" {tenant} " in record
-        ] == [
+        cannot_list = [
             f"Cannot list the telemetry projects of deleted tenant {tenant} "
             "(ReadTimeout: timed out); the delete stays "
             "pending and its retry, or the next create of the tenant, deletes them"
         ]
+        assert (
+            _settled(
+                lambda: [
+                    record
+                    for record in _records(runtime.log, TENANT_MANAGER_LOGGER, "ERROR")
+                    if f" {tenant} " in record
+                ],
+                cannot_list,
+            )
+            == cannot_list
+        )
         assert _pending(store, tenant).config_value == {"pending": True}
         assert _phoenix_names(phoenix) & set(_telemetry_projects(tenant)) == set(
             _telemetry_projects(tenant)
@@ -744,10 +764,10 @@ class TestProfileRecreateAcrossWorkers:
             "profile_name": "recreated_profile",
             "tenant_id": tenant,
             "type": "video",
-            "schema_name": "video_colpali_smol500_mv_frame",
-            "embedding_model": "vidore/colsmol-500m",
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
+            "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+            "embedding_model": "google/embeddinggemma-2",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
             "extra_config": {"default_ranking": "default"},
             "deploy_schema": False,
         }
@@ -791,10 +811,10 @@ def _profile_body(tenant: str, name: str) -> dict:
         "profile_name": name,
         "tenant_id": tenant,
         "type": "video",
-        "schema_name": "video_colpali_smol500_mv_frame",
-        "embedding_model": "vidore/colsmol-500m",
-        "embedding_type": "multi_vector",
-        "model_loader": "colpali",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
         "extra_config": {"default_ranking": "default"},
         "deploy_schema": False,
     }
@@ -994,7 +1014,7 @@ def _served_strategies() -> list[str]:
 
     schemas = Path(__file__).resolve().parents[3] / "configs" / "schemas"
     return sorted(
-        extract_all_ranking_strategies(schemas)["video_colpali_smol500_mv_frame"]
+        extract_all_ranking_strategies(schemas)["video_embeddinggemma2_sv_chunk_30s"]
     )
 
 

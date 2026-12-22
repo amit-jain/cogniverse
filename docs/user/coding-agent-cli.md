@@ -101,9 +101,9 @@ cogniverse index ./src --type code
 | `<path>` | _required_ | Directory to index |
 | `--type` | `code` | Content type: `code` (only `code` is currently implemented) |
 | `--tenant` | `$COGNIVERSE_TENANT_ID` (required) | Tenant identifier |
-| `--profile` | _(auto from type)_ | Override Vespa profile |
+| `--profile` | _(the tenant's default for the content)_ | Override Vespa profile |
 
-Code files go to `code_lateon_mv` (tree-sitter AST chunking, LateOn-Code multi-vector embeddings). The `--type docs` and `--type video` choices are accepted by the CLI but not yet implemented — the command prints a warning and returns without indexing.
+Code files go to the tenant's default code profile, `code_embeddinggemma2_sv` as shipped (tree-sitter AST chunking, one EmbeddingGemma 2 vector per chunk). The `--type docs` and `--type video` choices are accepted by the CLI but not yet implemented — the command prints a warning and returns without indexing.
 
 **Knowledge graph extraction** — in addition to content indexing, `cogniverse index` extracts a knowledge graph of entities and relationships from code and text files and writes it to a separate schema. Query it with `cogniverse graph`. See [Knowledge Graph](knowledge-graph.md) for full details.
 
@@ -408,6 +408,6 @@ The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell
 
 **Coding agent returns 500 with a SandboxManager error** — The gateway isn't reachable from the runtime pod. Check `cogniverse sandbox status`. In host mode, ensure `openshell gateway info` reports the gateway is running. In in-cluster mode, check the openshell StatefulSet is ready: `kubectl get statefulset openshell -n cogniverse`.
 
-**Indexed code isn't showing up in search** — Code search uses the `code_lateon_mv` profile, whose query encoder is the `code_colbert_pylate` inference service. A tenant with no `code_lateon_mv` schema deployed (nothing indexed with `cogniverse index --type code`) gets no code context, and the agent generates code without it. Any other code-search failure, such as Vespa or the encoder service unreachable, fails the request with `CodeContextUnavailable`, naming the tenant and the cause.
+**Indexed code isn't showing up in search** — Code search uses the tenant's default code profile, `code_embeddinggemma2_sv` as shipped, whose query encoder is the `vllm_omni_embed` inference service. A tenant whose code profile has no schema deployed (nothing indexed with `cogniverse index --type code`) gets no code context, and the agent generates code without it. Any other code-search failure, such as Vespa or the encoder service unreachable, fails the request with `CodeContextUnavailable`, naming the tenant and the cause.
 
 **REPL commands not recognized** — The REPL only recognizes commands starting with `/`. Free text is always sent to the agent. Use `/help` to list commands.

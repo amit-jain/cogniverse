@@ -2,7 +2,7 @@
 Integration tests for search router with real Vespa backend.
 
 Tests verify the full wiring between routers, ConfigManager (VespaConfigStore),
-BackendRegistry, SchemaLoader, and real ColPali query encoder with real
+BackendRegistry, SchemaLoader, and the served video query encoder with real
 documents fed into Vespa.
 """
 
@@ -10,78 +10,30 @@ import json
 import logging
 import time
 
-import numpy as np
 import pytest
 import requests
 from PIL import Image
 
-from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
-from cogniverse_core.query.encoders import QueryEncoderFactory
-from tests.runtime.integration.conftest import TENANT_B, TENANT_B_PROFILE
+from cogniverse_core.query.encoders import (
+    EmbeddingGemma2QueryEncoder,
+    QueryEncoderFactory,
+)
+from tests.runtime.integration.conftest import (
+    EMBEDDING_MODEL,
+    TENANT_B,
+    TENANT_B_PROFILE,
+    VIDEO_SCHEMA,
+)
+from tests.utils.omni_stand_in import sign_bits
 
 logger = logging.getLogger(__name__)
 
-COLPALI_MODEL_NAME = "TomoroAI/tomoro-colqwen3-embed-4b"
-TENANT_SCHEMA_NAME = "video_colpali_smol500_mv_frame_test_unit"
-
-
-def _embeddings_to_vespa_tensors(embeddings: np.ndarray):
-    """Convert (num_patches, 320) float32 embeddings to Vespa tensor format.
-
-    Returns:
-        (float_dict, binary_dict) for embedding and embedding_binary fields.
-        Float dict: {patch_idx: [320 floats]} for tensor<bfloat16>(patch{}, v[320])
-        Binary dict: {patch_idx: [40 int8s]} for tensor<int8>(patch{}, v[40])
-    """
-    float_dict = {str(idx): vector.tolist() for idx, vector in enumerate(embeddings)}
-
-    binarized = np.packbits(
-        np.where(embeddings > 0, 1, 0).astype(np.uint8), axis=1
-    ).astype(np.int8)
-    binary_dict = {str(idx): vector.tolist() for idx, vector in enumerate(binarized)}
-
-    return float_dict, binary_dict
-
-
-@pytest.fixture(scope="module")
-def vllm_colpali_url(remote_inference):
-    return remote_inference.resolve("vllm_colpali").base_url
-
-
-@pytest.fixture(scope="module")
-def colpali_client(vllm_colpali_url):
-    """Real vLLM-served ColPali via RemoteColPaliLoader."""
-    loader = RemoteColPaliLoader(
-        model_name=COLPALI_MODEL_NAME,
-        config={"remote_inference_url": vllm_colpali_url},
-        logger=logger,
-    )
-    client, _ = loader.load_model()
-    yield client
-    QueryEncoderFactory._encoder_cache.clear()
-
-
-@pytest.fixture(scope="module")
-def tomoro_search_url(config_manager, vllm_colpali_url):
-    """Inject the cluster's Tomoro vLLM service URL into SystemConfig under the
-    ``tomoro_embedding`` service name the ``test_colpali`` profile references
-    (profile inference_services.embedding). Tomoro (qwen3_vl) is remote-only,
-    so the search query encoder must resolve this URL and route through
-    RemoteColPaliLoader instead of attempting an unsupported local load.
-    """
-    sys_cfg = config_manager.get_system_config()
-    sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["tomoro_embedding"] = vllm_colpali_url
-    config_manager.set_system_config(sys_cfg)
-    # Drop any encoder cached before the URL existed (would be a local encoder).
-    QueryEncoderFactory._encoder_cache.clear()
-    yield vllm_colpali_url
-    QueryEncoderFactory._encoder_cache.clear()
+TENANT_SCHEMA_NAME = f"{VIDEO_SCHEMA}_test_unit"
 
 
 @pytest.fixture
-def tomoro_service_configured(config_manager):
-    """Register a URL for the ``tomoro_embedding`` service without serving it.
+def embedding_service_configured(config_manager):
+    """Register a URL for the ``test_embedding`` service without serving it.
 
     ``GET /search/profiles`` advertises a profile when its embedding service
     resolves to a URL; it never encodes, so no model server is required.
@@ -89,7 +41,7 @@ def tomoro_service_configured(config_manager):
     sys_cfg = config_manager.get_system_config()
     previous = dict(sys_cfg.inference_service_urls)
     sys_cfg.inference_service_urls = dict(previous)
-    sys_cfg.inference_service_urls["tomoro_embedding"] = "http://tomoro.invalid:8000"
+    sys_cfg.inference_service_urls["test_embedding"] = "http://embed.invalid:8000"
     sys_cfg.inference_service_urls["vllm_omni_embed"] = (
         "http://vllm-omni-embed.invalid:8000"
     )
@@ -103,8 +55,9 @@ def tomoro_service_configured(config_manager):
 
 
 @pytest.fixture(scope="module")
-def seeded_documents(vespa_instance, colpali_client):
-    """Feed real ColPali-embedded documents into Vespa for search tests."""
+def seeded_documents(vespa_instance, video_search_url):
+    """Feed documents embedded by the served model into Vespa for search tests."""
+    encoder = EmbeddingGemma2QueryEncoder(video_search_url)
 
     test_docs = [
         {
@@ -129,13 +82,6 @@ def seeded_documents(vespa_instance, colpali_client):
     for i, doc_info in enumerate(test_docs):
         img = Image.new("RGB", (224, 224), color=doc_info["color"])
 
-        result = colpali_client.process_images([img], model_name=COLPALI_MODEL_NAME)
-        embeddings_np = np.asarray(
-            result.get("embeddings") if isinstance(result, dict) else result
-        ).astype(np.float32)
-
-        float_dict, binary_dict = _embeddings_to_vespa_tensors(embeddings_np)
-
         doc_id = f"search_test_doc_{i}"
         vespa_doc = {
             "fields": {
@@ -146,8 +92,7 @@ def seeded_documents(vespa_instance, colpali_client):
                 "end_time": 5.0,
                 "segment_description": doc_info["title"],
                 "audio_transcript": "",
-                "embedding": float_dict,
-                "embedding_binary": binary_dict,
+                "embedding_binary": {"values": sign_bits(encoder.encode_image(img))},
             }
         }
 
@@ -180,11 +125,11 @@ def seeded_documents(vespa_instance, colpali_client):
 @pytest.mark.requires_vespa
 class TestListProfilesIntegration:
     def test_list_profiles_from_vespa_config(
-        self, search_client, tomoro_service_configured
+        self, search_client, embedding_service_configured
     ):
         """GET /search/profiles returns the tenant profiles it can serve.
 
-        ``test_colpali`` is advertised only while its ``tomoro_embedding``
+        ``test_chunks`` is advertised only while its ``test_embedding``
         service has a configured URL.
         """
         resp = search_client.get("/search/profiles?tenant_id=test:unit")
@@ -196,16 +141,16 @@ class TestListProfilesIntegration:
         profile_names = {p["name"] for p in data["profiles"]}
         assert data["count"] == len(data["profiles"])
         assert {n for n in profile_names if n.startswith("test_")} == {
-            "test_colpali",
+            "test_chunks",
             "test_embeddinggemma2",
         }
 
-        assert "test_colpali" in profile_names
+        assert "test_chunks" in profile_names
         assert "test_embeddinggemma2" in profile_names
 
         profiles_by_name = {p["name"]: p for p in data["profiles"]}
-        assert profiles_by_name["test_colpali"]["model"] == COLPALI_MODEL_NAME
-        assert profiles_by_name["test_colpali"]["type"] == "video"
+        assert profiles_by_name["test_chunks"]["model"] == EMBEDDING_MODEL
+        assert profiles_by_name["test_chunks"]["type"] == "video"
         assert (
             profiles_by_name["test_embeddinggemma2"]["model"]
             == "google/embeddinggemma-2"
@@ -235,28 +180,23 @@ class TestListProfilesIntegration:
 
         profile_names = {p["name"] for p in data["profiles"]}
         assert profile_names == {TENANT_B_PROFILE.profile_name}
-        assert profile_names.isdisjoint({"test_colpali", "test_embeddinggemma2"})
+        assert profile_names.isdisjoint({"test_chunks", "test_embeddinggemma2"})
 
 
 @pytest.mark.integration
 @pytest.mark.requires_vespa
-@pytest.mark.requires_inference("vllm_colpali")
+@pytest.mark.requires_inference("vllm_omni_embed")
 class TestSearchIntegration:
-    # Drops the ``ci_fast`` marker the sibling TestListProfilesIntegration
-    # carries. This class spins up a real vLLM-CPU container with
-    # ``TomoroAI/tomoro-colqwen3-embed-4b`` via the ``seeded_documents`` fixture;
-    # the model is ~3 GB and GHA's standard runner (7 GB total RAM)
-    # can't fit the weights — the container OOMs / resets the
-    # connection mid-load. Local dev (and any host with ≥16 GB free)
-    # runs the test fine.
+    # No ``ci_fast`` marker: ``seeded_documents`` embeds with the served model,
+    # which a CI runner has no endpoint for.
 
     def test_search_returns_real_results(
         self,
         search_client,
         seeded_documents,
-        tomoro_search_url,
+        video_search_url,
     ):
-        """POST /search with real ColPali encoder and real Vespa documents.
+        """POST /search with the served encoder and real Vespa documents.
 
         Verifies SearchService works through the full chain:
         ConfigManager -> profile lookup -> real encoder creation -> encode query ->
@@ -267,7 +207,7 @@ class TestSearchIntegration:
             "/search",
             json={
                 "query": "sunset landscape scenery",
-                "profile": "test_colpali",
+                "profile": "test_chunks",
                 "strategy": "default",
                 "top_k": 5,
                 "tenant_id": "test:unit",
@@ -277,7 +217,7 @@ class TestSearchIntegration:
         assert resp.status_code == 200
         data = resp.json()
         assert data["query"] == "sunset landscape scenery"
-        assert data["profile"] == "test_colpali"
+        assert data["profile"] == "test_chunks"
         assert isinstance(data["results"], list)
         assert data["results_count"] == len(data["results"])
         assert data["results_count"] > 0, (
@@ -288,9 +228,9 @@ class TestSearchIntegration:
         self,
         search_client,
         seeded_documents,
-        tomoro_search_url,
+        video_search_url,
     ):
-        """POST /search (stream=True) with real ColPali encoder — verifies SSE path.
+        """POST /search (stream=True) with the served encoder — verifies SSE path.
 
         Real Phoenix telemetry captures spans via TelemetryManager singleton.
         """
@@ -298,7 +238,7 @@ class TestSearchIntegration:
             "/search",
             json={
                 "query": "ocean waves water",
-                "profile": "test_colpali",
+                "profile": "test_chunks",
                 "strategy": "default",
                 "top_k": 3,
                 "stream": True,
@@ -326,7 +266,7 @@ class TestSearchIntegration:
         self,
         search_client,
         seeded_documents,
-        tomoro_search_url,
+        video_search_url,
         vespa_instance,
         config_manager,
         schema_loader,
@@ -355,7 +295,7 @@ class TestSearchIntegration:
                 "/search",
                 json={
                     "query": "sunset landscape scenery",
-                    "profile": "test_colpali",
+                    "profile": "test_chunks",
                     "strategy": "default",
                     "top_k": 5,
                     "tenant_id": "test:unit",

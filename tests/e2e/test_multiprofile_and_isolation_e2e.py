@@ -22,18 +22,20 @@ import httpx
 import pytest
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.config.utils import resolve_default_profiles
 from tests.e2e.cluster import RUNTIME, TENANT_ID
 from tests.e2e.conftest import (
     GATEWAY_VIDEO_QUERIES,
     SAMPLE_VIDEO_CONTENT_ID,
     expected_gateway_routing,
 )
+from tests.e2e.sample_corpus import _expected_sample_documents_fed
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import (
     AUDIO_PROFILE,
     DOCUMENT_PROFILE,
     PROFILE,
-    _served_document_pieces,
+    _document_pieces,
 )
 from tests.e2e.web_client import (
     RUN_TIMEOUT_MS,
@@ -74,33 +76,8 @@ def _get_profile_def(profile_name: str) -> dict:
 
 
 def _expected_video_documents_fed(video_path: Path, profile_name: str) -> int:
-    """Return the exact keyframe/doc count for a tracked video/profile pair."""
-    profile_def = _get_profile_def(profile_name)
-    pipeline_config = profile_def.get("pipeline_config", {})
-    target_fps = pipeline_config.get("keyframe_fps")
-    if not isinstance(target_fps, (int, float)) or target_fps <= 0:
-        target_fps = (
-            profile_def.get("strategies", {})
-            .get("segmentation", {})
-            .get("params", {})
-            .get("fps", 0.5)
-        )
-
-    import cv2
-
-    cap = cv2.VideoCapture(str(video_path))
-    video_fps = cap.get(cv2.CAP_PROP_FPS)
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    cap.release()
-    if video_fps <= 0 or total_frames <= 0:
-        raise AssertionError(
-            f"Could not determine frame count for tracked video {video_path!r}: "
-            f"fps={video_fps!r}, frames={total_frames!r}"
-        )
-    frame_interval = int(video_fps / target_fps) if video_fps > target_fps else 1
-    return sum(
-        1 for frame_idx in range(total_frames) if frame_idx % frame_interval == 0
-    )
+    """Return the exact document count for a tracked video/profile pair."""
+    return _expected_sample_documents_fed(video_path, profile_name, "video/mp4")
 
 
 def _deploy_schema(client: httpx.Client, profile_name: str, tenant_id: str) -> dict:
@@ -139,7 +116,7 @@ def _upload_file(
     """
     with open(file_path, "rb") as f:
         resp = client.post(
-            f"/ingestion/upload?wait=true&wait_timeout=600&force={str(force).lower()}",
+            f"/ingestion/upload?wait=true&wait_timeout=540&force={str(force).lower()}",
             files={"file": (file_path.name, f, mime_type)},
             data={"profile": profile, "tenant_id": tenant_id, "backend": "vespa"},
         )
@@ -166,15 +143,19 @@ _TERMINAL_UPLOAD_KEYS = frozenset(
         "graph_nodes",
         "graph_edges",
         "transcript_dropped_chunks",
+        "profile",
+        "beside",
     }
 )
 
 
-def _assert_upload_completed(data: dict) -> None:
-    """Pin the terminal success shape; on a failed run the message carries the
-    worker's ``error`` and ``error_type`` instead of a bare status diff."""
+def _assert_upload_completed(data: dict, profile: str) -> None:
+    """Pin the terminal success shape of an upload indexed under ``profile``
+    alone; on a failed run the message carries the worker's ``error`` and
+    ``error_type`` instead of a bare status diff."""
     assert (data["status"], data["state"]) == ("success", "complete"), data
     assert set(data) == _TERMINAL_UPLOAD_KEYS, data
+    assert (data["profile"], data["beside"]) == (profile, []), data
 
 
 def _expected_hits(top_k: int, sources_fed: int) -> int:
@@ -189,7 +170,7 @@ def _search(
     profile: str,
     tenant_id: str,
     top_k: int = 10,
-    strategy: str = "float_float",
+    strategy: str = "float_binary",
 ) -> dict:
     """Execute search, return response data."""
     resp = client.post(
@@ -277,8 +258,10 @@ class TestMultiProfileIngestion:
     def _ensure_runtime(self):
         _restart_runtime_if_unhealthy()
 
-    def test_video_colpali_produces_searchable_results(self, real_video_path):
-        """Baseline: ColPali profile ingests video and search returns results."""
+    def test_the_default_video_profile_produces_searchable_results(
+        self, real_video_path
+    ):
+        """Baseline: the default profile ingests video and search returns results."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             expected_documents_fed = _expected_video_documents_fed(
                 real_video_path, PROFILE
@@ -286,7 +269,7 @@ class TestMultiProfileIngestion:
             _deploy_schema(client, PROFILE, TENANT_ID)
 
             data = _upload_file(client, real_video_path, PROFILE, TENANT_ID, force=True)
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == expected_documents_fed
@@ -300,7 +283,7 @@ class TestMultiProfileIngestion:
                 TENANT_ID,
             )
             assert results["results_count"] >= 1, (
-                "ColPali search must return results after ingestion"
+                f"{PROFILE} search must return results after ingestion"
             )
 
     def test_same_video_resubmit_returns_existing_run(self, real_video_path):
@@ -314,14 +297,14 @@ class TestMultiProfileIngestion:
             data1 = _upload_file(
                 client, real_video_path, PROFILE, TENANT_ID, force=True
             )
-            _assert_upload_completed(data1)
+            _assert_upload_completed(data1, PROFILE)
             assert data1["status"] == "success"
             assert data1["existing"] is False, data1
             assert data1["chunks_created"] == expected_documents_fed
             assert data1["documents_fed"] == expected_documents_fed
 
             data2 = _upload_file(client, real_video_path, PROFILE, TENANT_ID)
-            _assert_upload_completed(data2)
+            _assert_upload_completed(data2, PROFILE)
             assert data2["status"] == "success"
             assert data2["existing"] is True, data2
             assert data2["state"] == "complete"
@@ -332,12 +315,10 @@ class TestMultiProfileIngestion:
             assert data2["documents_fed"] == expected_documents_fed
 
     def test_document_profile(self, real_document_path):
-        """Document profile ingests text via ColBERT embeddings."""
+        """Document profile ingests text via text embeddings."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             _deploy_schema(client, DOCUMENT_PROFILE, TENANT_ID)
-            windows = _served_document_pieces(
-                real_document_path, real_document_path.name
-            )
+            windows = _document_pieces(real_document_path, real_document_path.name)
             assert len(windows) > 1, windows
 
             data = _upload_file(
@@ -348,14 +329,14 @@ class TestMultiProfileIngestion:
                 mime_type="text/markdown",
                 force=True,
             )
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, DOCUMENT_PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == len(windows)
             assert data["documents_fed"] == len(windows)
 
     def test_audio_profile(self, extracted_audio_path):
-        """Audio profile ingests wav via CLAP + ColBERT embeddings."""
+        """Audio profile ingests wav via CLAP + text embeddings."""
         with httpx.Client(base_url=RUNTIME, timeout=600.0) as client:
             _deploy_schema(client, AUDIO_PROFILE, TENANT_ID)
 
@@ -367,7 +348,7 @@ class TestMultiProfileIngestion:
                 mime_type="audio/wav",
                 force=True,
             )
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, AUDIO_PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == 1
@@ -381,7 +362,7 @@ class TestMultiProfileIngestion:
             data = resp.json()
             profile_names = [p["name"] for p in data.get("profiles", [])]
             assert PROFILE in profile_names, (
-                f"ColPali profile must be listed, got: {profile_names}"
+                f"{PROFILE} must be listed, got: {profile_names}"
             )
 
 
@@ -414,10 +395,12 @@ class TestMultiProfileWebUI:
             [f"Found {len(cards)} result{plural} for '{query}'."]
         )
 
-    def test_ingestion_view_takes_the_profile_to_ingest_with(self, page):
+    def test_ingestion_view_takes_the_profile_to_ingest_with(
+        self, page, real_video_path
+    ):
         """The upload form names its tenant, offers the tenant's upload
-        profiles with the tenant's default chosen, and ingests with the
-        profiles the operator checks."""
+        profiles, checks the defaults of the picked file's type, and ingests
+        with the profiles the operator checks."""
         from playwright.sync_api import expect
 
         listed = httpx.get(
@@ -431,7 +414,11 @@ class TestMultiProfileWebUI:
         by_name = {entry["name"]: entry for entry in targets["profiles"]}
         assert by_name[PROFILE]["kind"] == "video", targets
         names = [entry["name"] for entry in targets["profiles"]]
-        defaults = [name for name in names if name == targets["default_profile"]]
+        video_defaults = targets["default_profiles"]["video"]
+        assert video_defaults == resolve_default_profiles(
+            json.loads(CONFIG_PATH.read_text()), "video"
+        )
+        defaults = [name for name in names if name in video_defaults]
 
         open_view(page, "ingestion")
         choose_tenant(page, TENANT_ID, "Use tenant")
@@ -453,12 +440,17 @@ class TestMultiProfileWebUI:
             ]
 
         assert [box.get_attribute("aria-label") for box in boxes.all()] == names
-        assert checked() == defaults
+        assert checked() == []
 
         def box(name: str):
             return form.get_by_role("group", name="Profiles").get_by_role(
                 "checkbox", name=name, exact=True
             )
+
+        form.get_by_label("File", exact=True).set_input_files(str(real_video_path))
+        for name in defaults:
+            expect(box(name)).to_be_checked()
+        assert checked() == defaults
 
         for name in defaults:
             if name != PROFILE:
@@ -517,7 +509,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_a,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
@@ -612,7 +604,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_b,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
@@ -748,7 +740,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_id,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
@@ -802,7 +794,7 @@ def _search_sync(query: str, profile: str, tenant_id: str, top_k: int = 5) -> di
                 "profile": profile,
                 "top_k": top_k,
                 "tenant_id": tenant_id,
-                "strategy": "float_float",
+                "strategy": "float_binary",
             },
         )
         return {

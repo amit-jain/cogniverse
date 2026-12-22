@@ -1,7 +1,7 @@
 """
 End-to-end integration tests for evaluation framework.
 
-Tests experiment mode with real Vespa search backend, real ColPali encoder,
+Tests experiment mode with real Vespa search backend, the served video encoder,
 real Phoenix telemetry/datasets, and a real LLM resolved via the
 ``llm_endpoint`` fixture (configurable per environment — see
 ``tests/evaluation/integration/conftest.py``). All components are production
@@ -47,7 +47,7 @@ class TestEndToEnd:
     ):
         """Test complete experiment mode with real search.
 
-        Uses real ColPali encoder + real Vespa with seeded documents, real
+        Uses the served video encoder + real Vespa with seeded documents, real
         Phoenix for dataset loading, and the LLM endpoint resolved by the
         ``inspect_llm`` fixture (configurable per environment). The solver's
         httpx.post calls are routed through the TestClient to the real
@@ -59,7 +59,7 @@ class TestEndToEnd:
             task = evaluation_task(
                 mode="experiment",
                 dataset_name="test_dataset",
-                profiles=["test_colpali"],
+                profiles=["test_chunks"],
                 strategies=["default"],
                 config={
                     "use_ragas": False,
@@ -104,7 +104,7 @@ class TestEndToEnd:
                     f"Scorer {score.name} mean {mean_value} not in [0, 1]"
                 )
 
-            # The solver searches against the real ColPali+Vespa fixture which
+            # The solver searches against the real served-encoder and Vespa fixture which
             # has 3 seeded docs. result_count_scorer mean of 0.0 means the
             # solver never received any results — the chain is broken (e.g.
             # tenant lookup 404, schema_loader unset, intercept misrouted).
@@ -129,7 +129,7 @@ class TestEndToEnd:
         self, search_evaluator_provider, eval_search_client, tmp_path
     ):
         """ExperimentTracker.run_experiment drives a real inspect_ai eval —
-        real ColPali+Vespa retrieval through the search router, real Phoenix
+        real served-encoder and Vespa retrieval through the search router, real Phoenix
         dataset — and extracts per-scorer means into its result dict.
 
         run_experiment uses mockllm/model (the solvers do direct Vespa
@@ -149,14 +149,14 @@ class TestEndToEnd:
 
         with intercept_search_calls(eval_search_client):
             result = tracker.run_experiment(
-                profile="test_colpali",
+                profile="test_chunks",
                 strategy="default",
                 dataset_name="test_dataset",
                 description="tracker real eval",
             )
 
         assert result["status"] == "success", result.get("error")
-        assert result["profile"] == "test_colpali"
+        assert result["profile"] == "test_chunks"
         assert result["strategy"] == "default"
         assert result["description"] == "tracker real eval"
 
@@ -217,7 +217,7 @@ class TestEndToEnd:
                         "--dataset",
                         "test_dataset",
                         "-p",
-                        "test_colpali",
+                        "test_chunks",
                         "-s",
                         "default",
                         "--config",
@@ -367,7 +367,7 @@ class TestEndToEnd:
                         "--dataset",
                         "test_dataset",
                         "-p",
-                        "test_colpali",
+                        "test_chunks",
                         "-s",
                         "default",
                         "--config",
@@ -422,7 +422,7 @@ class TestEndToEnd:
                         "--dataset",
                         "test_dataset",
                         "-p",
-                        "test_colpali",
+                        "test_chunks",
                         "-s",
                         "default",
                         "--config",
@@ -438,7 +438,7 @@ class TestEndToEnd:
     ):
         """Test evaluation with real search profile.
 
-        Uses a single real profile (test_colpali) with the default strategy
+        Uses a single real profile (test_chunks) with the default strategy
         to verify the evaluation framework handles real search results.
         """
         from tests.evaluation.conftest import intercept_search_calls
@@ -447,7 +447,7 @@ class TestEndToEnd:
             task = evaluation_task(
                 mode="experiment",
                 dataset_name="test_dataset",
-                profiles=["test_colpali"],
+                profiles=["test_chunks"],
                 strategies=["default"],
                 config={
                     "use_custom": True,

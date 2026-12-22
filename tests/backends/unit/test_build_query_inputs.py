@@ -126,6 +126,40 @@ def test_strategy_timeout_forwarded_to_query(backend: VespaSearchBackend) -> Non
     assert params["timeout"] == "2.0s"
 
 
+def test_a_chunk_search_carries_the_budget_its_shipped_ranking_declares(
+    backend: VespaSearchBackend,
+) -> None:
+    """The default ranking of the 30-second chunk schema gets 2 s, its
+    ``phased`` ranking 5 s and its one-phase binary ranking 2 s."""
+    backend._schema_loader = FilesystemSchemaLoader(SHIPPED_SCHEMAS)
+    schema = "video_embeddinggemma2_sv_chunk_30s"
+    rankings = backend._load_ranking_strategies()[schema]
+
+    sent = {
+        ranking: backend._build_query(
+            query_text="two men play pool",
+            query_embeddings=np.full((768,), 0.1, dtype=np.float32),
+            rank_config=rankings[ranking],
+            ranking_profile=ranking,
+            schema_name=f"{schema}_acme",
+            limit=10,
+            filters={},
+            correlation_id="t",
+        )
+        for ranking in ("default", "phased", "binary_binary")
+    }
+
+    assert {
+        ranking: (params["ranking"], params["timeout"])
+        for ranking, params in sent.items()
+    } == {
+        "default": ("default", "2.0s"),
+        "phased": ("phased", "5.0s"),
+        "binary_binary": ("binary_binary", "2.0s"),
+    }
+
+
+@pytest.mark.colpali
 def test_a_frame_search_carries_the_budget_its_shipped_ranking_declares(
     backend: VespaSearchBackend,
 ) -> None:

@@ -991,7 +991,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-expired.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1046,7 +1046,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-live.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1095,7 +1095,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-race.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -1157,7 +1157,7 @@ class TestDedupeStatusSurface:
 
         src, profile, tenant = (
             "s3://bucket/dedupe-fault.md",
-            "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "acme:acme",
         )
         sha = idempotency.compute_sha(src, profile, tenant)
@@ -2321,6 +2321,58 @@ class TestGraphStageDurability:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.no_shared_vespa
+    @pytest.mark.parametrize(
+        ("transient", "raised"),
+        [(True, "TransientIngestFailure"), (False, "IngestPipelineError")],
+    )
+    async def test_an_upload_that_indexed_nothing_skips_the_graph_stage(
+        self, run_graph_stage, monkeypatch, transient, raised
+    ):
+        """A failed pipeline run ends before the graph marker and the graph
+        extraction, and stays retryable when its model was unreachable."""
+        import cogniverse_runtime.ingestion.pipeline as pipeline_module
+        from cogniverse_runtime.ingestion_worker import worker
+
+        async def nothing_indexed(self, path, source_uri=None):
+            return {
+                "status": "failed",
+                "video_id": "video-graph-limit",
+                "error": "embedding stage fed 0 of 1 documents to the backend",
+                "errors": [
+                    {
+                        "segment_id": "w0",
+                        "error_type": "ConnectionError",
+                        "error": "model refused the connection",
+                    }
+                ],
+                "transient": transient,
+                "results": {"video_id": "video-graph-limit"},
+            }
+
+        monkeypatch.setattr(
+            pipeline_module.VideoIngestionPipeline,
+            "process_video_async",
+            nothing_indexed,
+        )
+        graph_calls = []
+
+        async def graph(**kwargs):
+            graph_calls.append(kwargs)
+            return {}
+
+        with pytest.raises(worker.IngestPipelineError) as failure:
+            await run_graph_stage.run(graph, limit_s=5)
+
+        assert type(failure.value).__name__ == raised
+        assert str(failure.value) == (
+            "embedding stage fed 0 of 1 documents to the backend "
+            "[w0: ConnectionError: model refused the connection]"
+        )
+        assert graph_calls == []
+        assert run_graph_stage.marked == []
+
+    @pytest.mark.asyncio
     async def test_real_vespa_content_survives_retry_and_completes_with_graph(
         self,
         redis,
@@ -2341,7 +2393,7 @@ class TestGraphStageDurability:
         ingest_id = f"ing-graph-{uuid.uuid4().hex[:8]}"
         sha = f"sha-{uuid.uuid4().hex[:8]}"
         doc_id = f"curie-{uuid.uuid4().hex[:8]}_seg_0"
-        schema = "video_colpali_smol500_mv_frame_test_unit"
+        schema = "video_embeddinggemma2_sv_chunk_30s_test_unit"
         app = make_vespa_app(
             url="http://localhost",
             port=vespa_instance["http_port"],
@@ -2426,7 +2478,7 @@ class TestGraphStageDurability:
             redis,
             ingest_id=ingest_id,
             source_url=fields["source_url"],
-            profile="video_colpali_smol500_mv_frame",
+            profile="video_embeddinggemma2_sv_chunk_30s",
             tenant_id=tenant,
             sha=sha,
         )

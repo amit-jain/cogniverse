@@ -1,10 +1,10 @@
 """Every pod running cogniverse code resolves the remote semantic embedder.
 
 The semantic embedder has no in-process fallback: a process with neither
-``COGNIVERSE_SEMANTIC_EMBED_URL`` nor a ``denseon`` entry in
-``INFERENCE_SERVICE_URLS`` fails on its first embedding. Each container the
-chart renders on the runtime image must therefore resolve the
-runtime's embedder URL, read from the same render.
+``COGNIVERSE_SEMANTIC_EMBED_URL`` nor an ``INFERENCE_SERVICE_URLS`` entry for
+the service of its text model fails on its first embedding. Each container the
+chart renders on the runtime image must therefore resolve the runtime's
+embedder URL, read from the same render.
 """
 
 from __future__ import annotations
@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from cogniverse_foundation.config.text_embedding import embedding_service_spec
+from tests.fixtures.shipped_config import load_shipped_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -42,6 +45,10 @@ EXPECTED_APP_CONTAINERS = frozenset(
     }
 )
 APP_IMAGES = ("cogniverse/runtime",)
+# The service of the text model the chart's own config.json names.
+TEXT_SERVICE = embedding_service_spec(
+    load_shipped_config(CHART_PATH / "files" / "config.json")["embedding_model"]
+).name
 
 pytestmark = pytest.mark.skipif(
     shutil.which("helm") is None,
@@ -93,19 +100,20 @@ def _containers(manifests: list) -> dict:
 
 
 def _embedder_url(container: dict):
-    """The URL the entrypoint resolves: the explicit setting, else the
-    service map's ``denseon`` entry; ``None`` when neither is rendered."""
+    """The URL the entrypoint resolves: the explicit setting, else the service
+    map's entry for the rendered config's text model; ``None`` when neither is
+    rendered."""
     env = {entry["name"]: entry for entry in container.get("env", [])}
     explicit = env.get("COGNIVERSE_SEMANTIC_EMBED_URL", {}).get("value")
     if explicit:
         return explicit
     services = env.get("INFERENCE_SERVICE_URLS", {}).get("value")
-    return json.loads(services).get("denseon") if services else None
+    return json.loads(services).get(TEXT_SERVICE) if services else None
 
 
 @pytest.mark.parametrize(
     "set_args",
-    [(), ("inference.denseon.externalUrl=https://denseon.example.modal.run",)],
+    [(), ("inference.vllm_omni_embed.externalUrl=https://omni.example.com",)],
     ids=["in-cluster", "external"],
 )
 def test_every_app_container_resolves_the_runtimes_embedder_url(set_args):
@@ -118,7 +126,11 @@ def test_every_app_container_resolves_the_runtimes_embedder_url(set_args):
     runtime_url = _embedder_url(app["Deployment:cogniverse-runtime/runtime"])
 
     assert set(app) == EXPECTED_APP_CONTAINERS
-    assert runtime_url.startswith(("http://cogniverse-denseon", "https://denseon"))
+    assert runtime_url == (
+        "https://omni.example.com"
+        if set_args
+        else "http://cogniverse-vllm-omni-embed:8000"
+    )
     assert {name: _embedder_url(c) for name, c in app.items()} == dict.fromkeys(
         EXPECTED_APP_CONTAINERS, runtime_url
     )

@@ -35,6 +35,8 @@ def _memory_config_manager():
 _CONFIG = json.loads(Path("configs/config.json").read_text())
 _COLBERT_URL = "http://sentinel-colbert:8000"
 _COLPALI_URL = "http://sentinel-colpali:8000"
+_OMNI_URL = "http://sentinel-omni:8000"
+_PAGE_URL = "http://sentinel-page:8000"
 
 
 class _MergedConfig:
@@ -60,16 +62,23 @@ def _clear_encoder_cache():
 
 @pytest.fixture
 def wired():
-    return _MergedConfig({"colbert_pylate": _COLBERT_URL, "vllm_colpali": _COLPALI_URL})
+    return _MergedConfig(
+        {
+            "colbert_pylate": _COLBERT_URL,
+            "vllm_colpali": _COLPALI_URL,
+            "vllm_omni_embed": _OMNI_URL,
+            "pplx_page_embed": _PAGE_URL,
+        }
+    )
 
 
-def _document_agent(encoder_config):
+def _document_agent(encoder_config, visual_profile="document_pplx_page_mv"):
     from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
 
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
             text_profile="document_text_semantic",
-            visual_profile="document_visual_colpali",
+            visual_profile=visual_profile,
             vespa_endpoint="http://localhost:8080",
             tenant_id="acme:acme",
             encoder_config=encoder_config,
@@ -79,7 +88,7 @@ def _document_agent(encoder_config):
     return agent
 
 
-def _image_agent(encoder_config):
+def _image_agent(encoder_config, image_profile="image_embeddinggemma2_sv"):
     from cogniverse_agents.image_search_agent import (
         ImageSearchAgent,
         ImageSearchDeps,
@@ -89,8 +98,8 @@ def _image_agent(encoder_config):
         deps=ImageSearchDeps(
             vespa_endpoint="http://localhost:8080",
             tenant_id="acme:acme",
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile=image_profile,
+            image_schema=image_profile,
             encoder_config=encoder_config,
         )
     )
@@ -106,8 +115,14 @@ class TestDocumentAgentEncoderWiring:
         assert enc.model.__class__.__name__ == "ColBERTRemoteWrapper"
         assert enc.model.endpoint_url == _COLBERT_URL
 
-    def test_visual_encoder_routes_through_deployed_colpali_sidecar(self, wired):
+    def test_visual_encoder_routes_through_the_deployed_page_service(self, wired):
         enc = _document_agent(wired).query_encoder
+        assert type(enc).__name__ == "PplxPageQueryEncoder"
+        assert enc.inference_service_url == _PAGE_URL
+
+    @pytest.mark.colpali
+    def test_visual_encoder_routes_through_deployed_colpali_sidecar(self, wired):
+        enc = _document_agent(wired, "document_visual_colpali").query_encoder
         assert enc._remote_client is not None
         assert enc._remote_client.endpoint_url == _COLPALI_URL
 
@@ -118,12 +133,25 @@ class TestDocumentAgentEncoderWiring:
 
 
 class TestImageSearchAgentEncoderWiring:
-    def test_encoder_routes_through_deployed_colpali_sidecar(self, wired):
+    def test_encoder_routes_through_the_deployed_omni_service(self, wired):
         enc = _image_agent(wired).query_encoder
+        assert type(enc).__name__ == "EmbeddingGemma2QueryEncoder"
+        assert enc.inference_service_url == _OMNI_URL
+
+    @pytest.mark.colpali
+    def test_encoder_routes_through_deployed_colpali_sidecar(self, wired):
+        enc = _image_agent(wired, "image_colpali_mv").query_encoder
         assert enc._remote_client is not None
         assert enc._remote_client.endpoint_url == _COLPALI_URL
 
-    def test_declared_sidecar_without_url_fails_loud(self):
-        agent = _image_agent(_MergedConfig({}))
-        with pytest.raises(ValueError, match="vllm_colpali"):
+    @pytest.mark.parametrize(
+        ("image_profile", "service"),
+        [
+            ("image_embeddinggemma2_sv", "vllm_omni_embed"),
+            pytest.param("image_colpali_mv", "vllm_colpali", marks=pytest.mark.colpali),
+        ],
+    )
+    def test_declared_sidecar_without_url_fails_loud(self, image_profile, service):
+        agent = _image_agent(_MergedConfig({}), image_profile)
+        with pytest.raises(ValueError, match=service):
             _ = agent.query_encoder

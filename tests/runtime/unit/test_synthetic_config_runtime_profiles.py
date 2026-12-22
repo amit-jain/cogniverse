@@ -49,13 +49,13 @@ def test_startup_parse_accepts_memory_profile_registered_by_runtime():
     memory = parsed.backend_config.profiles[MEMORY_SCHEMA]
     assert memory.type == "memory"
     assert memory.schema_name == MEMORY_SCHEMA
-    assert memory.embedding_model == "lightonai/DenseOn"
+    assert memory.embedding_model == "google/embeddinggemma-2"
     assert memory.embedding_type == "dense"
     assert memory.schema_config == {"embedding_dims": 768}
     assert memory.extra_config == {
-        "model": "lightonai/DenseOn",
+        "model": "google/embeddinggemma-2",
         "embedding_dims": 768,
-        "encoder": "denseon",
+        "encoder": "semantic",
         "strategy": "semantic_search",
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-shot seeder for the BRIGHT-probe corpus.
 
-Deploys the ``video_colpali_smol500_mv_frame_bright_probe_test`` schema
+Deploys the ``video_embeddinggemma2_sv_chunk_30s_bright_probe_test`` schema
 to the live Vespa pointed at by ``configs/config.json``, then feeds the
 30-row engineered BRIGHT corpus. Idempotent — re-running redeploys the
 schema (no-op via SchemaRegistry) and re-feeds documents (deterministic

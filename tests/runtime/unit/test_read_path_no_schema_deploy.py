@@ -34,7 +34,7 @@ class _FakeConfigManager:
         return SystemConfig(
             backend_url="http://vespa",
             backend_port=8080,
-            inference_service_urls={"denseon": "http://denseon:8000/v1"},
+            inference_service_urls={"vllm_omni_embed": "http://omni:8000/v1"},
         )
 
 
@@ -58,8 +58,10 @@ def test_lazy_init_read_path_disables_auto_create(_stub_get_config):
     assert mgr.init_kwargs["auto_create_schema"] is False
 
 
-def test_lazy_init_raises_actionable_error_when_denseon_missing(monkeypatch):
-    class _MissingDenseonConfigManager:
+def test_lazy_init_raises_actionable_error_when_the_text_embedder_is_missing(
+    monkeypatch,
+):
+    class _NoTextEmbedderConfigManager:
         def get_system_config(self):
             return SystemConfig(
                 backend_url="http://vespa",
@@ -81,13 +83,16 @@ def test_lazy_init_raises_actionable_error_when_denseon_missing(monkeypatch):
     )
 
     mgr = _FakeMgr()
-    with pytest.raises(
-        RuntimeError,
-        match="Mem0 lazy-init requires the 'denseon' inference service",
-    ):
+    with pytest.raises(RuntimeError) as failure:
         memory_init.lazy_init_memory(
-            mgr, "acme:prod", _MissingDenseonConfigManager(), auto_create_schema=False
+            mgr, "acme:prod", _NoTextEmbedderConfigManager(), auto_create_schema=False
         )
+
+    assert str(failure.value) == (
+        "Failed to lazy-init Mem0 for tenant acme:prod: google/embeddinggemma-2 "
+        "embeds text and is served by the 'vllm_omni_embed' inference service, "
+        "which is not deployed. Available: []"
+    )
 
 
 def test_lazy_init_uses_the_primary_api_base(_stub_get_config, monkeypatch):

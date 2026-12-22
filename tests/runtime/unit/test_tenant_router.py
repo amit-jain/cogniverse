@@ -974,7 +974,7 @@ class TestJobExecutor:
         cm = ConfigManager(store=store)
 
         sys_cfg = SystemConfig()
-        sys_cfg.inference_service_urls["denseon"] = "http://denseon"
+        sys_cfg.inference_service_urls["vllm_omni_embed"] = "http://omni"
         cm.set_system_config(sys_cfg)
 
         cm.set_config_value(

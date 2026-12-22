@@ -256,28 +256,45 @@ class TestMaxSimRanking:
         }
     }
 
-    def test_the_table_matches_every_shipped_maxsim_schema(self):
+    @staticmethod
+    def _shipped_inputs(schema_name: str) -> dict:
+        """``{ranking: query tensors it reads}`` of a shipped schema."""
         import json
         from pathlib import Path
 
+        schemas = Path(__file__).parents[3] / "configs" / "schemas"
+        schema = json.loads((schemas / f"{schema_name}_schema.json").read_text())
+        return {
+            rank_profile["name"]: tuple(
+                entry["name"][len("query(") : -1]
+                for entry in rank_profile.get("inputs", [])
+            )
+            for rank_profile in schema["rank_profiles"]
+        }
+
+    @pytest.mark.parametrize(
+        "schema_name",
+        [
+            "document_text",
+            pytest.param("document_visual", marks=pytest.mark.colpali),
+            pytest.param("image_colpali_mv", marks=pytest.mark.colpali),
+        ],
+    )
+    def test_the_table_matches_every_shipped_maxsim_schema(self, schema_name):
         from cogniverse_agents.search.vespa_query import MAXSIM_RANKING_INPUTS
 
-        schemas = Path(__file__).parents[3] / "configs" / "schemas"
-        shipped = {}
-        for name in ("image_colpali_mv", "document_text", "document_visual"):
-            schema = json.loads((schemas / f"{name}_schema.json").read_text())
-            shipped[name] = {
-                rank_profile["name"]: tuple(
-                    entry["name"][len("query(") : -1]
-                    for entry in rank_profile.get("inputs", [])
-                )
-                for rank_profile in schema["rank_profiles"]
-            }
+        assert self._shipped_inputs(schema_name) == MAXSIM_RANKING_INPUTS
+
+    def test_the_table_covers_every_ranking_of_the_page_band_schema(self):
+        """The page-band schema declares four of the table's rankings and
+        reads the same tensors for each."""
+        from cogniverse_agents.search.vespa_query import MAXSIM_RANKING_INPUTS
+
+        shipped = self._shipped_inputs("document_pplx_page_mv")
 
         assert shipped == {
-            "image_colpali_mv": MAXSIM_RANKING_INPUTS,
-            "document_text": MAXSIM_RANKING_INPUTS,
-            "document_visual": MAXSIM_RANKING_INPUTS,
+            ranking: MAXSIM_RANKING_INPUTS[ranking]
+            for ranking in ("default", "bm25_only", "binary_binary", "float_binary")
         }
 
     def test_no_request_takes_the_profile_default(self):

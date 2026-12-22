@@ -659,8 +659,12 @@ class InferenceSessionResolver:
 
 def explicit_endpoints_from_environment(
     required: Iterable[str],
+    raw: str | None = None,
 ) -> Mapping[str, CandidateEndpoint]:
-    raw = os.environ.get("INFERENCE_SERVICE_URLS")
+    """The endpoints ``INFERENCE_SERVICE_URLS`` names for ``required``; ``raw``
+    stands in for the variable's current value."""
+    if raw is None:
+        raw = os.environ.get("INFERENCE_SERVICE_URLS")
     if raw is None:
         return MappingProxyType({})
     try:
@@ -739,7 +743,13 @@ def collect_required_inference_services(items) -> frozenset[str]:
     return frozenset(required)
 
 
+# INFERENCE_SERVICE_URLS as the run was started with it. While a test runs the
+# variable holds what that test's own services were resolved to.
+_STARTED_URLS_KEY = pytest.StashKey[str | None]()
+
+
 def pytest_configure(config) -> None:
+    config.stash[_STARTED_URLS_KEY] = os.environ.get("INFERENCE_SERVICE_URLS")
     config.addinivalue_line(
         "markers",
         "requires_inference(service): require one exact named inference service",
@@ -758,6 +768,7 @@ def _build_resolver(
     required: Iterable[str],
     *,
     modal_services: Iterable[str] = (),
+    service_urls: str | None = None,
 ) -> InferenceSessionResolver:
     from cogniverse_cli.modal_inference_lifecycle import ModalInferenceLifecycle
 
@@ -784,7 +795,7 @@ def _build_resolver(
         else None
     )
     return InferenceSessionResolver(
-        explicit_endpoints=explicit_endpoints_from_environment(required),
+        explicit_endpoints=explicit_endpoints_from_environment(required, service_urls),
         explicit_discovery=lambda spec: (
             *_discover_e2e_model_urls(spec.model_id),
             *_discover_dev_model_urls(spec.model_id),
@@ -1020,12 +1031,15 @@ def resolved_inference_endpoints(requested_inference_services):
 
 
 @pytest.fixture(scope="session")
-def remote_inference():
+def remote_inference(pytestconfig):
     """Resolve any named inference service to its remote endpoint, once per
     session: an explicit ``INFERENCE_SERVICE_URLS`` entry, else the
     ``cogniverse-e2e`` cluster, else the development cluster. A service no
     remote provider serves raises ``RemoteServiceUnavailable``."""
-    resolver = _build_resolver(frozenset(INFERENCE_SERVICE_SPECS))
+    resolver = _build_resolver(
+        frozenset(INFERENCE_SERVICE_SPECS),
+        service_urls=pytestconfig.stash[_STARTED_URLS_KEY] or "{}",
+    )
     try:
         yield resolver
     finally:

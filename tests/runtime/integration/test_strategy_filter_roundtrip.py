@@ -302,7 +302,7 @@ class TestGatewayAgentStrategyInjection:
         vespa_instance,
         config_manager,
         schema_loader,
-        shared_denseon,
+        text_embedder_url,
     ):
         """initialize_memory() must set _memory_agent_name = 'gateway_agent'
         so that get_strategies() retrieves gateway_agent-tagged strategies only."""
@@ -319,9 +319,9 @@ class TestGatewayAgentStrategyInjection:
             backend_port=vespa_instance["http_port"],
             backend_config_port=vespa_instance["config_port"],
             llm_model=get_llm_model(),
-            embedding_model="lightonai/DenseOn",
+            embedding_model="google/embeddinggemma-2",
             llm_base_url=get_llm_base_url(),
-            embedder_base_url=shared_denseon,
+            embedder_base_url=text_embedder_url,
             config_manager=config_manager,
             schema_loader=schema_loader,
             auto_create_schema=False,
@@ -555,7 +555,7 @@ class TestStrategyDistillationResult:
 
     @pytest.mark.asyncio
     async def test_successful_distillation_records_only_the_count(
-        self, memory_manager_without_lm, vespa_instance, shared_denseon
+        self, memory_manager_without_lm, vespa_instance, text_embedder_url
     ):
         import json
         import socket
@@ -622,7 +622,7 @@ class TestStrategyDistillationResult:
                 system_config=SystemConfig(
                     backend_url="http://localhost",
                     backend_port=vespa_instance["http_port"],
-                    inference_service_urls={"denseon": shared_denseon},
+                    inference_service_urls={"vllm_omni_embed": text_embedder_url},
                 ),
                 llm_endpoint=LLMEndpointConfig(
                     model="openai/unused",

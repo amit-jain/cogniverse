@@ -1954,6 +1954,7 @@ def _bare_acoustic_agent(blocking_embed):
     agent._audio_profile = "audio_clap_semantic"
     agent._audio_schema = "audio_content"
     agent._acoustic_service = "clap_embed"
+    agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent._embedding_generator = SimpleNamespace(
         generate_acoustic_text_embedding=blocking_embed
     )
@@ -2073,3 +2074,78 @@ async def test_local_whisper_transcription_offloads_blocking_model():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestModeRankings:
+    """Each search mode ranks with the rank profile the audio profile's schema
+    declares for it."""
+
+    def _agent(self, profile: str, schema: str) -> AudioAnalysisAgent:
+        return AudioAnalysisAgent(
+            deps=AudioAnalysisDeps(
+                tenant_id="test_tenant",
+                vespa_endpoint="http://localhost:8080",
+                audio_profile=profile,
+                audio_schema=schema,
+                acoustic_service="clap_embed",
+                config_manager=_in_memory_config_manager(),
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            )
+        )
+
+    @pytest.mark.parametrize(
+        ("profile", "schema", "semantic"),
+        [
+            (
+                "audio_clap_embeddinggemma2",
+                "audio_clap_embeddinggemma2",
+                "semantic_float",
+            ),
+            ("audio_clap_semantic", "audio_content", "phased_semantic"),
+        ],
+    )
+    def test_the_modes_of_a_shipped_transcript_profile(self, profile, schema, semantic):
+        agent = self._agent(profile, schema)
+
+        assert {
+            mode: agent._mode_ranking(mode)
+            for mode in ("semantic", "transcript", "hybrid", "acoustic")
+        } == {
+            "semantic": semantic,
+            "transcript": "transcript_search",
+            "hybrid": "hybrid_semantic_bm25",
+            "acoustic": "acoustic_similarity",
+        }
+
+    def test_a_mode_the_schema_has_no_ranking_for_is_refused(self):
+        agent = self._agent("audio_embeddinggemma2", "audio_embeddinggemma2")
+
+        with pytest.raises(ValueError) as refused:
+            agent._mode_ranking("semantic")
+
+        assert str(refused.value) == (
+            "Audio search mode 'semantic' ranks with 'phased_semantic' or "
+            "'semantic_float', which profile 'audio_embeddinggemma2' (schema "
+            "'audio_embeddinggemma2') does not declare; its modes: "
+            "['acoustic', 'transcript']"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_semantic_search_names_the_schemas_own_ranking(self):
+        agent = self._agent("audio_clap_embeddinggemma2", "audio_clap_embeddinggemma2")
+        backend = MagicMock()
+        backend.search = MagicMock(return_value=[])
+        agent._get_backend = MagicMock(return_value=backend)
+
+        assert await agent.search_audio("radium", search_mode="semantic", limit=3) == []
+
+        backend.search.assert_called_once_with(
+            {
+                "query": "radium",
+                "type": "audio",
+                "profile": "audio_clap_embeddinggemma2",
+                "strategy": "semantic_float",
+                "tenant_id": "test_tenant",
+                "top_k": 3,
+            }
+        )

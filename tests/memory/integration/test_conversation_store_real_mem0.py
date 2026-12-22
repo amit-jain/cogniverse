@@ -24,7 +24,7 @@ from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 
-def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
+def _build_manager(*, shared_memory_vespa, text_embedder_url) -> Mem0MemoryManager:
     Mem0MemoryManager._instances.clear()
     BackendRegistry._backend_instances.clear()
     config_store = VespaConfigStore(
@@ -36,7 +36,7 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     affirm_memory_profile(cm)
@@ -47,9 +47,9 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -60,10 +60,10 @@ def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_store_and_reload_turns_in_order_real_mem0(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, SYSTEM_TENANT_ID)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -83,12 +83,12 @@ async def test_store_and_reload_turns_in_order_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_turns_read_back_in_writer_order_not_landing_order_real_mem0(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """Two processes' saves land in either order; the seq each writer was
     given decides the order the context reads back."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, SYSTEM_TENANT_ID)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -110,9 +110,9 @@ async def test_turns_read_back_in_writer_order_not_landing_order_real_mem0(
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_contexts_isolated_real_mem0(shared_memory_vespa, shared_denseon):
+async def test_contexts_isolated_real_mem0(shared_memory_vespa, text_embedder_url):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, SYSTEM_TENANT_ID)
     a = f"chat{uuid.uuid4().hex[:10]}"
@@ -127,9 +127,11 @@ async def test_contexts_isolated_real_mem0(shared_memory_vespa, shared_denseon):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_history_window_is_bounded_real_mem0(shared_memory_vespa, shared_denseon):
+async def test_history_window_is_bounded_real_mem0(
+    shared_memory_vespa, text_embedder_url
+):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, SYSTEM_TENANT_ID)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -146,7 +148,7 @@ async def test_history_window_is_bounded_real_mem0(shared_memory_vespa, shared_d
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_quiet_context_survives_busy_neighbor_real_mem0(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """A quiet context reloads complete when a neighbor floods the partition.
 
@@ -156,7 +158,7 @@ async def test_quiet_context_survives_busy_neighbor_real_mem0(
     reloads empty once the partition grows past 100.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, SYSTEM_TENANT_ID)
     quiet = f"chat{uuid.uuid4().hex[:10]}"

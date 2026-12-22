@@ -64,7 +64,7 @@ describe('withCurrent', () => {
 });
 
 describe('BLANK_PROFILE', () => {
-  it('starts a blank profile from the frame-based ColPali layout', () => {
+  it('starts a blank profile from the 30-second EmbeddingGemma 2 chunk layout', () => {
     expect({
       ...BLANK_PROFILE,
       pipeline: JSON.parse(BLANK_PROFILE.pipeline),
@@ -76,22 +76,29 @@ describe('BLANK_PROFILE', () => {
       description: '',
       schemaName: '',
       embeddingModel: '',
-      embeddingType: 'multi_vector',
-      modelLoader: 'colpali',
+      embeddingType: 'single_vector',
+      modelLoader: 'embeddinggemma2',
       processType: '',
-      pipeline: { extract_keyframes: true, transcribe_audio: false, generate_descriptions: false, keyframe_fps: 0.5 },
+      pipeline: { extract_keyframes: false, transcribe_audio: true, generate_descriptions: false },
       strategies: {
-        segmentation: { class: 'FrameSegmentationStrategy', params: { fps: 0.5, max_frames: 100 } },
-        embedding: { class: 'MultiVectorEmbeddingStrategy', params: {} },
+        segmentation: {
+          class: 'SingleVectorSegmentationStrategy',
+          params: { strategy: 'chunks', segment_duration: 30, segment_overlap: 1 },
+        },
+        embedding: { class: 'SingleVectorEmbeddingStrategy', params: {} },
       },
       schemaConfig: {
-        schema_name: 'video_colpali_smol500_mv_frame',
-        model_name: 'TomoroAI/tomoro-colqwen3-embed-4b',
-        embedding_dim: 320,
-        binary_dim: 40,
+        schema_name: 'video_embeddinggemma2_sv_chunk_30s',
+        model_name: 'google/embeddinggemma-2',
+        embedding_dim: 768,
+        binary_dim: 96,
       },
       modelSpecific: '{}',
-      extraConfig: { default_ranking: 'default' },
+      extraConfig: {
+        default_ranking: 'default',
+        modalities: ['video'],
+        inference_services: { embedding: 'vllm_omni_embed' },
+      },
     });
   });
 });

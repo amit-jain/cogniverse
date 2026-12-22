@@ -42,14 +42,17 @@ DEPLOY_TIMEOUT_MS = 240_000
 SHIPPED_PROFILES = json.loads(
     (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
 )["backend"]["profiles"]
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 MODEL = SHIPPED_PROFILES[BASE_SCHEMA]["embedding_model"]
-PIPELINE = {"extract_keyframes": True, "keyframe_fps": 1.0}
+PIPELINE = {"extract_keyframes": False, "transcribe_audio": True}
 STRATEGIES = {
-    "segmentation": {"class": "FrameSegmentationStrategy", "params": {"fps": 1.0}},
-    "embedding": {"class": "MultiVectorEmbeddingStrategy", "params": {}},
+    "segmentation": {
+        "class": "SingleVectorSegmentationStrategy",
+        "params": {"strategy": "chunks", "segment_duration": 20.0},
+    },
+    "embedding": {"class": "SingleVectorEmbeddingStrategy", "params": {}},
 }
-SCHEMA_CONFIG = {"embedding_dim": 320, "num_patches": 1024}
+SCHEMA_CONFIG = {"embedding_dim": 768, "binary_dim": 96}
 
 
 @pytest.fixture(scope="module")
@@ -135,20 +138,26 @@ def _fill_create(
     pipeline: str = "",
     strategies: str = "",
     schema_config: str = "",
-    loader: str = "colpali",
+    embedding: str = "single_vector",
+    loader: str = "embeddinggemma2",
+    extra_config: str | None = None,
     deploy: bool = False,
 ):
+    """Fill the blank profile's form and send it. ``extra_config`` replaces
+    what the blank profile starts with when given."""
     form = page.get_by_role("form", name="Create profile")
     form.get_by_label("Profile name").fill(name)
     form.get_by_label("Type", exact=True).select_option(type_)
     form.get_by_label("Schema name").fill(schema)
     form.get_by_label("Embedding model").fill(model)
-    form.get_by_label("Embedding type").select_option("multi_vector")
+    form.get_by_label("Embedding type").select_option(embedding)
     form.get_by_label("Model loader").select_option(loader)
     form.get_by_label("Description").fill(description)
     form.get_by_label("Pipeline config", exact=True).fill(pipeline)
     form.get_by_label("Strategies", exact=True).fill(strategies)
     form.get_by_label("Schema config", exact=True).fill(schema_config)
+    if extra_config is not None:
+        form.get_by_label("Extra config", exact=True).fill(extra_config)
     if deploy:
         form.get_by_label("Deploy the schema now").check()
     form.get_by_role("button", name="Create profile").click()
@@ -179,8 +188,8 @@ def _create_through_api(runtime_url: str, tenant: str, name: str) -> None:
             "tenant_id": tenant,
             "schema_name": BASE_SCHEMA,
             "embedding_model": MODEL,
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
             "strategies": STRATEGIES,
             "extra_config": {"default_ranking": "default"},
         },
@@ -239,8 +248,8 @@ class TestProfileLifecycle:
             "description": "Web ops profile",
             "schema_name": BASE_SCHEMA,
             "embedding_model": MODEL,
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
             "pipeline_config": PIPELINE,
             "strategies": STRATEGIES,
             "schema_config": SCHEMA_CONFIG,
@@ -267,7 +276,7 @@ class TestProfileLifecycle:
 
         edit = page.get_by_role("form", name=f"Edit profile {name}")
         edit.get_by_label("Description").fill("Edited in the web view")
-        edited_pipeline = {**PIPELINE, "keyframe_fps": 2.0}
+        edited_pipeline = {**PIPELINE, "transcribe_audio": False}
         edit.get_by_label("Pipeline config", exact=True).fill(
             json.dumps(edited_pipeline)
         )
@@ -336,7 +345,9 @@ class TestProfileLifecycle:
             schema=schema,
             model=shipped["embedding_model"],
             strategies=json.dumps(shipped["strategies"]),
+            embedding=shipped["embedding_type"],
             loader=shipped["model_loader"],
+            extra_config=json.dumps({"default_ranking": "default"}),
             deploy=True,
         )
         notice = page.get_by_role("status")
@@ -383,7 +394,7 @@ class TestCreateFormChoicesAndDefaults:
         expect(loader.locator("option")).to_have_text(
             ["none", *sorted(EMBEDDING_MODEL_LOADERS)]
         )
-        expect(loader).to_have_value("colpali")
+        expect(loader).to_have_value("embeddinggemma2")
         expect(form.get_by_label("Process type").locator("option")).to_have_text(
             ["inferred", *sorted(PROCESS_TYPES)]
         )
@@ -392,7 +403,7 @@ class TestCreateFormChoicesAndDefaults:
         form.get_by_label("Schema name").fill(BASE_SCHEMA)
         form.get_by_label("Embedding model").fill(MODEL)
         form.get_by_label("Model-specific parameters", exact=True).fill(
-            json.dumps({"patch_pooling": "mean"})
+            json.dumps({"chunk_pooling": "mean"})
         )
         form.get_by_role("button", name="Create profile").click()
         expect(page.get_by_role("status")).to_contain_text(f"Created profile {name} ")
@@ -412,41 +423,44 @@ class TestCreateFormChoicesAndDefaults:
             )
         } == {
             "type": "video",
-            "embedding_type": "multi_vector",
-            "model_loader": "colpali",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
             "process_type": None,
             "pipeline_config": {
-                "extract_keyframes": True,
-                "transcribe_audio": False,
+                "extract_keyframes": False,
+                "transcribe_audio": True,
                 "generate_descriptions": False,
-                "keyframe_fps": 0.5,
             },
             "strategies": {
                 "segmentation": {
-                    "class": "FrameSegmentationStrategy",
-                    "params": {"fps": 0.5, "max_frames": 100},
+                    "class": "SingleVectorSegmentationStrategy",
+                    "params": {
+                        "strategy": "chunks",
+                        "segment_duration": 30,
+                        "segment_overlap": 1,
+                    },
                 },
-                "embedding": {"class": "MultiVectorEmbeddingStrategy", "params": {}},
+                "embedding": {"class": "SingleVectorEmbeddingStrategy", "params": {}},
             },
             "schema_config": {
-                "schema_name": "video_colpali_smol500_mv_frame",
-                "model_name": "TomoroAI/tomoro-colqwen3-embed-4b",
-                "embedding_dim": 320,
-                "binary_dim": 40,
+                "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+                "model_name": "google/embeddinggemma-2",
+                "embedding_dim": 768,
+                "binary_dim": 96,
             },
-            "model_specific": {"patch_pooling": "mean"},
+            "model_specific": {"chunk_pooling": "mean"},
         }
 
         edit = page.get_by_role("form", name=f"Edit profile {name}")
         edit.get_by_label("Model-specific parameters", exact=True).fill(
-            json.dumps({"patch_pooling": "max"})
+            json.dumps({"chunk_pooling": "max"})
         )
         edit.get_by_role("button", name="Save changes").click()
         expect(page.get_by_role("status")).to_contain_text(
             f"Saved model_specific of {name} (config version "
         )
         assert _detail(runtime_url, tenant, name).json()["model_specific"] == {
-            "patch_pooling": "max"
+            "chunk_pooling": "max"
         }
         _delete_through_api(runtime_url, tenant, name)
 
@@ -602,7 +616,7 @@ class TestStartFromShippedProfile:
         _delete_through_api(runtime_url, tenant, name)
 
         # A shipped name the tenant has its own profile under is not offered.
-        _create_through_api(runtime_url, tenant, "image_colpali_mv")
+        _create_through_api(runtime_url, tenant, "image_embeddinggemma2_sv")
         page.reload()
         _profiles_view(page, web_url, tenant)
         options = page.get_by_role("form", name="Create profile").get_by_label(
@@ -618,11 +632,12 @@ class TestStartFromShippedProfile:
             [
                 "Blank profile",
                 *sorted(
-                    (set(SHIPPED_PROFILES) | system_profiles) - {"image_colpali_mv"}
+                    (set(SHIPPED_PROFILES) | system_profiles)
+                    - {"image_embeddinggemma2_sv"}
                 ),
             ]
         )
-        _delete_through_api(runtime_url, tenant, "image_colpali_mv")
+        _delete_through_api(runtime_url, tenant, "image_embeddinggemma2_sv")
 
 
 class TestRefusedCreate:

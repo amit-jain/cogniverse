@@ -87,9 +87,10 @@ def _manager(endpoint: str, tenant_id: str):
     config_manager = SimpleNamespace(
         get_system_config=lambda: SimpleNamespace(
             inference_service_urls={
-                "colbert_pylate": "http://colbert.invalid:9000",
+                "vllm_omni_embed": "http://omni.invalid:9000",
                 "gliner": endpoint,
-            }
+            },
+            embedding_model="google/embeddinggemma-2",
         )
     )
     return _build_worker_graph_factory(backend, config_manager)(tenant_id)
@@ -170,7 +171,7 @@ def test_concurrent_worker_graph_extraction_uses_each_captured_real_http_endpoin
 
 
 def _job_config_manager(gliner_url: str | None) -> ConfigManager:
-    urls = {"colbert_pylate": "http://colbert.invalid:9000"}
+    urls = {"vllm_omni_embed": "http://omni.invalid:9000"}
     if gliner_url is not None:
         urls["gliner"] = gliner_url
     manager = ConfigManager(store=InMemoryConfigStore())
@@ -331,7 +332,7 @@ async def test_ingest_graph_stage_without_a_configured_gliner_fails_the_stage(
 
     assert str(exc_info.value) == (
         "knowledge_graph requires gliner in INFERENCE_SERVICE_URLS. "
-        "Available: ['colbert_pylate']"
+        "Available: ['vllm_omni_embed']"
     )
     assert process_config_names_another_gliner == []
     assert ingest_graph_stage.upserted == {}

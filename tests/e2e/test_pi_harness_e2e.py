@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from cogniverse_agents.graph.graph_schema import node_id_from_doc_id, normalize_name
 from cogniverse_runtime.harness_turn import HIT_SNIPPET_CHARS
 from tests.e2e.cluster import RUNTIME, TENANT_DEPLOY_TIMEOUT_S, runtime_available
 from tests.e2e.conftest import (
@@ -65,9 +66,15 @@ DOCUMENT_METADATA_KEYS = {
     "documentid",
     "full_text",
     "page_count",
+    "page_number",
     "sddocname",
     "source_id",
 }
+
+# What the graph pass writes onto a document piece; a field it has no ids for
+# is absent from the row.
+GRAPH_LINK_KEYS = ("entity_ids", "relation_ids", "claim_ids")
+VESPA_URL = "http://localhost:33080"
 
 KEY_HASH = re.compile(r"[0-9a-f]{64}")
 COMPLETION_ID = re.compile(r"chatcmpl-[0-9a-f]{32}")
@@ -89,6 +96,42 @@ def document_schema_for(tenant_id: str) -> str:
     """The tenant-scoped Vespa schema the document profile writes into."""
     base = rendered_config()["backend"]["profiles"][DOCUMENT_PROFILE]["schema_name"]
     return f"{base}_{tenant_id.replace(':', '_')}"
+
+
+def persisted_graph_links(tenant_id: str, source_id: str, text: str) -> dict:
+    """The ids of the graph nodes and edges this tenant's graph holds from
+    ``source_id``, as one piece holding all of ``text`` carries them: each
+    node the text names and each edge whose evidence it holds."""
+    schema = f"knowledge_graph_{tenant_id.replace(':', '_')}"
+    response = httpx.post(
+        f"{VESPA_URL}/search/",
+        json={"yql": f"select * from {schema} where true", "hits": 400},
+        timeout=30.0,
+    )
+    assert response.status_code == 200, response.text
+    root = response.json()["root"]
+    rows = [hit["fields"] for hit in root.get("children", [])]
+    assert len(rows) == root["fields"]["totalCount"]
+    words = f"_{normalize_name(text)}_"
+    named = {
+        node_id_from_doc_id(row["doc_id"], tenant_id)
+        for row in rows
+        if row["doc_type"] == "node"
+        and source_id
+        in {mention["source_doc_id"] for mention in json.loads(row["mentions"])}
+    }
+    edges = {
+        row["doc_id"].rsplit("_", 1)[1]
+        for row in rows
+        if row["doc_type"] == "edge"
+        and row["source_doc_id"] == source_id
+        and " ".join(row["evidence_span"].split()) in " ".join(text.split())
+    }
+    return {
+        "entity_ids": {node_id for node_id in named if f"_{node_id}_" in words},
+        "relation_ids": edges,
+        "claim_ids": edges,
+    }
 
 
 def require_runtime() -> None:
@@ -225,9 +268,28 @@ def test_the_seeded_captions_are_the_documents_this_tenant_serves(harness_tenant
     assert [set(result) for result in results] == [DOCUMENT_ROW_KEYS] * len(
         EXPECTED_TITLE_ORDER
     )
+    # The model picks the names and relations, so each row's links are pinned
+    # to the graph persisted from its own caption.
+    links = [
+        persisted_graph_links(
+            tenant_id,
+            seeded[title],
+            (_CAPTION_CORPUS_DIR / title).read_text(encoding="utf-8"),
+        )
+        for title in EXPECTED_TITLE_ORDER
+    ]
+    assert [
+        {key: sorted(result["metadata"].get(key, [])) for key in GRAPH_LINK_KEYS}
+        for result in results
+    ] == [{key: sorted(held[key]) for key in GRAPH_LINK_KEYS} for held in links]
+    # Both captions are about a man, whatever else the model names.
+    assert [
+        any("man" in name.split("_") for name in held["entity_ids"]) for held in links
+    ] == [True, True], links
     assert [set(result["metadata"]) for result in results] == [
-        DOCUMENT_METADATA_KEYS
-    ] * len(EXPECTED_TITLE_ORDER)
+        DOCUMENT_METADATA_KEYS | {key for key in GRAPH_LINK_KEYS if held[key]}
+        for held in links
+    ]
 
     # A document row carries the seeded content id as source_id and one chunk
     # per caption as document_id; the caption's own text and title ride in
@@ -271,6 +333,7 @@ def test_the_seeded_captions_are_the_documents_this_tenant_serves(harness_tenant
     )
     assert [result["metadata"]["document_type"] for result in results] == ["txt", "txt"]
     assert [result["metadata"]["page_count"] for result in results] == [1, 1]
+    assert [result["metadata"]["page_number"] for result in results] == [1, 1]
     assert [result["metadata"]["document_id"] for result in results] == [
         seeded[title] for title in EXPECTED_TITLE_ORDER
     ]

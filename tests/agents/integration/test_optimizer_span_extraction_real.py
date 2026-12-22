@@ -172,7 +172,7 @@ async def test_profile_selection_span_yields_training_pair(
     from tests.utils.memory_store import register_deployed_schema
 
     tenant_id = "ps-opt-real"
-    profile_name = "video_colpali_smol500_mv_frame"
+    profile_name = "video_embeddinggemma2_sv_chunk_30s"
     config_manager_memory.add_backend_profile(
         BackendProfileConfig(
             profile_name=profile_name, type="video", schema_name=profile_name
@@ -185,7 +185,7 @@ async def test_profile_selection_span_yields_training_pair(
     config_manager_memory.set_system_config(
         dataclasses.replace(
             config_manager_memory.get_system_config(),
-            inference_service_urls={"vllm_colpali": "http://127.0.0.1:29071"},
+            inference_service_urls={"vllm_omni_embed": "http://127.0.0.1:29071"},
         )
     )
     agent = ProfileSelectionAgent(deps=ProfileSelectionDeps(), port=19111)
@@ -193,9 +193,9 @@ async def test_profile_selection_span_yields_training_pair(
     agent.set_telemetry_manager(real_telemetry)
 
     mock_result = MagicMock()
-    mock_result.selected_profile = "video_colpali_smol500_mv_frame"
+    mock_result.selected_profile = "video_embeddinggemma2_sv_chunk_30s"
     mock_result.confidence = "0.8"
-    mock_result.reasoning = "Video query matched colpali profile"
+    mock_result.reasoning = "Video query matched the chunk profile"
     mock_result.query_intent = "video_search"
     mock_result.modality = "video"
     mock_result.complexity = "simple"
@@ -215,7 +215,7 @@ async def test_profile_selection_span_yields_training_pair(
     )
     assert len(pairs) == 1
     assert pairs[0]["query"] == "show me cooking videos"
-    assert pairs[0]["selected_profile"] == "video_colpali_smol500_mv_frame"
+    assert pairs[0]["selected_profile"] == "video_embeddinggemma2_sv_chunk_30s"
     assert pairs[0]["modality"] == "video"
     assert pairs[0]["confidence"] == 0.8
 

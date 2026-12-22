@@ -1,7 +1,8 @@
-"""
-Unit tests for Image Search Agent
+"""Unit tests for the image search agent.
 
-Tests ColPali-based image search with Vespa integration.
+A single-vector photo profile is searched through the shared search backend;
+ColPali's patch profile is searched by the agent's own MaxSim query, whose
+tests carry the ``colpali`` marker.
 """
 
 import asyncio
@@ -25,6 +26,7 @@ from cogniverse_agents.search.vespa_query import MAXSIM_RANKING_INPUTS
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
@@ -67,7 +69,9 @@ def _bind_metadata_backend(monkeypatch, agent, backend):
 
 
 _CONFIG = json.loads(Path("configs/config.json").read_text())
+(_COLPALI_IMAGE,) = {p for p in COLPALI_PROFILES if p.startswith("image_")}
 _COLPALI_URL = "http://sentinel-colpali:8000"
+_OMNI_URL = "http://sentinel-omni:8000"
 
 
 class _MergedConfig:
@@ -86,15 +90,23 @@ def _colpali_agent(**deps) -> ImageSearchAgent:
         deps=ImageSearchDeps(
             tenant_id="acme:acme",
             vespa_endpoint="http://vespa:8080",
-            image_profile="image_colpali_mv",
-            image_schema="image_colpali_mv",
+            image_profile=_COLPALI_IMAGE,
+            image_schema=_COLPALI_IMAGE,
             **deps,
         )
     )
 
 
 class TestImageSearchAgent:
-    """Unit tests for ImageSearchAgent"""
+    """What the agent does whichever photo profile the tenant is on."""
+
+    PROFILE = "image_embeddinggemma2_sv"
+    SERVICE_URL = {"vllm_omni_embed": _OMNI_URL}
+    ENCODER = "EmbeddingGemma2QueryEncoder"
+
+    @staticmethod
+    def _encoder_endpoint(encoder) -> str:
+        return encoder.inference_service_url
 
     def setup_method(self):
         """Set up test fixtures"""
@@ -113,9 +125,9 @@ class TestImageSearchAgent:
             deps=ImageSearchDeps(
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
-                image_profile="image_colpali_mv",
-                image_schema="image_colpali_mv",
-                encoder_config=_MergedConfig({"vllm_colpali": _COLPALI_URL}),
+                image_profile=self.PROFILE,
+                image_schema=self.PROFILE,
+                encoder_config=_MergedConfig(self.SERVICE_URL),
                 config_manager=self._config_manager,
                 schema_loader=self._schema_loader,
             ),
@@ -137,19 +149,163 @@ class TestImageSearchAgent:
         """The agent has no in-process model path: the model it encodes with is
         the image profile's embedding_model, served by that profile's sidecar,
         and neither the deps nor the agent carry a separate model name."""
-        assert self.agent._image_profile == "image_colpali_mv"
-        profile = _CONFIG["backend"]["profiles"]["image_colpali_mv"]
+        assert self.agent._image_profile == self.PROFILE
+        profile = _CONFIG["backend"]["profiles"][self.PROFILE]
         encoder = self.agent.query_encoder
 
-        assert type(encoder).__name__ == "ColPaliFamilyQueryEncoder"
+        assert type(encoder).__name__ == self.ENCODER
         assert encoder.model_name == profile["embedding_model"]
-        assert encoder._remote_client.endpoint_url == _COLPALI_URL
+        assert self._encoder_endpoint(encoder) in self.SERVICE_URL.values()
         assert "colpali_model" not in ImageSearchDeps.model_fields
         assert [
             name
             for name in ("colpali_model", "colpali_processor")
             if hasattr(ImageSearchAgent, name)
         ] == []
+
+    @pytest.mark.asyncio
+    async def test_search_images_returns_empty_when_schema_missing(self):
+        self._schema_backend.schema_exists.return_value = False
+        self.agent._query_encoder = MagicMock(
+            encode=MagicMock(side_effect=AssertionError("query encoder should not run"))
+        )
+
+        results = await self.agent.search_images(
+            query="red car", search_mode="semantic", limit=20
+        )
+
+        assert results == []
+        assert self._schema_backend.schema_exists.call_args_list == [
+            call(self.PROFILE, tenant_id="test_tenant")
+        ]
+        assert self._resolve_metadata_backend.call_args_list == [
+            call(self._config_manager, self._schema_loader)
+        ]
+        self.agent._query_encoder.encode.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_search_images_raises_when_schema_lookup_fails(self):
+        self._schema_backend.schema_exists.side_effect = RuntimeError(
+            "schema registry unavailable"
+        )
+        self.agent._query_encoder = MagicMock(
+            encode=MagicMock(side_effect=AssertionError("query encoder should not run"))
+        )
+
+        with pytest.raises(RuntimeError, match="schema registry unavailable"):
+            await self.agent.search_images(
+                query="red car", search_mode="semantic", limit=20
+            )
+
+        assert self._schema_backend.schema_exists.call_args_list == [
+            call(self.PROFILE, tenant_id="test_tenant")
+        ]
+        self.agent._query_encoder.encode.assert_not_called()
+
+    def test_encode_image_delegates_to_query_encoder(self):
+        """_encode_image runs the query image through the deployed encoder
+        (query_encoder.encode_image) — the same model that embeds images at
+        ingest — not a separately-loaded local model."""
+        fake_emb = np.random.randn(37, 320).astype(np.float32)
+        seen = {}
+
+        def fake_encode_image(image):
+            seen["image"] = image
+            return fake_emb
+
+        self.agent._query_encoder = SimpleNamespace(encode_image=fake_encode_image)
+        image = Image.new("RGB", (100, 100))
+        out = self.agent._encode_image(image)
+
+        assert out is fake_emb
+        assert seen["image"] is image
+
+    @pytest.mark.asyncio
+    async def test_search_by_image_decodes_bytes_and_searches(self):
+        """search_by_image decodes real PNG bytes to the correct image and
+        searches with the vector the deployed encoder gives it."""
+        import io
+
+        vector = np.linspace(-1.0, 1.0, 768, dtype=np.float32)
+        seen = {}
+
+        def _enc(image):
+            seen["size"] = image.size
+            seen["pixel"] = image.getpixel((0, 0))
+            return vector
+
+        self.agent._query_encoder = SimpleNamespace(encode_image=_enc)
+        backend = _RecordingBackend([])
+        self.agent._get_backend = lambda: backend
+
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 48), color=(10, 20, 30)).save(buf, format="PNG")
+        assert await self.agent.search_by_image(buf.getvalue(), limit=5) == []
+
+        assert seen == {"size": (64, 48), "pixel": (10, 20, 30)}
+        [query] = backend.queries
+        assert query["query_embeddings"] is vector
+        assert (query["profile"], query["top_k"]) == (self.PROFILE, 5)
+
+    @pytest.mark.asyncio
+    async def test_search_by_image_rejects_empty_bytes(self):
+        with pytest.raises(ValueError, match="empty image bytes"):
+            await self.agent.search_by_image(b"", limit=5)
+
+    @pytest.mark.asyncio
+    async def test_search_by_image_rejects_undecodable_bytes(self):
+        with pytest.raises(ValueError, match="Could not decode query image"):
+            await self.agent.search_by_image(b"not a real image", limit=5)
+
+    @pytest.mark.asyncio
+    async def test_dspy_to_a2a_output(self):
+        """Test DSPy output to A2A format conversion"""
+        # Create sample results
+        results = [
+            ImageResult(
+                image_id="img_001",
+                image_url="http://example.com/img1.jpg",
+                title="Test Image",
+                description="A test image",
+                relevance_score=0.95,
+                detected_objects=["car", "road"],
+                detected_scenes=["outdoor"],
+            )
+        ]
+
+        # Convert to A2A output
+        a2a_output = self.agent._dspy_to_a2a_output({"results": results, "count": 1})
+
+        # Verify format
+        assert a2a_output["status"] == "success"
+        assert a2a_output["result_type"] == "image_search_results"
+        assert a2a_output["count"] == 1
+        assert len(a2a_output["results"]) == 1
+        assert a2a_output["results"][0]["image_id"] == "img_001"
+
+    def test_get_agent_skills(self):
+        """Test agent skills definition"""
+        skills = self.agent._get_agent_skills()
+
+        # Verify skills
+        assert len(skills) >= 2
+        skill_names = [s["name"] for s in skills]
+        assert "search_images" in skill_names
+        assert "find_similar_images" in skill_names
+
+
+@pytest.mark.colpali
+class TestColPaliImageSearch(TestImageSearchAgent):
+    """The same agent for a tenant whose photos are on ColPali: it sends its
+    own MaxSim query over the photos' patches."""
+
+    PROFILE = "image_colpali_mv"
+    SERVICE_URL = {"vllm_colpali": _COLPALI_URL}
+    ENCODER = "ColPaliFamilyQueryEncoder"
+
+    @staticmethod
+    def _encoder_endpoint(encoder) -> str:
+        return encoder._remote_client.endpoint_url
 
     def test_query_encoder_routes_through_deployed_sidecar(self):
         """The encoder must resolve through QueryEncoderFactory so the image
@@ -268,63 +424,6 @@ class TestImageSearchAgent:
         assert params["timeout"] == "2.0s"
 
     @pytest.mark.asyncio
-    async def test_search_images_returns_empty_when_schema_missing(self):
-        self._schema_backend.schema_exists.return_value = False
-        self.agent._query_encoder = MagicMock(
-            encode=MagicMock(side_effect=AssertionError("query encoder should not run"))
-        )
-
-        results = await self.agent.search_images(
-            query="red car", search_mode="semantic", limit=20
-        )
-
-        assert results == []
-        assert self._schema_backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", tenant_id="test_tenant")
-        ]
-        assert self._resolve_metadata_backend.call_args_list == [
-            call(self._config_manager, self._schema_loader)
-        ]
-        self.agent._query_encoder.encode.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_search_images_raises_when_schema_lookup_fails(self):
-        self._schema_backend.schema_exists.side_effect = RuntimeError(
-            "schema registry unavailable"
-        )
-        self.agent._query_encoder = MagicMock(
-            encode=MagicMock(side_effect=AssertionError("query encoder should not run"))
-        )
-
-        with pytest.raises(RuntimeError, match="schema registry unavailable"):
-            await self.agent.search_images(
-                query="red car", search_mode="semantic", limit=20
-            )
-
-        assert self._schema_backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", tenant_id="test_tenant")
-        ]
-        self.agent._query_encoder.encode.assert_not_called()
-
-    def test_encode_image_delegates_to_query_encoder(self):
-        """_encode_image runs the query image through the deployed encoder
-        (query_encoder.encode_image) — the same model that embeds images at
-        ingest — not a separately-loaded local model."""
-        fake_emb = np.random.randn(37, 320).astype(np.float32)
-        seen = {}
-
-        def fake_encode_image(image):
-            seen["image"] = image
-            return fake_emb
-
-        self.agent._query_encoder = SimpleNamespace(encode_image=fake_encode_image)
-        image = Image.new("RGB", (100, 100))
-        out = self.agent._encode_image(image)
-
-        assert out is fake_emb
-        assert seen["image"] is image
-
-    @pytest.mark.asyncio
     @patch("requests.post")
     async def test_find_similar_images(self, mock_post):
         """find_similar_images encodes the reference image through the deployed
@@ -393,57 +492,12 @@ class TestImageSearchAgent:
         assert seen["size"] == (64, 48)
         mock_post.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_search_by_image_rejects_empty_bytes(self):
-        with pytest.raises(ValueError, match="empty image bytes"):
-            await self.agent.search_by_image(b"", limit=5)
-
-    @pytest.mark.asyncio
-    async def test_search_by_image_rejects_undecodable_bytes(self):
-        with pytest.raises(ValueError, match="Could not decode query image"):
-            await self.agent.search_by_image(b"not a real image", limit=5)
-
-    @pytest.mark.asyncio
-    async def test_dspy_to_a2a_output(self):
-        """Test DSPy output to A2A format conversion"""
-        # Create sample results
-        results = [
-            ImageResult(
-                image_id="img_001",
-                image_url="http://example.com/img1.jpg",
-                title="Test Image",
-                description="A test image",
-                relevance_score=0.95,
-                detected_objects=["car", "road"],
-                detected_scenes=["outdoor"],
-            )
-        ]
-
-        # Convert to A2A output
-        a2a_output = self.agent._dspy_to_a2a_output({"results": results, "count": 1})
-
-        # Verify format
-        assert a2a_output["status"] == "success"
-        assert a2a_output["result_type"] == "image_search_results"
-        assert a2a_output["count"] == 1
-        assert len(a2a_output["results"]) == 1
-        assert a2a_output["results"][0]["image_id"] == "img_001"
-
-    def test_get_agent_skills(self):
-        """Test agent skills definition"""
-        skills = self.agent._get_agent_skills()
-
-        # Verify skills
-        assert len(skills) >= 2
-        skill_names = [s["name"] for s in skills]
-        assert "search_images" in skill_names
-        assert "find_similar_images" in skill_names
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 
 
+@pytest.mark.colpali
 class TestImageSearchFilterEscaping:
     """Filter values must be YQL-escaped, not raw single-quote interpolated."""
 
@@ -490,6 +544,7 @@ class TestImageSearchFilterEscaping:
         assert resolved == [(True, True)]
 
 
+@pytest.mark.colpali
 class TestImageSearchEventLoop:
     """_search_vespa must not block the event loop on the Vespa round-trip."""
 
@@ -538,6 +593,7 @@ class TestImageSearchEventLoop:
         assert resolved == [(True, True)]
 
 
+@pytest.mark.colpali
 @pytest.mark.asyncio
 async def test_search_images_offloads_blocking_encode(monkeypatch):
     """The ColPali text-query encode is a blocking HTTP/model call and must run
@@ -574,6 +630,7 @@ async def test_search_images_offloads_blocking_encode(monkeypatch):
     assert resolved == [(True, True)]
 
 
+@pytest.mark.colpali
 @pytest.mark.asyncio
 async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
     """find_similar_images runs the reference image through the ColPali model —
@@ -613,6 +670,7 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
     assert resolved == [(True, True)]
 
 
+@pytest.mark.colpali
 class TestImageSearchRanking:
     """A text search ranks with the named mode, else the image profile's
     ``default_ranking``, on the budget the image schema declares for that
@@ -853,6 +911,27 @@ class TestSingleVectorProfile:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("by_photo", [False, True], ids=["text", "photo"])
+    async def test_a_backend_outage_fails_the_search(self, by_photo):
+        """A failed search is an error, never an answer of no photos."""
+        agent, backend = self._agent(hits=("tram",))
+
+        def refuse(query_dict):
+            raise ConnectionError("search node refused the connection")
+
+        backend.search = refuse
+        agent._query_encoder = SimpleNamespace(
+            encode_image=lambda image: np.ones(768, dtype=np.float32)
+        )
+        with pytest.raises(ConnectionError) as failure:
+            if by_photo:
+                await agent.find_similar_images(Image.new("RGB", (4, 4)))
+            else:
+                await agent.search_images("a red tram")
+
+        assert str(failure.value) == "search node refused the connection"
+
+    @pytest.mark.asyncio
     async def test_hybrid_ranks_with_the_schemas_one_hybrid_ranking(self):
         agent, backend = self._agent()
 
@@ -909,3 +988,42 @@ class TestSingleVectorProfile:
             "top_k": 3,
         }
         assert query["query_embeddings"] is vector
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("by_photo", [False, True], ids=["text", "photo"])
+    async def test_the_search_leaves_the_event_loop_free(self, by_photo):
+        """The backend's search is a blocking round trip: a coroutine that
+        releases it must get to run while it is in flight."""
+        release = threading.Event()
+        agent, backend = self._agent()
+        record = backend.search
+
+        def blocking_search(query_dict):
+            assert release.wait(timeout=5), "event loop was blocked by the search"
+            return record(query_dict)
+
+        backend.search = blocking_search
+
+        def blocking_encode_image(image):
+            assert not release.is_set()
+            return np.zeros(768, dtype=np.float32)
+
+        agent._query_encoder = SimpleNamespace(encode_image=blocking_encode_image)
+
+        async def releaser():
+            await asyncio.sleep(0.05)
+            release.set()
+
+        search = (
+            agent.find_similar_images(Image.new("RGB", (4, 4)))
+            if by_photo
+            else agent.search_images("a red tram")
+        )
+        results, _ = await asyncio.wait_for(
+            asyncio.gather(search, releaser()), timeout=5
+        )
+
+        assert results == []
+        assert [query["query"] for query in backend.queries] == [
+            "" if by_photo else "a red tram"
+        ]

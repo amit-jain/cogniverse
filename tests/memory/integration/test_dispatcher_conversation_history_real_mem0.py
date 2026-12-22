@@ -56,7 +56,7 @@ def _registry_mock() -> MagicMock:
     return registry
 
 
-def _build_manager_with_cm(*, shared_memory_vespa, shared_denseon):
+def _build_manager_with_cm(*, shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
     BackendRegistry._backend_instances.clear()
     config_store = VespaConfigStore(
@@ -68,7 +68,7 @@ def _build_manager_with_cm(*, shared_memory_vespa, shared_denseon):
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     affirm_memory_profile(cm)
@@ -79,9 +79,9 @@ def _build_manager_with_cm(*, shared_memory_vespa, shared_denseon):
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=False,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -89,9 +89,9 @@ def _build_manager_with_cm(*, shared_memory_vespa, shared_denseon):
     return mm, cm
 
 
-def _build_manager(*, shared_memory_vespa, shared_denseon) -> Mem0MemoryManager:
+def _build_manager(*, shared_memory_vespa, text_embedder_url) -> Mem0MemoryManager:
     mm, _cm = _build_manager_with_cm(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     return mm
 
@@ -168,10 +168,10 @@ async def _dispatch(dispatcher, query, context_id, tenant=TENANT, **extra):
 
 @pytest.mark.asyncio
 async def test_history_round_trips_through_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -211,10 +211,10 @@ async def test_history_round_trips_through_real_mem0(
 
 @pytest.mark.asyncio
 async def test_contexts_do_not_bleed_in_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     ctx_a = f"chat{uuid.uuid4().hex[:10]}"
@@ -241,12 +241,12 @@ async def test_contexts_do_not_bleed_in_real_mem0(
 
 @pytest.mark.asyncio
 async def test_explicit_history_bypasses_management_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """A caller supplying its own conversation_history is respected and
     nothing is persisted to Mem0 for that context."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -263,7 +263,7 @@ async def test_explicit_history_bypasses_management_real_mem0(
 
 @pytest.mark.asyncio
 async def test_same_context_saves_land_in_scheduling_order_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """Four concurrent messages on ONE context persist all eight turns to real
     Mem0 in the order their replies were produced.
@@ -274,7 +274,7 @@ async def test_same_context_saves_land_in_scheduling_order_real_mem0(
     write finished first.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     ctx = f"chat{uuid.uuid4().hex[:10]}"
@@ -316,7 +316,7 @@ async def test_same_context_saves_land_in_scheduling_order_real_mem0(
 
 @pytest.mark.asyncio
 async def test_gateway_simple_persists_downstream_answer_to_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """A gateway 'simple' route persists the DOWNSTREAM agent's answer as the
     assistant turn in real Mem0 — not the routing breadcrumb. Reloaded from real
@@ -331,7 +331,7 @@ async def test_gateway_simple_persists_downstream_answer_to_real_mem0(
     from cogniverse_runtime.agent_dispatcher import _GatewayAgentEntry
 
     mm, config_manager = _build_manager_with_cm(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = AgentDispatcher(
         agent_registry=_registry_mock(),
@@ -649,7 +649,7 @@ async def test_reply_does_not_wait_for_a_hung_save(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_history_round_trips_through_real_construction(
-    shared_memory_vespa, shared_denseon, monkeypatch, conversation_ledger
+    shared_memory_vespa, text_embedder_url, monkeypatch, conversation_ledger
 ):
     """With NO store factory injected, the dispatcher builds its own real
     ConversationStore + Mem0MemoryManager from the ConfigManager (the served
@@ -661,12 +661,12 @@ async def test_history_round_trips_through_real_construction(
     Vespa config port + LLM endpoint from the environment — provide them
     exactly as the deployment does (the llm_config seam is the same one
     memory_init's own unit tests stub), then let the real construction run
-    against real Vespa + DenseOn.
+    against real Vespa + EmbeddingGemma 2.
     """
     from cogniverse_runtime import memory_init
 
     mm, cm = _build_manager_with_cm(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     monkeypatch.setattr(
         memory_init,
@@ -709,7 +709,7 @@ async def test_history_round_trips_through_real_construction(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_reply_returns_before_persistence_and_next_turn_reads_it(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """The reply does not wait for the Mem0 write, and the next turn on the
     same context still reads the previous turn.
@@ -720,7 +720,7 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
     pending turns in the shared ledger.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     write_durations: list = []
     writes_released = threading.Event()
@@ -794,7 +794,7 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_contexts_persist_independently_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """One context's stalled save never holds another context's.
 
@@ -803,7 +803,7 @@ async def test_contexts_persist_independently_real_mem0(
     absent, then A's land once the barrier lifts.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, TENANT)
     # Warm the embedder so the timing below measures a steady-state save.
@@ -863,14 +863,14 @@ async def test_contexts_persist_independently_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_paused_mem0_loses_the_turn_observably_real_mem0(
-    shared_memory_vespa, shared_denseon, caplog, conversation_ledger
+    shared_memory_vespa, text_embedder_url, caplog, conversation_ledger
 ):
     """With Mem0's backend paused, the reply is unaffected and the lost turn is
     reported: the save burns its own budget off the reply path, records a typed
     failure naming TimeoutError, and the next load degrades to no history
     within the load budget."""
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     seen: list = []
@@ -962,14 +962,14 @@ async def test_paused_mem0_loses_the_turn_observably_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_runtime_shutdown_drains_a_pending_turn_real_mem0(
-    shared_memory_vespa, shared_denseon, conversation_ledger
+    shared_memory_vespa, text_embedder_url, conversation_ledger
 ):
     """A turn answered moments before shutdown still lands: the runtime's own
     shutdown seam drains the saves this process is running."""
     from cogniverse_runtime.routers import agents as agents_router
 
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     d = _dispatcher_with_real_store(mm, conversation_ledger)
     seen: list = []
@@ -995,7 +995,7 @@ async def test_runtime_shutdown_drains_a_pending_turn_real_mem0(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_save_budget_covers_measured_store_turn_cost(
-    shared_memory_vespa, shared_denseon
+    shared_memory_vespa, text_embedder_url
 ):
     """The conversation budgets are sized from measured Mem0 cost.
 
@@ -1006,7 +1006,7 @@ async def test_save_budget_covers_measured_store_turn_cost(
     measurement floors from below.
     """
     mm = _build_manager(
-        shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
+        shared_memory_vespa=shared_memory_vespa, text_embedder_url=text_embedder_url
     )
     store = ConversationStore(mm, TENANT)
     ctx = f"chat{uuid.uuid4().hex[:10]}"

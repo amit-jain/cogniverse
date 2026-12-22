@@ -2,9 +2,8 @@
 
 A test-owned Vespa holds the tenants' config, schema registry and adapter
 registry, the notes fed through each tenant's ingestion backend with the
-served LateOn encoder, the code chunks the code ingestion path cut and fed
-with the served LateOn-Code-edge encoder, and the wiki pages the production
-WikiManager wrote with the served DenseOn embedder. The router and GLiNER
+served text embedder, the code chunks the code ingestion path cut and fed
+with it, and the wiki pages the production WikiManager wrote with it too. The router and GLiNER
 answer from recordings through the production clients over HTTP.
 """
 
@@ -28,9 +27,6 @@ from cogniverse_core.query.encoders import EncoderUnavailableError
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from cogniverse_foundation.config.inference_service import (
-    InferenceServiceUnavailableError,
-)
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
@@ -41,7 +37,6 @@ from cogniverse_foundation.config.utils import get_config
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
     CITABLE_WIKI_FILTERS,
-    CODE_SEARCH_PROFILE,
     AgentDispatcher,
     _flatten_search_hit,
     document_search_target,
@@ -76,16 +71,19 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
 _SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
 _PROFILES = _SHIPPED["backend"]["profiles"]
+CODE_PROFILE = _SHIPPED["backend"]["default_profiles"]["code"]["profile"]
+# The shipped notes and code profiles share the text embedder. Code reaches it
+# here under a name of its own, so a test can fail one leg and not the other.
+CODE_SERVICE = "code_text_embedder"
+_PROFILES[CODE_PROFILE]["inference_services"]["embedding"] = CODE_SERVICE
 
 NOTES_PROFILE = document_search_target(_SHIPPED["backend"], lambda schema: False)[
     "text_profile"
 ]
 WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
 NOTES_SCHEMA = _PROFILES[NOTES_PROFILE]["schema_name"]
-CODE_SCHEMA = _PROFILES[CODE_SEARCH_PROFILE]["schema_name"]
+CODE_SCHEMA = _PROFILES[CODE_PROFILE]["schema_name"]
 WIKI_SCHEMA = _PROFILES[WIKI_PROFILE]["schema_name"]
-COLBERT_MODEL = _PROFILES[NOTES_PROFILE]["embedding_model"]
-CODE_SERVICE = _PROFILES[CODE_SEARCH_PROFILE]["inference_services"]["embedding"]
 NOTES_SERVICE = _PROFILES[NOTES_PROFILE]["inference_services"]["embedding"]
 _SERVICE_URLS = {
     service: "http://inference.invalid"
@@ -330,7 +328,7 @@ def notes_code_vespa():
 
 def _feed_code(stack_parts: dict, backend, tenant_id: str, files: dict) -> None:
     """``files`` cut into chunks by the code profile's own segmentation and fed
-    with the served code encoder through the tenant's ingestion backend."""
+    through the tenant's ingestion backend."""
     from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
         EmbeddingGeneratorImpl,
     )
@@ -339,7 +337,7 @@ def _feed_code(stack_parts: dict, backend, tenant_id: str, files: dict) -> None:
     corpus_dir = stack_parts["tmp"].mktemp(f"code_{uuid.uuid4().hex[:6]}")
     for name, source in files.items():
         (corpus_dir / name).write_text(source)
-    profile = _PROFILES[CODE_SEARCH_PROFILE]
+    profile = _PROFILES[CODE_PROFILE]
     strategy_set = StrategyFactory.create_from_profile_config(profile)
     segmentation = asyncio.run(
         strategy_set._process_segmentation(
@@ -350,11 +348,11 @@ def _feed_code(stack_parts: dict, backend, tenant_id: str, files: dict) -> None:
         )
     )
     code_files = segmentation["code_files"]
-    encoder = stack_parts["code_encoder"]
     generator = EmbeddingGeneratorImpl(
-        dict(profile, remote_inference_url=encoder.endpoint_url), logger, backend
+        dict(profile, remote_inference_url=stack_parts["text_embedder_url"]),
+        logger,
+        backend,
     )
-    generator.colbert_model = encoder
     result = generator.generate_embeddings(
         {"video_id": corpus_dir.name, "code_files": code_files},
         stack_parts["tmp"].mktemp("code_out"),
@@ -380,7 +378,7 @@ def _seed_tenant(
     config_manager = stack_parts["config_manager"]
     names = (
         ([NOTES_PROFILE] if notes else [])
-        + ([CODE_SEARCH_PROFILE] if code else [])
+        + ([CODE_PROFILE] if code else [])
         + ([WIKI_PROFILE] if pages else [])
     )
     for name in names:
@@ -402,8 +400,7 @@ def _seed_tenant(
         fed = feed_text_documents(
             backend_client=backend,
             schema_name=NOTES_SCHEMA,
-            inference_url=stack_parts["pylate_url"],
-            model_name=COLBERT_MODEL,
+            inference_url=stack_parts["text_embedder_url"],
             documents=notes,
             corpus_id=f"{safe}_notes",
         )
@@ -441,8 +438,7 @@ def _seed_tenant(
 def stack(
     notes_code_vespa,
     services,
-    pylate_server,
-    served_code_colbert,
+    text_embedder_url,
     served_semantic_embedder,
     tmp_path_factory,
 ):
@@ -461,8 +457,8 @@ def stack(
             backend_port=http_port,
             inference_service_urls={
                 **_SERVICE_URLS,
-                NOTES_SERVICE: pylate_server,
-                CODE_SERVICE: served_code_colbert.endpoint_url,
+                NOTES_SERVICE: text_embedder_url,
+                CODE_SERVICE: text_embedder_url,
                 "gliclass": services["router_url"],
                 "gliner": services["gliner_url"],
             },
@@ -489,8 +485,7 @@ def stack(
         "http_port": http_port,
         "config_manager": config_manager,
         "schema_loader": schema_loader,
-        "pylate_url": pylate_server,
-        "code_encoder": served_code_colbert,
+        "text_embedder_url": text_embedder_url,
         "tmp": tmp_path_factory,
         "wiki_managers": build_wiki_manager_factory(
             resolve_wiki_backend,
@@ -792,8 +787,9 @@ async def test_a_failed_code_search_leaves_the_notes_and_names_the_code(stack, c
 
     reason = (
         "code search failed: EncoderUnavailableError: Query encoder for profile "
-        f"'{CODE_SEARCH_PROFILE}' is unavailable — inference service "
-        f"'{CODE_SERVICE}' did not serve the request: RuntimeError"
+        f"'{CODE_PROFILE}' is unavailable — inference service "
+        f"'{CODE_SERVICE}' did not serve the request: "
+        "InferenceServiceUnavailableError"
     )
     assert set(reply) == NOTES_MERGED_KEYS
     assert _without_gateway(reply) == {
@@ -872,28 +868,25 @@ async def test_a_failed_routed_search_raises_and_cancels_the_other(
     with _inference_at(stack.config_manager, dead_service, dead):
         dispatcher = _dispatcher(stack, _HeldBesideDispatcher)
         started = time.perf_counter()
-        with pytest.raises(
-            (InferenceServiceUnavailableError, EncoderUnavailableError)
-        ) as raised:
+        with pytest.raises(EncoderUnavailableError) as raised:
             await dispatcher._execute_gateway_task(query, {}, BOTH)
         elapsed = time.perf_counter() - started
 
-    expected = {
-        NOTES_SERVICE: (
-            InferenceServiceUnavailableError,
-            "colbert_pooling",
-            f"remote ColBERT pooling sidecar unreachable for model "
-            f"{COLBERT_MODEL!r} at {dead}",
-        ),
-        CODE_SERVICE: (
-            EncoderUnavailableError,
-            CODE_SERVICE,
-            f"Query encoder for profile '{CODE_SEARCH_PROFILE}' is unavailable — "
-            f"inference service '{CODE_SERVICE}' did not serve the request: "
-            "InferenceServiceUnavailableError",
-        ),
+    profile = {NOTES_SERVICE: NOTES_PROFILE, CODE_SERVICE: CODE_PROFILE}[dead_service]
+    # The notes query is embedded by the search backend, which says where; what
+    # follows is the HTTP client's own wording of the refused connection.
+    told, _, _ = str(raised.value).partition(": HTTPConnectionPool(")
+    unserved = {
+        NOTES_SERVICE: f" at {dead} did not serve the request: "
+        f"InferenceServiceUnavailableError: {NOTES_SERVICE} at {dead} did not "
+        "answer: ConnectionError",
+        CODE_SERVICE: " did not serve the request: InferenceServiceUnavailableError",
     }[dead_service]
-    assert (type(raised.value), raised.value.service, str(raised.value)) == expected
+    assert (raised.value.service, told) == (
+        dead_service,
+        f"Query encoder for profile '{profile}' is unavailable — "
+        f"inference service '{dead_service}'{unserved}",
+    )
     assert outcomes == ["cancelled"]
     assert elapsed < hold_s
 
@@ -987,9 +980,30 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
             _tagged(all_code["results"][1], "code", all_code),
         ],
     }
-    assert [reply["results"] for reply in replies] == [
-        merged[tenant_id] for tenant_id in tenants
-    ]
+
+    # A document hit and a code hit each name their score.
+    score_keys = ("relevance_score", "score")
+
+    def _split_scores(replies_hits):
+        """The hits without their scores, and the scores: queries embedded in
+        one batch differ in the last digits of their vectors."""
+        bare = [
+            [{k: v for k, v in hit.items() if k not in score_keys} for hit in hits]
+            for hits in replies_hits
+        ]
+        return bare, [
+            hit[key]
+            for hits in replies_hits
+            for hit in hits
+            for key in score_keys
+            if key in hit
+        ]
+
+    answered, scores = _split_scores([reply["results"] for reply in replies])
+    expected, expected_scores = _split_scores([merged[t] for t in tenants])
+    assert answered == expected
+    assert len(scores) == sum(len(hits) for hits in answered)
+    assert scores == pytest.approx(expected_scores, abs=1e-3)
     assert [_tagged_ids(reply["results"]) for reply in replies] == [
         [
             ("document", "both_port_notes"),
@@ -1036,7 +1050,7 @@ async def test_a_summary_grounds_on_the_routed_source_the_other_and_the_wiki(
         grounding["result_count"],
     ) == (
         ["code", "document", "wiki"],
-        [NOTES_PROFILE, CODE_SEARCH_PROFILE, WIKI_PROFILE],
+        [NOTES_PROFILE, CODE_PROFILE, WIKI_PROFILE],
         [],
         [],
         # Every note, every code chunk, and every wiki session with the index
@@ -1464,8 +1478,9 @@ async def test_a_planned_search_that_fails_is_named_and_the_rest_reply(stack, ca
     answer = _plan_answer("list", (PORT_SEARCH, "code"))
     reason = (
         "code search failed: EncoderUnavailableError: Query encoder for profile "
-        f"'{CODE_SEARCH_PROFILE}' is unavailable — inference service "
-        f"'{CODE_SERVICE}' did not serve the request: RuntimeError"
+        f"'{CODE_PROFILE}' is unavailable — inference service "
+        f"'{CODE_SERVICE}' did not serve the request: "
+        "InferenceServiceUnavailableError"
     )
 
     with (

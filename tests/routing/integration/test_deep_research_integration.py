@@ -59,9 +59,9 @@ def configure_dspy(ensure_served_llms):
 
 
 @pytest.fixture(scope="module")
-def colpali_query_encoder_url(remote_inference, vespa_instance):
-    """The smol500 profile resolves its query encoder through the
-    ``vllm_colpali`` inference service; without a registered URL every
+def query_encoder_url(remote_inference, vespa_instance):
+    """The video profile resolves its query encoder through the
+    ``vllm_omni_embed`` inference service; without a registered URL every
     sub-question search fails and the cycle synthesizes over zero evidence.
     Resolve the cluster's embed service and persist its URL into the store-backed
     system config, where each fresh create_default_config_manager() (built
@@ -69,11 +69,11 @@ def colpali_query_encoder_url(remote_inference, vespa_instance):
     from cogniverse_core.query.encoders import QueryEncoderFactory
     from cogniverse_foundation.config.utils import create_default_config_manager
 
-    url = remote_inference.resolve("vllm_colpali").base_url
+    url = remote_inference.resolve("vllm_omni_embed").base_url
     cm = create_default_config_manager()
     sys_cfg = cm.get_system_config()
     sys_cfg.inference_service_urls = dict(sys_cfg.inference_service_urls)
-    sys_cfg.inference_service_urls["vllm_colpali"] = url
+    sys_cfg.inference_service_urls["vllm_omni_embed"] = url
     cm.set_system_config(sys_cfg)
     QueryEncoderFactory._encoder_cache.clear()
     yield url
@@ -81,7 +81,7 @@ def colpali_query_encoder_url(remote_inference, vespa_instance):
 
 
 @pytest.fixture
-def real_search_fn(vespa_instance, colpali_query_encoder_url):
+def real_search_fn(vespa_instance, query_encoder_url):
     """Search function that hits the test Vespa Docker container.
 
     The vespa_instance fixture sets BACKEND_URL/BACKEND_PORT env vars,
@@ -106,13 +106,13 @@ def real_search_fn(vespa_instance, colpali_query_encoder_url):
             config_manager=config_manager,
             schema_loader=schema_loader,
         )
-        profile = config.get("default_profile", "video_colpali_smol500_mv_frame")
+        profile = config.get("default_profile", "video_embeddinggemma2_sv_chunk_30s")
         results = service.search(
             query=query,
             profile=profile,
             tenant_id=tenant_id,
             top_k=5,
-            ranking_strategy="float_float",
+            ranking_strategy="float_binary",
         )
         return [r.to_dict() for r in results]
 
@@ -130,7 +130,7 @@ def seeded_outdoor_corpus(vespa_instance):
 
     # The conftest deploys for the colon-form tenant ``test:unit`` —
     # schema_full_name must receive the same form or it double-suffixes.
-    schema = schema_full_name("video_colpali_smol500_mv_frame", "test:unit")
+    schema = schema_full_name("video_embeddinggemma2_sv_chunk_30s", "test:unit")
     port = vespa_instance["http_port"]
 
     # The doc type takes a few seconds to converge after deploy_schema
@@ -174,9 +174,8 @@ def seeded_outdoor_corpus(vespa_instance):
             "end_time": 1.0,
             "segment_description": description,
             "audio_transcript": description,
-            # Dims track configs/schemas/video_colpali_smol500_mv_frame_schema.json
-            "embedding": {"blocks": {"0": [0.1] * 320}},
-            "embedding_binary": {"blocks": {"0": [1] * 40}},
+            # Dims track configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
+            "embedding_binary": {"values": [1] * 96},
         }
         resp = requests.post(
             f"http://localhost:{port}/document/v1/video/{schema}"

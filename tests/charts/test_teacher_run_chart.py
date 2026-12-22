@@ -19,6 +19,9 @@ from pathlib import Path
 
 import yaml
 
+from cogniverse_foundation.config.text_embedding import embedding_service_spec
+from tests.fixtures.chart_models import TEXT_MODELS_ON
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART = REPO_ROOT / "charts" / "cogniverse"
 CLI = REPO_ROOT / "libs/runtime/cogniverse_runtime/optimization_cli.py"
@@ -35,9 +38,7 @@ RUNNER = "cogniverse-optimization-runner"
 TEACHER = "cogniverse-vllm-llm-teacher"
 PAUSED = [
     ("cogniverse-vllm-llm-pro", "1"),
-    ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
-    ("cogniverse-code-colbert-pylate", "1"),
     ("cogniverse-pplx-page-embed", "1"),
     ("cogniverse-ingestor", "2"),
 ]
@@ -86,9 +87,7 @@ SELECTORS = [
     f"app.kubernetes.io/instance=cogniverse,app.kubernetes.io/component={component}"
     for component in (
         "inference-vllm_llm_pro",
-        "inference-vllm_omni_embed",
         "inference-vllm_asr",
-        "inference-code_colbert_pylate",
         "inference-pplx_page_embed",
         "ingestor",
     )
@@ -104,6 +103,31 @@ def _render(*sets: str, values=ROCM) -> list:
     out = subprocess.run(args, capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     return [d for d in yaml.safe_load_all(out.stdout) if d]
+
+
+def _refusal(*sets: str) -> str:
+    """The message the chart refuses the ROCm values with."""
+    args = ["helm", "template", "cogniverse", str(CHART)]
+    for name in ROCM:
+        args += ["-f", str(CHART / name)]
+    for s in sets:
+        args += ["--set", s]
+    out = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert out.returncode != 0, "chart rendered instead of refusing"
+    return out.stderr.splitlines()[0].split("): ", 1)[1]
+
+
+def _pause_lists() -> dict[str, list[str]]:
+    """argo.optimization.teacherRun.pauses of every values file that sets it."""
+    lists = {}
+    for path in sorted(CHART.glob("values*.yaml")):
+        values = yaml.safe_load(path.read_text()) or {}
+        run = ((values.get("argo") or {}).get("optimization") or {}).get(
+            "teacherRun"
+        ) or {}
+        if "pauses" in run:
+            lists[path.name] = run["pauses"]
+    return lists
 
 
 def _one(docs, kind, name):
@@ -405,7 +429,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_llm_pro,vllm_omni_embed,vllm_asr,code_colbert_pylate,pplx_page_embed",
+            "vllm_llm_pro,vllm_asr,pplx_page_embed",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -456,9 +480,16 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
 
 
 def test_the_restore_counts_follow_the_chart_replica_counts():
-    # Every default that encodes on vllm_omni_embed goes with it.
+    # A release on the opt-in text models in vllm_omni_embed's place: every
+    # default that encodes on it goes with it, and a teacher run keeps
+    # DenseOn, which embeds its text, up.
     docs = _render(
         "ingestor.replicaCount=3",
+        *TEXT_MODELS_ON,
+        "config.embeddingModel=lightonai/DenseOn",
+        "argo.optimization.teacherRun.pauses={vllm_colpali,vllm_llm_pro,"
+        "vllm_asr,code_colbert_pylate,pplx_page_embed,ingestor}",
+        "config.defaultProfiles.code=code_lateon_mv",
         "inference.vllm_omni_embed.enabled=false",
         "config.defaultProfiles.video=",
         "config.defaultProfiles.image=",
@@ -516,6 +547,37 @@ def test_without_an_ingestor_the_teacher_run_pauses_only_the_model_services():
             ["clear-pause"],
         ],
     }
+
+
+def test_no_teacher_run_pauses_the_service_that_embeds_text():
+    """A teacher run embeds text (memories, distilled strategies) with the
+    configured embedding model, so no values file may pause its service."""
+    config = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
+    embedder = embedding_service_spec(config["embedding_model"]).name
+
+    assert {name: embedder in pauses for name, pauses in _pause_lists().items()} == {
+        "values.yaml": False
+    }
+
+
+def test_the_chart_refuses_a_teacher_run_that_pauses_the_text_embedder():
+    """A pause list naming the service that serves config.embeddingModel
+    fails the render, whichever model that is."""
+    shipped = _refusal(
+        "argo.optimization.teacherRun.pauses={vllm_llm_pro,vllm_omni_embed}"
+    )
+    moved = _refusal(
+        "config.embeddingModel=lightonai/DenseOn", "inference.denseon.enabled=true"
+    )
+
+    assert (shipped, moved) == (
+        "argo.optimization.teacherRun.pauses names vllm_omni_embed, which serves "
+        "config.embeddingModel=google/embeddinggemma-2: an optimization run "
+        "embeds text with it",
+        "argo.optimization.teacherRun.pauses names denseon, which serves "
+        "config.embeddingModel=lightonai/DenseOn: an optimization run embeds "
+        "text with it",
+    )
 
 
 def test_the_workflow_account_may_scale_exactly_the_teacher_and_the_paused():

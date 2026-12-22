@@ -9,7 +9,7 @@ the prod field mapping, so it would catch prod dropping source_url — not a
 test-only document builder. No mocking the Vespa boundary.
 
 This module deploys its own tenant-scoped copy of the
-``video_colpali_smol500_mv_frame`` schema via SchemaRegistry (merge-safe, so
+``video_embeddinggemma2_sv_chunk_30s`` schema via SchemaRegistry (merge-safe, so
 other schemas on the shared Vespa stay intact) and feeds documents of that
 type. Skips cleanly via ``requires_docker`` when Docker isn't there.
 """
@@ -24,7 +24,7 @@ import pytest
 from tests.ingestion.integration.conftest import feed_document_via_prod_mapping
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
-BASE_SCHEMA = "video_colpali_smol500_mv_frame"
+BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
 TENANT_ID = "test:source_url_rt"
 SCHEMA = schema_full_name(BASE_SCHEMA, TENANT_ID)
 SCHEMAS_DIR = Path("configs/schemas")

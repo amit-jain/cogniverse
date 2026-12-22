@@ -48,7 +48,7 @@ class VespaTestManager:
 
             # Configs and schemas are now organized in resources - no copying needed
             default_schema = os.environ.get(
-                "TEST_VIDEO_SCHEMA", "video_colpali_smol500_mv_frame"
+                "TEST_VIDEO_SCHEMA", "video_embeddinggemma2_sv_chunk_30s"
             )
             print("📝 Using organized test config from resources")
             print(f"   Default schema: {default_schema}")
@@ -524,7 +524,7 @@ class VespaTestManager:
             uploader = VespaUploader(
                 backend_url=f"http://localhost:{self.http_port}",
                 cert_path=None,
-                schema_name="video_colpali_smol500_mv_frame",
+                schema_name="video_embeddinggemma2_sv_chunk_30s",
             )
 
             # Create minimal documents that match our real schema
@@ -535,8 +535,7 @@ class VespaTestManager:
                     "frame_description": "Robot playing soccer with ball control skills",
                     "video_duration": 125.5,
                     "frame_timestamp": 10.0,
-                    "embedding": [0.1] * 320,  # Dummy embedding matching schema
-                    "embedding_binary": "00" * 40,  # Dummy binary embedding
+                    "embedding_binary": "00" * 96,  # Dummy binary embedding
                 }
             ]
 
@@ -700,7 +699,7 @@ class VespaTestManager:
                 schema_loader=schema_loader
             )
             # Deploy schemas via backend
-            backend.deploy_schema(tenant_id, "video_colpali_smol500_mv_frame", profile_config)
+            backend.deploy_schema(tenant_id, "video_embeddinggemma2_sv_chunk_30s", profile_config)
         """
         from cogniverse_core.registries.backend_registry import BackendRegistry
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader

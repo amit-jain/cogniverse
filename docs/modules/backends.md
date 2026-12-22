@@ -630,13 +630,14 @@ operations:
 | `ingest_documents(documents, schema_name)` | Batch ingest via a per-tenant `VespaPyClient` |
 | `put_document(document, schema_name, namespace=None, base_schema_name=None)` | Full-put a generic `cogniverse_sdk` `Document`, serialized through the base schema's declared `document_mapping` block; raises `ValueError` when the schema declares no mapping |
 | `conditional_put_document(document, *, condition, schema_name=None, namespace=None, base_schema_name=None, create=True)` | Test-and-set variant of `put_document`: issues a Document v1 conditional partial update so a read-modify-write only lands while `condition` still holds. Returns `True` when applied, `False` on a 412 condition mismatch (a racing writer advanced the doc), and raises on transport/other errors. `create=True` inserts a missing doc (Vespa ignores the condition when the target is absent) |
+| `conditional_update_document_fields(document_id, fields, *, condition, schema_name=None, namespace=None, create=False)` | Partial update of raw fields that lands only while `condition` holds; `False` on a 412 condition mismatch, raises on every other failure. `create=True` inserts a missing document |
 | `put_document_fields` / `get_document_fields` / `update_document_fields` / `delete_document_fields` | Namespace-aware raw-fields document CRUD (the primitives wiki/graph/ingestion use) |
 | `feed(document, schema_name)` | Feed a single document |
 | `ingest_stream(documents, schema_name)` | Stream ingestion for large datasets |
 | `update_document(document_id, document, schema_name)` | Partial or full document update; raises on backend failure or id mismatch (False means the write was rejected, never that the backend was unreachable) |
 | `delete_document(document_id, schema_name)` | Delete a single document. A genuine 404 is an idempotent success; connection failures and every other rejected status raise with the document route. |
 | `get_document(document_id, schema_name)` / `batch_get_documents(document_ids, schema_name)` | Point lookups that reconstruct stored Vespa tensors through `Document.add_embedding`, so `Document.get_embedding(name)` returns the embedding data rather than a storage envelope. When a shared search backend handles a batch read, the unified backend resolves the matching Document v1 namespace and passes both schema and namespace explicitly. |
-| `deploy_schemas(schema_definitions, allow_schema_removal=False)` | Low-level deploy of one or more schema definitions in a single Vespa application package. Registry or config-server enumeration failures abort before the package is sent. Every live schema the package does not carry is rebuilt from its registry row or, for an activation another process has not registered yet, from its deployment intent (`VespaSchemaManager.reconstruct_unknown_schemas`); one neither can rebuild refuses the deploy. The registry and config-server enumeration, the merge and the activation all run under the cross-process deployment lease, so the package cannot be built from a snapshot another process has already moved past; the convergence wait below runs outside the lease. A package the config server refuses raises `BackendDeploymentError` carrying the server's reason; a 400 `INVALID_APPLICATION_PACKAGE`, which a change needing a validation override (a field type or indexing change that requires a refeed) gets, raises its subclass `SchemaChangeRefusedError`, since posting the same package again is refused the same way. Returns only once the activated config generation runs on every Vespa service (`serviceconverge`) and each schema new to the cluster has accepted a probe feed over `document/v1`, within `SCHEMA_CONVERGENCE_TIMEOUT_S` (120s, sized to outlast a configproxy restart); a service that never reaches the generation or a schema whose feed is refused raises `SchemaConvergenceError` carrying the activated generation. |
+| `deploy_schemas(schema_definitions, allow_schema_removal=False, restoring=False)` | Low-level deploy of one or more schema definitions in a single Vespa application package. `restoring=True`, passed when a deploy whose registration failed is undone, adds the `paged-setting-removal` validation override, so a vector that deploy moved to disk goes back in memory. Registry or config-server enumeration failures abort before the package is sent. Every live schema the package does not carry is rebuilt from its registry row or, for an activation another process has not registered yet, from its deployment intent (`VespaSchemaManager.reconstruct_unknown_schemas`); one neither can rebuild refuses the deploy. The registry and config-server enumeration, the merge and the activation all run under the cross-process deployment lease, so the package cannot be built from a snapshot another process has already moved past; the convergence wait below runs outside the lease. A package the config server refuses raises `BackendDeploymentError` carrying the server's reason; a 400 `INVALID_APPLICATION_PACKAGE`, which a change needing a validation override (a field type or indexing change that requires a refeed) gets, raises its subclass `SchemaChangeRefusedError`, since posting the same package again is refused the same way. Returns only once the activated config generation runs on every Vespa service (`serviceconverge`) and each schema new to the cluster has accepted a probe feed over `document/v1`, within `SCHEMA_CONVERGENCE_TIMEOUT_S` (120s, sized to outlast a configproxy restart); a service that never reaches the generation or a schema whose feed is refused raises `SchemaConvergenceError` carrying the activated generation. |
 | `deployment_lease()` | Context manager holding the cross-process deployment lease on the calling thread (`VespaSchemaManager.deployment_lease`). A `deploy_schemas` made while it is held reuses it, so a caller keeps every other deployer out from its deploy decision through the registration after the convergence wait. |
 | `delete_schema(schema_name, tenant_id=None)` / `schema_exists(schema_name, tenant_id=None)` | Schema lifecycle. Tenant deletion uses the canonical tenant suffix only. Registry tombstone failures surface after Vespa removal so a retry can finish durable cleanup. `schema_exists` reads the tenant's stored registry row on every call, never what this process's registry holds, so a schema another process dropped or registered is seen at once; it (and `validate_schema`) raises on an enumeration/registry outage rather than returning `False`. |
 | `get_tenant_schema_name(tenant_id, base_schema_name)` | Delegates to `self.schema_manager` |
@@ -758,7 +759,7 @@ failures surface as distinct types (`cogniverse_core.query.encoders`):
   `service`, `endpoint`, and chains the underlying error.
 
 Both encoder branches classify the same way. Dense profiles
-(`embedding_type: "dense"` or `encoder: "denseon"`) resolve their embedder
+(`embedding_type: "dense"` or `encoder: "semantic"`) resolve their embedder
 from the profile's own `inference_services.embedding`, so a profile's
 queries are answered from the space that indexed its documents; profiles
 naming no service use the runtime's configured embedder. An
@@ -847,7 +848,7 @@ flowchart TB
 #### Single-Vector Chunk Profiles
 **Example**: `video_embeddinggemma2_sv_chunk_6s`
 - Segments video into 6-second chunks with 1 s overlap
-- Embeds each chunk's frames (1 fps) and audio track together into one 768-dim vector, in the same space as text
+- Embeds each chunk's frames (1 fps) and audio track together into one 768-dim vector, in the same space as text; a video without an audio track is embedded from its frames alone
 - Schema: `tensor<float>(v[768])` plus a 96-byte binary code
 - Best for: Text-to-clip retrieval
 
@@ -1746,7 +1747,7 @@ backend encode the query text, one encoder per input
 against a field that the profile embeds with a service of its own, named under
 the field's name in `inference_services`, takes that service's text encoder:
 `acoustic_query`, scored against `acoustic_embedding`, takes the `clap_embed`
-CLAP text vector on `audio_clap_semantic`. Every other input takes the
+CLAP text vector on `audio_clap_embeddinggemma2` and `audio_clap_semantic`. Every other input takes the
 profile's query encoder, the `int8` inputs packing its float output — except
 on a profile whose encoder returns the model's own 8-bit values
 (`QueryInputEncoding.cell == "int8"`, `document_text_pplx`), where an int8

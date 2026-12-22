@@ -1138,8 +1138,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 },
                 "modality_coverage": [],
                 "memory_recall_error": (
-                    "RuntimeError: orchestrator_agent memory init requires the "
-                    "denseon inference service. Available: []"
+                    "TextEmbedderNotDeployedError: google/embeddinggemma-2 embeds "
+                    "text and is served by the 'vllm_omni_embed' inference "
+                    "service, which is not deployed. Available: []"
                 ),
             },
         }

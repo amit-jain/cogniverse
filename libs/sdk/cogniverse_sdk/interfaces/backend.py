@@ -439,7 +439,9 @@ class Backend(IngestionBackend, SearchBackend):
         pass
 
     @abstractmethod
-    def deploy_schemas(self, schema_definitions: List[Dict[str, Any]]) -> bool:
+    def deploy_schemas(
+        self, schema_definitions: List[Dict[str, Any]], restoring: bool = False
+    ) -> bool:
         """
         Deploy multiple schemas together (required for multi-tenant backends).
 
@@ -453,6 +455,9 @@ class Backend(IngestionBackend, SearchBackend):
                 - definition: Schema structure (fields, rank profiles, etc.)
                 - tenant_id: Tenant identifier
                 - base_schema_name: Original base schema name
+            restoring: The definitions are the ones that were live before the
+                deploy being undone; a change back that the backend refuses
+                unless it is asked for is asked for.
 
         Returns:
             True if successful, False otherwise

@@ -53,9 +53,9 @@ def mock_dspy_lm():
     """Mock DSPy language model"""
     lm = Mock()
     lm.return_value = dspy.Prediction(
-        selected_profile="video_colpali_base",
+        selected_profile="video_chunks_long",
         confidence="0.9",
-        reasoning="Query requests video content with machine learning topic, best matched by video_colpali_base profile",
+        reasoning="Query requests video content with machine learning topic, best matched by video_chunks_long profile",
         query_intent="video_search",
         modality="video",
         complexity="medium",
@@ -70,9 +70,9 @@ def profile_agent():
         deps = ProfileSelectionDeps(
             tenant_id="test_tenant",
             available_profiles=[
-                "video_colpali_base",
-                "video_colpali_large",
-                "image_colpali_base",
+                "video_chunks_long",
+                "video_chunks_short",
+                "image_photos",
             ],
         )
         agent = ProfileSelectionAgent(deps=deps, port=8011)
@@ -86,18 +86,18 @@ def profile_agent():
         agent._config_manager.store = store
         tenant_profiles = {
             name: BackendProfileConfig.from_dict(
-                name, shipped_profile(embedding_type="multi_vector", **shape).to_dict()
+                name, shipped_profile(embedding_type="single_vector", **shape).to_dict()
             )
             for name, shape in (
                 (
-                    "video_colpali_base",
-                    {"profile_type": "video", "extract_keyframes": True},
+                    "video_chunks_long",
+                    {"profile_type": "video", "modalities": ("video",)},
                 ),
                 (
-                    "video_colpali_large",
-                    {"profile_type": "video", "process_type": "video_chunks"},
+                    "video_chunks_short",
+                    {"profile_type": "video", "modalities": ("video", "audio")},
                 ),
-                ("image_colpali_base", {"profile_type": "image"}),
+                ("image_photos", {"profile_type": "image"}),
             )
         }
         agent._config_manager.list_backend_profiles.return_value = tenant_profiles
@@ -133,10 +133,10 @@ class TestProfileSelectionModule:
 
         result = module.forward(
             query="Show me machine learning videos",
-            available_profiles="video_colpali_base, video_colpali_large",
+            available_profiles="video_chunks_long, video_chunks_short",
         )
 
-        assert result.selected_profile == "video_colpali_base"
+        assert result.selected_profile == "video_chunks_long"
         assert result.confidence == "0.9"
         assert result.modality == "video"
 
@@ -147,13 +147,13 @@ class TestProfileSelectionModule:
 
         result = module.forward(
             query="Show me videos about cats",
-            available_profiles="video_colpali_base, text_bge_base",
+            available_profiles="video_chunks_long, text_bge_base",
         )
 
         # Fallback should detect video modality
         assert result.modality == "video"
         assert result.query_intent == "video_search"
-        assert result.selected_profile in ["video_colpali_base", "text_bge_base"]
+        assert result.selected_profile in ["video_chunks_long", "text_bge_base"]
 
     def test_incomplete_generation_is_not_answered_with_a_keyword_guess(self):
         """The LM named no profile. The heuristic selection carries the same
@@ -175,7 +175,7 @@ class TestProfileSelectionModule:
         with pytest.raises(LMOutputIncomplete) as error:
             module.forward(
                 query="Show me videos about cats",
-                available_profiles="video_colpali_base, text_bge_base",
+                available_profiles="video_chunks_long, text_bge_base",
             )
         assert error.value.missing_fields == ("selected_profile",)
 
@@ -186,7 +186,7 @@ class TestProfileSelectionModule:
 
         result = module.forward(
             query="Show me pictures of mountains",
-            available_profiles="image_colpali_base, video_colpali_base",
+            available_profiles="image_photos, video_chunks_long",
         )
 
         assert result.modality == "image"
@@ -198,7 +198,7 @@ class TestProfileSelectionModule:
         module.selector = Mock(side_effect=Exception("DSPy failed"))
 
         result = module.forward(
-            query="cat videos", available_profiles="video_colpali_base"
+            query="cat videos", available_profiles="video_chunks_long"
         )
 
         assert result.complexity == "simple"
@@ -210,7 +210,7 @@ class TestProfileSelectionModule:
 
         result = module.forward(
             query="Show me detailed tutorials about advanced machine learning techniques with neural networks",
-            available_profiles="video_colpali_base",
+            available_profiles="video_chunks_long",
         )
 
         assert result.complexity == "complex"
@@ -240,7 +240,7 @@ class TestProfileSelectionAgent:
         """Test processing query for profile selection"""
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.9",
                 reasoning="Best match for video search",
                 query_intent="video_search",
@@ -257,7 +257,7 @@ class TestProfileSelectionAgent:
 
         assert isinstance(result, ProfileSelectionOutput)
         assert result.query == "Show me machine learning videos"
-        assert result.selected_profile == "video_colpali_base"
+        assert result.selected_profile == "video_chunks_long"
         assert result.confidence == 0.9
         assert result.query_intent == "video_search"
         assert result.modality == "video"
@@ -269,12 +269,12 @@ class TestProfileSelectionAgent:
         self, profile_agent, configured_modality
     ):
         listed = profile_agent._config_manager.list_backend_profiles.return_value
-        listed["video_colpali_base"] = dataclasses.replace(
-            listed["video_colpali_base"], type=configured_modality
+        listed["video_chunks_long"] = dataclasses.replace(
+            listed["video_chunks_long"], type=configured_modality
         )
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.9",
                 reasoning="Selected the configured knowledge profile.",
                 query_intent="text_search",
@@ -300,7 +300,7 @@ class TestProfileSelectionAgent:
     async def test_live_profile_lookup_does_not_block_event_loop(self, profile_agent):
         profile_agent.call_dspy = AsyncMock(
             return_value=SimpleNamespace(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.9",
                 reasoning="Selected the configured profile.",
                 query_intent="video_search",
@@ -338,7 +338,7 @@ class TestProfileSelectionAgent:
     async def test_live_profile_lookup_failure_propagates(self, profile_agent):
         profile_agent.call_dspy = AsyncMock(
             return_value=SimpleNamespace(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.9",
                 reasoning="Selected the configured profile.",
                 query_intent="video_search",
@@ -361,7 +361,7 @@ class TestProfileSelectionAgent:
         the 0.9 band via parse_confidence, not crash and default to 0.5."""
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="high",
                 reasoning="Best match",
                 query_intent="video_search",
@@ -384,7 +384,7 @@ class TestProfileSelectionAgent:
         (a bare attr use would surface None or AttributeError → 500)."""
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence=None,
                 reasoning=None,
                 query_intent=None,
@@ -451,36 +451,33 @@ class TestProfileSelectionAgent:
     @pytest.mark.asyncio
     async def test_process_derives_exact_tenant_usable_profiles(self, profile_agent):
         """Profiles missing services or missing from tenant config stay hidden."""
-        frame_profile = shipped_profile(
-            profile_type="video", embedding_type="multi_vector", extract_keyframes=True
+        video_profile = shipped_profile(
+            profile_type="video", embedding_type="single_vector", modalities=("video",)
         )
         image_profile = shipped_profile(
-            profile_type="image", embedding_type="multi_vector"
+            profile_type="image", embedding_type="single_vector"
         )
         absent_profile = shipped_profile(
             profile_type="video",
-            embedding_type="multi_vector",
-            process_type="video_chunks",
+            embedding_type="single_vector",
+            modalities=("video", "audio"),
         )
-        unavailable_profile = BackendProfileConfig.from_dict(
-            "unavailable_video_profile",
-            shipped_profile(
-                profile_type="video",
-                embedding_type="single_vector",
-                model_loader="embeddinggemma2",
-                modalities=("video", "audio"),
-            ).to_dict(),
+        # Embeds on the page service, which this deployment does not serve.
+        unavailable_profile = shipped_profile(
+            profile_type="document",
+            embedding_type="multi_vector",
+            model_loader="pplx_page",
         )
         profile_agent.deps.available_profiles = [
             unavailable_profile.profile_name,
             absent_profile.profile_name,
-            frame_profile.profile_name,
+            video_profile.profile_name,
             image_profile.profile_name,
         ]
 
         tenant_profiles = {
             profile.profile_name: profile
-            for profile in (frame_profile, image_profile, unavailable_profile)
+            for profile in (video_profile, image_profile, unavailable_profile)
         }
         profile_agent._config_manager.list_backend_profiles.return_value = (
             tenant_profiles
@@ -488,7 +485,7 @@ class TestProfileSelectionAgent:
         profile_agent._config_manager.get_system_config.return_value = SystemConfig(
             inference_service_urls={
                 profile_embedding_service(
-                    frame_profile.to_dict()
+                    video_profile.to_dict()
                 ): "http://localhost:8000"
             }
         )
@@ -508,7 +505,7 @@ class TestProfileSelectionAgent:
         async def capture_dspy(*_args, **kwargs):
             captured["available_profiles"] = kwargs["available_profiles"]
             return dspy.Prediction(
-                selected_profile=frame_profile.profile_name,
+                selected_profile=video_profile.profile_name,
                 confidence="0.9",
                 reasoning="Derived candidate set",
                 query_intent="video_search",
@@ -527,12 +524,12 @@ class TestProfileSelectionAgent:
         )
 
         assert captured["available_profiles"].split(", ") == [
-            frame_profile.profile_name,
+            video_profile.profile_name,
             image_profile.profile_name,
         ]
         assert unavailable_profile.profile_name not in captured["available_profiles"]
         assert absent_profile.profile_name not in captured["available_profiles"]
-        assert result.selected_profile == frame_profile.profile_name
+        assert result.selected_profile == video_profile.profile_name
 
     @pytest.mark.asyncio
     async def test_process_raises_when_tenant_has_no_usable_profiles(
@@ -558,7 +555,7 @@ class TestProfileSelectionAgent:
         """Test processing with invalid confidence value"""
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="invalid",  # Invalid confidence
                 reasoning="Test",
                 query_intent="video_search",
@@ -577,22 +574,22 @@ class TestProfileSelectionAgent:
         """Alternatives are the other candidates whose declared type equals the
         selected modality; the profile name is not consulted."""
         profiles = [
-            "video_colpali_base",
+            "video_chunks_long",
             "mv_frames_colqwen",
             "video_transcripts_text",
-            "image_colpali_base",
+            "image_photos",
         ]
         profile_types = {
-            "video_colpali_base": "video",
+            "video_chunks_long": "video",
             "mv_frames_colqwen": "video",
             "video_transcripts_text": "text",
-            "image_colpali_base": "image",
+            "image_photos": "image",
         }
 
         alternatives = profile_agent._generate_alternatives(
             query="test query",
             profiles=profiles,
-            selected="video_colpali_base",
+            selected="video_chunks_long",
             modality="video",
             profile_types=profile_types,
         )
@@ -606,16 +603,16 @@ class TestProfileSelectionAgent:
     def test_generate_alternatives_string_input(self, profile_agent):
         alternatives = profile_agent._generate_alternatives(
             query="test",
-            profiles="video_colpali_base, video_colpali_large",
-            selected="video_colpali_base",
+            profiles="video_chunks_long, video_chunks_short",
+            selected="video_chunks_long",
             modality="video",
             profile_types={
-                "video_colpali_base": "video",
-                "video_colpali_large": "video",
+                "video_chunks_long": "video",
+                "video_chunks_short": "video",
             },
         )
 
-        assert [alt.profile_name for alt in alternatives] == ["video_colpali_large"]
+        assert [alt.profile_name for alt in alternatives] == ["video_chunks_short"]
 
     def test_generate_alternatives_max_three_in_candidate_order(self, profile_agent):
         profiles = [f"profile_{i}" for i in range(10)]
@@ -639,17 +636,17 @@ class TestProfileSelectionAgent:
         a candidate the tenant has not configured is unclassified."""
         store_profile_types(
             profile_agent._config_manager,
-            {"video_colpali_base": "video", "video_transcripts_text": "text"},
+            {"video_chunks_long": "video", "video_transcripts_text": "text"},
         )
         profile_agent._config_manager.get_backend_config.reset_mock()
 
         types = profile_agent._candidate_profile_types(
-            ["video_colpali_base", "video_transcripts_text", "unregistered_mv"],
+            ["video_chunks_long", "video_transcripts_text", "unregistered_mv"],
             "test_tenant",
         )
 
         assert types == {
-            "video_colpali_base": "video",
+            "video_chunks_long": "video",
             "video_transcripts_text": "text",
         }
         # One read of the tenant's config (and the system tenant's it
@@ -673,20 +670,20 @@ class TestProfileSelectionAgent:
         self, profile_agent
     ):
         store_profile_types(
-            profile_agent._config_manager, {"video_colpali_base": "video"}
+            profile_agent._config_manager, {"video_chunks_long": "video"}
         )
 
         types = profile_agent._candidate_profile_types(
-            ["video_colpali_base", "image_colpali_base", "profile_9"], "test_tenant"
+            ["video_chunks_long", "image_photos", "profile_9"], "test_tenant"
         )
 
-        assert types == {"video_colpali_base": "video"}
+        assert types == {"video_chunks_long": "video"}
 
     def test_dspy_to_a2a_output(self, profile_agent):
         """Test conversion to A2A output format"""
         result = ProfileSelectionOutput(
             query="test query",
-            selected_profile="video_colpali_base",
+            selected_profile="video_chunks_long",
             confidence=0.9,
             reasoning="Best match for video",
             query_intent="video_search",
@@ -694,7 +691,7 @@ class TestProfileSelectionAgent:
             complexity="medium",
             alternatives=[
                 ProfileCandidate(
-                    profile_name="video_colpali_large",
+                    profile_name="video_chunks_short",
                     score=0.7,
                     reasoning="Alternative video profile",
                 )
@@ -705,7 +702,7 @@ class TestProfileSelectionAgent:
 
         assert a2a_output["status"] == "success"
         assert a2a_output["agent"] == "profile_selection_agent"
-        assert a2a_output["selected_profile"] == "video_colpali_base"
+        assert a2a_output["selected_profile"] == "video_chunks_long"
         assert a2a_output["confidence"] == 0.9
         assert a2a_output["query_intent"] == "video_search"
         assert len(a2a_output["alternatives"]) == 1
@@ -734,12 +731,12 @@ class TestProfileSelectionAgent:
         )
 
         captured = {}
-        candidate_profiles = ["video_colpali_base", "video_colpali_large"]
+        candidate_profiles = ["video_chunks_long", "video_chunks_short"]
 
         async def capture_dspy(*_args, **kwargs):
             captured["available_profiles"] = kwargs["available_profiles"]
             return dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.85",
                 reasoning="Good match",
                 query_intent="video_search",
@@ -773,7 +770,7 @@ class TestProfileSelectionAgent:
         assert recorded["operation"] == "profile_selection"
         assert recorded["input.value"] == "Show me cat videos"
         out = json.loads(recorded["output.value"])
-        assert out["selected_profile"] == "video_colpali_base"
+        assert out["selected_profile"] == "video_chunks_long"
         assert out["modality"] == "video"
         assert out["complexity"] == "simple"
         assert out["intent"] == "video_search"
@@ -791,8 +788,8 @@ class TestProfileSelectionAgent:
                 profile_agent._emit_profile_span(
                     query="Show me cat videos",
                     tenant_id="acme",
-                    available_profiles="video_colpali_base, video_colpali_large",
-                    selected_profile="video_colpali_base",
+                    available_profiles="video_chunks_long, video_chunks_short",
+                    selected_profile="video_chunks_long",
                     intent="video_search",
                     modality="video",
                     complexity="simple",
@@ -815,7 +812,7 @@ class TestProfileSelectionAgent:
 
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.8",
                 reasoning="Match",
                 query_intent="video_search",
@@ -845,7 +842,7 @@ class TestProfileSelectionAgent:
 
         profile_agent.dspy_module.forward = Mock(
             return_value=dspy.Prediction(
-                selected_profile="video_colpali_base",
+                selected_profile="video_chunks_long",
                 confidence="0.8",
                 reasoning="Match",
                 query_intent="video_search",
@@ -861,7 +858,7 @@ class TestProfileSelectionAgent:
                 ProfileSelectionInput(query="cat videos", tenant_id="test_tenant")
             )
 
-        assert result.selected_profile == "video_colpali_base"
+        assert result.selected_profile == "video_chunks_long"
         assert telemetry.calls == [
             {
                 "name": "cogniverse.profile_selection",
@@ -892,7 +889,7 @@ class TestProfileSelectionArtifactLoading:
         artifact_state["selector.predict"]["demos"] = [
             {
                 "query": "Show me machine learning videos",
-                "selected_profile": "video_colpali_base",
+                "selected_profile": "video_chunks_long",
             }
         ]
 
@@ -991,7 +988,7 @@ class TestProfileMembershipGuard:
         agent = object.__new__(ProfileSelectionAgent)
         agent.telemetry_manager = RecordingTelemetryManager()
         agent.deps = SimpleNamespace(
-            available_profiles=["video_colpali_base", "text_bge_base"]
+            available_profiles=["video_chunks_long", "text_bge_base"]
         )
         agent.dspy_module = Mock()
         agent.call_dspy = AsyncMock(
@@ -1007,19 +1004,19 @@ class TestProfileMembershipGuard:
         agent._config_manager = Mock()
         store_profile_types(
             agent._config_manager,
-            {"video_colpali_base": "video", "text_bge_base": "text"},
+            {"video_chunks_long": "video", "text_bge_base": "text"},
         )
         agent._generate_alternatives = lambda *a, **k: []
 
         out = await agent._process_impl(
             ProfileSelectionInput(
                 query="cat videos",
-                available_profiles=["video_colpali_base", "text_bge_base"],
+                available_profiles=["video_chunks_long", "text_bge_base"],
                 tenant_id="test_tenant",
             )
         )
 
-        assert out.selected_profile == "video_colpali_base"
+        assert out.selected_profile == "video_chunks_long"
 
     @pytest.mark.asyncio
     async def test_valid_selected_profile_is_kept(self):
@@ -1029,7 +1026,7 @@ class TestProfileMembershipGuard:
         agent = object.__new__(ProfileSelectionAgent)
         agent.telemetry_manager = RecordingTelemetryManager()
         agent.deps = SimpleNamespace(
-            available_profiles=["video_colpali_base", "text_bge_base"]
+            available_profiles=["video_chunks_long", "text_bge_base"]
         )
         agent.dspy_module = Mock()
         agent.call_dspy = AsyncMock(
@@ -1045,14 +1042,14 @@ class TestProfileMembershipGuard:
         agent._config_manager = Mock()
         store_profile_types(
             agent._config_manager,
-            {"video_colpali_base": "video", "text_bge_base": "text"},
+            {"video_chunks_long": "video", "text_bge_base": "text"},
         )
         agent._generate_alternatives = lambda *a, **k: []
 
         out = await agent._process_impl(
             ProfileSelectionInput(
                 query="define ml",
-                available_profiles=["video_colpali_base", "text_bge_base"],
+                available_profiles=["video_chunks_long", "text_bge_base"],
                 tenant_id="test_tenant",
             )
         )

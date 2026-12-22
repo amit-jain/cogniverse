@@ -183,8 +183,8 @@ async def test_create_tenant_preserves_pending_schemas_after_deploy_failure(
         tenant_id="acme:prod",
         created_by="admin",
         base_schemas=[
-            "video_colpali_smol500_mv_frame",
-            "document_visual",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "document_pplx_page_mv",
         ],
     )
 
@@ -202,7 +202,7 @@ async def test_create_tenant_preserves_pending_schemas_after_deploy_failure(
     }
     assert str(exc.value.__context__) == "schema validation failed"
     assert backend.schema_registry.calls == [
-        ("acme:prod", ["video_colpali_smol500_mv_frame", "document_visual"]),
+        ("acme:prod", ["video_embeddinggemma2_sv_chunk_30s", "document_pplx_page_mv"]),
     ]
     assert backend.schema_manager.calls == []
     assert backend.create_metadata_calls == [
@@ -295,8 +295,8 @@ async def test_create_tenant_logs_when_schema_manager_missing_during_rollback(
         tenant_id="acme:prod",
         created_by="admin",
         base_schemas=[
-            "video_colpali_smol500_mv_frame",
-            "document_visual",
+            "video_embeddinggemma2_sv_chunk_30s",
+            "document_pplx_page_mv",
         ],
     )
 

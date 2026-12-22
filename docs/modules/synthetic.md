@@ -349,6 +349,8 @@ Configured backend profiles form the candidate universe. With a live backend,
 the service checks each base schema with
 `schema_exists(base_schema, tenant_id=...)` and uses only that tenant's deployed
 profiles for selection, sampling, and generated `available_profiles` values.
+With a config manager, a profile whose embedding service has no address (its
+model is switched off) is left out as well, although its index remains.
 Every explicit profile must contain a non-empty string `schema_name`; an absent,
 blank, or non-string value raises with the profile identifier before any backend
 operation. The service never substitutes `profile_name` for invalid configuration.
@@ -439,17 +441,22 @@ Each routing example is grounded in one sampled item, and each distinct sampled
 topic yields at most one example per generation. Generation draws the topics
 without an example, in their returned order, until it fills the requested count
 or hits a 5x candidate budget: a topic that produced a kept example is not drawn
-again, while a topic whose draw was rejected is drawn again within the budget,
-so the 3-call routing path cannot spin forever. A document item therefore
+again. The entity agent labels each topic once per generation; a topic whose
+labelling is rejected (no entities, or labels that fail validation) is one drop
+and is not drawn again, while a topic whose query or routing label was rejected
+is drawn again with the same labels within the budget, so the routing path
+cannot spin forever. A document item therefore
 cannot receive entities from a video item or a video route, and the same
 invariant holds for every supported modality. A query drawn again is dropped as
 a duplicate even when the entity agent or the gateway labels it differently
 this time, so the service never receives one query twice. A full target-sized
 streak of duplicate queries ends the run early, and a repeated query never gets
-fabricated into a new example. When every topic has its example before the
-requested count is met, each missing example is recorded as a `duplicate_label`
-drop naming a topic it would have reused.
-Routing truncates the extracted topic to 20 words before entity labeling and
+fabricated into a new example. When every topic has its example or was
+rejected at labelling before the requested count is met, each example still
+missing beyond the rejected topics is recorded as a `duplicate_label` drop
+naming a topic it would have reused.
+Routing takes each sampled item's topic as the most corpus-distinctive span of
+at most six words in its text (`extract_topic`) before entity labeling and
 query generation. Sampled items without a topic are skipped with a warning
 before candidates are drawn; generation raises `sampled routing content
 requires a non-empty topic` only when no sampled item has one. Entity texts are deduplicated case-insensitively while
@@ -465,18 +472,23 @@ one identity. The synchronous DSPy call runs outside the event-loop thread and
 is bounded by the routing production-label deadline. The nested production
 entity call uses its separate entity-extraction deadline. Concurrent requests
 retain their own entity inputs.
+A query must also contain every topic word (`topic_content_words(topics)`: the
+distinct topic words longer than three characters) as a whole word. The prompt
+lists those words as `topic_words`, and each retry passes the queries rejected
+so far, with the entities and topic words each left out, as
+`rejected_queries`.
 If every generated query fails validation, `ValidatedEntityQueryGenerator`
-raises `EntityQueryValidationError` (a `ValueError`) with the retry limit and
-attempted entities; `RoutingGenerator` re-raises it as the same "Failed to
+raises `EntityQueryValidationError` (a `ValueError`) with the retry limit, the
+entities, the topic words, and every rejected query; `RoutingGenerator` re-raises it as the same "Failed to
 generate valid entity query" `ValueError` its malformed-output path uses, with
 the validation error as its cause. It never fabricates a template query. LM
 execution failures and timeouts raise `RuntimeError`/`TimeoutError` with the
 attempted entities. Inside `generate`, a candidate whose topic yields no
 entities or whose query is rejected after the retries is recorded as a drop
-(candidate = topic) and the next candidate is drawn; execution failures still
-abort the run. An empty entity list is invalid.
-Successful output records only `retry_count`, `max_retries`, and `reasoning`
-inside `metadata._generation_metadata`; there is no fallback marker. Entity
+(candidate = topic) and the next candidate is drawn; execution failures,
+including an entity-agent outage, still abort the run. An empty entity list is invalid.
+Successful output records only `retry_count`, `max_retries`, `reasoning`, and
+`source_topic` inside `metadata._generation_metadata`; there is no fallback marker. Entity
 records contain only the production extractor's source-derived text and type,
 never an invented confidence. Because generation does not execute a search or
 target agent,
@@ -500,8 +512,10 @@ DSPy boundary.
 
 - `GenerateModalityQuery` maps `modality`, `topics`, and `context` inputs to a
   natural-language `query`.
-- `GenerateEntityQuery` maps `topics`, `entities`, and `entity_types` inputs to
-  `reasoning` and a query containing every supplied entity as a complete span.
+- `GenerateEntityQuery` maps `topics`, `topic_words`, `entities`,
+  `entity_types`, and `rejected_queries` inputs to `reasoning` and a query
+  containing every supplied entity as a complete span and every topic word as
+  a whole word.
 - `InferAgentFromModality` maps `modality`, `query`, and `available_agents` to
   `agent_name` and `reasoning` outputs.
 - `RegenerateSyntheticExample` maps a complete source record, reviewer
@@ -512,7 +526,8 @@ DSPy boundary.
 the configured DSPy signature, module type, LM settings, and retry limit.
 `entities` and `entity_types` are ordered string sequences with equal lengths;
 the module serializes them as JSON arrays for the LM. It accepts only a query
-containing every complete case-insensitive entity span.
+containing every complete case-insensitive entity span and every topic word of
+`topics`, and feeds each rejected query back on the next attempt.
 `ValidatedSyntheticExampleRegenerator.forward(...)` retries malformed model
 outputs and returns a `dspy.Prediction` carrying the parsed `updates` patch,
 reasoning, and retry metadata. `SyntheticDataFeedbackHandler` applies that patch
@@ -800,7 +815,8 @@ the required non-empty base schema name. For every read, the querier calls
 returned concrete schema in both the query argument and the YQL source. The
 service first checks each configured base schema with
 `Backend.schema_exists(schema_name, tenant_id)` and offers only deployed
-profiles to both profile selection and example generation. The requested sample
+profiles whose model is served to both profile selection and example
+generation. The requested sample
 count is split exactly across the selected profiles; a failed schema lookup,
 schema resolution, or profile read fails the request instead of returning an
 incomplete dataset. Synchronous backend clients run outside the event-loop

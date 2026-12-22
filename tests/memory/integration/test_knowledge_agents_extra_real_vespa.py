@@ -66,7 +66,7 @@ AGENT = "knowledge_agents_extra"
 
 
 def _build_manager(
-    tenant_id: str, shared_memory_vespa, shared_denseon, *, auto_create: bool
+    tenant_id: str, shared_memory_vespa, text_embedder_url, *, auto_create: bool
 ):
     Mem0MemoryManager._instances.pop(tenant_id, None)
     config_store = VespaConfigStore(
@@ -78,7 +78,7 @@ def _build_manager(
         SystemConfig(
             backend_url="http://localhost",
             backend_port=shared_memory_vespa["http_port"],
-            inference_service_urls={"denseon": shared_denseon},
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
         )
     )
     affirm_memory_profile(cm)
@@ -89,9 +89,9 @@ def _build_manager(
         backend_config_port=shared_memory_vespa["config_port"],
         base_schema_name="agent_memories",
         llm_model=get_llm_model(),
-        embedding_model="lightonai/DenseOn",
+        embedding_model="google/embeddinggemma-2",
         llm_base_url=get_llm_base_url(),
-        embedder_base_url=shared_denseon,
+        embedder_base_url=text_embedder_url,
         auto_create_schema=auto_create,
         config_manager=cm,
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
@@ -101,9 +101,11 @@ def _build_manager(
 
 
 @pytest.fixture(scope="module")
-def primary_mm(shared_memory_vespa, shared_denseon):
+def primary_mm(shared_memory_vespa, text_embedder_url):
     Mem0MemoryManager._instances.clear()
-    mm = _build_manager(TENANT, shared_memory_vespa, shared_denseon, auto_create=False)
+    mm = _build_manager(
+        TENANT, shared_memory_vespa, text_embedder_url, auto_create=False
+    )
     yield mm
     for cleanup_agent in (
         AGENT,
@@ -435,22 +437,22 @@ async def test_temporal_reasoning_real_vespa(primary_mm):
 
 
 @pytest.fixture(scope="module")
-def multitenant_setup(shared_memory_vespa, shared_denseon):
+def multitenant_setup(shared_memory_vespa, text_embedder_url):
     """Two tenants under the same org so federation/cross-tenant agents
     have a real second tenant to read from."""
     Mem0MemoryManager._instances.clear()
     tenant_a = "acme:cell_a"
     tenant_b = "acme:cell_b"
     mm_a = _build_manager(
-        tenant_a, shared_memory_vespa, shared_denseon, auto_create=True
+        tenant_a, shared_memory_vespa, text_embedder_url, auto_create=True
     )
     mm_b = _build_manager(
-        tenant_b, shared_memory_vespa, shared_denseon, auto_create=True
+        tenant_b, shared_memory_vespa, text_embedder_url, auto_create=True
     )
     # The federated/cross-tenant agents look up org-trunk too — initialise it.
     trunk = org_trunk_tenant_id(tenant_a)  # acme:_org_trunk
     mm_trunk = _build_manager(
-        trunk, shared_memory_vespa, shared_denseon, auto_create=True
+        trunk, shared_memory_vespa, text_embedder_url, auto_create=True
     )
     yield {"a": mm_a, "b": mm_b, "trunk": mm_trunk}
     for mm in (mm_a, mm_b, mm_trunk):

@@ -65,7 +65,7 @@ RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504, 507})
 
 # Transport and timeout failures a turn write may be retried on, by TYPE — the
 # write never reached a verdict. The ingestion client raises the builtin
-# ConnectionError for an unreachable backend, the DenseOn embedder raises
+# ConnectionError for an unreachable backend, the text embedder raises
 # requests' transport errors, and pyvespa feeds over both httpx and requests.
 _TRANSIENT_WRITE_ERRORS = (
     ConnectionError,

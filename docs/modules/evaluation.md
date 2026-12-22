@@ -1761,6 +1761,8 @@ QualityMonitor(
     search_profiles: Mapping[str, str] | None = None,
     workflow_template: str | None = None,
     trigger_hold_store: ConfigStore | None = None,
+    answer_teacher: Callable[[], Any] | None = None,
+    degraded_search: DegradedSearchConfig | None = None,
 )
 ```
 
@@ -1848,6 +1850,42 @@ were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
 dataset that was not created; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
+
+**Degraded searches:** `run()` starts `_watch_degraded_searches` beside its
+loop, which calls `check_degraded_searches()` once per
+`degraded_search.window_minutes`. Each check reads every
+`cogniverse.gateway_request` span (`request_degradation.record_gateway_request`)
+of the tenant's project that started in the window just past and returns a
+`DegradedSearchWindow`: `request_count`, `degraded_count` (requests whose
+`degraded` is true), `degraded_share`, and `reasons` — each reason with the
+number of requests that ran on it, most first, then by name. It `warns` when
+`request_count >= min_requests` and `degraded_share >= share_threshold`; the
+monitor then logs at ERROR
+
+```text
+Degraded searches for tenant <tenant>: <degraded> of <requests> gateway requests
+(<share>%) between <start> and <end> ran on a fallback, at or above the
+<threshold>% threshold; top reasons: <reason> (<count>), ...
+```
+
+and appends one row to the dataset `quality-degraded-search-<tenant>`
+(`degraded_search_dataset_name`), whose `payload` column holds `tenant_id`,
+`window_start`, `window_end`, `request_count`, `degraded_count`,
+`degraded_share`, `share_threshold`, `min_requests` and `reasons` as
+`[[reason, count], ...]`. The dataset lists every warning the tenant had, in
+the Phoenix UI's datasets. `DegradedSearchConfig` (`automation_rules.degraded_search`,
+read by `quality_monitor_cli`) defaults to a 15-minute window, a 0.25 share
+and 20 requests: a helper that every request uses and that is down flags
+close to all of them, and a quarter still warns for a helper only a quarter
+of the requests reach, while a few transient timeouts in a quiet window stay
+under it; with 20 requests, five degraded ones are the fewest that warn. A
+span that cannot be read raises `GatewayRequestsUnreadable` naming the tenant
+and window, never a window without degraded searches; a gateway request span
+without a boolean `degraded`, or degraded without `degraded_reasons`, raises
+`ValueError`; a warning that cannot be appended raises
+`DegradedSearchWarningNotStored` after it was logged. The watcher logs a
+failed check at ERROR (`Degraded-search check failed for tenant ...`) and
+checks again a window later.
 
 **Trigger holds** (`libs/runtime/cogniverse_runtime/quality_trigger_hold.py`):
 before the scheduled loop stores a trigger dataset or submits, it reads the

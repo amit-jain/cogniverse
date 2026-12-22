@@ -97,23 +97,31 @@ class TestPolicyEnforcingClient:
     async def test_allowlisted_request_passes_through_to_inner_transport(
         self, sandbox_mgr
     ):
-        # Nothing listens on localhost:8000 → ConnectError proves we
-        # got past the policy check (deny would raise EgressDeniedError).
-        client = sandbox_mgr.make_http_client(
-            "orchestrator_agent", timeout=httpx.Timeout(2.0, connect=1.0)
-        )
+        client = sandbox_mgr.make_http_client("orchestrator_agent")
+        sent = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            sent.append((request.method, str(request.url), json.loads(request.content)))
+            return httpx.Response(200, json={"answered": True})
+
+        # What this host serves on port 8000 is not the policy's business.
+        client._transport._inner = httpx.MockTransport(answer)
         try:
-            with pytest.raises(httpx.ConnectError):
-                await client.post(
-                    "http://localhost:8000/agents/search/process",
-                    json={"query": "subagent call"},
-                )
-        except EgressDeniedError as exc:  # pragma: no cover - regression guard
-            pytest.fail(
-                f"localhost:8000 IS on the allowlist but the policy denied it: {exc}"
+            response = await client.post(
+                "http://localhost:8000/agents/search/process",
+                json={"query": "subagent call"},
             )
         finally:
             await client.aclose()
+
+        assert (response.status_code, response.json()) == (200, {"answered": True})
+        assert sent == [
+            (
+                "POST",
+                "http://localhost:8000/agents/search/process",
+                {"query": "subagent call"},
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_agent_with_no_policy_file_is_unwrapped(

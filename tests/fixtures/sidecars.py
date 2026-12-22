@@ -1,10 +1,7 @@
 """Sidecar fixtures and the session's sidecar report, shared by every subsuite.
 
-``tests/conftest.py`` registers this plugin through ``pytest_plugins``.
-``tests/ingestion/pytest.ini`` makes ``tests/ingestion`` the rootdir, which
-leaves ``tests/conftest.py`` out of such a session, so
-``tests/ingestion/conftest.py`` registers it from ``pytest_configure``.
-Either way it is registered once and its hooks run once per session:
+``tests/conftest.py`` registers this plugin through ``pytest_plugins``; its
+hooks run once per session:
 
 - ``pytest_sessionstart`` removes containers whose owning pytest process died
   without teardown, before collection, so a session that never provisions a
@@ -20,6 +17,12 @@ import subprocess
 import sys
 
 import pytest
+
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    TextEmbedder,
+    embedding_service_spec,
+)
 
 _REAP_REPORT = pytest.StashKey[str | None]()
 
@@ -114,13 +117,29 @@ def gliner_url(remote_inference):
     return remote_inference.resolve("gliner").base_url
 
 
+@pytest.fixture(scope="session")
+def served_text_embedder(remote_inference) -> TextEmbedder:
+    """The model that embeds a deployment's text and the cluster endpoint that
+    serves it, as ``text_embedder`` resolves them from a SystemConfig."""
+    endpoint = remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    )
+    return TextEmbedder(
+        model=endpoint.model_id,
+        service=embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name,
+        url=endpoint.base_url,
+    )
+
+
 @pytest.fixture(scope="module")
 def served_semantic_embedder(remote_inference):
-    """Point the shared semantic embedder at the cluster's DenseOn, the way the
+    """Point the shared semantic embedder at the cluster's text model, the way the
     runtime entrypoint configures it, and restore the prior defaults after."""
     from cogniverse_core.common.models import semantic_embedder as module
 
-    endpoint = remote_inference.resolve("denseon")
+    endpoint = remote_inference.resolve(
+        embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name
+    )
     original = (module._CONFIGURED_REMOTE_URL, module._CONFIGURED_MODEL_NAME)
     module.configure_semantic_embedder_defaults(
         remote_url=endpoint.base_url, model_name=endpoint.model_id

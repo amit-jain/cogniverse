@@ -450,8 +450,8 @@ class TestTenantManagerAPI:
         assert backend is not None, "test_client fixture must wire backend"
 
         tid = "schemaonly:test"
-        backend.schema_registry.deploy_schema(tid, "video_colpali_smol500_mv_frame")
-        full_name = "video_colpali_smol500_mv_frame_" + tid.replace(":", "_")
+        backend.schema_registry.deploy_schema(tid, "video_embeddinggemma2_sv_chunk_30s")
+        full_name = "video_embeddinggemma2_sv_chunk_30s_" + tid.replace(":", "_")
         deployed = backend.schema_manager.list_deployed_document_types()
         assert full_name in deployed, "setup failure — schema not deployed"
 
@@ -494,7 +494,7 @@ class TestTenantManagerAPI:
             json={
                 "tenant_id": target,
                 "created_by": "test",
-                "base_schemas": ["video_colpali_smol500_mv_frame"],
+                "base_schemas": ["video_embeddinggemma2_sv_chunk_30s"],
             },
         )
         assert create.status_code == 200, create.text
@@ -502,9 +502,11 @@ class TestTenantManagerAPI:
 
         # Victim: deployed schema whose registry row is then removed —
         # deployed-but-unregistered, unreconstructable by any redeploy.
-        backend.schema_registry.deploy_schema(victim, "video_colpali_smol500_mv_frame")
+        backend.schema_registry.deploy_schema(
+            victim, "video_embeddinggemma2_sv_chunk_30s"
+        )
         backend.schema_manager._schema_registry.unregister_schema(
-            victim, "video_colpali_smol500_mv_frame"
+            victim, "video_embeddinggemma2_sv_chunk_30s"
         )
         try:
             with caplog.at_level(
@@ -556,7 +558,7 @@ class TestTenantManagerAPI:
 
         backend = tenant_manager.get_backend()
         raw = "rawdel"
-        base = "video_colpali_smol500_mv_frame"
+        base = "video_embeddinggemma2_sv_chunk_30s"
 
         create = test_client.post(
             "/admin/tenants",

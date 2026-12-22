@@ -149,7 +149,7 @@ class DocumentAgentDeps(AgentDeps):
         None, description="LLM API base URL for memory"
     )
     memory_embedder_base_url: Optional[str] = Field(
-        None, description="OAI /v1/embeddings URL of the denseon sidecar"
+        None, description="OAI /v1/embeddings URL of the text embedder"
     )
     memory_config_manager: Any = Field(None, description="ConfigManager for memory")
     memory_schema_loader: Any = Field(None, description="SchemaLoader for memory")
@@ -291,13 +291,10 @@ class DocumentAgent(
 
     @property
     def text_query_encoder(self):
-        """ColBERT text-search encoder, resolved through QueryEncoderFactory.
-
-        document_text stores ColBERT per-token embeddings (LateOn, 128-d); the
-        factory routes through the text_profile's declared embedding sidecar so
-        the query matches the deployed schema's token{},v[128] tensor instead of
-        importing pylate in-process.
-        """
+        """Encoder of a token-vector text profile, resolved through
+        QueryEncoderFactory so the query is embedded by the service the profile
+        declares. A profile with one vector per window is encoded by the shared
+        backend instead (``_search_single_vector``)."""
         if self._text_query_encoder is None:
             self._text_query_encoder = QueryEncoderFactory.create_encoder(
                 self._text_profile, config=self._encoder_config
@@ -596,7 +593,7 @@ class DocumentAgent(
 
         profile = self._profile_config(self._visual_profile)
         if profile.get("embedding_type") == "single_vector":
-            return await self._search_pages(query, limit)
+            return await self._search_single_vector("visual", query, limit)
 
         logger.info("🖼️  Using visual strategy (ColPali page-as-image)")
 
@@ -657,16 +654,21 @@ class DocumentAgent(
         with leased_backend(backend) as leased:
             return leased.search(query_dict)
 
-    async def _search_pages(self, query: str, limit: int) -> List[DocumentResult]:
-        """The best page of each document on a one-vector-per-page profile,
-        ranked by the profile's default ranking through the shared backend."""
-        logger.info("🖼️  Using visual strategy (one vector per page)")
+    async def _search_single_vector(
+        self, strategy: str, query: str, limit: int
+    ) -> List[DocumentResult]:
+        """The best page (``visual``) or text window (``text``) of each document
+        on a profile with one vector for each, ranked by the profile's default
+        ranking through the shared backend."""
+        logger.info("Using %s strategy (one vector per page or window)", strategy)
         hits = await asyncio.to_thread(
             self._search_backend,
             {
                 "query": query,
                 "type": "document",
-                "profile": self._visual_profile,
+                "profile": (
+                    self._visual_profile if strategy == "visual" else self._text_profile
+                ),
                 "tenant_id": self._tenant_id,
                 "top_k": limit,
             },
@@ -682,8 +684,17 @@ class DocumentAgent(
                     page_number=fields.get("page_number"),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
+                    content_preview=(fields.get("full_text") or "")[:200],
                     relevance_score=hit.score,
-                    strategy_used="visual",
+                    strategy_used=strategy,
+                    metadata=(
+                        {
+                            "full_text": fields.get("full_text", ""),
+                            "section_headings": fields.get("section_headings", ""),
+                        }
+                        if strategy == "text"
+                        else {}
+                    ),
                 )
             )
         return results
@@ -701,6 +712,10 @@ class DocumentAgent(
 
         from cogniverse_core.common.tenant_utils import canonical_tenant_id
 
+        profile = self._profile_config(self._text_profile)
+        if profile.get("embedding_type") == "single_vector":
+            return await self._search_single_vector("text", query, limit)
+
         logger.info("📝 Using text strategy (ColBERT tokens + bm25)")
 
         # ColBERT per-token query embedding (matches document_text ingestion).
@@ -710,9 +725,7 @@ class DocumentAgent(
         )
         ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
-        base_schema = self._profile_config(self._text_profile).get(
-            "schema_name", self._text_profile
-        )
+        base_schema = profile.get("schema_name", self._text_profile)
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where userQuery()"
@@ -905,8 +918,8 @@ async def _demo() -> List[DocumentResult]:
 
     deps = DocumentAgentDeps(
         tenant_id=TEST_TENANT_ID,
-        text_profile="document_text_semantic",
-        deployed_document_schemas=("document_text",),
+        text_profile="document_text_embeddinggemma2_sv",
+        deployed_document_schemas=("document_text_embeddinggemma2_sv",),
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     )
     agent = DocumentAgent(deps=deps)

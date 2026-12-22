@@ -56,7 +56,7 @@ from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.memory_store import register_deployed_schema
 from tests.utils.vespa_docker import VespaDockerManager
-from tests.utils.vespa_test_helpers import feed_text_documents
+from tests.utils.vespa_test_helpers import TEXT_SERVICE, feed_text_documents
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
@@ -660,16 +660,23 @@ class TestGroundingResolutionLeavesTheLoopFree:
 #
 # The tests above pin WHICH profiles a tenant grounds on. These pin what the
 # search returns: a second Vespa this module owns, carrying the document
-# content schemas as well as the config store, with the tenant's LateOn
-# profiles encoding through the served PyLate sidecar.
+# content schemas as well as the config store, with the tenant's profiles on the
+# text embedder encoding through the served model.
 
 TENANT_RETRIEVAL = "grounding_retrieval"
 TENANT_FANOUT = "grounding_fanout"
 
+
+def _embedding_service(name: str) -> str | None:
+    return (_SHIPPED_PROFILE_DATA[name].get("inference_services") or {}).get(
+        "embedding"
+    )
+
+
+# The two shipped document profiles that hold the text embedder's vectors, so
+# either is fed the same text.
 RETRIEVAL_PROFILES = [
-    name
-    for name in DOCUMENT_PROFILES
-    if _SHIPPED_PROFILE_DATA[name]["schema_name"] in ("document_text", "lateon_mv")
+    name for name in DOCUMENT_PROFILES if _embedding_service(name) == TEXT_SERVICE
 ]
 FANOUT_PROFILES = DOCUMENT_PROFILES
 FANOUT_SCHEMAS = tuple(
@@ -679,18 +686,14 @@ FANOUT_SCHEMAS = tuple(
 )
 # The fan-out legs whose encoders this module does not serve, in fan-out order.
 UNSERVED_ENCODER_PROFILES = [
-    name
-    for name in FANOUT_PROFILES
-    if (_SHIPPED_PROFILE_DATA[name].get("inference_services") or {}).get("embedding")
-    != "colbert_pylate"
+    name for name in FANOUT_PROFILES if _embedding_service(name) != TEXT_SERVICE
 ]
 # The unserved leg the stall tests point at a test-owned endpoint.
 COLPALI_PROFILE = next(
     name
     for name in UNSERVED_ENCODER_PROFILES
-    if _SHIPPED_PROFILE_DATA[name]["inference_services"]["embedding"] == "vllm_colpali"
+    if _embedding_service(name) == "vllm_colpali"
 )
-COLBERT_MODEL = _SHIPPED_PROFILE_DATA[RETRIEVAL_PROFILES[0]]["embedding_model"]
 
 # Two documents with no vocabulary in common, so every profile's ranking of
 # them agrees and an order pin fails when the query changes rather than
@@ -759,15 +762,16 @@ def retrieval_vespa():
         manager.stop_container(info)
 
 
-def _retrieval_config_manager(info, pylate_url: str) -> ConfigManager:
-    """Config store on the corpus Vespa, LateOn served, everything else not."""
+def _retrieval_config_manager(info, text_embedder_url: str) -> ConfigManager:
+    """Config store on the corpus Vespa, the text embedder served, everything
+    else not."""
     config_manager = ConfigManager(
         store=VespaConfigStore(
             backend_url="http://localhost", backend_port=info["http_port"]
         )
     )
     service_urls = dict(ALL_EMBEDDING_SERVICES)
-    service_urls["colbert_pylate"] = pylate_url
+    service_urls[TEXT_SERVICE] = text_embedder_url
     config_manager.set_system_config(
         SystemConfig(
             backend_url="http://localhost",
@@ -792,7 +796,9 @@ def _set_search_rewrite(config_manager: ConfigManager, tenant_id: str, on: bool)
     )
 
 
-CORPUS_SCHEMAS = ("document_text", "lateon_mv")
+CORPUS_SCHEMAS = tuple(
+    _SHIPPED_PROFILE_DATA[name]["schema_name"] for name in RETRIEVAL_PROFILES
+)
 
 
 def _tenant_backend(config_manager: ConfigManager, tenant_id: str):
@@ -811,12 +817,12 @@ def _tenant_backend(config_manager: ConfigManager, tenant_id: str):
 
 
 @pytest.fixture(scope="module")
-def retrieval_config_manager(retrieval_vespa, pylate_server):
-    return _retrieval_config_manager(retrieval_vespa, pylate_server)
+def retrieval_config_manager(retrieval_vespa, text_embedder_url):
+    return _retrieval_config_manager(retrieval_vespa, text_embedder_url)
 
 
 @pytest.fixture(scope="module")
-def seeded_corpus(retrieval_config_manager, pylate_server):
+def seeded_corpus(retrieval_config_manager, text_embedder_url):
     """The two documents, in every schema this module's tenants search.
 
     Fed through the tenant's own ingestion backend, so the tenant-scoped
@@ -834,8 +840,7 @@ def seeded_corpus(retrieval_config_manager, pylate_server):
             result = feed_text_documents(
                 backend_client=backend,
                 schema_name=schema,
-                inference_url=pylate_server,
-                model_name=COLBERT_MODEL,
+                inference_url=text_embedder_url,
                 documents=CORPUS,
                 corpus_id=CORPUS_ID,
             )
@@ -1020,19 +1025,21 @@ def _delaying_proxy(upstream: str, delay_s: float):
 
 
 @contextlib.contextmanager
-def _restoring_retrieval_config(retrieval_vespa, pylate_url: str):
-    """Put the module's system config (LateOn at ``pylate_url``) back after a
+def _restoring_retrieval_config(retrieval_vespa, text_embedder_url: str):
+    """Put the module's system config (its text embedder at ``text_embedder_url``) back after a
     test that points its services elsewhere."""
     try:
         yield
     finally:
-        _retrieval_config_manager(retrieval_vespa, pylate_url)
+        _retrieval_config_manager(retrieval_vespa, text_embedder_url)
         _reset_query_encoder_cache()
 
 
-def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: str):
+def _dispatcher_with_colpali_at(
+    retrieval_vespa, text_embedder_url: str, colpali_url: str
+):
     """A dispatcher whose visual document profile encodes at ``colpali_url``."""
-    config_manager = _retrieval_config_manager(retrieval_vespa, pylate_url)
+    config_manager = _retrieval_config_manager(retrieval_vespa, text_embedder_url)
     system_config = config_manager.get_system_config()
     service_urls = dict(system_config.inference_service_urls)
     service_urls[
@@ -1100,11 +1107,11 @@ class TestGroundingSearchIsBounded:
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
 
     async def test_a_hung_leg_is_named_and_the_rest_ground_the_reply(
-        self, retrieval_vespa, pylate_server, seeded_corpus
+        self, retrieval_vespa, text_embedder_url, seeded_corpus
     ):
         with _stub_encoder_service(delay_s=SHIPPED_GROUNDING_BUDGET_S * 20) as stub:
             dispatcher = _dispatcher_with_colpali_at(
-                retrieval_vespa, pylate_server, stub
+                retrieval_vespa, text_embedder_url, stub
             )
             gaps = []
             finished = asyncio.Event()
@@ -1144,12 +1151,12 @@ class TestGroundingSearchIsBounded:
         )
 
     async def test_concurrent_dispatches_all_return_at_the_budget(
-        self, retrieval_vespa, pylate_server, seeded_corpus
+        self, retrieval_vespa, text_embedder_url, seeded_corpus
     ):
         concurrency = 4
         with _stub_encoder_service(delay_s=SHIPPED_GROUNDING_BUDGET_S * 20) as stub:
             dispatcher = _dispatcher_with_colpali_at(
-                retrieval_vespa, pylate_server, stub
+                retrieval_vespa, text_embedder_url, stub
             )
             barrier = asyncio.Barrier(concurrency)
 
@@ -1172,18 +1179,18 @@ class TestGroundingSearchIsBounded:
         )
 
     async def test_two_stalled_encoders_cost_one_stall(
-        self, retrieval_vespa, pylate_server, seeded_corpus
+        self, retrieval_vespa, text_embedder_url, seeded_corpus
     ):
-        """The legs encoding through ColPali and through PyLate stall
-        together: one stall's time if the fan-out runs them in parallel, two
+        """The legs encoding through ColPali and through the text embedder
+        stall together: one stall's time if the fan-out runs them in parallel, two
         if it ran them in turn."""
         stall_s = 2.0
         with (
             _stub_encoder_service(delay_s=stall_s) as colpali,
-            _delaying_proxy(pylate_server, stall_s) as pylate,
-            _restoring_retrieval_config(retrieval_vespa, pylate_server),
+            _delaying_proxy(text_embedder_url, stall_s) as embedder,
+            _restoring_retrieval_config(retrieval_vespa, text_embedder_url),
         ):
-            dispatcher = _dispatcher_with_colpali_at(retrieval_vespa, pylate, colpali)
+            dispatcher = _dispatcher_with_colpali_at(retrieval_vespa, embedder, colpali)
             # Builds this dispatcher's search agents and encoder clients.
             await dispatcher._execute_search_task(
                 BEEKEEPING_QUERY,
@@ -1287,7 +1294,11 @@ class TestEnsembleFanOutCost:
         return durations
 
     async def test_fan_out_cost_is_paid_in_parallel_and_fits_the_budget(
-        self, retrieval_vespa, retrieval_config_manager, pylate_server, seeded_corpus
+        self,
+        retrieval_vespa,
+        retrieval_config_manager,
+        text_embedder_url,
+        seeded_corpus,
     ):
         dispatcher = _dispatcher(retrieval_config_manager)
 
@@ -1314,16 +1325,17 @@ class TestEnsembleFanOutCost:
         one_leg = await self._time_search(dispatcher, RETRIEVAL_PROFILES[:1], self.RUNS)
         two_legs = await self._time_search(dispatcher, RETRIEVAL_PROFILES, self.RUNS)
 
-        with _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as stub:
-            delayed = _dispatcher_with_colpali_at(retrieval_vespa, pylate_server, stub)
+        with (
+            _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as colpali,
+            _delaying_proxy(text_embedder_url, self.STALLED_LEG_DELAY_S) as embedder,
+            _restoring_retrieval_config(retrieval_vespa, text_embedder_url),
+        ):
+            delayed = _dispatcher_with_colpali_at(retrieval_vespa, embedder, colpali)
             # The legs it is compared against are timed warm, so this one is
             # too: the first call builds this dispatcher's search agents and
-            # encoder clients.
+            # encoder clients, on another query so the timed one is encoded.
             await delayed._resolve_answer_search_results(
-                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
-            )
-            grounding = await delayed._resolve_answer_search_results(
-                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                BEEKEEPING_QUERY, TENANT_FANOUT, None, top_k=10
             )
             # Timed as the legs it is compared against are: the search alone,
             # without the grounding plan that precedes it.
@@ -1335,6 +1347,9 @@ class TestEnsembleFanOutCost:
                 enrichment={"profiles": list(FANOUT_PROFILES)},
             )
             stalled_fan_out = time.perf_counter() - started
+            grounding = await delayed._resolve_answer_search_results(
+                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+            )
         _reset_query_encoder_cache()
         assert [hit["id"] for hit in stalled["results"]] == [
             HARBOUR_ID,
@@ -1351,24 +1366,22 @@ class TestEnsembleFanOutCost:
             f"  2 profiles warm (ensemble) n={self.RUNS} "
             f"min={min(two_legs):.3f} max={max(two_legs):.3f}\n"
             f"  2 profiles cold (ensemble) {cold_two_legs[0]:.3f}\n"
-            f"  {len(FANOUT_PROFILES)} profiles, ColPali leg stalled "
+            f"  {len(FANOUT_PROFILES)} profiles, both encoders stalled "
             f"{self.STALLED_LEG_DELAY_S}s: "
             f"{stalled_fan_out:.3f}\n"
             f"  profiles: {', '.join(FANOUT_PROFILES)}\n"
             f"  shipped budget: {SHIPPED_GROUNDING_BUDGET_S}s"
         )
 
-        # A leg stalled for STALLED_LEG_DELAY_S delays the ensemble by that
-        # stall and not by the stall plus the healthy legs' work: the fan-out
-        # is paid in parallel. The lower bound proves the stalled leg was
-        # awaited rather than skipped.
+        # The ColPali leg and the text embedder's legs each stall for
+        # STALLED_LEG_DELAY_S: one stall when the fan-out is paid in parallel,
+        # at least two when the legs run in turn. The lower bound proves the
+        # stalled legs were awaited rather than skipped.
         assert (
-            self.STALLED_LEG_DELAY_S
-            <= stalled_fan_out
-            < self.STALLED_LEG_DELAY_S + 2 * max(two_legs)
+            self.STALLED_LEG_DELAY_S <= stalled_fan_out < 1.5 * self.STALLED_LEG_DELAY_S
         ), (
-            f"fan-out {stalled_fan_out:.3f}s with a "
-            f"{self.STALLED_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
+            f"two encoders stalled {self.STALLED_LEG_DELAY_S}s each, the "
+            f"fan-out took {stalled_fan_out:.3f}s"
         )
         assert grounding.degraded_profiles == tuple(
             (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES

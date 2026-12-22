@@ -1,7 +1,7 @@
 """Agent memory writes that run after the response, off the event loop.
 
 ``remember_success`` / ``remember_failure`` reach Mem0's ``add``: an embed on
-the shared DenseOn server and a vector insert. A request hands them to the one
+the shared text embedder and a vector insert. A request hands them to the one
 process-wide :class:`BackgroundMemoryWriter` instead of waiting for them.
 """
 

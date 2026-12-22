@@ -114,25 +114,30 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 9. **Code Processing** - tree-sitter AST-aware chunking of source files (`CodeSegmentationStrategy`) with ColBERT multi-vector embeddings (`CodeTextEmbeddingStrategy`)
 10. **Backend Ingestion** - Feed documents to Vespa search
 
-Required transcription failures stop the pipeline before embedding or feed and
-leave the Redis job failed and eligible for resubmission. A video without an
-audio stream produces an empty transcript successfully.
+Required transcription failures stop the pipeline before embedding or feed. An
+unreachable speech or voice detection service leaves the Redis job `retrying`
+until the reaper completes or dead-letters it; any other failure ends it
+`failed` and eligible for resubmission. A video without an audio stream produces
+an empty transcript successfully.
 
 Text, source code and audio transcripts are embedded in model-sized windows:
-the served ColBERT model reports the character spans it encodes whole (for
-pplx-embed, `document_text_pplx`, the client cuts windows of at most 6,000
-characters), and each span becomes its own document carrying `chunk_index`,
+EmbeddingGemma 2 takes pieces of at most 1,300 characters (a code chunk whole,
+up to 6,000), pplx-embed (`document_text_pplx`) pieces of at most 6,000, both cut
+by the client at whole words, and the served ColBERT model reports the
+character spans it encodes whole. Each span becomes its own document carrying `chunk_index`,
 `chunk_count`, `chunk_start` and `chunk_end` alongside its slice of the text.
 All windows of one source share that source's identity field, and the
-`document_text_semantic`, `document_text_pplx`, `lateon_mv`, `code_lateon_mv`
-and `audio_clap_semantic` profiles resolve results at source granularity, so a
-search returns one hit per source with its matched windows. Each span is re-tokenized on its own and shortened until the encoder
-takes it whole, and a reply whose spans leave a gap, overlap or stop short of
+`document_text_embeddinggemma2_sv`, `document_text_semantic`,
+`document_text_pplx`, `lateon_mv`, `code_embeddinggemma2_sv`, `code_lateon_mv`,
+`audio_clap_embeddinggemma2` and `audio_clap_semantic` profiles resolve results at source granularity, so a
+search returns one hit per source with its matched windows. A ColBERT span is
+re-tokenized on its own and shortened until the encoder takes it whole, and a reply whose spans leave a gap, overlap or stop short of
 the text fails the document.
 
 A document's text pieces also carry where they sit in the document
 (`ingestion/document_text.py`), in the `page_number` and `section_headings`
-fields of the `document_text`, `document_text_pplx` and `lateon_mv` schemas
+fields of the `document_text_embeddinggemma2_sv`, `document_text`, `document_text_pplx`
+and `lateon_mv` schemas
 (`section_headings` is searched with BM25). `page_number` is the 1-based page of the
 piece's first character and `page_count` the document's page count; a text or
 markdown file is one page. `section_headings` is the heading chain in effect
@@ -496,10 +501,10 @@ sequenceDiagram
 **Embedding Processing Types** (selected by which key `video_data` carries, checked in `generate_embeddings()`):
 
 - **Frame/Chunk/Window** (`_process_multi_documents` / `_process_single_document`, default path): ColPali multi-vector per frame, ColQwen multi-vector per chunk, or EmbeddingGemma 2 single-vector per chunk — dispatch is by `storage_mode` (`multi_doc` vs `single_doc`), not a `processing_type` field. A document for a segment with a time range stores as `audio_transcript` the transcript segments that overlap the range (`spoken_between`); a frame's document stores the whole transcript
-- **Document ColBERT** (`document_files` present → `_process_document_segments`): ColBERT 128-dim per-token multi-vector for text documents
+- **Document text** (`document_files` present → `_process_document_segments`): one vector per text piece with EmbeddingGemma 2 (768-dim) or pplx-embed (1,024 8-bit values), or ColBERT 128-dim per-token multi-vector, by the profile's `model_loader`. Each piece is embedded behind its context line (file name and headings): in the title of EmbeddingGemma 2's document prompt, ahead of the text for the others
 - **Document Visual ColPali** (`document_pages` present → `_process_document_visual_segments`): ColPali (Tomoro ColQwen3) 320-dim per-patch multi-vector for PDF pages rendered to images (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`)
-- **Code ColBERT** (`code_files` present → `_process_code_segments`): LateOn-Code-edge 48-dim per-token multi-vector for source-code chunks (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
-- **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector + ColBERT 128-dim semantic multi-vector for audio content. The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no semantic tensor, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
+- **Code** (`code_files` present → `_process_code_segments`): one EmbeddingGemma 2 vector per source-code chunk, embedded behind its file and chunk name, or LateOn-Code-edge 48-dim per-token multi-vector (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
+- **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector, plus one EmbeddingGemma 2 vector (768-dim) or ColBERT 128-dim multi-vector per transcript window. An `embeddinggemma2` profile whose `modalities` include `audio` embeds the sound itself instead (`_process_omni_audio_segments`). The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no `semantic_embedding`, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
 
 Every path feeds through `FeedBatches`: a source's documents go to the backend
 `FEED_BATCH_SIZE` (50) at a time, so a source that becomes many documents (a
@@ -712,8 +717,8 @@ flowchart TB
 
 After `VideoIngestionPipeline` finishes feeding content to Vespa, the ingestion router (`libs/runtime/cogniverse_runtime/routers/ingestion.py`) runs a per-segment KG extraction pass against every text-emitting result it produced. Two functions drive it:
 
-- `_iter_segments_for_graph(processing_results, source_doc_id) -> Iterator[SegmentRecord]` — yields one record per Whisper transcript segment, VLM keyframe description, OCR/caption block, and document file. Each `SegmentRecord` carries `text` plus a `segment_anchor: Mention` with the timestamps the upstream processor produced.
-- `_extract_graph_per_segment(processing_results, source_doc_id, tenant_id, config_manager, on_progress) -> dict` — splits every segment into text pieces of at most 2,000 characters (`doc_extractor.split_text`) and extracts in two passes over the pieces: names `_KG_NAMES_CONCURRENCY` at a time, then claims `_KG_CLAIMS_CONCURRENCY` at a time. `on_progress` is called after each finished piece; a failed name piece or a cancellation starts no further piece. Pass 1 calls `DocExtractor.extract_entities_from_text(...)` for every piece (no cross-piece dependency) on the GLiNER service the job's `SystemConfig.inference_service_urls["gliner"]` names — a missing entry fails the stage; the coreference prior pool is then reconstructed in segment order, so segment N sees the entity names from segments 0..N-1 exactly as the serial path did; pass 2 calls `DocExtractor.extract_claims_from_text(..., segment_entities=<pass-1 result>, prior_entities=<0..N-1 pool>)` only for transcript, document, and code segments, while VLM and OCR segments still contribute entity anchors and back-refs. It accumulates `ExtractionResult` (anchored `Node.mentions: List[Mention]` + SPO `Edge` rows from `ClaimExtractor`) in segment order, runs `CrossModalLinker.link()` to add `same_as` edges across modalities, `GraphManager.upsert()`s the merged result, then PATCHes per-segment back-refs (`entity_ids` / `relation_ids` / `claim_ids` arrays) onto the corresponding content documents.
+- `_iter_segments_for_graph(processing_results, source_doc_id) -> Iterator[SegmentRecord]` — yields one record per transcript span, VLM description, OCR/caption block, and document file. Each `SegmentRecord` carries `text` plus a `segment_anchor: Mention`. A video's Whisper text is cut along the segments its content documents `<video_id>_seg_<index>` are indexed as — a chunk's start/end (`single_vector_processing` segments, or `video_chunks`) or a keyframe's one-second window — and anchored at that index; text spoken across two overlapping chunks lies in both. A chunk's description is anchored at the chunk's index and time range, a keyframe's description and OCR at `frame_<frame id>` and the keyframe timestamp. Without video segments each Whisper segment is anchored `seg_<i>`.
+- `_extract_graph_per_segment(processing_results, source_doc_id, tenant_id, config_manager, on_progress) -> dict` — splits every segment into text pieces of at most 2,000 characters (`doc_extractor.split_text`) and extracts in two passes over the pieces: names `_KG_NAMES_CONCURRENCY` at a time, then claims `_KG_CLAIMS_CONCURRENCY` at a time. `on_progress` is called after each finished piece; a failed name piece or a cancellation starts no further piece. Pass 1 calls `DocExtractor.extract_entities_from_text(...)` for every piece (no cross-piece dependency) on the GLiNER service the job's `SystemConfig.inference_service_urls["gliner"]` names — a missing entry fails the stage; the coreference prior pool is then reconstructed in segment order, so segment N sees the entity names from segments 0..N-1 exactly as the serial path did; pass 2 calls `DocExtractor.extract_claims_from_text(..., segment_entities=<pass-1 result>, prior_entities=<0..N-1 pool>)` only for transcript, document, and code segments, while VLM and OCR segments still contribute entity anchors and back-refs. It accumulates `ExtractionResult` (anchored `Node.mentions: List[Mention]` + SPO `Edge` rows from `ClaimExtractor`) in segment order, runs `CrossModalLinker.link()` to add `same_as` edges across modalities, adds a node for every end of a claim the name pass did not find, back-referenced on every segment holding such a claim, `GraphManager.upsert()`s the merged result, then `_write_backrefs_to_content` PATCHes the back-refs (`entity_ids` / `relation_ids` / `claim_ids` arrays) onto the content documents: a video segment id maps to the chunk or keyframe document it lies in (`_content_document_indexes`); a transcript segment of a recording cut into 10 s windows maps to every window its speech overlaps; in a text the embedding stage cut into windows (a document file, an audio transcript) each id is placed on its own — an entity on every window whose text names it (any run of words `normalize_name` maps to its id), a relation or claim on every window its evidence span overlaps — by the windows the embedding stage reports. The ids of one document are merged into one update; segments no content document holds, and ids no window's text holds, are named in a warning. Code and page-image ingests yield no graph segments.
 
 Key product knobs:
 
@@ -1063,6 +1068,8 @@ have had (`<video_id>_seg_<index>` for a video segment,
 feed rejection), `error_type` the type of the root of the error's cause chain
 (`HTTPError`, `ValueError`, `FeedRejected`, ...) and `error` the error.
 
+For a text document or an audio file, `metadata["windows"]` lists the document built for each window as `fed_window(id, source, start, end)` — `{id, source, start, end}`, `source` the file's `document_id` or `audio_id` — and `metadata["window_unit"]` says whether the spans are character offsets of the file's text or transcript (`WINDOW_CHARACTERS`) or seconds of the recording (`WINDOW_SECONDS`). The graph stage places back-references by them.
+
 When an embedding stage runs, its result must contain the non-negative integer
 fields `total_documents`, `documents_processed`, and `documents_fed`, plus an
 `errors` list of such records, each with non-empty string fields. Processed documents
@@ -1110,16 +1117,16 @@ ffprobe failures in chunk extraction raise `RuntimeError` with the video path an
 which key is present in `video_data`, checked in this order):
 
 - `_process_document_visual_segments()` - `document_pages` present: ColPali multi-vector page-image embeddings for PDF pages
-- `_process_document_segments()` - `document_files` present: ColBERT 128-dim per-token multi-vector embeddings for text documents
-- `_process_code_segments()` - `code_files` present: LateOn-Code-edge 48-dim per-token multi-vector embeddings for source-code chunks
-- `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic + ColBERT 128-dim semantic dual embeddings for audio
+- `_process_document_segments()` - `document_files` present: one vector per text piece (EmbeddingGemma 2, pplx-embed) or ColBERT per-token multi-vector embeddings
+- `_process_code_segments()` - `code_files` present: one EmbeddingGemma 2 vector or LateOn-Code-edge per-token multi-vector embeddings per source-code chunk
+- `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic plus EmbeddingGemma 2 or ColBERT transcript embeddings for audio
 - `_process_single_document()` / `_process_multi_documents()` - fallback for frame/chunk/window segments, chosen by `storage_mode`
 
 **Required Profile Config Keys** (enforced by `EmbeddingGeneratorImpl.__init__`):
 
 - `embedding_model` - Model identifier for the loader (required, raises `ValueError` if missing)
 - `model_loader` - Selects the loader class in `ModelLoaderFactory` (required, raises `ValueError` if missing)
-- `semantic_model` - Secondary model for the `colbert` model_loader (e.g., `lightonai/LateOn`)
+- `semantic_model` - The transcript model of an audio profile whose `embedding_model` is CLAP (e.g., `google/embeddinggemma-2`)
 
 `embedding_type` is validated separately, at profile-registration time, by
 `ProfileValidator._validate_embedding_type` (`libs/core/cogniverse_core/validation/profile_validator.py`)
@@ -1762,7 +1769,7 @@ These plain classes back the processors above and are not auto-discovered by
   | image, document visual | — | no evaluation corpus |
 
   Pooling cut the backend search p50 (frame `default` 45 → 26 → 22 ms), but not enough to outweigh the binary-strategy loss.
-- `resolve_served_model_id(...)` (`served_model.py`) — returns the model id an OpenAI-compatible `/v1` endpoint serves, used by `VLMDescriptor` and `AudioProcessor`'s remote path. The remote services scale to zero, so discovery retries a cold endpoint until the service spec's `boot_deadline_seconds`, caches the answer per process per endpoint, and raises `ServedModelUnavailable` naming the endpoint when the budget runs out or the endpoint answers a status waiting cannot repair.
+- `resolve_served_model_id(...)` (`served_model.py`) — returns the model id an OpenAI-compatible `/v1` endpoint serves, used by `VLMDescriptor` and `AudioProcessor`'s remote path. The remote services scale to zero, so discovery retries a cold endpoint until the service spec's `boot_deadline_seconds`, caches the answer per process per endpoint, and raises `ServedModelUnavailable` naming the endpoint when the budget runs out — caused by the last transport or HTTP error, so an outage leaves the ingest retryable — or the endpoint answers a status waiting cannot repair.
 - `EmbeddingGeneratorFactory` (`embedding_generator/embedding_generator_factory.py`) — exposes `create_embedding_generator(...)`, the factory function used to construct `EmbeddingGeneratorImpl`.
 - `BackendFactory` (`embedding_generator/backend_factory.py`) — `BackendFactory.create(backend_type, tenant_id, config, ...)` builds the `IngestionBackend` (Vespa) client fed to `EmbeddingGeneratorImpl`.
 

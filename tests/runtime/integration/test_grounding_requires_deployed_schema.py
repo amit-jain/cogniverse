@@ -45,7 +45,7 @@ from cogniverse_synthetic.utils.profile_servability import (
 )
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.vespa_docker import VespaDockerManager
-from tests.utils.vespa_test_helpers import feed_text_documents
+from tests.utils.vespa_test_helpers import TEXT_SERVICE, feed_text_documents
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
@@ -56,15 +56,15 @@ _SHIPPED_PROFILE_DATA = json.loads(
 
 # Two shipped document profiles that share one embedding service, so the only
 # difference between them in this module is whether their schema is deployed.
-DEPLOYED_PROFILE, UNDEPLOYED_PROFILE = sorted(
+# Both hold the text embedder's vectors, so either is fed the same text.
+UNDEPLOYED_PROFILE, DEPLOYED_PROFILE = sorted(
     name
     for name, data in _SHIPPED_PROFILE_DATA.items()
     if str(data.get("type") or "").lower() == "document"
-    and (data.get("inference_services") or {}).get("embedding") == "colbert_pylate"
+    and (data.get("inference_services") or {}).get("embedding") == TEXT_SERVICE
 )
 DEPLOYED_SCHEMA = _SHIPPED_PROFILE_DATA[DEPLOYED_PROFILE]["schema_name"]
 UNDEPLOYED_SCHEMA = _SHIPPED_PROFILE_DATA[UNDEPLOYED_PROFILE]["schema_name"]
-COLBERT_MODEL = _SHIPPED_PROFILE_DATA[DEPLOYED_PROFILE]["embedding_model"]
 
 TENANT_PARTIAL = "grounding_deploy_partial"
 TENANT_NONE = "grounding_deploy_none"
@@ -136,7 +136,7 @@ def deploy_vespa():
         manager.stop_container(info)
 
 
-def _config_manager(info, pylate_url: str) -> ConfigManager:
+def _config_manager(info, text_embedder_url: str) -> ConfigManager:
     """Both profiles configured, both embedding services resolved."""
     config_manager = ConfigManager(
         store=VespaConfigStore(
@@ -147,11 +147,11 @@ def _config_manager(info, pylate_url: str) -> ConfigManager:
         SystemConfig(
             backend_url="http://localhost",
             backend_port=info["http_port"],
-            inference_service_urls={"colbert_pylate": pylate_url},
+            inference_service_urls={TEXT_SERVICE: text_embedder_url},
         )
     )
     for tenant_id in (TENANT_PARTIAL, TENANT_NONE, TENANT_REWRITE):
-        for name in (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE):
+        for name in (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE):
             config_manager.add_backend_profile(
                 BackendProfileConfig.from_dict(name, _SHIPPED_PROFILE_DATA[name]),
                 tenant_id=tenant_id,
@@ -178,15 +178,16 @@ def _tenant_backend(config_manager: ConfigManager, tenant_id: str):
     )
 
 
-def _deploy_and_feed(config_manager, tenant_id: str, schema: str, pylate_url: str):
+def _deploy_and_feed(
+    config_manager, tenant_id: str, schema: str, text_embedder_url: str
+):
     """Deploy one schema through the production path and feed the corpus."""
     backend = _tenant_backend(config_manager, tenant_id)
     backend.schema_registry.deploy_schemas(tenant_id, [schema])
     result = feed_text_documents(
         backend_client=backend,
         schema_name=schema,
-        inference_url=pylate_url,
-        model_name=COLBERT_MODEL,
+        inference_url=text_embedder_url,
         documents=CORPUS,
         corpus_id=CORPUS_ID,
     )
@@ -199,16 +200,16 @@ def _deploy_and_feed(config_manager, tenant_id: str, schema: str, pylate_url: st
 
 
 @pytest.fixture(scope="module")
-def partially_deployed(deploy_vespa, pylate_server):
+def partially_deployed(deploy_vespa, text_embedder_url):
     """One of each tenant's two profiles has its schema deployed and fed.
 
     ``TENANT_REWRITE`` is seeded the same way and never deployed further, so
     the test that reads it owns its state whatever the other tests do to
     ``TENANT_PARTIAL``.
     """
-    config_manager = _config_manager(deploy_vespa, pylate_server)
-    _deploy_and_feed(config_manager, TENANT_PARTIAL, DEPLOYED_SCHEMA, pylate_server)
-    _deploy_and_feed(config_manager, TENANT_REWRITE, DEPLOYED_SCHEMA, pylate_server)
+    config_manager = _config_manager(deploy_vespa, text_embedder_url)
+    _deploy_and_feed(config_manager, TENANT_PARTIAL, DEPLOYED_SCHEMA, text_embedder_url)
+    _deploy_and_feed(config_manager, TENANT_REWRITE, DEPLOYED_SCHEMA, text_embedder_url)
     return config_manager
 
 
@@ -225,7 +226,7 @@ def _dispatcher(config_manager: ConfigManager) -> AgentDispatcher:
 @pytest.mark.asyncio
 class TestGroundingSkipsProfilesWithoutADeployedSchema:
     async def test_only_the_deployed_profile_is_servable_and_searched(
-        self, partially_deployed, pylate_server
+        self, partially_deployed, text_embedder_url
     ):
         """Both profiles resolve their encoder; only one has a schema.
 
@@ -239,8 +240,8 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             (row.name, row.state)
             for row in tenant_profile_servability(partially_deployed, TENANT_PARTIAL)
         ] == [
-            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
             (UNDEPLOYED_PROFILE, PROFILE_SCHEMA_NOT_DEPLOYED),
+            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
         ]
         assert [
             name
@@ -269,20 +270,20 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
         assert [hit["id"] for hit in grounding.hits] == [KILN_ID, CANAL_ID]
 
         _deploy_and_feed(
-            partially_deployed, TENANT_PARTIAL, UNDEPLOYED_SCHEMA, pylate_server
+            partially_deployed, TENANT_PARTIAL, UNDEPLOYED_SCHEMA, text_embedder_url
         )
 
         assert [
             (row.name, row.state)
             for row in tenant_profile_servability(partially_deployed, TENANT_PARTIAL)
         ] == [
-            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
             (UNDEPLOYED_PROFILE, PROFILE_SERVABLE),
+            (DEPLOYED_PROFILE, PROFILE_SERVABLE),
         ]
 
         plan = await dispatcher._grounding_plan(KILN_QUERY, TENANT_PARTIAL, {}, None)
         assert plan == GroundingPlan(
-            (), (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE), GROUNDING_SEARCHED
+            (), (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE), GROUNDING_SEARCHED
         )
 
         grounding = await dispatcher._resolve_answer_search_results(
@@ -291,7 +292,7 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
         assert grounding.envelope() == {
             "state": GROUNDING_SEARCHED,
             "modalities": [],
-            "profiles": [DEPLOYED_PROFILE, UNDEPLOYED_PROFILE],
+            "profiles": [UNDEPLOYED_PROFILE, DEPLOYED_PROFILE],
             "degraded_profiles": [],
             "degraded_query_rewrite": None,
             "undeployed_profiles": [],
@@ -310,7 +311,7 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             (),
             (),
             GROUNDING_NO_DEPLOYED_SCHEMA_FOR_PROFILE,
-            (DEPLOYED_PROFILE, UNDEPLOYED_PROFILE),
+            (UNDEPLOYED_PROFILE, DEPLOYED_PROFILE),
         )
 
         grounding = await dispatcher._resolve_answer_search_results(
@@ -322,13 +323,13 @@ class TestGroundingSkipsProfilesWithoutADeployedSchema:
             "profiles": [],
             "degraded_profiles": [],
             "degraded_query_rewrite": None,
-            "undeployed_profiles": [DEPLOYED_PROFILE, UNDEPLOYED_PROFILE],
+            "undeployed_profiles": [UNDEPLOYED_PROFILE, DEPLOYED_PROFILE],
             "result_count": 0,
         }
         assert grounding.nothing_to_search is True
         assert grounding.unanswerable_text(TENANT_NONE) == (
             f"Tenant {TENANT_NONE} has no deployed search schema for its "
-            f"profiles ({DEPLOYED_PROFILE}, {UNDEPLOYED_PROFILE}), so there is "
+            f"profiles ({UNDEPLOYED_PROFILE}, {DEPLOYED_PROFILE}), so there is "
             "nothing to search for this request."
         )
 

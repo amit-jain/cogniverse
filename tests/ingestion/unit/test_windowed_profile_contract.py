@@ -113,6 +113,9 @@ def test_windowing_profiles_declare_source_granularity_and_chunk_fields(
         "audio_embeddinggemma2": ("source", chunk_seconds, "audio_id"),
         "document_text_semantic": ("source", chunk_ints, "document_id"),
         "document_text_pplx": ("source", chunk_ints, "document_id"),
+        "document_text_embeddinggemma2_sv": ("source", chunk_ints, "document_id"),
+        "audio_clap_embeddinggemma2": ("source", chunk_ints, "audio_id"),
+        "code_embeddinggemma2_sv": ("source", chunk_ints, "code_id"),
         "lateon_mv": ("source", chunk_ints, "text_id"),
         "code_lateon_mv": ("source", chunk_ints, "code_id"),
     }

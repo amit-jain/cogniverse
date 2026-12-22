@@ -13,7 +13,12 @@ import pytest
 
 from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
 
-pytestmark = [pytest.mark.requires_models, pytest.mark.slow, pytest.mark.integration]
+pytestmark = [
+    pytest.mark.requires_inference("colbert_pylate"),
+    pytest.mark.requires_models,
+    pytest.mark.slow,
+    pytest.mark.integration,
+]
 
 
 @pytest.fixture(scope="module")

@@ -1049,6 +1049,7 @@ class VespaBackend(Backend):
         self,
         schema_definitions: List[Dict[str, Any]],
         allow_schema_removal: bool = False,
+        restoring: bool = False,
     ) -> bool:
         """
         Deploy multiple schemas together.
@@ -1074,6 +1075,10 @@ class VespaBackend(Backend):
                 and survivor reconstruction remain mandatory. Defaults to
                 False — an operator who actually wants to remove a schema must
                 opt in explicitly.
+            restoring: When True, the package undoes a deploy whose
+                registration failed, and passes the Vespa
+                ``paged-setting-removal`` validation override: a vector the
+                undone deploy moved to disk goes back in memory.
 
         Returns:
             True if successful, False otherwise
@@ -1294,7 +1299,9 @@ class VespaBackend(Backend):
 
                 try:
                     generation = self._deploy_package(
-                        app_package, allow_schema_removal=allow_schema_removal
+                        app_package,
+                        allow_schema_removal=allow_schema_removal,
+                        allow_paged_removal=restoring,
                     )
                 except DeploymentLeaseLost as lost:
                     raise BackendDeploymentError(
@@ -1358,6 +1365,7 @@ class VespaBackend(Backend):
         app_package,
         allow_field_type_change: bool = False,
         allow_schema_removal: bool = False,
+        allow_paged_removal: bool = False,
     ) -> int:
         """Activate ``app_package`` while holding the deployment lease.
 
@@ -1371,6 +1379,7 @@ class VespaBackend(Backend):
                 app_package,
                 allow_field_type_change,
                 allow_schema_removal,
+                allow_paged_removal,
                 fence=None if lease is None else lease.ensure_owned,
             )
 
@@ -1379,6 +1388,7 @@ class VespaBackend(Backend):
         app_package,
         allow_field_type_change: bool = False,
         allow_schema_removal: bool = False,
+        allow_paged_removal: bool = False,
         fence=None,
     ) -> int:
         """
@@ -1392,6 +1402,8 @@ class VespaBackend(Backend):
                 cluster currently has — without this, partial deploys (e.g., adding a
                 single tenant schema) get rejected because Vespa interprets the missing
                 schemas as a destructive removal.
+            allow_paged_removal: If True, adds validation override for taking
+                ``paged`` off a field, which loads its values into memory.
             fence: Runs before every prepare-and-activate attempt and raises
                 to abandon the deploy once the deployment lease is lost.
 
@@ -1407,7 +1419,7 @@ class VespaBackend(Backend):
         from vespa.package import Validation, ValidationID
 
         # Add validation overrides if requested
-        if allow_field_type_change or allow_schema_removal:
+        if allow_field_type_change or allow_schema_removal or allow_paged_removal:
             from datetime import datetime, timedelta
 
             # Set validation until 7 days from now. Vespa treats the date as an
@@ -1436,6 +1448,15 @@ class VespaBackend(Backend):
                             "Required when deploy_schemas() merges existing schemas "
                             "from SchemaRegistry but the registry is incomplete."
                         ),
+                    )
+                )
+
+            if allow_paged_removal:
+                app_package.validations.append(
+                    Validation(
+                        validation_id=ValidationID.pagedSettingRemoval,
+                        until=until_date,
+                        comment="Undo a deploy whose registration failed",
                     )
                 )
 
@@ -1903,7 +1924,7 @@ class VespaBackend(Backend):
                 f"fields via put_document_fields"
             )
         mapping = DocumentFieldMapping.from_dict(mapping_cfg)
-        return self._conditional_update_fields(
+        return self.conditional_update_document_fields(
             document.id,
             document.to_schema_fields(mapping),
             condition=condition,
@@ -1912,7 +1933,7 @@ class VespaBackend(Backend):
             create=create,
         )
 
-    def _conditional_update_fields(
+    def conditional_update_document_fields(
         self,
         document_id: str,
         fields: Dict[str, Any],

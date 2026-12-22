@@ -800,7 +800,8 @@ class TestTenantItems:
         assert chosen["video"] == defaults["video"]["profile"]
         assert chosen["audio"] == defaults["audio"]["profile"]
         assert chosen["image"] == defaults["image"]["profile"]
-        assert profiles[chosen["document"]]["schema_name"] == "document_text"
+        assert chosen["code"] == defaults["code"]["profile"]
+        assert [chosen["document"]] == defaults["document"]["beside"]
 
     def test_the_notes_tenant_holds_the_notes_and_nothing_else(self):
         local = corpus.local_media(MANIFEST, Path("/cache"))
@@ -809,7 +810,9 @@ class TestTenantItems:
         notes = items[corpus.TENANT_NOTES]
         assert [item.name for item in notes] == _names("notes")
         assert {item.source for item in notes} == {"document"}
-        assert corpus.tenant_base_schemas(CONFIG, ("document",)) == ["document_text"]
+        assert corpus.tenant_base_schemas(CONFIG, ("document",)) == [
+            "document_text_embeddinggemma2_sv"
+        ]
 
     def test_the_mixed_tenant_holds_every_uploaded_item_once(self):
         local = corpus.local_media(MANIFEST, Path("/cache"))

@@ -44,7 +44,7 @@ def _hung_embedding_server():
 
 
 def test_remote_timeout_keeps_request_context_and_redacts_secret():
-    spec = get_inference_service_spec("denseon")
+    spec = get_inference_service_spec("vllm_omni_embed")
     token = "socket-timeout-secret"
 
     with _hung_embedding_server() as (base_url, requests_seen):
@@ -62,8 +62,8 @@ def test_remote_timeout_keeps_request_context_and_redacts_secret():
             "/v1/embeddings",
             f"Bearer {token}",
             {
-                "model": "lightonai/DenseOn",
-                "input": ["document: Marie Curie discovered radium."],
+                "model": "google/embeddinggemma-2",
+                "input": ["title: none | text: Marie Curie discovered radium."],
             },
         )
     ]

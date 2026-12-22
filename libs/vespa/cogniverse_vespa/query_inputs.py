@@ -58,18 +58,22 @@ def tensor_shape(input_type: str) -> TensorShape:
 
 def profile_encoder_encoding(profile_config: Mapping[str, Any]) -> QueryInputEncoding:
     """The shape of the query encoder the search backend builds for the
-    profile: DenseOn for a dense profile, else the profile's model with the
+    profile: the text embedder for a dense profile, else the profile's model with the
     width its ``schema_config.embedding_dim`` declares."""
     from cogniverse_core.common.models.model_loaders import INT8_VECTOR_LOADERS
-    from cogniverse_foundation.inference_specs import get_inference_service_spec
+    from cogniverse_core.query.encoders import is_dense_profile, profile_query_model
+    from cogniverse_foundation.config.text_embedding import (
+        DEFAULT_TEXT_EMBEDDING_MODEL,
+        embedding_service_spec,
+    )
 
     embedding_type = str(profile_config.get("embedding_type") or "").lower()
-    encoder_name = str(profile_config.get("encoder") or "").lower()
-    if embedding_type == "dense" or encoder_name == "denseon":
+    if is_dense_profile(profile_config):
+        model = profile_query_model(profile_config) or DEFAULT_TEXT_EMBEDDING_MODEL
         return QueryInputEncoding(
             service=None,
             multi_vector=False,
-            dim=get_inference_service_spec("denseon").output_dimension,
+            dim=embedding_service_spec(model).output_dimension,
         )
     schema_config = profile_config.get("schema_config") or {}
     return QueryInputEncoding(

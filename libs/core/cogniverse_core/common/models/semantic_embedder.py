@@ -2,7 +2,8 @@
 
 `get_semantic_embedder()` delegates to an OpenAI-compatible `/v1/embeddings`
 endpoint: the caller's URL, else the default the entrypoint configured from
-``COGNIVERSE_SEMANTIC_EMBED_URL`` or ``INFERENCE_SERVICE_URLS["denseon"]``.
+``COGNIVERSE_SEMANTIC_EMBED_URL`` or the ``INFERENCE_SERVICE_URLS`` entry of the
+service that serves ``embedding_model``.
 Inference runs out of process; the caller only holds a lightweight HTTP
 wrapper. With no URL it raises ``SemanticEmbedderNotConfiguredError``; no
 model is loaded in-process.
@@ -18,31 +19,31 @@ import hashlib
 import logging
 import threading
 from collections import OrderedDict
-from typing import List, Mapping, Optional, Union
+from typing import List, Mapping, Optional, Sequence, Union
 
 import numpy as np
 
 from cogniverse_core.common.models.model_loaders import QUERY_ENCODE_TIMEOUT_S
 from cogniverse_foundation.config.inference_auth import inference_headers
+from cogniverse_foundation.config.text_embedding import (
+    DEFAULT_TEXT_EMBEDDING_MODEL,
+    NO_PROMPTS,
+    TEXT_PROMPTS,
+)
 
 logger = logging.getLogger(__name__)
 
 TextsT = Union[str, List[str]]
 
 
-_DEFAULT_REMOTE_MODEL = "lightonai/DenseOn"
-
 _CONFIGURED_REMOTE_URL: Optional[str] = None
 _CONFIGURED_MODEL_NAME: Optional[str] = None
 
-# DenseOn's config_sentence_transformers.json carries
-# prompts={"query": "query: ", "document": "document: "} and the pylate
-# sidecar always applied them plus normalize_embeddings=True. Stock vLLM
-# /v1/embeddings applies neither, so the remote path must restore both
-# client-side or every stored memory vector silently drifts.
-_DENSEON_QUERY_PROMPT = "query: "
-_DENSEON_DOCUMENT_PROMPT = "document: "
-_DENSEON_MODEL_NAME = _DEFAULT_REMOTE_MODEL
+_DENSEON_MODEL_NAME = "lightonai/DenseOn"
+
+# Taken off each proportional cut of a text past the served window, so the cut
+# converges even where the kept part is denser in tokens than the whole.
+_WINDOW_CUT_SHARE = 0.98
 
 _DENSEON_TOKENIZER = None
 _DENSEON_TOKENIZER_LOCK = threading.Lock()
@@ -117,7 +118,7 @@ def _truncate_denseon_input(
     )
 
 
-def _is_denseon_input_overflow_response(response) -> bool:
+def _is_input_overflow_response(response) -> bool:
     if response.status_code != 400:
         return False
     try:
@@ -202,9 +203,8 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
 
     Works against any server that speaks the OpenAI embeddings API shape:
     vLLM (continuous batching, parallel requests), OAI-compat embedding servers,
-    text-embeddings-inference, Infinity. We default to this rather than
-    the same OAI-compat client works whether the
-    runtime points at a dedicated vLLM embed pod or a shared embedding service.
+    text-embeddings-inference, Infinity. Those servers apply neither the
+    model's prompts nor normalization, so both happen here (``TEXT_PROMPTS``).
     """
 
     def __init__(
@@ -212,8 +212,6 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
         base_url: str,
         model: str,
         timeout: float = 60.0,
-        query_prompt: str = _DENSEON_QUERY_PROMPT,
-        document_prompt: str = _DENSEON_DOCUMENT_PROMPT,
         headers: Optional[Mapping[str, str]] = None,
         *,
         _resolved_headers: Optional[Mapping[str, str]] = None,
@@ -223,8 +221,7 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._timeout = timeout
-        self._query_prompt = query_prompt
-        self._document_prompt = document_prompt
+        self._prompts = TEXT_PROMPTS.get(model, NO_PROMPTS)
         if _resolved_headers is not None:
             if headers is not None:
                 raise ValueError("headers and _resolved_headers are mutually exclusive")
@@ -242,14 +239,14 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
     def _close(self) -> None:
         self._session.close()
 
-    def _post_embeddings(self, inputs: list[str], *, timeout: float):
+    def _post(self, path: str, body: dict, *, timeout: float):
         import requests
 
-        url = f"{self._base_url}/v1/embeddings"
+        url = f"{self._base_url}{path}"
         try:
             return self._session.post(
                 url,
-                json={"model": self._model, "input": inputs},
+                json={"model": self._model, **body},
                 headers=self._headers or None,
                 timeout=timeout,
             )
@@ -263,12 +260,44 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
                 f"{self._model} request to {url} failed: {exc}"
             ) from exc
 
+    def _post_embeddings(self, inputs: list[str], *, timeout: float):
+        return self._post("/v1/embeddings", {"input": inputs}, timeout=timeout)
+
+    def _served_tokens(self, text: str, *, timeout: float) -> tuple[int, int]:
+        """The tokens the server counts in ``text``, and its window."""
+        response = self._post("/tokenize", {"prompt": text}, timeout=timeout)
+        response.raise_for_status()
+        payload = response.json()
+        return int(payload["count"]), int(payload["max_model_len"])
+
+    def _cut_to_window(self, text: str, *, timeout: float) -> str:
+        """``text`` cut at its end until the server's window holds it."""
+        tokens, window = self._served_tokens(text, timeout=timeout)
+        if tokens <= window:
+            return text
+        kept, kept_tokens = text, tokens
+        while kept_tokens > window:
+            kept = kept[: int(len(kept) * window / kept_tokens * _WINDOW_CUT_SHARE)]
+            kept_tokens, _ = self._served_tokens(kept, timeout=timeout)
+        logger.warning(
+            "%s input cut from %d chars (%d tokens) to %d chars (%d tokens) for its "
+            "%d-token window",
+            self._model,
+            len(text),
+            tokens,
+            len(kept),
+            kept_tokens,
+            window,
+        )
+        return kept
+
     def encode(
         self,
         texts: TextsT,
         is_query: bool = False,
         convert_to_numpy: bool = True,
         normalize_embeddings: bool = True,
+        titles: Union[str, None, Sequence[Optional[str]]] = None,
         **kwargs,
     ) -> np.ndarray:
         # convert_to_numpy / normalize_embeddings are accepted for
@@ -284,11 +313,14 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
         if not items:
             return np.zeros((0, 0), dtype=np.float32)
 
-        # Restore the sentence-transformers prompt prefix the pylate sidecar
-        # applied. Stock vLLM /v1/embeddings does not, so prepend it here so
-        # the stored/queried vectors match the historical DenseOn embeddings.
-        prompt = self._query_prompt if is_query else self._document_prompt
-        prefixed = [f"{prompt}{text}" for text in items]
+        if is_query:
+            prefixed = [f"{self._prompts.query}{text}" for text in items]
+        else:
+            named = [titles] * len(items) if single or titles is None else titles
+            prefixed = [
+                f"{self._prompts.document_prompt(title)}{text}"
+                for title, text in zip(named, items, strict=True)
+            ]
         url = f"{self._base_url}/v1/embeddings"
 
         # A query is one short string on the search hot path and shares the
@@ -296,9 +328,12 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
         # instance budget.
         timeout = QUERY_ENCODE_TIMEOUT_S if is_query else self._timeout
         resp = self._post_embeddings(prefixed, timeout=timeout)
-        if self._model == _DENSEON_MODEL_NAME and _is_denseon_input_overflow_response(
-            resp
-        ):
+        if _is_input_overflow_response(resp) and self._model != _DENSEON_MODEL_NAME:
+            resp = self._post_embeddings(
+                [self._cut_to_window(text, timeout=timeout) for text in prefixed],
+                timeout=timeout,
+            )
+        elif _is_input_overflow_response(resp):
             truncated_inputs: list[str] = []
             truncation_logs: list[tuple[int, int, int, int, int]] = []
             for text in prefixed:
@@ -390,9 +425,7 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
                 f"{response_context}: embeddings must have non-zero norm"
             )
 
-        # DenseOn was always served with normalize_embeddings=True. Stock
-        # vLLM may not normalize, so always L2-normalize here; it is
-        # idempotent on an already-unit vector and safe if vLLM later does.
+        # Idempotent on the unit vectors a normalizing server returns.
         arr = _l2_normalize(arr)
 
         if single:
@@ -457,7 +490,7 @@ def get_semantic_embedder(
 
     The endpoint is ``remote_url``, else the default the entrypoint
     configured; the model is ``model_name``, else the configured default,
-    else DenseOn. Raises ``SemanticEmbedderNotConfiguredError`` when there is
+    else ``DEFAULT_TEXT_EMBEDDING_MODEL``. Raises ``SemanticEmbedderNotConfiguredError`` when there is
     no endpoint.
     """
     remote_url = remote_url or _CONFIGURED_REMOTE_URL
@@ -466,11 +499,11 @@ def get_semantic_embedder(
             raise ValueError("headers require a remote_url")
         raise SemanticEmbedderNotConfiguredError(
             "No semantic embedder endpoint is configured: set "
-            "COGNIVERSE_SEMANTIC_EMBED_URL or the 'denseon' entry of "
-            "INFERENCE_SERVICE_URLS"
+            "COGNIVERSE_SEMANTIC_EMBED_URL or the INFERENCE_SERVICE_URLS entry of "
+            "the service that serves embedding_model"
         )
     canonical_headers = _resolved_inference_headers(remote_url, headers)
-    model_name = model_name or _CONFIGURED_MODEL_NAME or _DEFAULT_REMOTE_MODEL
+    model_name = model_name or _CONFIGURED_MODEL_NAME or DEFAULT_TEXT_EMBEDDING_MODEL
     authorization = canonical_headers.get("Authorization", "")
     credential_fingerprint = hashlib.sha256(authorization.encode()).hexdigest()
     key = f"remote|{remote_url}|{model_name}|{credential_fingerprint}"
