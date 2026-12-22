@@ -81,3 +81,40 @@ def test_upload_metadata_schemas_defaults_to_removal_disabled():
 
     sig = inspect.signature(VespaSchemaManager.upload_metadata_schemas)
     assert sig.parameters["allow_schema_removal"].default is False
+
+
+def test_rebuilding_the_tenant_schemas_logs_one_line(caplog):
+    """A package rebuild names how many schemas it carries in one record,
+    not one per schema: a cluster holds over a hundred."""
+    import json
+    from types import SimpleNamespace
+
+    definition = json.loads(
+        open("configs/schemas/wiki_pages_schema.json", encoding="utf-8").read()
+    )
+    rows = [
+        SimpleNamespace(
+            full_schema_name=f"wiki_pages_t{index}",
+            schema_definition=json.dumps(
+                {**definition, "name": f"wiki_pages_t{index}"}
+            ),
+        )
+        for index in range(3)
+    ]
+    registry = MagicMock()
+    registry._get_all_schemas.return_value = rows
+    manager = _manager(schema_registry=registry)
+    caplog.set_level("DEBUG", logger=manager._logger.name)
+
+    schemas = manager._get_existing_tenant_schemas()
+
+    assert [schema.name for schema in schemas] == [
+        "wiki_pages_t0",
+        "wiki_pages_t1",
+        "wiki_pages_t2",
+    ]
+    assert [
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if record.name == manager._logger.name
+    ] == [("INFO", "Rebuilding 3 registered tenant schemas for the package")]
