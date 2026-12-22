@@ -10701,8 +10701,7 @@ class TestComputeGatewayThresholdsAlgorithm:
         assert result["status"] == "ready"
 
         t = result["thresholds"]
-        # Genuinely lowered from the 0.4 default (the pre-fix 0.5 floor RAISED it).
-        assert t["fast_path_confidence_threshold"] == pytest.approx(0.35)
+        assert t["fast_path_confidence_threshold"] == 0.35
         assert t["fast_path_confidence_threshold"] < 0.4
         # p25 = 0.9 → gliner = round(max(0.15, min(0.72, 0.5)), 3) = 0.5
         assert t["gliner_threshold"] == 0.5
@@ -10712,6 +10711,32 @@ class TestComputeGatewayThresholdsAlgorithm:
         assert a["p25_confidence"] == 0.9
         assert a["simple_error_rate"] == 0.0
         assert a["complex_error_rate"] == 0.0
+
+    def test_all_simple_full_confidence_lowers_threshold_exactly(self):
+        """Branch (2) with no complex spans: the stored threshold is exactly
+        0.35, the value the artifact readers compare against."""
+        from cogniverse_runtime.optimization_cli import _compute_gateway_thresholds
+
+        rows = [{"complexity": "simple", "confidence": 1.0} for _ in range(20)]
+
+        result = _compute_gateway_thresholds(_gateway_spans(rows))
+        assert result == {
+            "status": "ready",
+            "spans_found": 20,
+            "thresholds": {
+                "fast_path_confidence_threshold": 0.35,
+                "gliner_threshold": 0.5,
+                "analysis": {
+                    "total_spans": 20,
+                    "simple_count": 20,
+                    "complex_count": 0,
+                    "simple_error_rate": 0.0,
+                    "complex_error_rate": 0.0,
+                    "mean_confidence": 1.0,
+                    "p25_confidence": 1.0,
+                },
+            },
+        }
 
     def test_moderate_signal_keeps_default_threshold(self):
         """Branch (3): simple_error_rate = 0.1 (not > 0.2), mean_confidence =

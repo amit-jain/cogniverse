@@ -5280,7 +5280,7 @@ def _compute_gateway_thresholds(spans_df) -> dict:
         "status": "ready",
         "spans_found": len(df),
         "thresholds": {
-            "fast_path_confidence_threshold": optimized_threshold,
+            "fast_path_confidence_threshold": round(optimized_threshold, 3),
             "gliner_threshold": round(optimized_gliner_threshold, 3),
             "analysis": {
                 "total_spans": len(df),
