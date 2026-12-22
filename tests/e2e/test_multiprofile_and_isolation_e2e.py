@@ -48,7 +48,6 @@ from tests.e2e.web_client import (
     result_cards,
     run_agent_and_capture_state,
 )
-from tests.fixtures.shipped_config import CHART, load_shipped_config
 from tests.utils.profile_payload import profile_create_payload
 
 SEARCH_TIMEOUT = 120_000
@@ -417,7 +416,7 @@ class TestMultiProfileWebUI:
         names = [entry["name"] for entry in targets["profiles"]]
         video_defaults = targets["default_profiles"]["video"]
         assert video_defaults == resolve_default_profiles(
-            load_shipped_config(CHART / "files" / "config.json"), "video"
+            json.loads(CONFIG_PATH.read_text()), "video"
         )
         defaults = [name for name in names if name in video_defaults]
 
