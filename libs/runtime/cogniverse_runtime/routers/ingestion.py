@@ -2307,10 +2307,10 @@ async def _write_backrefs_to_content(
     """PATCH ``entity_ids`` / ``relation_ids`` / ``claim_ids`` onto content docs.
 
     Each graph segment id is mapped to the content documents it lies in, in
-    the schema the worker stamps as ``__schema_name__``: a ``fed_documents``
-    entry naming it; else a video's chunk or keyframe document
-    ``<video_id>_seg_<index>`` (``_content_document_indexes``); else the
-    recording windows its speech overlaps. A segment of a text the embedding
+    the schema the worker stamps as ``__schema_name__``: a video's chunk or
+    keyframe document ``<video_id>_seg_<index>``
+    (``_content_document_indexes``), or the recording windows its speech
+    overlaps. A segment of a text the embedding
     stage cut into windows (a document file, an audio transcript) is placed id
     by id: an entity on each window whose text names it, a relation or claim
     on each window its ``evidence_spans`` text lies in. The ids of one
@@ -2335,7 +2335,6 @@ async def _write_backrefs_to_content(
             "or .backend_port not configured"
         )
         return
-    targets: Dict[str, List[tuple[str, str]]] = {}
     schema = processing_results.get("__schema_name__") or processing_results.get(
         "schema_name"
     )
@@ -2345,26 +2344,15 @@ async def _write_backrefs_to_content(
         or source_doc_id
     )
 
-    fed_docs = processing_results.get("fed_documents") or []
-    if isinstance(fed_docs, list) and fed_docs:
-        for doc in fed_docs:
-            if not isinstance(doc, dict):
-                continue
-            d_schema = doc.get("schema") or doc.get("content_schema") or schema
-            doc_id = doc.get("doc_id") or doc.get("id")
-            segment_id = doc.get("segment_id")
-            if not d_schema or not doc_id or segment_id is None:
-                continue
-            targets.setdefault(str(segment_id), []).append((str(d_schema), str(doc_id)))
-
     from cogniverse_runtime.ingestion.processors.embedding_generator import (
         WINDOW_CHARACTERS,
         WINDOW_SECONDS,
     )
 
     unit, windows = _fed_windows(processing_results)
+    targets: Dict[str, List[tuple[str, str]]] = {}
     texts: Dict[str, tuple[str, List[Any]]] = {}
-    if not targets and schema and video_id:
+    if schema and video_id:
         for segment_id, index in _content_document_indexes(processing_results).items():
             targets[segment_id] = [(schema, f"{video_id}_seg_{index}")]
     if not targets and schema and unit == WINDOW_SECONDS:

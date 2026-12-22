@@ -19,9 +19,36 @@ from cogniverse_runtime.ingestion.processors.embedding_generator import (
     WINDOW_SECONDS,
     fed_window,
 )
+from cogniverse_runtime.ingestion.processors.single_vector_processor import (
+    VideoSegment,
+)
 from cogniverse_runtime.routers.ingestion import _write_backrefs_to_content
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
+
+
+SCHEMA = "video_embeddinggemma2_sv_chunk_30s_acme_acme"
+
+
+def _chunk_results(count: int) -> dict:
+    """What a chunk-profile ingest of the video ``vid`` hands the back-ref
+    writer: its 30 s chunks, as the segmentation step serializes them, and
+    the schema the worker stamps."""
+    return {
+        "__schema_name__": SCHEMA,
+        "video_id": "vid",
+        "single_vector_processing": {
+            "segments": [
+                VideoSegment(
+                    segment_id=index,
+                    start_time=30.0 * index,
+                    end_time=30.0 * (index + 1),
+                    transcript_segments=[],
+                ).to_dict()
+                for index in range(count)
+            ]
+        },
+    }
 
 
 def _config_manager():
@@ -43,14 +70,7 @@ async def test_missing_target_warns_and_others_still_write(caplog):
         "0": {"entity_ids": ["e1"], "relation_ids": [], "claim_ids": []},
         "1": {"entity_ids": ["e2"], "relation_ids": ["r1"], "claim_ids": []},
     }
-    processing_results = {
-        "__schema_name__": "video_colpali_acme",
-        "video_id": "vid",
-        "fed_documents": [
-            {"schema": "video_colpali_acme", "doc_id": "vid_seg_0", "segment_id": "0"},
-            {"schema": "video_colpali_acme", "doc_id": "vid_seg_1", "segment_id": "1"},
-        ],
-    }
+    processing_results = _chunk_results(2)
 
     with caplog.at_level(logging.WARNING):
         await _write_backrefs_to_content(
@@ -71,8 +91,10 @@ async def test_missing_target_warns_and_others_still_write(caplog):
     assert kwargs.kwargs["namespace"] == "content"
 
     # ...and the missing one was WARNED about, not silently no-op'd.
-    warned = [r.message for r in caplog.records if "vid_seg_1" in r.getMessage()]
-    assert warned, "missing back-ref target must produce a warning naming the doc"
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        f"Content back-ref target missing: {SCHEMA}/vid_seg_1 — "
+        "entity/relation/claim ids dropped"
+    ]
 
 
 @pytest.mark.asyncio
@@ -81,13 +103,7 @@ async def test_all_targets_present_writes_all_without_warnings(caplog):
     backend.get_document_fields.return_value = {}
 
     backrefs = {"0": {"entity_ids": ["e1"], "relation_ids": [], "claim_ids": []}}
-    processing_results = {
-        "__schema_name__": "video_colpali_acme",
-        "video_id": "vid",
-        "fed_documents": [
-            {"schema": "video_colpali_acme", "doc_id": "vid_seg_0", "segment_id": "0"}
-        ],
-    }
+    processing_results = _chunk_results(1)
 
     with caplog.at_level(logging.WARNING):
         await _write_backrefs_to_content(
@@ -102,17 +118,6 @@ async def test_all_targets_present_writes_all_without_warnings(caplog):
 
     backend.update_document_fields.assert_called_once()
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-def _two_segment_results():
-    return {
-        "__schema_name__": "video_colpali_acme",
-        "video_id": "vid",
-        "fed_documents": [
-            {"schema": "video_colpali_acme", "doc_id": "vid_seg_0", "segment_id": "0"},
-            {"schema": "video_colpali_acme", "doc_id": "vid_seg_1", "segment_id": "1"},
-        ],
-    }
 
 
 _BACKREFS = {
@@ -134,7 +139,7 @@ async def test_total_backend_outage_raises_not_silent_success():
     with pytest.raises(RuntimeError, match="all 2 content back-ref updates failed"):
         await _write_backrefs_to_content(
             backrefs_by_segment=_BACKREFS,
-            processing_results=_two_segment_results(),
+            processing_results=_chunk_results(2),
             source_doc_id="vid",
             tenant_id="acme:acme",
             config_manager=_config_manager(),
@@ -160,7 +165,7 @@ async def test_partial_backend_failure_is_tolerated():
     # Must NOT raise (only one of two failed).
     await _write_backrefs_to_content(
         backrefs_by_segment=_BACKREFS,
-        processing_results=_two_segment_results(),
+        processing_results=_chunk_results(2),
         source_doc_id="vid",
         tenant_id="acme:acme",
         config_manager=_config_manager(),
