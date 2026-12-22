@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.config.utils import resolve_default_profiles
 from tests.e2e.cluster import RUNTIME, TENANT_ID
 from tests.e2e.conftest import (
     GATEWAY_VIDEO_QUERIES,
@@ -47,6 +48,7 @@ from tests.e2e.web_client import (
     result_cards,
     run_agent_and_capture_state,
 )
+from tests.fixtures.shipped_config import CHART, load_shipped_config
 from tests.utils.profile_payload import profile_create_payload
 
 SEARCH_TIMEOUT = 120_000
@@ -394,10 +396,12 @@ class TestMultiProfileWebUI:
             [f"Found {len(cards)} result{plural} for '{query}'."]
         )
 
-    def test_ingestion_view_takes_the_profile_to_ingest_with(self, page):
+    def test_ingestion_view_takes_the_profile_to_ingest_with(
+        self, page, real_video_path
+    ):
         """The upload form names its tenant, offers the tenant's upload
-        profiles with the tenant's default chosen, and ingests with the
-        profiles the operator checks."""
+        profiles, checks the defaults of the picked file's type, and ingests
+        with the profiles the operator checks."""
         from playwright.sync_api import expect
 
         listed = httpx.get(
@@ -411,7 +415,11 @@ class TestMultiProfileWebUI:
         by_name = {entry["name"]: entry for entry in targets["profiles"]}
         assert by_name[PROFILE]["kind"] == "video", targets
         names = [entry["name"] for entry in targets["profiles"]]
-        defaults = [name for name in names if name == targets["default_profile"]]
+        video_defaults = targets["default_profiles"]["video"]
+        assert video_defaults == resolve_default_profiles(
+            load_shipped_config(CHART / "files" / "config.json"), "video"
+        )
+        defaults = [name for name in names if name in video_defaults]
 
         open_view(page, "ingestion")
         choose_tenant(page, TENANT_ID, "Use tenant")
@@ -433,12 +441,17 @@ class TestMultiProfileWebUI:
             ]
 
         assert [box.get_attribute("aria-label") for box in boxes.all()] == names
-        assert checked() == defaults
+        assert checked() == []
 
         def box(name: str):
             return form.get_by_role("group", name="Profiles").get_by_role(
                 "checkbox", name=name, exact=True
             )
+
+        form.get_by_label("File", exact=True).set_input_files(str(real_video_path))
+        for name in defaults:
+            expect(box(name)).to_be_checked()
+        assert checked() == defaults
 
         for name in defaults:
             if name != PROFILE:
