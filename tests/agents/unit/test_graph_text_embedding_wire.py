@@ -2,7 +2,8 @@
 
 Spins up an HTTP stub that mimics both:
   - the text embedder's ``POST /v1/embeddings`` (one 768-d vector per text)
-  - Vespa's Document v1 ``PUT /document/v1/...`` (records the payload)
+  - Vespa's Document v1 ``/document/v1/...``, holding no document: a GET is a
+    404, a put (POST) or an update (PUT) records its fields
 
 Routes a node upsert through GraphManager and asserts the wire format the
 runtime sends: the node's name in the title of the document prompt, and one
@@ -95,6 +96,28 @@ class _StubHandler(BaseHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
+
+    def do_GET(self) -> None:
+        self._reply(404, {"id": self.path})
+
+    def do_PUT(self) -> None:
+        raw_body = self.rfile.read(int(self.headers.get("content-length", "0")))
+        if self.headers.get("content-encoding") == "gzip":
+            raw_body = gzip.decompress(raw_body)
+        fields = {
+            name: operation["assign"]
+            for name, operation in json.loads(raw_body)["fields"].items()
+        }
+        _StubHandler.feed_payloads.append((self.path, {"fields": fields}))
+        self._reply(200, {"id": "ok"})
+
+    def _reply(self, status: int, body: dict) -> None:
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
 
 @pytest.fixture

@@ -10,6 +10,7 @@ import json
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -311,6 +312,104 @@ class TestGraphVespaUpsert:
         assert edge.get("relation") == "calls"
         assert edge.get("provenance") == "EXTRACTED"
         assert edge.get("target_node_id") == "edgetarget"
+
+    @staticmethod
+    def _shared_node(source: str, evidence: str) -> ExtractionResult:
+        return ExtractionResult(
+            source_doc_id=source,
+            nodes=[
+                Node(
+                    tenant_id=TENANT_ID,
+                    name="Shared Kitchen Window",
+                    description=f"named by {source}",
+                    mentions=[
+                        _test_mention(
+                            source_doc_id=source,
+                            segment_id="seg_0",
+                            modality="document",
+                            evidence_span=evidence,
+                        )
+                    ],
+                )
+            ],
+        )
+
+    @staticmethod
+    def _stored_mentions(port: int) -> list:
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        response = requests.get(url, timeout=10)
+        assert response.status_code == 200, response.text
+        return [
+            (mention["source_doc_id"], mention["evidence_span"])
+            for mention in json.loads(response.json()["fields"]["mentions"])
+        ]
+
+    def test_a_node_keeps_the_mentions_of_every_source_naming_it(self, graph_manager):
+        """A second source naming a stored entity adds its mention; a source
+        indexed again replaces its own and no other's."""
+        manager, port = graph_manager
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        requests.delete(url, timeout=10).raise_for_status()
+        persisted = {"nodes_upserted": 1, "edges_upserted": 0, "failed_ids": []}
+
+        assert manager.upsert(self._shared_node("a.txt", "a window")) == persisted
+        assert manager.upsert(self._shared_node("b.txt", "the window")) == persisted
+        assert self._stored_mentions(port) == [
+            ("a.txt", "a window"),
+            ("b.txt", "the window"),
+        ]
+
+        assert manager.upsert(self._shared_node("a.txt", "one window")) == persisted
+        assert self._stored_mentions(port) == [
+            ("b.txt", "the window"),
+            ("a.txt", "one window"),
+        ]
+        stored = requests.get(url, timeout=10).json()["fields"]
+        assert (stored["name"], stored["description"]) == (
+            "Shared Kitchen Window",
+            "named by a.txt",
+        )
+        assert len(stored["text_embedding"]["values"]) == 768
+
+    @pytest.mark.parametrize("stored_before", [False, True])
+    def test_concurrent_sources_naming_one_entity_each_keep_their_mention(
+        self, graph_manager, stored_before, monkeypatch
+    ):
+        """Eight sources write the node together, every one having read it
+        before any wrote."""
+        manager, port = graph_manager
+        url = _doc_url(port, f"kg_node_{TENANT_ID}_shared_kitchen_window")
+        requests.delete(url, timeout=10).raise_for_status()
+        first = [("first.txt", "a window")] if stored_before else []
+        for source, evidence in first:
+            manager.upsert(self._shared_node(source, evidence))
+
+        backend_type = type(manager.backend_resolver())
+        read = backend_type.get_document_fields
+        together = threading.Barrier(8)
+        waited = threading.local()
+
+        def read_together(self, *args, **kwargs):
+            fields = read(self, *args, **kwargs)
+            if not getattr(waited, "done", False):
+                waited.done = True
+                together.wait(timeout=60)
+            return fields
+
+        monkeypatch.setattr(backend_type, "get_document_fields", read_together)
+        sources = [(f"s{index}.txt", f"window {index}") for index in range(8)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(
+                pool.map(
+                    lambda source: manager.upsert(self._shared_node(*source)), sources
+                )
+            )
+
+        assert (
+            results
+            == [{"nodes_upserted": 1, "edges_upserted": 0, "failed_ids": []}] * 8
+        )
+        assert sorted(self._stored_mentions(port)) == sorted(first + sources)
 
     def test_upsert_merges_duplicate_nodes(self, graph_manager):
         """Two nodes with the same normalized name get merged into one document

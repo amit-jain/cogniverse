@@ -3408,6 +3408,11 @@ take a zero-arg callable resolving the tenant's backend through
 down that resolver, so a manager cached for the process never holds an
 instance the registry may close.
 
+`GraphManager.upsert(result)` replaces a stored node's mentions of the sources
+the upsert mentions and keeps those of every other source. Each node is a
+conditional write on the version read, repeated when another writer got in
+between, so concurrent uploads naming one entity keep each other's mentions.
+
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
 from one source and returns the count; nodes stay, since a node is shared by
 every source naming its entity. A failed query or delete raises and a repeat

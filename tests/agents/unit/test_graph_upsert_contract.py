@@ -27,6 +27,13 @@ def _manager(backend):
     return mgr
 
 
+def _empty_backend():
+    """A backend whose graph holds no node yet."""
+    backend = MagicMock()
+    backend.get_document_fields.return_value = None
+    return backend
+
+
 def _nodes(*names):
     return [
         Node(tenant_id="acme:acme", name=n, description=f"about {n}", mentions=[])
@@ -36,8 +43,8 @@ def _nodes(*names):
 
 def test_upsert_reports_failed_ids_and_caps_retry(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
-    backend = MagicMock()
-    backend.put_document_fields.side_effect = RuntimeError(
+    backend = _empty_backend()
+    backend.conditional_update_document_fields.side_effect = RuntimeError(
         "... Document type knowledge_graph_acme_acme does not exist"
     )
     mgr = _manager(backend)
@@ -50,16 +57,16 @@ def test_upsert_reports_failed_ids_and_caps_retry(monkeypatch):
     assert out["failed_ids"] == [n.doc_id for n in nodes]
     # First node retries the full convergence budget (8 attempts); the rest fail
     # fast (1 attempt each) — 8 + 1 + 1 = 10, not 3 * 8 = 24.
-    assert backend.put_document_fields.call_count == 10
+    assert backend.conditional_update_document_fields.call_count == 10
 
 
 def test_upsert_partial_failure_names_only_the_failed(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     nodes = _nodes("alpha", "beta")
-    backend = MagicMock()
+    backend = _empty_backend()
     # alpha succeeds, beta fails.
-    backend.put_document_fields.side_effect = [
-        None,
+    backend.conditional_update_document_fields.side_effect = [
+        True,
         RuntimeError("... does not exist"),
     ]
     mgr = _manager(backend)
@@ -68,3 +75,46 @@ def test_upsert_partial_failure_names_only_the_failed(monkeypatch):
 
     assert out["nodes_upserted"] == 1
     assert out["failed_ids"] == [nodes[1].doc_id]
+
+
+def test_a_node_whose_stored_mentions_cannot_be_read_is_not_written():
+    """An unreadable node is a failed id: writing it anyway would drop the
+    mentions of every other source."""
+    [node] = _nodes("alpha")
+    backend = MagicMock()
+    backend.get_document_fields.side_effect = RuntimeError("connection refused")
+
+    out = _manager(backend).upsert(
+        ExtractionResult(source_doc_id="d1", nodes=[node], edges=[])
+    )
+
+    assert out == {
+        "nodes_upserted": 0,
+        "edges_upserted": 0,
+        "failed_ids": [node.doc_id],
+    }
+    assert backend.conditional_update_document_fields.call_args_list == []
+    assert backend.put_document_fields.call_args_list == []
+
+
+def test_a_node_that_never_stops_changing_is_a_failed_id(monkeypatch, caplog):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    [node] = _nodes("alpha")
+    backend = _empty_backend()
+    backend.conditional_update_document_fields.return_value = False
+
+    out = _manager(backend).upsert(
+        ExtractionResult(source_doc_id="d1", nodes=[node], edges=[])
+    )
+
+    assert out == {
+        "nodes_upserted": 0,
+        "edges_upserted": 0,
+        "failed_ids": [node.doc_id],
+    }
+    assert backend.get_document_fields.call_count == 20
+    assert backend.conditional_update_document_fields.call_count == 20
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Feed for node {node.doc_id} failed: node {node.doc_id} was changed by "
+        "another writer on each of 20 attempts"
+    ]

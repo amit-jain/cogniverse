@@ -630,6 +630,7 @@ operations:
 | `ingest_documents(documents, schema_name)` | Batch ingest via a per-tenant `VespaPyClient` |
 | `put_document(document, schema_name, namespace=None, base_schema_name=None)` | Full-put a generic `cogniverse_sdk` `Document`, serialized through the base schema's declared `document_mapping` block; raises `ValueError` when the schema declares no mapping |
 | `conditional_put_document(document, *, condition, schema_name=None, namespace=None, base_schema_name=None, create=True)` | Test-and-set variant of `put_document`: issues a Document v1 conditional partial update so a read-modify-write only lands while `condition` still holds. Returns `True` when applied, `False` on a 412 condition mismatch (a racing writer advanced the doc), and raises on transport/other errors. `create=True` inserts a missing doc (Vespa ignores the condition when the target is absent) |
+| `conditional_update_document_fields(document_id, fields, *, condition, schema_name=None, namespace=None, create=False)` | Partial update of raw fields that lands only while `condition` holds; `False` on a 412 condition mismatch, raises on every other failure. `create=True` inserts a missing document |
 | `put_document_fields` / `get_document_fields` / `update_document_fields` / `delete_document_fields` | Namespace-aware raw-fields document CRUD (the primitives wiki/graph/ingestion use) |
 | `feed(document, schema_name)` | Feed a single document |
 | `ingest_stream(documents, schema_name)` | Stream ingestion for large datasets |

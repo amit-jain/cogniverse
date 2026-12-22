@@ -150,7 +150,7 @@ def test_conditional_update_creates_when_absent():
     server = _start_emulator()
     try:
         backend = _backend(server.server_address[1])
-        applied = backend._conditional_update_fields(
+        applied = backend.conditional_update_document_fields(
             "topic_a",
             {"content": "first", "update_count": 1},
             condition=_cond(0),
@@ -171,7 +171,7 @@ def test_conditional_update_applies_when_condition_matches():
     try:
         server.store["topic_a"] = {"content": "old", "update_count": 1}
         backend = _backend(server.server_address[1])
-        applied = backend._conditional_update_fields(
+        applied = backend.conditional_update_document_fields(
             "topic_a",
             {"content": "old and new", "update_count": 2},
             condition=_cond(1),
@@ -192,7 +192,7 @@ def test_conditional_update_returns_false_on_condition_miss():
     try:
         server.store["topic_a"] = {"content": "current", "update_count": 5}
         backend = _backend(server.server_address[1])
-        applied = backend._conditional_update_fields(
+        applied = backend.conditional_update_document_fields(
             "topic_a",
             {"content": "stale write", "update_count": 2},
             condition=_cond(1),
@@ -212,7 +212,7 @@ def test_conditional_update_returns_false_on_condition_miss():
 def test_conditional_update_raises_on_transport_error():
     backend = _backend(_dead_port())
     with pytest.raises(Exception) as excinfo:
-        backend._conditional_update_fields(
+        backend.conditional_update_document_fields(
             "topic_a",
             {"content": "x", "update_count": 1},
             condition=_cond(0),

@@ -9,10 +9,15 @@ word with the query by vector closeness plus ``nativeRank``
 (``hybrid_text_bm25``).
 
 Upserts are idempotent per node_id / edge_id (deterministic from name
-and relation), so re-indexing the same file is safe.
+and relation), so re-indexing the same file is safe. A node is shared by every
+source naming its entity: an upsert replaces the mentions of its own sources
+and keeps those of the others.
 """
 
+import json
 import logging
+import random
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -33,6 +38,7 @@ from cogniverse_agents.graph.graph_schema import (
     ExtractionResult,
     Node,
     _safe_tenant,
+    _utcnow_iso,
     merge_mentions,
     normalize_name,
 )
@@ -50,6 +56,8 @@ _GRAPH_BASE_SCHEMA = "knowledge_graph"
 _EDGE_DELETE_PAGE = 400
 _EDGE_DELETE_ROUNDS = 1000
 ENCODE_BATCH = 32
+# Rereads of a node another writer changes between the read and the write.
+_NODE_MERGE_ATTEMPTS = 20
 
 
 class GraphManager:
@@ -324,11 +332,70 @@ class GraphManager:
             return [{} for _ in nodes]
         return [{"text_embedding": vector.tolist()} for vector in vectors]
 
+    def _put_fields(self, backend: Any, doc_id: str, fields: Dict[str, Any]) -> None:
+        backend.put_document_fields(
+            doc_id,
+            fields,
+            schema_name=self._schema_name,
+            namespace=_GRAPH_NAMESPACE,
+        )
+
+    def _merge_node_fields(
+        self, backend: Any, doc_id: str, fields: Dict[str, Any]
+    ) -> None:
+        """Write a node, keeping the stored mentions of every source ``fields``
+        has none of. The write applies only to the node as read, so concurrent
+        upserts of one entity each keep the other's mentions."""
+        incoming = json.loads(fields["mentions"])
+        sources = {mention["source_doc_id"] for mention in incoming}
+        updated_at = f"{self._schema_name}.updated_at"
+        for attempt in range(_NODE_MERGE_ATTEMPTS):
+            if attempt:
+                time.sleep(random.uniform(0, 0.05))
+            stored = (
+                backend.get_document_fields(
+                    doc_id, schema_name=self._schema_name, namespace=_GRAPH_NAMESPACE
+                )
+                or {}
+            )
+            kept = [
+                mention
+                for mention in json.loads(stored.get("mentions") or "[]")
+                if mention["source_doc_id"] not in sources
+            ]
+            read_at = stored.get("updated_at")
+            if backend.conditional_update_document_fields(
+                doc_id,
+                {
+                    **fields,
+                    "mentions": json.dumps(kept + incoming),
+                    "updated_at": _utcnow_iso(),
+                },
+                condition=(
+                    f"{updated_at} == {yql_quote(read_at)}"
+                    if read_at
+                    else f"not {updated_at}"
+                ),
+                schema_name=self._schema_name,
+                namespace=_GRAPH_NAMESPACE,
+                create=True,
+            ):
+                return
+        raise RuntimeError(
+            f"node {doc_id} was changed by another writer on each of "
+            f"{_NODE_MERGE_ATTEMPTS} attempts"
+        )
+
     def _feed_with_retry(
-        self, doc_id: str, fields: dict, kind: str, retry: bool = True
+        self,
+        doc_id: str,
+        fields: dict,
+        kind: str,
+        retry: bool = True,
+        write: Optional[Callable[[Any, str, Dict[str, Any]], None]] = None,
     ) -> bool:
-        """Put a graph node/edge through the backend document API, retrying on
-        schema-convergence races.
+        """Write a graph node/edge through the backend document API (``write``,
+        by default a full put), retrying on schema-convergence races.
 
         Vespa's content-distributor convergence trails the config server by a
         few seconds after a fresh schema deploy. A feed during that window
@@ -343,8 +410,7 @@ class GraphManager:
         Both are transient post-deploy. Retry up to ~30s so the first
         request after a fresh tenant schema deploy doesn't fail the caller.
         """
-        import time as _time
-
+        write = write or self._put_fields
         # retry=False (set once the batch has already seen a failure) collapses
         # to a single attempt so a persistent failure doesn't spend the full
         # ~40s convergence budget on every remaining document.
@@ -353,12 +419,7 @@ class GraphManager:
         for attempt in range(max_attempts):
             try:
                 with leased_backend(self._resolve_backend) as backend:
-                    backend.put_document_fields(
-                        doc_id,
-                        fields,
-                        schema_name=self._schema_name,
-                        namespace=_GRAPH_NAMESPACE,
-                    )
+                    write(backend, doc_id, fields)
                 return True
             except Exception as exc:
                 body = str(exc)
@@ -370,7 +431,7 @@ class GraphManager:
                         "Feed for %s %s failed: %s", kind, doc_id, body[:2000]
                     )
                     return False
-                _time.sleep(backoff)
+                time.sleep(backoff)
                 backoff = min(backoff * 1.5, 8.0)
         return False
 
@@ -383,7 +444,11 @@ class GraphManager:
         for k, v in tensor_fields.items():
             payload["fields"][k] = v
         return self._feed_with_retry(
-            node.doc_id, payload["fields"], "node", retry=retry
+            node.doc_id,
+            payload["fields"],
+            "node",
+            retry=retry,
+            write=self._merge_node_fields,
         )
 
     def _feed_edge(self, edge: Edge, retry: bool = True) -> bool:

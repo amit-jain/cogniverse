@@ -1924,7 +1924,7 @@ class VespaBackend(Backend):
                 f"fields via put_document_fields"
             )
         mapping = DocumentFieldMapping.from_dict(mapping_cfg)
-        return self._conditional_update_fields(
+        return self.conditional_update_document_fields(
             document.id,
             document.to_schema_fields(mapping),
             condition=condition,
@@ -1933,7 +1933,7 @@ class VespaBackend(Backend):
             create=create,
         )
 
-    def _conditional_update_fields(
+    def conditional_update_document_fields(
         self,
         document_id: str,
         fields: Dict[str, Any],
