@@ -470,6 +470,53 @@ def _assert_relations_lie_where_their_evidence_is(
         assert holding == overlapped, evidence
 
 
+def _assert_pieces_hold_their_names(
+    pieces: list[dict],
+    found: list[list[str]],
+    graph: list[dict],
+    tenant_id: str,
+    text: str | None = None,
+):
+    """Each piece holds the names GLiNER ``found`` for it, in order, and every
+    entity only a claim names that lies on it: in a windowed ``text`` the
+    pieces naming it, else the pieces holding a claim about it. The claim model
+    chooses those names, so they are read from the graph."""
+    assert text is None or text.isascii()
+    nodes = {_node_id(d, tenant_id) for d in graph if d["doc_type"] == "node"}
+    edges = [d for d in graph if d["doc_type"] == "edge"]
+    listed = {name for names in found for name in names}
+    assert listed <= nodes
+    claimed = nodes - listed
+    ends = {
+        _edge_id(e, tenant_id): {e["source_node_id"], e["target_node_id"]}
+        for e in edges
+    }
+    assert claimed <= {end for pair in ends.values() for end in pair}
+
+    def lies_on(fields: dict) -> set[str]:
+        if text is None:
+            held = [ends[edge_id] for edge_id in fields.get("relation_ids") or []]
+            return claimed & set().union(*held)
+        return {
+            name
+            for name in claimed
+            for match in re.finditer(
+                r"(?<![a-z0-9])"
+                + r"[^a-z0-9]+".join(name.split("_"))
+                + r"(?![a-z0-9])",
+                text.lower(),
+            )
+            if match.start() < fields["chunk_end"]
+            and match.end() > fields["chunk_start"]
+        }
+
+    held = [fields.get("entity_ids") or [] for fields in pieces]
+    assert [[name for name in ids if name not in claimed] for ids in held] == found
+    assert [sorted(name for name in ids if name in claimed) for ids in held] == [
+        sorted(lies_on(fields)) for fields in pieces
+    ]
+
+
 @pytest.mark.asyncio
 async def test_each_chunk_carries_the_graph_ids_of_what_is_said_and_shown_in_it(
     video_env,
@@ -495,7 +542,7 @@ async def test_each_chunk_carries_the_graph_ids_of_what_is_said_and_shown_in_it(
     # What GLiNER finds in the Whisper text spoken in a chunk, then in the
     # chunk's description. The sentence spoken at 5.2-5.8 s lies in the
     # overlap of the first two chunks, so both carry its names.
-    assert [fields.get("entity_ids") for fields in chunks] == [
+    found = [
         [
             "marie_curie",
             "radium",
@@ -509,6 +556,7 @@ async def test_each_chunk_carries_the_graph_ids_of_what_is_said_and_shown_in_it(
         ["ray_mears", "lit_a_fire", "glencoe", "smoke", "a_small_campfire"],
         ["a_man", "blows", "glowing_embers", "river"],
     ]
+    _assert_pieces_hold_their_names(chunks, found, graph, TENANT_ID)
     referenced = {e for fields in chunks for e in fields["entity_ids"]}
     assert referenced - set(nodes) == set()
 
@@ -573,7 +621,7 @@ async def test_each_document_piece_carries_the_graph_ids_of_its_own_text(
     # What GLiNER finds anywhere in the document, on each piece whose text
     # names it: "ceremony" is found in the third paragraph and named in the
     # second too; "house" and "household" are two names.
-    assert [fields.get("entity_ids") for fields in pieces] == [
+    found = [
         [
             "marie_curie",
             "warsaw",
@@ -622,6 +670,9 @@ async def test_each_document_piece_carries_the_graph_ids_of_its_own_text(
         if "sorbonne" in (fields.get("entity_ids") or [])
     ] == [1]
     graph = kg_documents(document_env["http_port"], DOCUMENT_TENANT_ID)
+    _assert_pieces_hold_their_names(
+        pieces, found, graph, DOCUMENT_TENANT_ID, DOCUMENT_TEXT
+    )
     nodes = {_node_id(d, DOCUMENT_TENANT_ID) for d in graph if d["doc_type"] == "node"}
     referenced = {e for fields in pieces for e in fields.get("entity_ids") or []}
     assert referenced - nodes == set()
@@ -660,7 +711,7 @@ async def test_each_audio_window_carries_the_graph_ids_of_its_own_transcript(
 
     # "open ground" is said across the end of the first window, so both
     # windows hold it.
-    assert [fields.get("entity_ids") for fields in windows] == [
+    found = [
         [
             "bear_grylls",
             "dawn",
@@ -734,6 +785,9 @@ async def test_each_audio_window_carries_the_graph_ids_of_its_own_transcript(
         if "loch_ness" in (fields.get("entity_ids") or [])
     ] == [1]
     graph = kg_documents(audio_env["http_port"], AUDIO_TENANT_ID)
+    _assert_pieces_hold_their_names(
+        windows, found, graph, AUDIO_TENANT_ID, AUDIO_TRANSCRIPT["full_text"]
+    )
     nodes = {_node_id(d, AUDIO_TENANT_ID) for d in graph if d["doc_type"] == "node"}
     referenced = {e for fields in windows for e in fields.get("entity_ids") or []}
     assert referenced - nodes == set()
@@ -775,11 +829,12 @@ async def test_each_heard_audio_window_carries_the_graph_ids_of_its_speech(
 
     # A window holds the names of every segment its speech overlaps, the rule
     # its audio_transcript is cut by.
-    assert [fields.get("entity_ids") for fields in windows] == [
+    found = [
         ["marie_curie", "radium", "bear_grylls", "walked", "loch_ness"],
         ["bear_grylls", "walked", "loch_ness", "ray_mears", "lit_a_fire", "glencoe"],
     ]
     graph = kg_documents(heard_audio_env["http_port"], HEARD_AUDIO_TENANT_ID)
+    _assert_pieces_hold_their_names(windows, found, graph, HEARD_AUDIO_TENANT_ID)
     edges = [d for d in graph if d["doc_type"] == "edge"]
     claimed = {
         (e["source_node_id"], e["target_node_id"], e["segment_id"]): _edge_id(

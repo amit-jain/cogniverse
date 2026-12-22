@@ -243,6 +243,10 @@ async def test_claims_skip_non_transcript_segments_and_keep_entities(
             source_doc_id="doc1",
             confidence=0.9,
         )
+        # The entity only the claim names is linked where the claim is.
+        expected_backrefs[record.segment_anchor.segment_id]["entity_ids"].append(
+            normalize_name(f"{source_token}_claim")
+        )
         expected_backrefs[record.segment_anchor.segment_id]["relation_ids"] = [
             edge.edge_id
         ]
@@ -1015,8 +1019,9 @@ def test_a_claim_about_an_unlisted_entity_brings_its_node():
         ],
     )
 
-    ingestion._add_claimed_entities(extraction)
+    added = ingestion._add_claimed_entities(extraction)
 
+    assert added == extraction.nodes[1:]
     assert extraction.nodes[0] is known
     assert [
         (
@@ -1033,3 +1038,51 @@ def test_a_claim_about_an_unlisted_entity_brings_its_node():
     assert {e.source_node_id for e in extraction.edges} | {
         e.target_node_id for e in extraction.edges
     } <= {n.node_id for n in extraction.nodes}
+
+
+def test_a_claimed_entity_is_linked_on_every_segment_a_claim_names_it_in():
+    """The entity a claim brought joins each segment holding one of its
+    claims, once; a name the name pass found keeps the links it had."""
+
+    def _claim(source, target, segment):
+        return Edge(
+            tenant_id="acme:acme",
+            source=source,
+            target=target,
+            relation="lit",
+            evidence_span=f"{source} lit {target}",
+            segment_id=segment,
+            ts_start=0.0,
+            ts_end=1.0,
+            modality=TRANSCRIPT_MODALITY,
+            source_doc_id="clip",
+        )
+
+    extraction = ExtractionResult(
+        source_doc_id="clip",
+        nodes=[Node(tenant_id="acme:acme", name="Bear Grylls", mentions=[])],
+        edges=[
+            _claim("Bear Grylls", "Fire", "0"),
+            _claim("Bear Grylls", "Fire", "1"),
+            _claim("Fire", "Dry Wood", "1"),
+        ],
+    )
+    backrefs = {
+        "0": {"entity_ids": ["bear_grylls"], "relation_ids": ["r"], "claim_ids": ["r"]}
+    }
+
+    ingestion._link_claimed_entities(extraction, backrefs)
+
+    assert [node.node_id for node in extraction.nodes] == [
+        "bear_grylls",
+        "fire",
+        "dry_wood",
+    ]
+    assert backrefs == {
+        "0": {
+            "entity_ids": ["bear_grylls", "fire"],
+            "relation_ids": ["r"],
+            "claim_ids": ["r"],
+        },
+        "1": {"entity_ids": ["fire", "dry_wood"], "relation_ids": [], "claim_ids": []},
+    }

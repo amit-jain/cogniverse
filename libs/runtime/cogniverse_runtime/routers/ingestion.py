@@ -1665,11 +1665,13 @@ def _prune_failed_backrefs(
     return failed_bare
 
 
-def _add_claimed_entities(extraction) -> None:
+def _add_claimed_entities(extraction) -> List[Any]:
     """Add a node for every end of a claim the name pass did not find, anchored
-    where the claim is. The claim model may name an entity of its own, and an
-    edge whose ends the graph does not hold leads a traversal nowhere."""
+    where the claim is, and return the nodes added. The claim model may name an
+    entity of its own, and an edge whose ends the graph does not hold leads a
+    traversal nowhere."""
     known = {node.node_id for node in extraction.nodes}
+    found = len(extraction.nodes)
     for edge in extraction.edges:
         for name in (edge.source, edge.target):
             node_id = normalize_name(name)
@@ -1693,6 +1695,25 @@ def _add_claimed_entities(extraction) -> None:
                     ],
                 )
             )
+    return extraction.nodes[found:]
+
+
+def _link_claimed_entities(
+    extraction, backrefs_by_segment: Dict[str, Dict[str, List[str]]]
+) -> None:
+    """Add the entities only claims name (``_add_claimed_entities``) and
+    back-reference each on every segment holding a claim about it."""
+    added = {node.node_id for node in _add_claimed_entities(extraction)}
+    for edge in extraction.edges:
+        for node_id in (edge.source_node_id, edge.target_node_id):
+            if node_id not in added:
+                continue
+            entity_ids = backrefs_by_segment.setdefault(
+                edge.segment_id,
+                {"entity_ids": [], "relation_ids": [], "claim_ids": []},
+            )["entity_ids"]
+            if node_id not in entity_ids:
+                entity_ids.append(node_id)
 
 
 async def _extract_pieces(
@@ -2008,7 +2029,7 @@ async def _extract_graph_per_segment_inner(
     # runs; cheap.
     linker = CrossModalLinker()
     linked = linker.link(combined)
-    _add_claimed_entities(linked)
+    _link_claimed_entities(linked, backrefs_by_segment)
 
     # Face pipeline — opt-in via INFERENCE_SERVICE_URLS['face_embed'].
     # Two outputs:
