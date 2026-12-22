@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -1355,6 +1356,118 @@ def _content_document_indexes(processing_results: Dict[str, Any]) -> Dict[str, i
     return indexes
 
 
+def _fed_windows(processing_results: Dict[str, Any]) -> tuple[Any, List[Any]]:
+    """The documents the embedding stage built for windows of a text or a
+    recording (``{id, source, start, end}``) and the unit of their spans."""
+    embeddings = processing_results.get("embeddings")
+    metadata = embeddings.get("metadata") if isinstance(embeddings, dict) else None
+    if not isinstance(metadata, dict):
+        return None, []
+    windows = metadata.get("windows")
+    return metadata.get("window_unit"), windows if isinstance(windows, list) else []
+
+
+def _time_window_targets(
+    processing_results: Dict[str, Any], windows: List[Any], schema: str
+) -> Dict[str, List[tuple[str, str]]]:
+    """Each transcript segment ``seg_<i>`` mapped to the documents of the
+    recording windows its speech overlaps, the rule a window's
+    ``audio_transcript`` is cut by."""
+    transcript = processing_results.get("transcript")
+    segments = transcript.get("segments") if isinstance(transcript, dict) else None
+    targets: Dict[str, List[tuple[str, str]]] = {}
+    for index, segment in enumerate(segments if isinstance(segments, list) else []):
+        if not isinstance(segment, dict):
+            continue
+        start = float(segment.get("start", 0.0) or 0.0)
+        end = float(segment.get("end", start) or start)
+        held = [
+            (schema, str(window["id"]))
+            for window in windows
+            if float(window["start"]) < end and float(window["end"]) > start
+        ]
+        if held:
+            targets[f"seg_{index}"] = held
+    return targets
+
+
+def _window_texts(
+    processing_results: Dict[str, Any], windows: List[Any]
+) -> Dict[str, tuple[str, List[Any]]]:
+    """The text each graph segment of a windowed text was read from, with the
+    windows the embedding stage cut from that text: a document file's
+    ``file_<i>`` reads its extracted text, an audio file's transcript segment
+    ``seg_<i>`` the transcript the audio windows tile."""
+    by_source: Dict[str, List[Any]] = {}
+    for window in windows:
+        by_source.setdefault(str(window["source"]), []).append(window)
+    texts: Dict[str, tuple[str, List[Any]]] = {}
+    for index, document in enumerate(processing_results.get("document_files") or []):
+        if isinstance(document, dict):
+            texts[f"file_{index}"] = (
+                str(document.get("extracted_text") or ""),
+                by_source.get(str(document.get("document_id", index)), []),
+            )
+    audio_files = processing_results.get("audio_files") or []
+    transcript = processing_results.get("transcript")
+    if audio_files and isinstance(transcript, dict):
+        audio_windows = [
+            window
+            for index, audio in enumerate(audio_files)
+            if isinstance(audio, dict)
+            for window in by_source.get(str(audio.get("audio_id", index)), [])
+        ]
+        full_text = str(transcript.get("full_text") or "")
+        for index, _ in enumerate(transcript.get("segments") or []):
+            texts[f"seg_{index}"] = (full_text, audio_windows)
+    return texts
+
+
+def _folded(text: str) -> tuple[str, List[int]]:
+    """``text`` reduced to lowercase ASCII the way ``normalize_name`` reduces a
+    name, with the offset in ``text`` of every character of the result."""
+    chars: List[str] = []
+    origin: List[int] = []
+    for index, char in enumerate(text):
+        ascii_char = (
+            unicodedata.normalize("NFD", char)
+            .encode("ascii", "ignore")
+            .decode("ascii")
+            .lower()
+        )
+        chars.append(ascii_char)
+        origin.extend([index] * len(ascii_char))
+    return "".join(chars), origin
+
+
+def _name_spans(node_id: str, folded: tuple[str, List[int]]) -> List[tuple[int, int]]:
+    """Where ``text`` names the node ``node_id``: every run of words that
+    ``normalize_name`` maps to it."""
+    text, origin = folded
+    words = [word for word in node_id.split("_") if word]
+    if not words:
+        return []
+    pattern = (
+        r"(?<![a-z0-9])"
+        + r"[^a-z0-9]+".join(re.escape(word) for word in words)
+        + r"(?![a-z0-9])"
+    )
+    return [
+        (origin[match.start()], origin[match.end() - 1] + 1)
+        for match in re.finditer(pattern, text)
+    ]
+
+
+def _evidence_spans(evidence: str, text: str) -> List[tuple[int, int]]:
+    """Where ``text`` holds ``evidence``, whatever whitespace separates its
+    words."""
+    words = evidence.split()
+    if not words:
+        return []
+    pattern = r"\s+".join(re.escape(word) for word in words)
+    return [match.span() for match in re.finditer(pattern, text)]
+
+
 def _iter_segments_for_graph(
     processing_results: Dict[str, Any],
     source_doc_id: str,
@@ -1966,6 +2079,7 @@ async def _extract_graph_per_segment_inner(
         tenant_id=tenant_id,
         config_manager=config_manager,
         backend_resolver=mgr.backend_resolver,
+        evidence_spans={edge.edge_id: edge.evidence_span for edge in linked.edges},
     )
 
     return {
@@ -2188,16 +2302,21 @@ async def _write_backrefs_to_content(
     tenant_id: str,
     config_manager: ConfigManager,
     backend_resolver: Callable[[], Any],
+    evidence_spans: Dict[str, str],
 ) -> None:
     """PATCH ``entity_ids`` / ``relation_ids`` / ``claim_ids`` onto content docs.
 
-    Each graph segment id is mapped to the content document it lies in: a
-    ``fed_documents`` entry naming it, else the video's chunk or keyframe
-    document ``<video_id>_seg_<index>`` (``_content_document_indexes``) in the
-    schema the worker stamps as ``__schema_name__``. The ids of every segment
-    in one document are merged into a single Vespa Document v1 partial update
-    through the backend document API (namespace ``content``); the updates run
-    off the event loop via ``asyncio.to_thread`` and fire concurrently.
+    Each graph segment id is mapped to the content documents it lies in, in
+    the schema the worker stamps as ``__schema_name__``: a ``fed_documents``
+    entry naming it; else a video's chunk or keyframe document
+    ``<video_id>_seg_<index>`` (``_content_document_indexes``); else the
+    recording windows its speech overlaps. A segment of a text the embedding
+    stage cut into windows (a document file, an audio transcript) is placed id
+    by id: an entity on each window whose text names it, a relation or claim
+    on each window its ``evidence_spans`` text lies in. The ids of one
+    document are merged into a single Vespa Document v1 partial update through
+    the backend document API (namespace ``content``); the updates run off the
+    event loop via ``asyncio.to_thread`` and fire concurrently.
     """
     if not backrefs_by_segment:
         return
@@ -2238,11 +2357,22 @@ async def _write_backrefs_to_content(
                 continue
             targets.setdefault(str(segment_id), []).append((str(d_schema), str(doc_id)))
 
+    from cogniverse_runtime.ingestion.processors.embedding_generator import (
+        WINDOW_CHARACTERS,
+        WINDOW_SECONDS,
+    )
+
+    unit, windows = _fed_windows(processing_results)
+    texts: Dict[str, tuple[str, List[Any]]] = {}
     if not targets and schema and video_id:
         for segment_id, index in _content_document_indexes(processing_results).items():
             targets[segment_id] = [(schema, f"{video_id}_seg_{index}")]
+    if not targets and schema and unit == WINDOW_SECONDS:
+        targets = _time_window_targets(processing_results, windows, schema)
+    if not targets and schema and unit == WINDOW_CHARACTERS:
+        texts = _window_texts(processing_results, windows)
 
-    unplaced = sorted(set(backrefs_by_segment) - set(targets))
+    unplaced = sorted(set(backrefs_by_segment) - set(targets) - set(texts))
     if unplaced:
         logger.warning(
             "No content document holds graph segments %s of %s: their "
@@ -2252,15 +2382,53 @@ async def _write_backrefs_to_content(
         )
 
     documents: Dict[tuple[str, str], Dict[str, List[str]]] = {}
+
+    def place(target: tuple[str, str], key: str, value: str) -> None:
+        ids = documents.setdefault(
+            target, {"entity_ids": [], "relation_ids": [], "claim_ids": []}
+        )[key]
+        if value not in ids:
+            ids.append(value)
+
+    folded_texts: Dict[str, tuple[str, List[int]]] = {}
     for segment_id, backrefs in backrefs_by_segment.items():
         for target in targets.get(segment_id, []):
-            merged = documents.setdefault(
-                target, {"entity_ids": [], "relation_ids": [], "claim_ids": []}
-            )
-            for key, ids in merged.items():
+            for key in ("entity_ids", "relation_ids", "claim_ids"):
                 for value in backrefs.get(key, []):
-                    if value not in ids:
-                        ids.append(value)
+                    place(target, key, value)
+        if segment_id not in texts:
+            continue
+        text, text_windows = texts[segment_id]
+        if text not in folded_texts:
+            folded_texts[text] = _folded(text)
+        unlocated: List[str] = []
+        for key in ("entity_ids", "relation_ids", "claim_ids"):
+            for value in backrefs.get(key, []):
+                spans = (
+                    _name_spans(value, folded_texts[text])
+                    if key == "entity_ids"
+                    else _evidence_spans(evidence_spans.get(value, ""), text)
+                )
+                held = [
+                    (schema, str(window["id"]))
+                    for window in text_windows
+                    if any(
+                        float(window["start"]) < end and float(window["end"]) > start
+                        for start, end in spans
+                    )
+                ]
+                for target in held:
+                    place(target, key, value)
+                if not held and value not in unlocated:
+                    unlocated.append(value)
+        if unlocated:
+            logger.warning(
+                "No content document's text of %s holds graph ids %s of "
+                "segment %s: they are not written back",
+                source_doc_id,
+                unlocated,
+                segment_id,
+            )
 
     if not documents:
         return

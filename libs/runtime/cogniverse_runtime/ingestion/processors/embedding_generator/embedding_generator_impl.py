@@ -34,7 +34,13 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
 from ...document_text import SECTION_SEPARATOR, piece_context, piece_position
 from ..single_vector_processor import spoken_between
-from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
+from .embedding_generator import (
+    WINDOW_CHARACTERS,
+    WINDOW_SECONDS,
+    BaseEmbeddingGenerator,
+    EmbeddingResult,
+    fed_window,
+)
 from .token_pooling import pool_document_tokens
 
 # Most documents held before a feed when a source becomes one document per
@@ -692,13 +698,16 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
         """Process document files: encode each text window with the profile's
-        text model, create Documents, feed to backend."""
+        text model, create Documents, feed to backend. ``metadata["windows"]``
+        names each window's document and its character span of the file's
+        extracted text."""
         content_id = video_data.get("video_id", "unknown")
         encoder = self._text_encoder()
 
         documents_processed = 0
         errors = SegmentFailures()
         feeds = FeedBatches(self._feed_documents, errors)
+        fed_windows: list[dict[str, Any]] = []
 
         total_documents = 0
 
@@ -770,6 +779,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
                     documents_processed += 1
                     feeds.add(doc)
+                    fed_windows.append(
+                        fed_window(doc.id, doc_info.get("document_id", idx), start, end)
+                    )
 
             except Exception as e:
                 total_documents += 1
@@ -786,7 +798,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             processing_time=0,
             errors=list(errors),
             transient=errors.transient,
-            metadata={"num_documents": len(segments), "num_windows": total_documents},
+            metadata={
+                "num_documents": len(segments),
+                "num_windows": total_documents,
+                "windows": fed_windows,
+                "window_unit": WINDOW_CHARACTERS,
+            },
         )
 
     def _process_document_visual_segments(
@@ -1051,6 +1068,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         total_documents = 0
         errors = SegmentFailures()
         feeds = FeedBatches(self._feed_documents, errors)
+        fed_windows: list[dict[str, Any]] = []
 
         for idx, audio_info in enumerate(segments):
             try:
@@ -1146,6 +1164,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
                     documents_processed += 1
                     feeds.add(doc)
+                    fed_windows.append(
+                        fed_window(doc.id, audio_info.get("audio_id", idx), start, end)
+                    )
 
             except Exception as e:
                 total_documents += 1
@@ -1162,7 +1183,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             processing_time=0,
             errors=list(errors),
             transient=errors.transient,
-            metadata={"num_audio_files": len(segments), "num_windows": total_documents},
+            metadata={
+                "num_audio_files": len(segments),
+                "num_windows": total_documents,
+                "windows": fed_windows,
+                "window_unit": WINDOW_CHARACTERS,
+            },
         )
 
     def _process_omni_audio_segments(
@@ -1189,6 +1215,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         feeds = FeedBatches(self._feed_documents, errors)
         total_documents = 0
         documents_processed = 0
+        fed_windows: list[dict[str, Any]] = []
         for idx, audio_info in enumerate(segments):
             try:
                 audio_path = Path(audio_info["path"])
@@ -1250,6 +1277,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("source_url", video_data["source_url"])
                     feeds.add(doc)
                     documents_processed += 1
+                    fed_windows.append(fed_window(window_id, audio_id, start, end))
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing audio {idx}: {e}")
@@ -1264,7 +1292,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             processing_time=0,
             errors=list(errors),
             transient=errors.transient,
-            metadata={"num_audio_files": len(segments), "num_windows": total_documents},
+            metadata={
+                "num_audio_files": len(segments),
+                "num_windows": total_documents,
+                "windows": fed_windows,
+                "window_unit": WINDOW_SECONDS,
+            },
         )
 
     def _generate_segment_embeddings(

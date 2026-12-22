@@ -9,6 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# The unit of the spans in an EmbeddingResult's ``metadata["windows"]``:
+# character offsets of a text, or seconds of a recording.
+WINDOW_CHARACTERS = "characters"
+WINDOW_SECONDS = "seconds"
+
+
+def fed_window(doc_id: str, source: Any, start: float, end: float) -> dict[str, Any]:
+    """The ``metadata["windows"]`` record of the document ``doc_id`` built for
+    the window ``[start, end)`` of the document file or recording ``source``."""
+    return {"id": doc_id, "source": str(source), "start": start, "end": end}
+
 
 @dataclass
 class EmbeddingResult:

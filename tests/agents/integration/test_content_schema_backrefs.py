@@ -133,12 +133,11 @@ pytestmark = [
 # Marie Curie shared fixture                                            #
 # --------------------------------------------------------------------- #
 
-TENANT_ID = "test"
+# The module's own tenant: test_per_segment_kg_provenance pins the whole graph
+# of the tenant "test" on the same session Vespa.
+TENANT_ID = "content_backrefs"
 VIDEO_ID = "marie_curie_30s"
 GRAPH_BASE_SCHEMA = "knowledge_graph"
-# Deployed name mirrors SchemaRegistry.deploy_schema: tenant_id is
-# canonicalized ("test" -> "test:test") then ":" -> "_", so the suffix
-# is doubled ("..._test_test").
 GRAPH_TENANT_SCHEMA = schema_full_name(GRAPH_BASE_SCHEMA, TENANT_ID)
 
 CONTENT_BASE_FRAME = "video_embeddinggemma2_sv_chunk_30s"
