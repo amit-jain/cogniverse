@@ -604,9 +604,12 @@ own containers, the page embedder and the opt-in pylate pods that allocate from 
 declaring a fraction (11.25 GiB), GLiNER (6 GiB), GLiClass (4.1 GiB), and
 page-cache slack — leaves 40.6 GiB; the enabled fractions are capped at **0.42**
 (40.32 GiB). The encoders and the pro model sum to 0.29 as shipped, 0.34 with
-DenseOn on. The teacher is on demand: a teacher run stops the pro model, the
-EmbeddingGemma 2 encoder, transcription and the page embedder, and the student
-and teacher it leaves resident fit what that frees (`test_a_teacher_run_keeps_the_pool_within_the_budget`).
+DenseOn on. The teacher is on demand: a teacher run stops the pro model,
+transcription and the page embedder, and DenseOn and LateOn-Code when they are
+on. The student, the teacher and the EmbeddingGemma 2 encoder it leaves
+resident fit beside the other reservations: 119.6 GiB of the 123.46 GiB host
+as shipped, 122.9 GiB with the opt-in text models on
+(`test_a_teacher_run_fits_beside_every_service_it_does_not_pause`).
 
 Size each fraction from need, not from habit: the weights at their served
 precision plus a KV allowance for the configured `--max-model-len` x
@@ -626,8 +629,8 @@ Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
 5.85 GiB under 12Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25
 under 2Gi, the code encoder 1.70 under 2Gi, the quality monitor 0.59 under
 1Gi). With the e2e cluster's face service and one 0.75 GiB workflow step
-that is 113.0 GiB of the 123.46 GiB node; a teacher run stops 44 GiB and
-starts 20 GiB, and a GPU run stops the same 44 GiB and runs a 5.7 GiB trainer
+that is 113.0 GiB of the 123.46 GiB node; a teacher run stops 36 GiB and
+starts 20 GiB, and a GPU run stops the same 36 GiB and runs a 5.7 GiB trainer
 in place of the workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`). Of the
 opt-in text models DenseOn adds 6 GiB, LateOn 3.25 GiB and LateOn-Code 2 GiB:
 any one of them fits, all three with both chat models local do not.

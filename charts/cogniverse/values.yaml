@@ -60,8 +60,9 @@ argo:
     teacherRun:
       modes: [entity-extraction, profile, routing, simba, triggered, unified]
       # On a unified-memory host the teacher's GPU share must come out of
-      # these; see test_gpu_memory_budget.
-      pauses: [vllm_colpali, vllm_llm_pro, vllm_omni_embed, vllm_asr, code_colbert_pylate, pplx_page_embed, ingestor]
+      # these; see test_gpu_memory_budget. The service serving
+      # config.embeddingModel stays up: the run embeds text with it.
+      pauses: [vllm_colpali, vllm_llm_pro, denseon, vllm_asr, code_colbert_pylate, pplx_page_embed, ingestor]
       # How long a run waits for the teacher, and after it for each paused
       # service, to report ready before the step fails.
       readyTimeout: 30m
@@ -1060,7 +1061,8 @@ inference:
 
   # DenseOn over POST /v1/embeddings (OpenAI-compatible). Off: text is embedded
   # by config.embeddingModel, which vllm_omni_embed serves. To embed with
-  # DenseOn, turn this on and set config.embeddingModel to its model.
+  # DenseOn, turn this on, set config.embeddingModel to its model and take it
+  # out of argo.optimization.teacherRun.pauses.
   denseon:
     enabled: false
     externalUrl: ""

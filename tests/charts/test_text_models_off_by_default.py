@@ -59,7 +59,7 @@ def _refusal(files=(), sets=()) -> str:
     """The message the chart's validation refuses the values with."""
     result = _helm(files, sets)
     assert result.returncode != 0, "chart rendered instead of refusing"
-    return result.stderr.splitlines()[0].split("configmap.yaml:2:4): ", 1)[1]
+    return result.stderr.splitlines()[0].split("): ", 1)[1]
 
 
 def _config(docs: list[dict]) -> dict:
@@ -301,10 +301,15 @@ def _text_embedder(docs, monkeypatch, tmp_path) -> tuple[str, str]:
     return resolved["semantic_embed_model"], resolved["semantic_embed_url"]
 
 
-def test_the_text_model_moves_with_one_value_once_its_service_runs(
+def test_the_text_model_moves_once_its_service_runs_and_teacher_runs_keep_it(
     monkeypatch, tmp_path
 ):
     model = "config.embeddingModel=lightonai/DenseOn"
+    served = (model, "inference.denseon.enabled=true")
+    kept_up = (
+        "argo.optimization.teacherRun.pauses={vllm_colpali,vllm_llm_pro,"
+        "vllm_omni_embed,vllm_asr,code_colbert_pylate,pplx_page_embed,ingestor}"
+    )
 
     assert _text_embedder(_render(LOCAL_ROCM), monkeypatch, tmp_path) == (
         "google/embeddinggemma-2",
@@ -315,7 +320,12 @@ def test_the_text_model_moves_with_one_value_once_its_service_runs(
         "config.embeddingModel=lightonai/DenseOn is served by no enabled "
         "inference service or externalUrl"
     )
-    docs = _render(LOCAL_ROCM, (model, "inference.denseon.enabled=true"))
+    assert _refusal(LOCAL_ROCM, served) == (
+        "argo.optimization.teacherRun.pauses names denseon, which serves "
+        "config.embeddingModel=lightonai/DenseOn: an optimization run embeds "
+        "text with it"
+    )
+    docs = _render(LOCAL_ROCM, (*served, kept_up))
     assert _text_embedder(docs, monkeypatch, tmp_path) == (
         "lightonai/DenseOn",
         "http://cogniverse-denseon:8000",

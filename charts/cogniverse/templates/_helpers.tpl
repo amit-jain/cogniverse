@@ -221,7 +221,8 @@ optimization-teacher
 The deployments a teacher run stops for room, as a JSON list of
 {deployment, replicas[, service]}: replicas is the chart's count to restore,
 service the inference service key when the deployment is one. Entries that
-are disabled, external or absent are skipped: nothing runs to pause.
+are disabled, external or absent are skipped: nothing runs to pause. Fails
+when an entry serves config.embeddingModel, which the run embeds text with.
 */}}
 {{- define "cogniverse.teacherRunPauses" -}}
 {{- $fullName := include "cogniverse.fullname" . -}}
@@ -234,6 +235,9 @@ are disabled, external or absent are skipped: nothing runs to pause.
 {{- else -}}
 {{- $cfg := (index $.Values.inference .) | default dict -}}
 {{- if and $cfg.enabled (not $cfg.externalUrl) -}}
+{{- if eq (toString $cfg.model) $.Values.config.embeddingModel -}}
+{{- fail (printf "argo.optimization.teacherRun.pauses names %s, which serves config.embeddingModel=%s: an optimization run embeds text with it" . $.Values.config.embeddingModel) -}}
+{{- end -}}
 {{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" . "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-%s" $.Release.Name .)) -}}
 {{- end -}}
 {{- end -}}

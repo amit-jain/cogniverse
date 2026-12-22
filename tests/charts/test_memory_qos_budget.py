@@ -26,6 +26,7 @@ from tests.utils.release_memory import quantity_cores as _quantity_cores
 from tests.utils.release_memory import quantity_gib as _quantity_gib
 from tests.utils.release_memory import scheduled_cores as _scheduled_cores
 from tests.utils.release_memory import scheduled_memory_gib as _scheduled_memory_gib
+from tests.utils.release_memory import workload_requests_gib as _workload_requests_gib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -451,12 +452,6 @@ K3S_SYSTEM_GIB = 140 / 1024
 K3S_SYSTEM_CORES = 0.2
 # The e2e node's allocatable CPU.
 NODE_CORES = 32.0
-# What a teacher run stops for room (argo.optimization.teacherRun.pauses at
-# their rocm requests: vllm_llm_pro 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
-# pplx_page_embed 6Gi, two 2Gi ingestors; vllm_colpali and
-# code_colbert_pylate are off) and what it starts (the teacher, 20Gi).
-TEACHER_RUN_FREES_GIB = 44.0
-TEACHER_GIB = 20.0
 
 
 def _render_overlays(*files: str, set_args: tuple[str, ...] = ()) -> list[dict]:
@@ -469,40 +464,68 @@ def _render_overlays(*files: str, set_args: tuple[str, ...] = ()) -> list[dict]:
     return [d for d in yaml.safe_load_all(result.stdout) if d]
 
 
-def _trainer_gib(documents: list[dict]) -> float:
-    """The GPU run trainer's memory request, as the WorkflowTemplate renders
-    it; it runs in place of a workflow step while the paused services are
-    stopped."""
+def _runner_templates(documents: list[dict]) -> dict[str, dict]:
     (runner,) = [
         d
         for d in documents
         if d["kind"] == "WorkflowTemplate"
         and d["metadata"]["name"] == "cogniverse-optimization-runner"
     ]
-    (trainer,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-trainer"]
+    return {t["name"]: t for t in runner["spec"]["templates"]}
+
+
+def _teacher_run_swap_gib(documents: list[dict]) -> tuple[float, float]:
+    """(stopped, started): the memory requests of the deployments
+    make-room-for-teacher scales to 0 at their rendered replica counts, and of
+    the teacher it scales up at the count it names."""
+    deployments = {
+        d["metadata"]["name"]: d for d in documents if d["kind"] == "Deployment"
+    }
+    stopped = started = 0.0
+    for group in _runner_templates(documents)["make-room-for-teacher"]["steps"]:
+        for step in group:
+            if step["template"] != "scale-deployment":
+                continue
+            scale = {p["name"]: p["value"] for p in step["arguments"]["parameters"]}
+            deployment = deployments[scale["deployment"]]
+            if scale["replicas"] == "0":
+                stopped += _workload_requests_gib([deployment])[scale["deployment"]]
+            else:
+                scaled = {
+                    **deployment,
+                    "spec": {**deployment["spec"], "replicas": int(scale["replicas"])},
+                }
+                started += _workload_requests_gib([scaled])[scale["deployment"]]
+    return stopped, started
+
+
+def _trainer_gib(documents: list[dict]) -> float:
+    """The GPU run trainer's memory request, as the WorkflowTemplate renders
+    it; it runs in place of a workflow step while the paused services are
+    stopped."""
+    trainer = _runner_templates(documents)["run-trainer"]
     return _quantity_gib(trainer["container"]["resources"]["requests"]["memory"])
 
 
 def _step(documents: list[dict]) -> tuple[float, float]:
     """One optimization workflow step's (GiB, cores) request, as the
     WorkflowTemplate renders run-optimizer."""
-    (runner,) = [
-        d
-        for d in documents
-        if d["kind"] == "WorkflowTemplate"
-        and d["metadata"]["name"] == "cogniverse-optimization-runner"
-    ]
-    (step,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-optimizer"]
+    step = _runner_templates(documents)["run-optimizer"]
     requests = step["container"]["resources"]["requests"]
     return _quantity_gib(requests["memory"]), _quantity_cores(requests["cpu"])
 
 
-def _host_budget(total: float, trainer: float, step: float) -> dict:
+def _host_budget(
+    total: float, trainer: float, step: float, swap: tuple[float, float]
+) -> dict:
+    """A GPU run stops what a teacher run stops and starts the trainer in
+    place of the teacher and the workflow step."""
+    stopped, teacher = swap
     resident = total + E2E_ADDED_GIB + K3S_SYSTEM_GIB
     return {
         "serving": resident + step,
-        "teacher run": resident - TEACHER_RUN_FREES_GIB + TEACHER_GIB + step,
-        "router run": resident - TEACHER_RUN_FREES_GIB + trainer,
+        "teacher run": resident - stopped + teacher + step,
+        "router run": resident - stopped + trainer,
     }
 
 
@@ -512,13 +535,17 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     )
     total = _scheduled_memory_gib(documents)
     step_gib, _ = _step(documents)
-    budget = _host_budget(total, _trainer_gib(documents), step_gib)
+    swap = _teacher_run_swap_gib(documents)
+    budget = _host_budget(total, _trainer_gib(documents), step_gib, swap)
 
     assert (total, _trainer_gib(documents), step_gib) == (110.125, 5813 / 1024, 0.75)
+    # vllm_llm_pro 20Gi, vllm_asr 6Gi, pplx_page_embed 6Gi and two 2Gi
+    # ingestors stop; the 20Gi teacher starts.
+    assert swap == (36.0, 20.0)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
         "serving": 113.012,
-        "teacher run": 89.012,
-        "router run": 73.938,
+        "teacher run": 97.012,
+        "router run": 81.938,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -548,7 +575,10 @@ def test_this_host_runs_any_one_opt_in_text_model_but_not_all_three(
         ),
     )
     budget = _host_budget(
-        _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
+        _scheduled_memory_gib(documents),
+        _trainer_gib(documents),
+        _step(documents)[0],
+        _teacher_run_swap_gib(documents),
     )
 
     assert round(budget["serving"], 3) == serving_gib
@@ -593,10 +623,13 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
     )
 
     budget = _host_budget(
-        _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
+        _scheduled_memory_gib(documents),
+        _trainer_gib(documents),
+        _step(documents)[0],
+        _teacher_run_swap_gib(documents),
     )
 
-    assert round(budget["router run"], 3) == 228.262
+    assert round(budget["router run"], 3) == 236.262
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -618,13 +651,15 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
         CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
     )
     total = _scheduled_memory_gib(documents)
-    budget = _host_budget(total, 12.0, _step(documents)[0])
+    budget = _host_budget(
+        total, 12.0, _step(documents)[0], _teacher_run_swap_gib(documents)
+    )
 
     assert total == 120.625
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
         "serving": 123.512,
-        "teacher run": 99.512,
-        "router run": 90.762,
+        "teacher run": 107.512,
+        "router run": 98.762,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB
 

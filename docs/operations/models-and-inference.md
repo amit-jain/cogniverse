@@ -340,7 +340,7 @@ file. Each is turned on by itself, with the setting that uses it:
 
 | Model | Service | Setting that uses it |
 |---|---|---|
-| DenseOn | `inference.denseon.enabled=true` | `config.embeddingModel=lightonai/DenseOn` |
+| DenseOn | `inference.denseon.enabled=true` | `config.embeddingModel=lightonai/DenseOn`, with `denseon` out of `argo.optimization.teacherRun.pauses` |
 | LateOn | `inference.colbert_pylate.enabled=true` | `config.secondPass=true`, or `config.defaultProfiles.document=document_text_semantic`, or `config.defaultProfiles.audio=audio_clap_semantic` |
 | LateOn-Code | `inference.code_colbert_pylate.enabled=true` | `config.defaultProfiles.code=code_lateon_mv` |
 
@@ -831,7 +831,7 @@ service in its `inference_services` has `enabled: true` or an `externalUrl`,
 and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
 has that service enabled. A beside list that repeats its default
 fails the render too, and so does a `config.embeddingModel` no enabled service
-serves.
+serves, or one a service in `argo.optimization.teacherRun.pauses` serves.
 
 `config.defaultProfiles.audio` names the profile
 `backend.default_profiles.audio` selects when an audio search names none; with
