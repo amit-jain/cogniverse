@@ -584,7 +584,10 @@ async def test_an_absent_asr_service_is_reported_retried_and_leaves_the_upload_r
     assert events[-1] == {
         "state": "failed",
         "ingest_id": first.ingest_id,
-        "error": "abandoned after 3 deliveries without completing",
+        "error": (
+            "abandoned after 3 deliveries without completing; last attempt: "
+            f"{events[-2]['error_type']}: {events[-2]['error']}"
+        ),
         "error_type": "MaxDeliveriesExceeded",
     }
     assert await queue.get_active(job_redis, pipeline.tenant_id) == 0
