@@ -2389,20 +2389,29 @@ def _expected_artifact_source_url(path: Path, tenant_id: str = TENANT_ID) -> str
 
 def _cross_modal_pair(available: list[str]) -> list[str]:
     """The two profiles the shipped rules pick for a cross-modal example, each
-    of another type: 2 for a multi-vector profile, 1.5 for one that transcribes,
-    the earlier of two that score the same."""
+    of another type, among those that store text to write a query from: 2 for
+    stored descriptions, 2 for a multi-vector profile, 1.5 for one that
+    transcribes, the earlier of two that score the same."""
+    from cogniverse_foundation.config.unified_config import BackendProfileConfig
+    from cogniverse_synthetic.utils import partition_profiles_by_groundability
+
     profiles = json.loads(CONFIG_PATH.read_text())["backend"]["profiles"]
-    ranked = sorted(
-        available,
-        key=lambda name: (
-            2.0 * (profiles[name].get("embedding_type") == "multi_vector")
-            + 1.5
-            * bool(
-                (profiles[name].get("pipeline_config") or {}).get("transcribe_audio")
-            )
-        ),
-        reverse=True,
+
+    def score(name: str) -> float:
+        pipeline = profiles[name].get("pipeline_config") or {}
+        return (
+            2.0 * bool(pipeline.get("generate_descriptions"))
+            + 2.0 * (profiles[name].get("embedding_type") == "multi_vector")
+            + 1.5 * bool(pipeline.get("transcribe_audio"))
+        )
+
+    groundable, _ = partition_profiles_by_groundability(
+        {
+            name: BackendProfileConfig.from_dict(name, profiles[name])
+            for name in available
+        }
     )
+    ranked = sorted(groundable, key=score, reverse=True)
     pair = {}
     for name in ranked:
         pair.setdefault(profiles[name]["type"], name)
