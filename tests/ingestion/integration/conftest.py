@@ -205,6 +205,137 @@ def _test_owned_telemetry():
         yield
 
 
+REFUSING_URL = "http://127.0.0.1:29071"
+
+
+def worker_environment(
+    vespa,
+    inference_endpoints,
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    tenant_id: str,
+    profile_name: str,
+    profile: dict,
+    refused_services: tuple[str, ...] = (),
+):
+    """Point the ingestion worker at the local ``vespa``, the cluster's inference
+    services and chat LLM, the way the deployed worker's environment does, with
+    ``profile`` as the tenant's video profile. A fixture ``yield from``s it.
+
+    ``refused_services`` are services whose output the test owns through the
+    pipeline cache: they are configured at a port that refuses, so a cache miss
+    fails the ingest instead of reaching a model."""
+    from cogniverse_core.registries.backend_registry import BackendRegistry
+    from cogniverse_foundation.config.unified_config import (
+        BackendConfig,
+        BackendProfileConfig,
+        SystemConfig,
+    )
+    from cogniverse_foundation.config.utils import create_default_config_manager
+    from cogniverse_runtime.ingestion_worker import worker
+    from cogniverse_runtime.routers import graph as graph_router
+    from tests.utils.hermetic_llm import MODEL, ensure_llm
+
+    repo_root = Path(__file__).resolve().parents[3]
+    BackendRegistry._instance = None
+    BackendRegistry._backend_instances.clear()
+    BackendRegistry._shared_schema_registry = None
+    http_port = vespa["http_port"]
+    monkeypatch.setenv("BACKEND_URL", "http://localhost")
+    monkeypatch.setenv("BACKEND_PORT", str(http_port))
+    # No object store: the original-filename lookup and keyframe upload take
+    # their documented no-MinIO paths.
+    monkeypatch.setenv("MINIO_ENDPOINT", "http://127.0.0.1:1")
+    monkeypatch.setenv("MINIO_ACCESS_KEY", "test")
+    monkeypatch.setenv("MINIO_SECRET_KEY", "test")
+    monkeypatch.setenv("AWS_RETRY_MODE", "standard")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+
+    config_blob = json.loads((repo_root / "configs/config.json").read_text())
+    config_blob["backend"]["url"] = "http://localhost"
+    config_blob["backend"]["port"] = http_port
+    config_blob["llm_config"]["primary"]["api_base"] = ensure_llm(model=MODEL)
+    # The pipeline cache is the test's own: a transcript or keyframe list
+    # cached by an earlier run never stands in for this run's.
+    (cache_backend,) = [
+        backend
+        for backend in config_blob["pipeline_cache"]["backends"]
+        if backend["backend_type"] == "structured_filesystem"
+    ]
+    cache_backend["base_path"] = str(tmp_path / "pipeline_cache")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "schemas").symlink_to(
+        (repo_root / "configs/schemas").resolve(), target_is_directory=True
+    )
+    (config_dir / "config.json").write_text(json.dumps(config_blob))
+    monkeypatch.setenv("COGNIVERSE_CONFIG", str(config_dir / "config.json"))
+
+    service_urls = {
+        service: endpoint.base_url for service, endpoint in inference_endpoints.items()
+    }
+    service_urls.update({service: REFUSING_URL for service in refused_services})
+    config_manager = create_default_config_manager()
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=http_port,
+            inference_service_urls=service_urls,
+            telemetry_url="",
+            telemetry_collector_endpoint="",
+        )
+    )
+    config_manager.set_backend_config(
+        BackendConfig(
+            tenant_id=tenant_id,
+            profiles={
+                profile_name: BackendProfileConfig.from_dict(profile_name, profile)
+            },
+            default_profiles={"video": {"profile": profile_name}},
+        )
+    )
+
+    saved_factory = graph_router._graph_manager_factory
+    monkeypatch.setattr(worker, "_WORKER_LM", None)
+    monkeypatch.setattr(worker, "_WORKER_LM_RESOLVED", False)
+    # Each test installs the worker's graph factory against its own backend
+    # registry, as a fresh worker process does.
+    monkeypatch.setattr(worker, "_GRAPH_FACTORY_INSTALLED", False)
+    try:
+        yield {
+            "http_port": http_port,
+            "service_urls": service_urls,
+            "tenant_id": tenant_id,
+            "profile": profile_name,
+        }
+    finally:
+        graph_router.set_graph_manager_factory(saved_factory)
+        BackendRegistry._instance = None
+        BackendRegistry._backend_instances.clear()
+        BackendRegistry._shared_schema_registry = None
+
+
+def kg_documents(http_port: int, tenant_id: str) -> list[dict]:
+    """The fields of every node and edge in the tenant's knowledge graph."""
+    import requests
+
+    from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
+    schema = f"knowledge_graph_{canonical_tenant_id(tenant_id).replace(':', '_')}"
+    response = requests.get(
+        f"http://localhost:{http_port}/search/",
+        params={"yql": f"select * from {schema} where true", "hits": 400},
+        timeout=30,
+    )
+    response.raise_for_status()
+    return [
+        child["fields"]
+        for child in response.json().get("root", {}).get("children", []) or []
+        if "fields" in child
+    ]
+
+
 # Re-export the canonical session-scoped Vespa from the project root.
 from tests.conftest import phoenix_container, shared_vespa  # noqa: F401, E402
 

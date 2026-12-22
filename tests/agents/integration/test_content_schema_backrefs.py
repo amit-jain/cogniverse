@@ -541,7 +541,9 @@ def _build_processing_results(*, schema: str, doc_id: str) -> Dict[str, Any]:
 
 
 async def _run_extract(
-    processing_results: Dict[str, Any], config_manager: Any
+    processing_results: Dict[str, Any],
+    config_manager: Any,
+    source_doc_id: str = VIDEO_ID,
 ) -> Dict[str, Any]:
     """Invoke ``_extract_graph_per_segment`` with a deterministic ClaimExtractor.
 
@@ -565,7 +567,7 @@ async def _run_extract(
     try:
         result = await ingestion_router._extract_graph_per_segment(
             processing_results=processing_results,
-            source_doc_id=VIDEO_ID,
+            source_doc_id=source_doc_id,
             tenant_id=TENANT_ID,
             config_manager=config_manager,
         )
@@ -861,3 +863,109 @@ class TestContentBackrefsYqlJoin:
             f"(raw hits: {[h.get('id') for h in hits]})"
         )
         assert_golden(doc_ids, "content_backrefs_yql_join.json")
+
+
+# --------------------------------------------------------------------- #
+# A keyframe's transcript and description land on its one document       #
+# --------------------------------------------------------------------- #
+
+
+def _graph_edges(base_url: str, source_doc_id: str) -> List[Dict[str, Any]]:
+    resp = requests.get(
+        f"{base_url}/search/",
+        params={"yql": f"select * from {GRAPH_TENANT_SCHEMA} where true", "hits": 400},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    return [
+        child["fields"]
+        for child in resp.json()["root"].get("children", [])
+        if child["fields"].get("doc_type") == "edge"
+        and child["fields"].get("source_doc_id") == source_doc_id
+    ]
+
+
+class TestKeyframeBackrefsLandOnOneDocument:
+    """A frame profile anchors a keyframe's transcript at the keyframe's index
+    and its description at ``frame_<frame number>``: both are the content
+    document ``<video_id>_seg_<index>``, which receives the ids of both. The
+    first keyframe's frame number is the second keyframe's index, and the
+    first keyframe's document receives none of the second's ids."""
+
+    def test_transcript_and_description_ids_land_together(self, content_backref_env):
+        env = content_backref_env
+        schema = env["content_frame_schema"]
+        video_id = "marie_curie_keyframes"
+        doc_ids = [f"{video_id}_seg_0", f"{video_id}_seg_1"]
+        for doc_id in doc_ids:
+            _feed_empty_content_doc(env["base_url"], schema, doc_id, "video_chunk")
+
+        asyncio.run(
+            _run_extract(
+                {
+                    "keyframes": {
+                        "keyframes": [
+                            {"frame_number": 1, "timestamp": 0.0},
+                            {"frame_number": 2, "timestamp": 12.0},
+                        ]
+                    },
+                    "transcript": {
+                        "segments": [
+                            {"start": 12.0, "end": 12.8, "text": TRANSCRIPT_TEXT}
+                        ]
+                    },
+                    "descriptions": {
+                        "descriptions": {"2": "A woman holds a glass vial of radium."}
+                    },
+                    "video_id": video_id,
+                    "__schema_name__": schema,
+                },
+                env["config_manager"],
+                source_doc_id=video_id,
+            )
+        )
+
+        first, second = (
+            _get_content_doc(env["base_url"], schema, doc_id)["fields"]
+            for doc_id in doc_ids
+        )
+        # Vespa returns no field for an empty array.
+        assert (
+            first.get("entity_ids"),
+            first.get("relation_ids"),
+            first.get("claim_ids"),
+        ) == (None, None, None)
+        # The transcript's names, then the description's: one "radium".
+        assert second["entity_ids"] == [
+            "marie_curie",
+            "radium",
+            "1898",
+            "sorbonne",
+            "a_woman",
+        ]
+
+        claims = sorted(
+            Edge(
+                tenant_id=TENANT_ID,
+                source=claim["subject"],
+                target=claim["object"],
+                relation=claim["predicate"],
+                evidence_span=TRANSCRIPT_TEXT,
+                segment_id="1",
+                ts_start=12.0,
+                ts_end=12.8,
+                modality="transcript",
+                provenance="EXTRACTED",
+                source_doc_id=video_id,
+                confidence=claim["confidence"],
+            ).edge_id
+            for claim in _EXPECTED_CLAIMS
+        )
+        anchored = sorted(
+            edge["doc_id"].rsplit("_", 1)[1]
+            for edge in _graph_edges(env["base_url"], video_id)
+            if edge["segment_id"] in ("1", "frame_2")
+        )
+        assert sorted(second["relation_ids"]) == anchored
+        assert sorted(set(anchored) & set(claims)) == claims
+        assert second["claim_ids"] == second["relation_ids"]

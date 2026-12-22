@@ -160,3 +160,42 @@ async def test_partial_backend_failure_is_tolerated():
     )
     updated = [c.args[0] for c in backend.update_document_fields.call_args_list]
     assert "vid_seg_0" in updated, "the healthy doc must still get its back-refs"
+
+
+@pytest.mark.asyncio
+async def test_segments_no_content_document_holds_are_named_not_dropped(caplog):
+    """Ids of a graph segment no content document holds cannot be written
+    back; the writer names those segments instead of returning in silence,
+    and still writes the chunk it can place."""
+    backend = MagicMock()
+    backend.get_document_fields.return_value = {}
+    processing_results = {
+        "__schema_name__": "video_embeddinggemma2_sv_chunk_30s_acme_acme",
+        "video_id": "vid",
+        "single_vector_processing": {
+            "segments": [{"segment_id": 0, "start_time": 0.0, "end_time": 30.0}]
+        },
+    }
+    backrefs = {
+        "0": {"entity_ids": ["e1"], "relation_ids": [], "claim_ids": []},
+        "file_0": {"entity_ids": ["e2"], "relation_ids": [], "claim_ids": []},
+        "seg_4": {"entity_ids": ["e3"], "relation_ids": [], "claim_ids": []},
+    }
+
+    with caplog.at_level(logging.WARNING):
+        await _write_backrefs_to_content(
+            backrefs_by_segment=backrefs,
+            processing_results=processing_results,
+            source_doc_id="vid",
+            tenant_id="acme:acme",
+            config_manager=_config_manager(),
+            backend_resolver=lambda: backend,
+        )
+
+    assert [
+        (c.args[0], c.args[1]) for c in backend.update_document_fields.call_args_list
+    ] == [("vid_seg_0", {"entity_ids": ["e1"], "relation_ids": [], "claim_ids": []})]
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        "No content document holds graph segments ['file_0', 'seg_4'] of vid: "
+        "their entity/relation/claim ids are not written back"
+    ]

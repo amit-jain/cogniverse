@@ -1285,63 +1285,117 @@ class SegmentRecord:
     segment_anchor: Mention
 
 
+def _video_keyframes(processing_results: Dict[str, Any]) -> List[Any]:
+    """The keyframes of a frame profile, in the order they are indexed."""
+    section = processing_results.get("keyframes")
+    items = section.get("keyframes") if isinstance(section, dict) else None
+    return items if isinstance(items, list) else []
+
+
+def _video_chunks(processing_results: Dict[str, Any]) -> List[Any]:
+    """The chunks of a chunk profile, in the order they are indexed, read
+    where the pipeline's embedding stage reads them."""
+    if "chunks" in processing_results:
+        chunks = processing_results["chunks"]
+    elif "video_chunks" in processing_results:
+        chunks = processing_results["video_chunks"]
+        if isinstance(chunks, dict):
+            chunks = chunks.get("chunks")
+    else:
+        section = processing_results.get("single_vector_processing")
+        chunks = section.get("segments") if isinstance(section, dict) else None
+    return chunks if isinstance(chunks, list) else []
+
+
+def _keyframe_id(keyframe: Dict[str, Any]) -> Any:
+    fid = keyframe.get("frame_id")
+    return keyframe.get("frame_number") if fid is None else fid
+
+
+def _content_windows(
+    processing_results: Dict[str, Any],
+) -> List[tuple[int, float, float]]:
+    """``(index, start, end)`` of every video segment the embedding stage
+    indexes as the content document ``<video_id>_seg_<index>``: a chunk spans
+    its own time range, a keyframe the second from its timestamp."""
+    chunks = _video_chunks(processing_results)
+    if chunks:
+        return [
+            (index, float(chunk["start_time"]), float(chunk["end_time"]))
+            for index, chunk in enumerate(chunks)
+            if isinstance(chunk, dict) and "start_time" in chunk and "end_time" in chunk
+        ]
+    windows = []
+    for index, keyframe in enumerate(_video_keyframes(processing_results)):
+        if isinstance(keyframe, dict) and _keyframe_id(keyframe) is not None:
+            ts = float(keyframe.get("timestamp", 0.0) or 0.0)
+            windows.append((index, ts, ts + 1.0))
+    return windows
+
+
+def _content_document_indexes(processing_results: Dict[str, Any]) -> Dict[str, int]:
+    """The index of the content document ``<video_id>_seg_<index>`` each graph
+    segment id lies in: a chunk's or keyframe's own index, and a keyframe's
+    ``frame_<frame id>`` its description and OCR are anchored at."""
+    chunks = _video_chunks(processing_results)
+    if chunks:
+        return {
+            str(index): index
+            for index, chunk in enumerate(chunks)
+            if isinstance(chunk, dict)
+        }
+    indexes: Dict[str, int] = {}
+    for index, keyframe in enumerate(_video_keyframes(processing_results)):
+        if not isinstance(keyframe, dict):
+            continue
+        indexes[str(index)] = index
+        fid = _keyframe_id(keyframe)
+        if fid is not None:
+            indexes[f"frame_{fid}"] = index
+    return indexes
+
+
 def _iter_segments_for_graph(
     processing_results: Dict[str, Any],
     source_doc_id: str,
 ) -> Iterator[SegmentRecord]:
-    """Yield one SegmentRecord per Whisper segment, VLM keyframe, OCR/caption
-    block, or document file present in the pipeline output.
+    """Yield one SegmentRecord per transcript span, VLM description,
+    OCR/caption block, or document file present in the pipeline output.
 
-    Whisper segments use the actual ``start``/``end`` timestamps. VLM and OCR
-    keyframes use the keyframe ``timestamp`` for both ``ts_start`` and
-    ``ts_end``. Document files use ``ts_start == ts_end == 0.0`` and
-    ``segment_id == f"file_{i}"``.
+    A video's transcript is cut along the segments its content documents are
+    indexed as (``_content_windows``): each record holds the Whisper text
+    spoken in one chunk or keyframe second, anchored at that document's index
+    and spanning the Whisper timestamps. Without such segments every Whisper
+    segment is its own record, ``seg_<i>``. A chunk's description is anchored
+    at the chunk's index and time range; a keyframe's description and OCR at
+    ``frame_<frame id>`` and the keyframe ``timestamp``. Document files use
+    ``ts_start == ts_end == 0.0`` and ``segment_id == f"file_{i}"``.
     """
     if not isinstance(processing_results, dict):
         return
 
-    # Build the keyframe timeline first so the transcript iterator can
-    # align Whisper segments to each keyframe's 1-second window and
-    # emit KG SegmentRecords whose segment_id matches the content
-    # schema's keyframe index (the back-ref PATCH path keys off this).
-    keyframes_data = processing_results.get("keyframes", {})
-    keyframes_list = []
-    if isinstance(keyframes_data, dict):
-        kfs = keyframes_data.get("keyframes", [])
-        if isinstance(kfs, list):
-            keyframes_list = kfs
-    keyframe_ts_by_id: Dict[str, float] = {}
-    keyframe_windows: List[tuple[int, float, float]] = []
-    for idx, kf in enumerate(keyframes_list):
-        if not isinstance(kf, dict):
-            continue
-        # The keyframe processor writes ``frame_number``; accept both
-        # keys so this iterator works regardless of which extractor
-        # wrote them.
-        fid = kf.get("frame_id")
-        if fid is None:
-            fid = kf.get("frame_number")
-        if fid is None:
-            continue
-        ts = float(kf.get("timestamp", 0.0) or 0.0)
-        keyframe_ts_by_id[str(fid)] = ts
-        # Frame-based profile: each keyframe owns a 1-second window
-        # starting at its timestamp. The content schema's segment_id is
-        # the integer index ``idx``; doc_ids are ``<video_id>_seg_<idx>``.
-        keyframe_windows.append((idx, ts, ts + 1.0))
+    keyframes_list = _video_keyframes(processing_results)
+    keyframe_ts_by_id: Dict[str, float] = {
+        str(_keyframe_id(kf)): float(kf.get("timestamp", 0.0) or 0.0)
+        for kf in keyframes_list
+        if isinstance(kf, dict) and _keyframe_id(kf) is not None
+    }
+    windows = _content_windows(processing_results)
+    window_by_index = {index: (start, end) for index, start, end in windows}
+    chunk_index_by_id = {
+        str(chunk["segment_id"]): index
+        for index, chunk in enumerate(_video_chunks(processing_results))
+        if isinstance(chunk, dict)
+        and chunk.get("segment_id") is not None
+        and index in window_by_index
+    }
 
     transcript = processing_results.get("transcript", {})
     if isinstance(transcript, dict):
         segments = transcript.get("segments", [])
         if isinstance(segments, list) and segments:
-            # Align Whisper segments to keyframe windows so KG
-            # segment_id matches the content schema's keyframe index.
-            # Without this alignment, transcript KG nodes live under
-            # ``seg_<idx>`` and back-ref PATCHes can't find their
-            # content doc. Falls back to the raw transcript layout
-            # when keyframe_windows is empty (chunk-based profiles).
-            if keyframe_windows:
-                for idx, win_start, win_end in keyframe_windows:
+            if windows:
+                for idx, win_start, win_end in windows:
                     overlap_text_parts: List[str] = []
                     span_start = win_end
                     span_end = win_start
@@ -1405,14 +1459,20 @@ def _iter_segments_for_graph(
                 if not text:
                     continue
                 text = str(text)
-                ts = keyframe_ts_by_id.get(str(frame_id), 0.0)
+                chunk_index = chunk_index_by_id.get(str(frame_id))
+                if chunk_index is not None:
+                    segment_id = str(chunk_index)
+                    ts_start, ts_end = window_by_index[chunk_index]
+                else:
+                    segment_id = f"frame_{frame_id}"
+                    ts_start = ts_end = keyframe_ts_by_id.get(str(frame_id), 0.0)
                 yield SegmentRecord(
                     text=text,
                     segment_anchor=Mention(
                         source_doc_id=source_doc_id,
-                        segment_id=f"frame_{frame_id}",
-                        ts_start=ts,
-                        ts_end=ts,
+                        segment_id=segment_id,
+                        ts_start=ts_start,
+                        ts_end=ts_end,
                         modality=VLM_MODALITY,
                         evidence_span=text[:_MAX_EVIDENCE_CHARS],
                     ),
@@ -2131,11 +2191,13 @@ async def _write_backrefs_to_content(
 ) -> None:
     """PATCH ``entity_ids`` / ``relation_ids`` / ``claim_ids`` onto content docs.
 
-    For each segment with back-refs, look up its content schema and doc_id
-    from ``processing_results`` and issue a Vespa Document v1 partial
-    update with ``{"entity_ids": [...]}`` through the backend document API
-    (namespace ``content``); each update runs off the event loop via
-    ``asyncio.to_thread`` so all updates for one ingest fire concurrently.
+    Each graph segment id is mapped to the content document it lies in: a
+    ``fed_documents`` entry naming it, else the video's chunk or keyframe
+    document ``<video_id>_seg_<index>`` (``_content_document_indexes``) in the
+    schema the worker stamps as ``__schema_name__``. The ids of every segment
+    in one document are merged into a single Vespa Document v1 partial update
+    through the backend document API (namespace ``content``); the updates run
+    off the event loop via ``asyncio.to_thread`` and fire concurrently.
     """
     if not backrefs_by_segment:
         return
@@ -2154,14 +2216,6 @@ async def _write_backrefs_to_content(
             "or .backend_port not configured"
         )
         return
-    # Build segment_id → (schema, doc_id) lookup. The pipeline doesn't
-    # emit a top-level fed_documents list, so derive the per-segment
-    # content doc_ids from the keyframes the segmentation step
-    # produced. doc_id convention from the embedding feed:
-    #   <schema_name>::docid::<video_id>_seg_<segment_id>
-    # Schema name is <profile>_<tenant_sanitized>; the worker stamps
-    # processing_results["__profile__"] + ["__schema_name__"] for us
-    # before invoking the back-ref PATCH.
     targets: Dict[str, List[tuple[str, str]]] = {}
     schema = processing_results.get("__schema_name__") or processing_results.get(
         "schema_name"
@@ -2184,31 +2238,31 @@ async def _write_backrefs_to_content(
                 continue
             targets.setdefault(str(segment_id), []).append((str(d_schema), str(doc_id)))
 
-    # Fall back: derive (schema, doc_id) from keyframes list + schema name.
     if not targets and schema and video_id:
-        keyframes_section = processing_results.get("keyframes") or {}
-        kf_list = (
-            keyframes_section.get("keyframes")
-            if isinstance(keyframes_section, dict)
-            else None
-        )
-        if isinstance(kf_list, list):
-            for idx, kf in enumerate(kf_list):
-                if not isinstance(kf, dict):
-                    continue
-                # The embedding step writes doc_id=<video_id>_seg_<idx>.
-                doc_id = f"{video_id}_seg_{idx}"
-                # Worker may also report segment_id as int idx; record
-                # under both string keys so either lookup hits.
-                segment_keys = {str(idx)}
-                fid = kf.get("frame_id") or kf.get("frame_number")
-                if fid is not None:
-                    segment_keys.add(f"frame_{fid}")
-                    segment_keys.add(str(fid))
-                for k in segment_keys:
-                    targets.setdefault(k, []).append((schema, doc_id))
+        for segment_id, index in _content_document_indexes(processing_results).items():
+            targets[segment_id] = [(schema, f"{video_id}_seg_{index}")]
 
-    if not targets:
+    unplaced = sorted(set(backrefs_by_segment) - set(targets))
+    if unplaced:
+        logger.warning(
+            "No content document holds graph segments %s of %s: their "
+            "entity/relation/claim ids are not written back",
+            unplaced,
+            source_doc_id,
+        )
+
+    documents: Dict[tuple[str, str], Dict[str, List[str]]] = {}
+    for segment_id, backrefs in backrefs_by_segment.items():
+        for target in targets.get(segment_id, []):
+            merged = documents.setdefault(
+                target, {"entity_ids": [], "relation_ids": [], "claim_ids": []}
+            )
+            for key, ids in merged.items():
+                for value in backrefs.get(key, []):
+                    if value not in ids:
+                        ids.append(value)
+
+    if not documents:
         return
 
     # Prime the backend's persistent session once (single-threaded) so the
@@ -2217,19 +2271,15 @@ async def _write_backrefs_to_content(
         backend._metadata_vespa_app()
         semaphore = asyncio.Semaphore(8)
 
-        async def _patch(segment_id: str, schema: str, doc_id: str) -> bool:
+        async def _patch(
+            schema: str, doc_id: str, fields: Dict[str, List[str]]
+        ) -> bool:
             """Patch one content doc's back-refs. Returns True on a BACKEND failure
             (so the caller can detect a total outage), False otherwise (patched, or
-            a legitimately-missing target)."""
-            backrefs = backrefs_by_segment[segment_id]
-            # Content schemas live under the ``content`` namespace (the embedding
-            # feed writes ``id:content:<schema>::<id>``), not the schema name.
-            # pyvespa's update auto-wraps these plain field values as assigns.
-            fields = {
-                "entity_ids": list(backrefs.get("entity_ids", [])),
-                "relation_ids": list(backrefs.get("relation_ids", [])),
-                "claim_ids": list(backrefs.get("claim_ids", [])),
-            }
+            a legitimately-missing target). Content schemas live under the
+            ``content`` namespace (the embedding feed writes
+            ``id:content:<schema>::<id>``); pyvespa's update auto-wraps these plain
+            field values as assigns."""
             async with semaphore:
                 try:
                     # Vespa answers an update with create=false on an ABSENT doc
@@ -2245,10 +2295,9 @@ async def _write_backrefs_to_content(
                     if exists is None:
                         logger.warning(
                             "Content back-ref target missing: %s/%s — "
-                            "entity/relation/claim ids dropped for segment %s",
+                            "entity/relation/claim ids dropped",
                             schema,
                             doc_id,
-                            segment_id,
                         )
                         return False
                     await asyncio.to_thread(
@@ -2272,9 +2321,8 @@ async def _write_backrefs_to_content(
 
         results = await asyncio.gather(
             *(
-                _patch(segment_id, schema, doc_id)
-                for segment_id in backrefs_by_segment
-                for schema, doc_id in targets.get(segment_id, [])
+                _patch(schema, doc_id, fields)
+                for (schema, doc_id), fields in documents.items()
             )
         )
         # A single doc's failure is tolerated (partial back-refs), but a total

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from tests.ingestion.integration.conftest import kg_documents, worker_environment
 
 pytestmark = [
     pytest.mark.integration,
@@ -49,86 +49,13 @@ CROWD_TRANSCRIPT = {
 }
 
 
-def _kg_documents(http_port: int, tenant_id: str) -> list[dict]:
-    schema = f"knowledge_graph_{canonical_tenant_id(tenant_id).replace(':', '_')}"
-    response = requests.get(
-        f"http://localhost:{http_port}/search/",
-        params={"yql": f"select * from {schema} where true", "hits": 400},
-        timeout=30,
-    )
-    response.raise_for_status()
-    return [
-        child["fields"]
-        for child in response.json().get("root", {}).get("children", []) or []
-        if "fields" in child
-    ]
-
-
 @pytest.fixture
 def worker_env(shared_vespa, inference_endpoints, monkeypatch, tmp_path, request):
-    """Point the worker at the local Vespa, the cluster's inference services
-    and the Modal chat LLM, the way the deployed worker's environment does."""
-    from cogniverse_core.registries.backend_registry import BackendRegistry
-    from cogniverse_foundation.config.unified_config import (
-        BackendConfig,
-        BackendProfileConfig,
-        SystemConfig,
-    )
-    from cogniverse_foundation.config.utils import create_default_config_manager
-    from cogniverse_runtime.ingestion_worker import worker
-    from cogniverse_runtime.routers import graph as graph_router
-    from tests.utils.hermetic_llm import MODEL, ensure_llm
-
-    BackendRegistry._instance = None
-    BackendRegistry._backend_instances.clear()
-    BackendRegistry._shared_schema_registry = None
-    http_port = shared_vespa["http_port"]
-    monkeypatch.setenv("BACKEND_URL", "http://localhost")
-    monkeypatch.setenv("BACKEND_PORT", str(http_port))
-    # No object store: the original-filename lookup and keyframe upload take
-    # their documented no-MinIO paths.
-    monkeypatch.setenv("MINIO_ENDPOINT", "http://127.0.0.1:1")
-    monkeypatch.setenv("MINIO_ACCESS_KEY", "test")
-    monkeypatch.setenv("MINIO_SECRET_KEY", "test")
-    monkeypatch.setenv("AWS_RETRY_MODE", "standard")
-    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
-
-    config_blob = json.loads((REPO_ROOT / "configs/config.json").read_text())
-    config_blob["backend"]["url"] = "http://localhost"
-    config_blob["backend"]["port"] = http_port
-    config_blob["llm_config"]["primary"]["api_base"] = ensure_llm(model=MODEL)
-    # The pipeline cache is the test's own: a transcript or keyframe list
-    # cached by an earlier run never stands in for this run's.
-    (cache_backend,) = [
-        backend
-        for backend in config_blob["pipeline_cache"]["backends"]
-        if backend["backend_type"] == "structured_filesystem"
-    ]
-    cache_backend["base_path"] = str(tmp_path / "pipeline_cache")
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    (config_dir / "schemas").symlink_to(
-        (REPO_ROOT / "configs/schemas").resolve(), target_is_directory=True
-    )
-    (config_dir / "config.json").write_text(json.dumps(config_blob))
-    monkeypatch.setenv("COGNIVERSE_CONFIG", str(config_dir / "config.json"))
-
-    service_urls = {
-        service: endpoint.base_url for service, endpoint in inference_endpoints.items()
-    }
-    config_manager = create_default_config_manager()
-    config_manager.set_system_config(
-        SystemConfig(
-            backend_url="http://localhost",
-            backend_port=http_port,
-            inference_service_urls=service_urls,
-            telemetry_url="",
-            telemetry_collector_endpoint="",
-        )
-    )
-    profile = json.loads(json.dumps(config_blob["backend"]["profiles"][BASE_PROFILE]))
-    # The shipped video profile, cut into keyframes at 0.5 fps instead of chunks:
-    # faces are read off keyframes, and nothing here is described or embedded.
+    """The worker's environment with the shipped video profile cut into
+    keyframes at 0.5 fps instead of chunks: faces are read off keyframes, and
+    nothing here is described or embedded."""
+    shipped = json.loads((REPO_ROOT / "configs/config.json").read_text())
+    profile = shipped["backend"]["profiles"][BASE_PROFILE]
     profile["process_type"] = "frame_based"
     profile["embedding_type"] = "multi_vector"
     profile["pipeline_config"].update(
@@ -146,32 +73,15 @@ def worker_env(shared_vespa, inference_endpoints, monkeypatch, tmp_path, request
     }
     profile["strategies"].pop("embedding")
     profile["strategies"].pop("description")
-    tenant_id = request.param
-    config_manager.set_backend_config(
-        BackendConfig(
-            tenant_id=tenant_id,
-            profiles={PROFILE: BackendProfileConfig.from_dict(PROFILE, profile)},
-            default_profiles={"video": {"profile": PROFILE}},
-        )
+    yield from worker_environment(
+        shared_vespa,
+        inference_endpoints,
+        monkeypatch,
+        tmp_path,
+        tenant_id=request.param,
+        profile_name=PROFILE,
+        profile=profile,
     )
-
-    saved_factory = graph_router._graph_manager_factory
-    monkeypatch.setattr(worker, "_WORKER_LM", None)
-    monkeypatch.setattr(worker, "_WORKER_LM_RESOLVED", False)
-    # Each test installs the worker's graph factory against its own backend
-    # registry, as a fresh worker process does.
-    monkeypatch.setattr(worker, "_GRAPH_FACTORY_INSTALLED", False)
-    try:
-        yield {
-            "http_port": http_port,
-            "service_urls": service_urls,
-            "tenant_id": tenant_id,
-        }
-    finally:
-        graph_router.set_graph_manager_factory(saved_factory)
-        BackendRegistry._instance = None
-        BackendRegistry._backend_instances.clear()
-        BackendRegistry._shared_schema_registry = None
 
 
 async def _seed_transcript(worker_env, clip: str, transcript: dict) -> None:
@@ -234,7 +144,7 @@ async def _ingest(worker_env, clip: str, caplog) -> tuple[dict, list[str], list[
     deadline = time.monotonic() + 60
     while True:
         try:
-            documents = _kg_documents(worker_env["http_port"], tenant_id)
+            documents = kg_documents(worker_env["http_port"], tenant_id)
         except requests.HTTPError:
             if time.monotonic() > deadline:
                 raise
