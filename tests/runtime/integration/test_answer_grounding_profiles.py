@@ -1325,18 +1325,17 @@ class TestEnsembleFanOutCost:
         one_leg = await self._time_search(dispatcher, RETRIEVAL_PROFILES[:1], self.RUNS)
         two_legs = await self._time_search(dispatcher, RETRIEVAL_PROFILES, self.RUNS)
 
-        with _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as stub:
-            delayed = _dispatcher_with_colpali_at(
-                retrieval_vespa, text_embedder_url, stub
-            )
+        with (
+            _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as colpali,
+            _delaying_proxy(text_embedder_url, self.STALLED_LEG_DELAY_S) as embedder,
+            _restoring_retrieval_config(retrieval_vespa, text_embedder_url),
+        ):
+            delayed = _dispatcher_with_colpali_at(retrieval_vespa, embedder, colpali)
             # The legs it is compared against are timed warm, so this one is
             # too: the first call builds this dispatcher's search agents and
-            # encoder clients.
+            # encoder clients, on another query so the timed one is encoded.
             await delayed._resolve_answer_search_results(
-                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
-            )
-            grounding = await delayed._resolve_answer_search_results(
-                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                BEEKEEPING_QUERY, TENANT_FANOUT, None, top_k=10
             )
             # Timed as the legs it is compared against are: the search alone,
             # without the grounding plan that precedes it.
@@ -1348,6 +1347,9 @@ class TestEnsembleFanOutCost:
                 enrichment={"profiles": list(FANOUT_PROFILES)},
             )
             stalled_fan_out = time.perf_counter() - started
+            grounding = await delayed._resolve_answer_search_results(
+                HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+            )
         _reset_query_encoder_cache()
         assert [hit["id"] for hit in stalled["results"]] == [
             HARBOUR_ID,
@@ -1364,24 +1366,22 @@ class TestEnsembleFanOutCost:
             f"  2 profiles warm (ensemble) n={self.RUNS} "
             f"min={min(two_legs):.3f} max={max(two_legs):.3f}\n"
             f"  2 profiles cold (ensemble) {cold_two_legs[0]:.3f}\n"
-            f"  {len(FANOUT_PROFILES)} profiles, ColPali leg stalled "
+            f"  {len(FANOUT_PROFILES)} profiles, both encoders stalled "
             f"{self.STALLED_LEG_DELAY_S}s: "
             f"{stalled_fan_out:.3f}\n"
             f"  profiles: {', '.join(FANOUT_PROFILES)}\n"
             f"  shipped budget: {SHIPPED_GROUNDING_BUDGET_S}s"
         )
 
-        # A leg stalled for STALLED_LEG_DELAY_S delays the ensemble by that
-        # stall and not by the stall plus the healthy legs' work: the fan-out
-        # is paid in parallel. The lower bound proves the stalled leg was
-        # awaited rather than skipped.
+        # The ColPali leg and the text embedder's legs each stall for
+        # STALLED_LEG_DELAY_S: one stall when the fan-out is paid in parallel,
+        # at least two when the legs run in turn. The lower bound proves the
+        # stalled legs were awaited rather than skipped.
         assert (
-            self.STALLED_LEG_DELAY_S
-            <= stalled_fan_out
-            < self.STALLED_LEG_DELAY_S + 2 * max(two_legs)
+            self.STALLED_LEG_DELAY_S <= stalled_fan_out < 1.5 * self.STALLED_LEG_DELAY_S
         ), (
-            f"fan-out {stalled_fan_out:.3f}s with a "
-            f"{self.STALLED_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
+            f"two encoders stalled {self.STALLED_LEG_DELAY_S}s each, the "
+            f"fan-out took {stalled_fan_out:.3f}s"
         )
         assert grounding.degraded_profiles == tuple(
             (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES
