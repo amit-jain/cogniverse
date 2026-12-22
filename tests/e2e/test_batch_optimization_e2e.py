@@ -39,6 +39,7 @@ from cogniverse_agents.entity_extraction_agent import (
     EntityExtractionModule,
     EntityExtractionOutput,
 )
+from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_agents.optimizer.artifact_manager import (
     BLOB_VERSION_DECISIONS,
     ArtifactManager,
@@ -3138,15 +3139,12 @@ class TestWorkflowOptimization:
         # retrieval agent is the planner LM's free choice (a deep_research plan
         # retrieves via its internal search dispatch just as a search_agent
         # plan does), so the performer set derives from the shipped config's
-        # own capability vocabulary, never a hardcoded roster.
+        # own capability vocabulary, never a hardcoded roster. It must equal
+        # the runtime's per-source retrieval agents plus deep_research.
         retrieval_performers = _retrieval_performing_agents_in_shipped_config()
-        assert retrieval_performers == {
-            "search_agent",
-            "image_search_agent",
-            "audio_analysis_agent",
-            "document_agent",
-            "deep_research_agent",
-        }, retrieval_performers
+        assert retrieval_performers == (
+            set(RETRIEVAL_AGENT_OF_SOURCE.values()) | {"deep_research_agent"}
+        ), retrieval_performers
         assert executed & retrieval_performers, compare_demo
         # ... and synthesize (the query's explicit "then summarize / write a
         # guide" step ran a report/summary agent) ...
