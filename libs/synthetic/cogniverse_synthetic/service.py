@@ -11,12 +11,13 @@ import logging
 import math
 import threading
 from time import perf_counter
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from pydantic import BaseModel
 
 from cogniverse_core.registries.backend_registry import leased_backend
 from cogniverse_foundation.config.unified_config import (
+    PROFILE_EMBEDDING_SERVICE_UNCONFIGURED,
     BackendConfig,
     SyntheticGeneratorConfig,
 )
@@ -51,6 +52,7 @@ from cogniverse_synthetic.utils import (
     partition_profiles_by_sampleability,
     profile_modality,
 )
+from cogniverse_synthetic.utils.profile_servability import tenant_profile_servability
 
 logger = logging.getLogger(__name__)
 
@@ -411,6 +413,9 @@ class SyntheticDataService:
         self,
         tenant_id: str,
     ) -> Dict[str, Dict[str, Any]]:
+        """The groundable profiles ``tenant_id`` has an index for and whose
+        model is served. The index of a model that was switched off stays, but
+        nothing indexed since is in it and no search reaches it."""
         if not self._groundable_profiles:
             raise ValueError(
                 "Synthetic generation requires at least one groundable backend "
@@ -433,20 +438,38 @@ class SyntheticDataService:
         def find_deployed_profiles() -> Dict[str, Dict[str, Any]]:
             deployed_profiles = {}
             for profile_name, profile_config in configured_profiles.items():
+                if profile_name in unserved:
+                    continue
                 schema_name = profile_config["schema_name"]
                 with leased_backend(self.resolve_backend) as backend:
                     if backend.schema_exists(schema_name, tenant_id=tenant_id):
                         deployed_profiles[profile_name] = profile_config
             return deployed_profiles
 
+        unserved = await asyncio.to_thread(self._profiles_without_a_model, tenant_id)
         deployed_profiles = await asyncio.to_thread(find_deployed_profiles)
         if not deployed_profiles:
             raise ValueError(
                 "Synthetic generation requires at least one deployed "
                 f"groundable backend profile for tenant {tenant_id!r}; "
                 f"considered profiles: {', '.join(sorted(configured_profiles))}"
+                + (
+                    f"; model not served: {', '.join(sorted(unserved))}"
+                    if unserved
+                    else ""
+                )
             )
         return deployed_profiles
+
+    def _profiles_without_a_model(self, tenant_id: str) -> Set[str]:
+        """The tenant's profiles whose embedding service has no address."""
+        if self.config_manager is None:
+            return set()
+        return {
+            row.name
+            for row in tenant_profile_servability(self.config_manager, tenant_id)
+            if row.state == PROFILE_EMBEDDING_SERVICE_UNCONFIGURED
+        }
 
     async def _select_profiles(
         self,

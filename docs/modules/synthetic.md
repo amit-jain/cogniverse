@@ -349,6 +349,8 @@ Configured backend profiles form the candidate universe. With a live backend,
 the service checks each base schema with
 `schema_exists(base_schema, tenant_id=...)` and uses only that tenant's deployed
 profiles for selection, sampling, and generated `available_profiles` values.
+With a config manager, a profile whose embedding service has no address (its
+model is switched off) is left out as well, although its index remains.
 Every explicit profile must contain a non-empty string `schema_name`; an absent,
 blank, or non-string value raises with the profile identifier before any backend
 operation. The service never substitutes `profile_name` for invalid configuration.
@@ -800,7 +802,8 @@ the required non-empty base schema name. For every read, the querier calls
 returned concrete schema in both the query argument and the YQL source. The
 service first checks each configured base schema with
 `Backend.schema_exists(schema_name, tenant_id)` and offers only deployed
-profiles to both profile selection and example generation. The requested sample
+profiles whose model is served to both profile selection and example
+generation. The requested sample
 count is split exactly across the selected profiles; a failed schema lookup,
 schema resolution, or profile read fails the request instead of returning an
 incomplete dataset. Synchronous backend clients run outside the event-loop

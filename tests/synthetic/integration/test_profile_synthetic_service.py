@@ -21,6 +21,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.unified_config import (
     BackendConfig,
     BackendProfileConfig,
+    SyntheticGeneratorConfig,
 )
 from cogniverse_synthetic.schemas import (
     ProfileSelectionExampleSchema,
@@ -30,6 +31,7 @@ from cogniverse_synthetic.service import SyntheticDataService
 from cogniverse_vespa._vespa_factory import make_vespa_app
 from cogniverse_vespa.backend import VespaBackend
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
+from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.utils.synthetic_config import video_synthetic_generator_config
 from tests.utils.vespa_test_helpers import make_config_manager
 
@@ -380,3 +382,131 @@ async def test_service_response_serializes_to_optimizer_demo_shape(profile_servi
             "query_intent": "video_search",
             "reasoning": "The deployed selector chose the indexed video profile.",
         }
+
+
+@pytest.mark.asyncio
+async def test_a_profile_whose_model_is_off_is_not_a_content_source(shared_vespa):
+    """A tenant keeps the index of a model that was switched off, and the
+    shipped rules score that model's profile highest. Examples come from the
+    profile the tenant can still search."""
+    tenant_id = f"synoff{uuid.uuid4().hex[:8]}:media"
+    off = min(name for name in COLPALI_PROFILES if name.startswith("video_"))
+    served = "video_embeddinggemma2_sv_chunk_30s"
+    shipped = json.loads(Path("configs/config.json").read_text())
+    profiles = {
+        name: BackendProfileConfig.from_dict(name, shipped["backend"]["profiles"][name])
+        for name in (off, served)
+    }
+    config_manager = make_config_manager(
+        shared_vespa,
+        inference_service_urls={"vllm_omni_embed": "http://inference.invalid"},
+    )
+    backend_config = BackendConfig(
+        backend_type="vespa",
+        url="http://localhost",
+        port=shared_vespa["http_port"],
+        profiles=profiles,
+        tenant_id=tenant_id,
+    )
+    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+    backend = VespaBackend(
+        backend_config=backend_config,
+        schema_loader=schema_loader,
+        config_manager=config_manager,
+    )
+    backend.initialize({"tenant_id": tenant_id})
+    registry = SchemaRegistry(
+        config_manager=config_manager, backend=backend, schema_loader=schema_loader
+    )
+    backend.schema_registry = registry
+    backend.schema_manager._schema_registry = registry
+    asked = []
+    agent = ProfileSelectionAgent(deps=ProfileSelectionDeps(available_profiles=[]))
+    agent._artifact_tenant_id = tenant_id
+    agent._config_manager = config_manager
+    agent.telemetry_manager = RecordingTelemetryManager()
+    agent.dspy_module.selector = lambda **_: dspy.Prediction(
+        selected_profile=served,
+        confidence="0.9",
+        reasoning="The selector chose the profile offered.",
+        query_intent="video_search",
+        modality="video",
+        complexity="simple",
+    )
+
+    async def label(query, available_profiles, request_tenant_id):
+        asked.append((available_profiles, request_tenant_id))
+        return await agent.process(
+            ProfileSelectionInput(
+                query=query,
+                available_profiles=available_profiles,
+                tenant_id=request_tenant_id,
+            )
+        )
+
+    service = SyntheticDataService(
+        backend_resolver=lambda: backend,
+        generator_config=SyntheticGeneratorConfig.from_dict(
+            {**shipped["synthetic"], "tenant_id": tenant_id}
+        ),
+        backend_config=backend_config,
+        agents_config=shipped["agents"],
+        profile_labeler=label,
+        config_manager=config_manager,
+    )
+    try:
+        names = registry.deploy_schemas(
+            tenant_id, [profiles[name].schema_name for name in (off, served)]
+        )
+        config_manager.set_backend_config(backend_config)
+        app = make_vespa_app(url="http://localhost", port=shared_vespa["http_port"])
+        for schema, video, text in (
+            (names[0], "tesla", "Tesla demonstrated an induction motor in 1888."),
+            (names[1], "curie", "Marie Curie isolated radium in a Paris laboratory."),
+            (names[1], "bell", "Alexander Bell telephoned Watson from Boston."),
+        ):
+            fed = app.feed_data_point(
+                schema=schema,
+                data_id=f"{video}-segment",
+                fields={
+                    "video_id": video,
+                    "video_title": video.title(),
+                    "segment_id": 0,
+                    "segment_description": text,
+                    "start_time": 0.0,
+                    "end_time": 12.0,
+                },
+            )
+            assert fed.is_successful(), fed.json
+
+        response = await service.generate(
+            SyntheticDataRequest(
+                tenant_id=tenant_id,
+                optimizer="profile",
+                count=1,
+                vespa_sample_size=2,
+                max_profiles=1,
+            )
+        )
+    finally:
+        backend.schema_manager.delete_tenant_schemas(tenant_id)
+        backend.close()
+
+    assert response.selected_profiles == [served]
+    assert sorted(
+        (item["profile_name"], item["schema_name"], item["description"])
+        for item in response.metadata["sampled_content"]
+    ) == [
+        (
+            served,
+            profiles[served].schema_name,
+            "Alexander Bell telephoned Watson from Boston.",
+        ),
+        (
+            served,
+            profiles[served].schema_name,
+            "Marie Curie isolated radium in a Paris laboratory.",
+        ),
+    ]
+    assert asked == [([served], tenant_id)]
+    assert [item["available_profiles"] for item in response.data] == [served]

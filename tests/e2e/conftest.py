@@ -181,6 +181,9 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
     if "searched_with" in data:
         sources.add(data["searched_with"]["source"])
+    # The wiki searched beside the routed source joins the first search.
+    if "degraded" not in data.get("wiki", {"degraded": "not searched"}):
+        sources.add("wiki")
     assert {hit["source"] for hit in hits} <= sources, (sources, hits)
 
 

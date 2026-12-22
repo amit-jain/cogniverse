@@ -1627,7 +1627,17 @@ class TestSyntheticDataAPI:
         assert all(
             profile in expected_available_profiles for profile in selected_profiles
         )
-        assert len({_profile_family(profile) for profile in selected_profiles}) == 2
+        assert sorted(profile_types[profile] for profile in selected_profiles) == [
+            "document",
+            "video",
+        ]
+        schemas = {
+            name: profile["schema_name"]
+            for name, profile in json.loads(CONFIG_PATH.read_text())["backend"][
+                "profiles"
+            ].items()
+        }
+        assert len({schemas[profile] for profile in selected_profiles}) == 2
         _assert_synthetic_metadata(
             data["metadata"],
             backend_query_strategy="multi_modal_sequences",
@@ -2444,14 +2454,6 @@ def _profile_type_map() -> dict[str, str]:
         if isinstance(profile_config, dict)
         and isinstance(profile_config.get("type"), str)
     }
-
-
-def _profile_family(profile_name: str) -> str:
-    normalized = profile_name.lower()
-    for family in ("colpali", "colqwen", "embeddinggemma2"):
-        if re.search(rf"(?<![a-z0-9]){re.escape(family)}(?![a-z0-9])", normalized):
-            return family
-    return profile_name
 
 
 def _assert_artifact_search_hit(
