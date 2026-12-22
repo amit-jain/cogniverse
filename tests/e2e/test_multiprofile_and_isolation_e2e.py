@@ -115,7 +115,7 @@ def _upload_file(
     """
     with open(file_path, "rb") as f:
         resp = client.post(
-            f"/ingestion/upload?wait=true&wait_timeout=600&force={str(force).lower()}",
+            f"/ingestion/upload?wait=true&wait_timeout=540&force={str(force).lower()}",
             files={"file": (file_path.name, f, mime_type)},
             data={"profile": profile, "tenant_id": tenant_id, "backend": "vespa"},
         )

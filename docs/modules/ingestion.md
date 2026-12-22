@@ -114,9 +114,11 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 9. **Code Processing** - tree-sitter AST-aware chunking of source files (`CodeSegmentationStrategy`) with ColBERT multi-vector embeddings (`CodeTextEmbeddingStrategy`)
 10. **Backend Ingestion** - Feed documents to Vespa search
 
-Required transcription failures stop the pipeline before embedding or feed and
-leave the Redis job failed and eligible for resubmission. A video without an
-audio stream produces an empty transcript successfully.
+Required transcription failures stop the pipeline before embedding or feed. An
+unreachable speech or voice detection service leaves the Redis job `retrying`
+until the reaper completes or dead-letters it; any other failure ends it
+`failed` and eligible for resubmission. A video without an audio stream produces
+an empty transcript successfully.
 
 Text, source code and audio transcripts are embedded in model-sized windows:
 EmbeddingGemma 2 takes pieces of at most 1,300 characters (a code chunk whole,
@@ -1765,7 +1767,7 @@ These plain classes back the processors above and are not auto-discovered by
   | image, document visual | — | no evaluation corpus |
 
   Pooling cut the backend search p50 (frame `default` 45 → 26 → 22 ms), but not enough to outweigh the binary-strategy loss.
-- `resolve_served_model_id(...)` (`served_model.py`) — returns the model id an OpenAI-compatible `/v1` endpoint serves, used by `VLMDescriptor` and `AudioProcessor`'s remote path. The remote services scale to zero, so discovery retries a cold endpoint until the service spec's `boot_deadline_seconds`, caches the answer per process per endpoint, and raises `ServedModelUnavailable` naming the endpoint when the budget runs out or the endpoint answers a status waiting cannot repair.
+- `resolve_served_model_id(...)` (`served_model.py`) — returns the model id an OpenAI-compatible `/v1` endpoint serves, used by `VLMDescriptor` and `AudioProcessor`'s remote path. The remote services scale to zero, so discovery retries a cold endpoint until the service spec's `boot_deadline_seconds`, caches the answer per process per endpoint, and raises `ServedModelUnavailable` naming the endpoint when the budget runs out — caused by the last transport or HTTP error, so an outage leaves the ingest retryable — or the endpoint answers a status waiting cannot repair.
 - `EmbeddingGeneratorFactory` (`embedding_generator/embedding_generator_factory.py`) — exposes `create_embedding_generator(...)`, the factory function used to construct `EmbeddingGeneratorImpl`.
 - `BackendFactory` (`embedding_generator/backend_factory.py`) — `BackendFactory.create(backend_type, tenant_id, config, ...)` builds the `IngestionBackend` (Vespa) client fed to `EmbeddingGeneratorImpl`.
 

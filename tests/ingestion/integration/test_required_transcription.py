@@ -5,8 +5,11 @@ import json
 import logging
 import os
 import re
+import socket
 import subprocess
 import threading
+from contextlib import contextmanager
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,10 +27,15 @@ from cogniverse_core.common.models.whisper_transcription import (
     split_for_whisper,
 )
 from cogniverse_core.ingestion.exceptions import ContentProcessingError
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
+from cogniverse_runtime.ingestion.processors import served_model
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion_worker import idempotency, queue, reaper
-from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+from cogniverse_runtime.ingestion_worker.submit_api import (
+    EnqueueResult,
+    enqueue_ingestion,
+)
 from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _process_job
 from cogniverse_runtime.task_events import INGESTION, TaskEventStore, stream_event
 from tests.utils.voice_detection_http import ScriptedVoiceDetector
@@ -121,12 +129,9 @@ def failing_asr():
         thread.join(5)
 
 
-@pytest.fixture
-def recovering_asr():
-    """An ASR server that answers 503, as one stopping for a teacher run
-    does, until ``recovered`` is set, and then transcribes every chunk as
-    "hello there"."""
-    recovered = threading.Event()
+def _asr_handler(recovered: threading.Event):
+    """Answers 503, as an ASR server stopping for a teacher run does, until
+    ``recovered`` is set, and then transcribes every chunk as "hello there"."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -160,15 +165,27 @@ def recovering_asr():
             self.end_headers()
             self.wfile.write(body)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return Handler
+
+
+@contextmanager
+def _asr_server(recovered: threading.Event, port: int = 0):
+    server = ThreadingHTTPServer(("127.0.0.1", port), _asr_handler(recovered))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", recovered
+        yield f"http://127.0.0.1:{server.server_port}"
     finally:
         server.shutdown()
         server.server_close()
         thread.join(5)
+
+
+@pytest.fixture
+def recovering_asr():
+    recovered = threading.Event()
+    with _asr_server(recovered) as url:
+        yield url, recovered
 
 
 # A decode loop takes a different shape each time it is sampled: one loop per
@@ -483,6 +500,106 @@ async def test_an_asr_outage_leaves_the_job_pending_until_the_reaper_completes_i
     assert (
         await idempotency.get_done_ingest_id(job_redis, submitted.sha)
         == submitted.ingest_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_absent_asr_service_is_reported_retried_and_leaves_the_upload_repeatable(
+    job_redis, detector, monkeypatch, tmp_path
+):
+    """ASR scaled to zero refuses connections, here to a worker that has not
+    yet asked it for its model. The job lands as ``retrying``; a waited upload
+    of the file is answered with that state and its reason; past the delivery
+    cap the run is ``failed`` with nothing held; and the next upload is a new
+    run, which completes once ASR is back."""
+    monkeypatch.setattr(
+        served_model,
+        "get_inference_service_spec",
+        lambda name: replace(
+            get_inference_service_spec(name), boot_deadline_seconds=1.0
+        ),
+    )
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+    config = WorkerConfig()
+    config.consumer_id = "reaper"
+    config.reaper_max_deliveries = 2
+
+    async def process(job):
+        return await pipeline.process_video_async_with_strategies(video)
+
+    async def sweep():
+        return await reaper.run_reaper_once(
+            job_redis, config, min_idle_ms=0, processor=process
+        )
+
+    async def events_of(ingest_id):
+        return [e for _, e in await queue.read_status_since(job_redis, ingest_id)]
+
+    first, events = await run_job(job_redis, pipeline, video)
+
+    assert [event["state"] for event in events] == ["queued", "running", "retrying"]
+    assert events[-1]["error_type"] == "TransientIngestFailure"
+    assert events[-1]["error"].startswith(
+        f"Required transcription failed: Inference endpoint {endpoint}/v1 "
+        "(vllm_asr) did not report a served model id within 1s over 2 attempts; "
+        "last error: ConnectionError: "
+    )
+
+    waited = await enqueue_ingestion(
+        job_redis,
+        task_events=TaskEventStore(job_redis),
+        source_url=video.as_uri(),
+        filename=UPLOAD_NAME,
+        profile="transcription",
+        tenant_id=pipeline.tenant_id,
+        wait=True,
+        wait_timeout=1,
+    )
+    assert waited == EnqueueResult(
+        ingest_id=first.ingest_id,
+        sha=first.sha,
+        state="retrying",
+        existing=True,
+        final_event=None,
+        wait_timed_out=True,
+        last_event=events[-1],
+    )
+
+    assert [await sweep(), await sweep(), await sweep()] == [1, 1, 0]
+    events = await events_of(first.ingest_id)
+    assert [event["state"] for event in events] == [
+        "queued",
+        "running",
+        "retrying",
+        "running",
+        "retrying",
+        "failed",
+    ]
+    assert events[-1] == {
+        "state": "failed",
+        "ingest_id": first.ingest_id,
+        "error": "abandoned after 3 deliveries without completing",
+        "error_type": "MaxDeliveriesExceeded",
+    }
+    assert await queue.get_active(job_redis, pipeline.tenant_id) == 0
+    assert await idempotency.get_done_ingest_id(job_redis, first.sha) is None
+
+    recovered = threading.Event()
+    recovered.set()
+    with _asr_server(recovered, port):
+        second, events = await run_job(job_redis, pipeline, video)
+
+    assert (second.existing, second.sha) == (False, first.sha)
+    assert second.ingest_id != first.ingest_id
+    assert [event["state"] for event in events] == ["queued", "running", "complete"]
+    assert (
+        await idempotency.get_done_ingest_id(job_redis, second.sha) == second.ingest_id
     )
 
 

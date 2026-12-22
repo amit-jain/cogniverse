@@ -61,6 +61,7 @@ from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.ingestion_worker.idempotency import DONE_KEY_PREFIX
 from cogniverse_runtime.ingestion_worker.status_api import TERMINAL_STATES
+from cogniverse_runtime.routers.ingestion import MAX_UPLOAD_WAIT_S
 from cogniverse_vespa.ingestion_client import document_namespace
 from tests.e2e.artifacts import _atomic_artifact
 from tests.e2e.cluster import KUBECTL_CONTEXT
@@ -190,6 +191,22 @@ def _wait_terminal(ingest_id: str, deadline_s: int = 2400) -> dict:
         f"ingest {ingest_id} did not reach terminal state in "
         f"{deadline_s}s. Last seen: {last}"
     )
+
+
+def _wait_for_event(ingest_id: str, state: str, deadline_s: float) -> list[dict]:
+    """The ingest's events once one of them is ``state``; fails the test when
+    the ingest ends, or ``deadline_s`` passes, without it."""
+    deadline = time.time() + deadline_s
+    while True:
+        resp = requests.get(f"{RUNTIME_URL}/ingestion/{ingest_id}/status", timeout=5)
+        resp.raise_for_status()
+        payload = resp.json()
+        history = payload["history"]
+        if state in [event["state"] for event in history]:
+            return history
+        if payload["state"] in TERMINAL_STATES or time.time() > deadline:
+            pytest.fail(f"ingest {ingest_id} was never {state!r}: {history}")
+        time.sleep(5)
 
 
 # --------------------------------------------------------------------- #
@@ -639,16 +656,23 @@ def _silent_video_fixture(source: Path, dest: Path) -> Path:
     return _atomic_artifact(dest, write)
 
 
-def _upload_and_wait(
+def _upload_waiting(
     client: httpx.Client, path: Path, *, profile: str, tenant_id: str
-) -> dict:
-    """Upload ``path`` and block on its terminal state, as the CLI does."""
+) -> httpx.Response:
+    """Upload ``path`` with the longest wait the route allows."""
     with open(path, "rb") as handle:
-        resp = client.post(
-            "/ingestion/upload?wait=true&wait_timeout=900",
+        return client.post(
+            f"/ingestion/upload?wait=true&wait_timeout={MAX_UPLOAD_WAIT_S}",
             files={"file": (path.name, handle, "video/mp4")},
             data={"profile": profile, "tenant_id": tenant_id},
         )
+
+
+def _upload_and_wait(
+    client: httpx.Client, path: Path, *, profile: str, tenant_id: str
+) -> dict:
+    """Upload ``path`` and return its terminal reply."""
+    resp = _upload_waiting(client, path, profile=profile, tenant_id=tenant_id)
     assert resp.status_code == 200, (
         f"upload of {path.name} failed: HTTP {resp.status_code} {resp.text[:500]}"
     )
@@ -716,14 +740,16 @@ def test_an_upload_naming_no_profile_ingests_under_the_tenant_default(
 
 @pytest.mark.e2e
 class TestRequiredTranscription:
-    """A transcription outage fails the run; a silent container does not."""
+    """A transcription outage holds the run; a silent container does not."""
 
-    def test_transcription_outage_fails_the_run_and_leaves_it_resubmittable(
+    def test_transcription_outage_holds_the_run_until_the_sidecar_returns(
         self, asr_sidecar_scaled_to_zero, real_video_path
     ):
-        """With the transcription sidecar down the run is ``failed``, feeds no
-        document and writes no completion marker, and a plain resubmission
-        after the sidecar returns is accepted fresh and indexes the clip.
+        """With the transcription sidecar down the longest waited upload is
+        still answered through the load balancer, before the ingest has ended;
+        the run is ``retrying`` with the reason, feeds no document and writes
+        no completion marker, a resubmission joins it, and it indexes the clip
+        once the sidecar returns.
 
         Counts come from the chunk count this profile's shipped segmentation
         parameters produce for this clip, through the helper the session
@@ -739,53 +765,69 @@ class TestRequiredTranscription:
         with httpx.Client(base_url=RUNTIME_URL, timeout=1800.0) as client:
             _deploy_profile_for_tenant(client, CHUNK_PROFILE, tenant_id)
 
-            failed = _upload_and_wait(
+            resp = _upload_waiting(
                 client, real_video_path, profile=CHUNK_PROFILE, tenant_id=tenant_id
             )
-            assert failed["state"] == "failed", failed
-            assert failed["status"] == "failed", failed
-            assert failed["existing"] is False, failed
-            assert failed["error_type"] == "IngestPipelineError", failed
+            assert resp.status_code == 202, f"HTTP {resp.status_code} {resp.text[:500]}"
+            held = resp.json()
+            assert held["status"] == "wait_timeout", held
+            assert held["wait_timed_out"] is True, held
+            assert held["existing"] is False, held
+
+            # A worker that has not used the sidecar yet waits out its boot
+            # budget before the attempt fails, which can outlast the reply.
+            history = _wait_for_event(held["ingest_id"], "retrying", deadline_s=900)
+            assert [event["state"] for event in history[:3]] == [
+                "queued",
+                "running",
+                "retrying",
+            ], history
+            retrying = history[2]
+            assert retrying["error_type"] == "TransientIngestFailure", retrying
             # The transcription stage raises ContentProcessingError with this
             # message when the transcript carries an error, and the worker
             # reports the pipeline's own text.
-            assert failed["error"].split(": ", 1)[0] == "Required transcription failed"
-            assert failed["documents_fed"] == 0, failed
-            assert failed["chunks_created"] == 0, failed
+            assert (
+                retrying["error"].split(": ", 1)[0] == "Required transcription failed"
+            )
 
             # Nothing for this content reached the tenant's index.
             assert (
                 _vespa_count(
                     f"select * from sources {schema} where "
-                    f'source_url contains "{failed["source_url"]}"'
+                    f'source_url contains "{held["source_url"]}"'
                 )
                 == 0
             )
 
-            # No completion marker, so the repair is a plain re-upload rather
-            # than one that has to carry force=true.
+            # No completion marker, and the run is still the content's: a plain
+            # re-upload joins it rather than queueing a second one.
             with _cluster_redis() as redis:
-                assert redis.get(f"{DONE_KEY_PREFIX}{failed['sha']}") is None
+                assert redis.get(f"{DONE_KEY_PREFIX}{held['sha']}") is None
+            with open(real_video_path, "rb") as handle:
+                resp = client.post(
+                    "/ingestion/upload",
+                    files={"file": (real_video_path.name, handle, "video/mp4")},
+                    data={"profile": CHUNK_PROFILE, "tenant_id": tenant_id},
+                )
+            assert resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:500]}"
+            joined = resp.json()
+            assert joined["existing"] is True, joined
+            assert joined["state"] == "in_flight", joined
+            assert joined["sha"] == held["sha"], joined
+            assert joined["ingest_id"] == held["ingest_id"], joined
 
             _scale_asr(asr_sidecar_scaled_to_zero)
             _wait_for_asr_serving(asr_sidecar_scaled_to_zero)
 
-            repaired = _upload_and_wait(
-                client, real_video_path, profile=CHUNK_PROFILE, tenant_id=tenant_id
-            )
-            assert repaired["existing"] is False, repaired
-            assert repaired["sha"] == failed["sha"], repaired
-            assert repaired["ingest_id"] != failed["ingest_id"], repaired
-            assert repaired["state"] == "complete", repaired
-            assert repaired["status"] == "success", repaired
+            final = _wait_terminal(held["ingest_id"], deadline_s=2400)
+            assert final["state"] == "complete", final
+            repaired = final["latest"]["result"]
             assert repaired["documents_fed"] == expected_documents, repaired
-            assert repaired["chunks_created"] == expected_documents, repaired
+            assert repaired["chunks"] == expected_documents, repaired
 
             with _cluster_redis() as redis:
-                assert (
-                    redis.get(f"{DONE_KEY_PREFIX}{repaired['sha']}")
-                    == repaired["ingest_id"]
-                )
+                assert redis.get(f"{DONE_KEY_PREFIX}{held['sha']}") == held["ingest_id"]
 
         documents = _chunk_documents(schema, repaired["video_id"])
         assert len(documents) == expected_documents

@@ -66,6 +66,11 @@ router = APIRouter()
 MAX_UPLOAD_BYTES = 5 * 1024**3  # 5 GiB
 _UPLOAD_CHUNK = 8 * 1024 * 1024  # 8 MiB
 
+# A waited upload sends nothing until its reply, and a proxy closes a silent
+# connection: k3d's load balancer and the chart's ingress after 600 s. The
+# reply goes out a minute earlier.
+MAX_UPLOAD_WAIT_S = 540
+
 # How many text pieces each KG pass has in flight. The claim model batches, so
 # eight pieces finish six times as many a minute as one (37 against 6). The
 # name service runs one model on CPU and finishes fewer the more it is sent at
@@ -576,7 +581,13 @@ async def upload_video(
         ),
     ),
     wait_timeout: int = Query(
-        default=300, ge=10, le=900, description="Max seconds to block when wait=true."
+        default=300,
+        ge=10,
+        le=MAX_UPLOAD_WAIT_S,
+        description=(
+            "Max seconds to block when wait=true. An ingest still running or "
+            "retrying then is answered with its state (202)."
+        ),
     ),
     force: bool = Query(
         default=False,

@@ -241,9 +241,9 @@ def _upload_fixture(tenant_id: str) -> str:
                 },
                 # A full ingest of the tracked clip as ten captioned keyframes
                 # measured 240-361 s on this host under sweep load, and the
-                # default profile's one chunk is less work; 600 s matches the
-                # sibling upload tests.
-                params={"wait": "true", "wait_timeout": "600", "force": "true"},
+                # default profile's one chunk is less work; 540 s is the longest
+                # wait the route allows.
+                params={"wait": "true", "wait_timeout": "540", "force": "true"},
             )
     assert r.status_code in (200, 202), f"upload failed: {r.status_code} {r.text[:300]}"
     body = r.json()

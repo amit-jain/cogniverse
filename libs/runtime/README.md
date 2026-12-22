@@ -207,7 +207,7 @@ if __name__ == "__main__":
 **POST /ingestion/upload**
 - Multipart upload of a single file; streams to MinIO and enqueues via Redis
 - Requires `REDIS_URL` and `MINIO_ENDPOINT` to be configured (503 otherwise)
-- Query params `wait`, `wait_timeout`, `force` control synchronous behavior and idempotency
+- Query params `wait`, `wait_timeout` (10-540 s), `force` control synchronous behavior and idempotency
 
 ### Search
 

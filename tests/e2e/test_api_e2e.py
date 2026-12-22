@@ -2738,7 +2738,7 @@ class TestAudioIngestionAndSearch:
             _deploy_profile_for_tenant(client, AUDIO_PROFILE, tenant_id)
             with open(long_audio_path, "rb") as handle:
                 resp = client.post(
-                    "/ingestion/upload?wait=true&wait_timeout=900",
+                    "/ingestion/upload?wait=true&wait_timeout=540",
                     files={"file": (long_audio_path.name, handle, "audio/wav")},
                     data={"profile": AUDIO_PROFILE, "tenant_id": tenant_id},
                 )
@@ -3089,7 +3089,7 @@ class TestDocumentIngestionAndSearch:
             _deploy_profile_for_tenant(client, DOCUMENT_PROFILE, tenant_id)
             with open(document_path, "rb") as handle:
                 resp = client.post(
-                    "/ingestion/upload?wait=true&wait_timeout=900",
+                    "/ingestion/upload?wait=true&wait_timeout=540",
                     files={"file": (document_path.name, handle, "text/markdown")},
                     data={"profile": DOCUMENT_PROFILE, "tenant_id": tenant_id},
                 )

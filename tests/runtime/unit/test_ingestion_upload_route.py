@@ -431,6 +431,32 @@ def test_lapsed_wait_returns_202_with_the_last_observed_state(upload_client):
     }
 
 
+def test_a_wait_longer_than_a_proxy_holds_the_connection_is_refused(upload_client):
+    """k3d's load balancer closes a connection silent for 600 s, and a waited
+    upload is silent until its reply: the longest wait stays a minute under
+    it, and a longer one is refused before the file is stored or queued."""
+    client, _, state = upload_client
+
+    longest = _post(client, query="?wait=true&wait_timeout=540")
+    refused = _post(client, query="?wait=true&wait_timeout=541")
+
+    assert longest.status_code == 200, longest.text
+    assert refused.status_code == 422, refused.text
+    assert refused.json() == {
+        "detail": [
+            {
+                "type": "less_than_equal",
+                "loc": ["query", "wait_timeout"],
+                "msg": "Input should be less than or equal to 540",
+                "input": "541",
+                "ctx": {"le": 540},
+            }
+        ]
+    }
+    assert [kwargs["wait_timeout"] for kwargs in state["enqueued"]] == [540]
+    assert len(state["uploads"]) == 1
+
+
 def test_lost_status_stream_during_wait_returns_503(upload_client, monkeypatch):
     client, _, _ = upload_client
 

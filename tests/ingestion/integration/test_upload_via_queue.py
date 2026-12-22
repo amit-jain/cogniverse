@@ -1553,7 +1553,7 @@ class TestUploadRealStack:
         content_digest = hashlib.sha256(video_bytes).hexdigest()
         response = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files={
                 "file": (upload_video_path.name, io.BytesIO(video_bytes), "video/mp4")
             },
@@ -1646,7 +1646,7 @@ class TestUploadRealStack:
         try:
             resp = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files=files,
                 data=data,
             )
@@ -1836,7 +1836,7 @@ class TestUploadRealStack:
         }
         resp2 = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files=files2,
             data=data,
         )
@@ -1897,7 +1897,7 @@ class TestUploadRealStack:
         data = {"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID}
         first_resp = await http_client.post(
             "/ingestion/upload",
-            params={"wait": "true", "wait_timeout": 600},
+            params={"wait": "true", "wait_timeout": 540},
             files=files,
             data=data,
         )
@@ -1966,7 +1966,7 @@ class TestUploadRealStack:
         async def _upload():
             response = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files={
                     "file": (
                         upload_video_path.name,
@@ -2630,7 +2630,7 @@ class TestDeleteItem:
         async def upload(path: Path) -> dict:
             response = await http_client.post(
                 "/ingestion/upload",
-                params={"wait": "true", "wait_timeout": 600},
+                params={"wait": "true", "wait_timeout": 540},
                 files={"file": (path.name, io.BytesIO(path.read_bytes()), "video/mp4")},
                 data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
             )
