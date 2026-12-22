@@ -748,10 +748,10 @@ async def test_generation_rejects_content_without_extracted_entities() -> None:
             tenant_id="acme:routing",
         )
 
-    # Budget = 5 draws from 2 items
+    # Each topic is drawn once: neither yields entities
     assert str(error.value) == (
         "RoutingGenerator generated 0 unique grounded examples but target_count=1; "
-        "source_context=5 routing candidate draws from 2 sampled content items"
+        "source_context=2 routing candidate draws from 2 sampled content items"
     )
     assert str(error.value.__cause__) == (
         "EntityExtractionGenerator generated 0 unique grounded examples but "
@@ -884,8 +884,8 @@ def _guide_generator(queries: list[str], routing_decider=_route_query):
 
 async def test_a_topic_with_a_kept_example_is_not_drawn_again() -> None:
     """The TensorFlow topic yields its example on the first draw and is never
-    drawn again; every later draw goes to the topic still without one, which
-    has no entity and is rejected until the candidate budget is spent."""
+    drawn again; the other topic has no entity, is dropped once, and is not
+    drawn again, so the run ends one example short."""
     generator = _guide_generator([GUIDE_QUERY])
     tracker = GenerationTracker(optimizer="routing", target_count=2, floor_count=1)
 
@@ -908,7 +908,7 @@ async def test_a_topic_with_a_kept_example_is_not_drawn_again() -> None:
     assert generator._routing_candidate_budget(2) == 10
     assert [(drop.candidate, drop.category) for drop in tracker.dropped_examples] == [
         (COOKING, "ungrounded_source")
-    ] * 9
+    ]
     assert (tracker.returned_count, tracker.surplus_exhausted) == (1, True)
 
 
@@ -938,7 +938,7 @@ async def test_generation_fills_quota_after_one_duplicate() -> None:
     ]
     assert [example.chosen_agent for example in examples] == ["video_search_agent"] * 2
     assert [example.routing_confidence for example in examples] == [0.73] * 2
-    assert tracker.to_metadata()["dropped_count"] == 3
+    assert tracker.to_metadata()["dropped_count"] == 2
     assert generator.query_generator.topics == [
         INSTALL,
         VIDEOS,
@@ -950,7 +950,6 @@ async def test_generation_fills_quota_after_one_duplicate() -> None:
     ] == [
         COOKING_DROP,
         (GUIDE_QUERY, "duplicate_label", GUIDE_DUPLICATE_REASON),
-        COOKING_DROP,
     ]
     assert (tracker.returned_count, tracker.surplus_exhausted) == (2, False)
 
@@ -993,7 +992,6 @@ async def test_generation_stops_after_duplicate_streak_is_exhausted() -> None:
     ] == [
         COOKING_DROP,
         (GUIDE_QUERY, "duplicate_label", GUIDE_DUPLICATE_REASON),
-        COOKING_DROP,
         (GUIDE_QUERY, "duplicate_label", GUIDE_DUPLICATE_REASON),
     ]
     assert (tracker.returned_count, tracker.surplus_exhausted) == (1, True)
@@ -1026,8 +1024,9 @@ async def test_items_sharing_a_topic_yield_one_example_and_record_the_rest() -> 
         (
             INSTALL,
             "duplicate_label",
-            "every one of the 2 sampled topics already has an example; a topic "
-            "yields one example per generation",
+            "every one of the 2 sampled topics was drawn: 2 have an example and "
+            "0 were rejected at entity labelling; a topic yields one example per "
+            "generation",
         )
     ]
     assert tracker.to_metadata()["shortfall_count"] == 1
@@ -1193,7 +1192,6 @@ async def test_a_query_the_gateway_routes_differently_twice_is_kept_once() -> No
             "(entities=(('TensorFlow', 'TECHNOLOGY'),), "
             "chosen_agent='document_agent')",
         ),
-        (COOKING_DROP[1], COOKING, COOKING_DROP[2]),
     ]
 
 
@@ -1491,7 +1489,7 @@ async def test_a_topic_whose_first_query_omits_a_topic_word_keeps_its_example() 
         metadata["returned_count"],
         metadata["shortfall_count"],
         metadata["dropped_count"],
-    ) == (4, 1, 21)
+    ) == (4, 1, 1)
     assert {
         (drop["candidate"], drop["category"]) for drop in metadata["dropped_examples"]
     } == {("grass field under bright stadium lights", "ungrounded_source")}
@@ -1506,6 +1504,241 @@ async def test_a_topic_whose_first_query_omits_a_topic_word_keeps_its_example() 
         ),
         ("yellow t-shirt is shown outdoors", "[]"),
     ]
+
+
+STADIUM_TOPIC = "grass field under bright stadium lights"
+NO_ENTITIES_REASON = (
+    "EntityExtractionGenerator generated 0 unique grounded examples but "
+    "target_count=1; source_context=1 unique source texts, 1 without entities"
+)
+
+
+async def test_each_sampled_topic_reaches_the_entity_agent_once_per_request() -> None:
+    """A topic's entity labels depend only on its text, so the agent labels
+    each topic once per request and a topic without entities is one drop."""
+    entity_calls = []
+
+    async def extract_entities(text: str, tenant_id: str):
+        entity_calls.append(text)
+        return {
+            "query": text,
+            "entities": RECORDED_TOPIC_ENTITIES[text],
+            "relationships": [],
+        }
+
+    def predictor(**kwargs):
+        if json.loads(kwargs["rejected_queries"]):
+            return SimpleNamespace(
+                query="several large, colorful bumper plates, some with text",
+                reasoning="Added the topic word the rejected query left out.",
+            )
+        return SimpleNamespace(
+            query=RECORDED_FIRST_QUERIES[kwargs["topics"]],
+            reasoning="Used every supplied entity.",
+        )
+
+    generator = RoutingGenerator(
+        entity_extractor=extract_entities,
+        routing_decider=_route_query,
+        optimizer_config=_routing_generator().optimizer_config,
+    )
+    validated_generator = ValidatedEntityQueryGenerator(max_retries=3)
+    validated_generator.generate = predictor
+    generator.query_generator = validated_generator
+    tracker = GenerationTracker(optimizer="routing", target_count=5, floor_count=1)
+
+    examples = await generator.generate(
+        sampled_content=RECORDED_ROUTING_SAMPLE,
+        target_count=5,
+        tenant_id="flywheel_org:production",
+        generation_tracker=tracker,
+        generation_floor_count=1,
+    )
+
+    assert entity_calls == [
+        "snowy outdoor area with stone walls",
+        "white coat and blue overalls who",
+        BUMPER_PLATES_TOPIC,
+        "yellow t-shirt is shown outdoors",
+        STADIUM_TOPIC,
+    ]
+    assert [
+        example.metadata["_generation_metadata"]["source_topic"] for example in examples
+    ] == [
+        "snowy outdoor area with stone walls",
+        "white coat and blue overalls who",
+        BUMPER_PLATES_TOPIC,
+        "yellow t-shirt is shown outdoors",
+    ]
+    assert tracker.to_metadata() == {
+        "requested_count": 5,
+        "returned_count": 4,
+        "shortfall_count": 1,
+        "floor_count": 1,
+        "surplus_exhausted": True,
+        "dropped_count": 1,
+        "dropped_examples": [
+            {
+                "candidate": STADIUM_TOPIC,
+                "reason": NO_ENTITIES_REASON,
+                "category": "ungrounded_source",
+            }
+        ],
+    }
+
+
+async def test_a_topic_redrawn_after_a_rejected_query_reuses_its_entity_labels() -> (
+    None
+):
+    entity_calls = []
+
+    async def extract_entities(text: str, tenant_id: str):
+        entity_calls.append((text, tenant_id))
+        return await _extract_entities(text, tenant_id)
+
+    class _MissingTopicWordGenerator:
+        max_retries = 3
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, **kwargs):
+            self.calls += 1
+            return SimpleNamespace(
+                query="find TensorFlow machine",
+                reasoning="Kept the visible entity and one topic word.",
+                _retry_count=0,
+                _max_retries=3,
+            )
+
+    generator = RoutingGenerator(
+        entity_extractor=extract_entities,
+        routing_decider=_route_query,
+        optimizer_config=_routing_generator().optimizer_config,
+    )
+    query_generator = _MissingTopicWordGenerator()
+    generator.query_generator = query_generator
+    generator._extract_topic = lambda content, *, saliency: (
+        "TensorFlow machine learning"
+    )
+    tracker = GenerationTracker(optimizer="routing", target_count=1, floor_count=1)
+
+    with pytest.raises(ContentRejection):
+        await generator.generate(
+            sampled_content=[
+                {"description": "ignored"},
+                {"description": "ignored again"},
+            ],
+            target_count=1,
+            tenant_id="acme:routing",
+            generation_tracker=tracker,
+            generation_floor_count=1,
+        )
+
+    assert entity_calls == [("TensorFlow machine learning", "acme:routing")]
+    assert query_generator.calls == 5
+    assert [(drop.candidate, drop.category) for drop in tracker.dropped_examples] == [
+        ("TensorFlow machine learning", "ungrounded_output")
+    ] * 5
+
+
+async def test_concurrent_requests_label_one_topic_independently() -> None:
+    """Two tenants' requests share one generator; each request labels the
+    topic with its own tenant's extraction, even when the second starts after
+    the first has labelled the same topic text."""
+    first_labelled = asyncio.Event()
+    second_labelled = asyncio.Event()
+    entity_calls = []
+    tenant_entities = {
+        "acme:first": {"text": "TensorFlow", "type": "TECHNOLOGY"},
+        "acme:second": {"text": "install guide", "type": "CONCEPT"},
+    }
+
+    async def extract_entities(text: str, tenant_id: str):
+        entity_calls.append((text, tenant_id))
+        if tenant_id == "acme:first":
+            first_labelled.set()
+        else:
+            second_labelled.set()
+        entities = [tenant_entities[tenant_id]] if text == INSTALL else []
+        return {"query": text, "entities": entities, "relationships": []}
+
+    async def route_query(query: str, tenant_id: str):
+        if tenant_id == "acme:first":
+            await asyncio.wait_for(second_labelled.wait(), timeout=2)
+        return {"query": query, "routed_to": "video_search_agent", "confidence": 0.73}
+
+    class _TopicQuery:
+        max_retries = 3
+
+        def __call__(self, **kwargs):
+            return SimpleNamespace(
+                query=f"find {kwargs['topics']}",
+                reasoning="Used the topic.",
+                _retry_count=0,
+                _max_retries=3,
+            )
+
+    generator = RoutingGenerator(
+        entity_extractor=extract_entities,
+        routing_decider=route_query,
+        optimizer_config=_routing_generator().optimizer_config,
+    )
+    generator.query_generator = _TopicQuery()
+    sample = [{"topic": INSTALL}, {"topic": COOKING}]
+
+    async def second_request():
+        await asyncio.wait_for(first_labelled.wait(), timeout=2)
+        return await generator.generate(
+            sampled_content=sample, target_count=1, tenant_id="acme:second"
+        )
+
+    first, second = await asyncio.gather(
+        generator.generate(
+            sampled_content=sample, target_count=1, tenant_id="acme:first"
+        ),
+        second_request(),
+    )
+
+    assert [(example.query, example.entities) for example in first] == [
+        (f"find {INSTALL}", [tenant_entities["acme:first"]])
+    ]
+    assert [(example.query, example.entities) for example in second] == [
+        (f"find {INSTALL}", [tenant_entities["acme:second"]])
+    ]
+    assert entity_calls == [(INSTALL, "acme:first"), (INSTALL, "acme:second")]
+
+
+async def test_entity_agent_outage_raises_instead_of_dropping_the_topic() -> None:
+    entity_calls = []
+
+    async def extract_entities(text: str, tenant_id: str):
+        entity_calls.append(text)
+        raise ConnectionError("entity agent unreachable")
+
+    generator = RoutingGenerator(
+        entity_extractor=extract_entities,
+        routing_decider=_route_query,
+        optimizer_config=_routing_generator().optimizer_config,
+    )
+    tracker = GenerationTracker(optimizer="routing", target_count=1, floor_count=1)
+
+    with pytest.raises(
+        RuntimeError,
+        match=f"^entity extraction failed for source text {INSTALL!r}$",
+    ) as error:
+        await generator.generate(
+            sampled_content=[{"topic": INSTALL}, {"topic": COOKING}],
+            target_count=1,
+            tenant_id="acme:routing",
+            generation_tracker=tracker,
+            generation_floor_count=1,
+        )
+
+    assert type(error.value.__cause__) is ConnectionError
+    assert str(error.value.__cause__) == "entity agent unreachable"
+    assert entity_calls == [INSTALL]
+    assert tracker.dropped_examples == []
 
 
 async def test_generation_drops_query_missing_topic_content_words() -> None:
@@ -2424,7 +2657,7 @@ async def test_unanticipated_exception_is_recorded_as_unexpected_error() -> None
     assert [
         (drop.candidate, drop.reason, drop.category)
         for drop in tracker.dropped_examples
-    ] == [("TensorFlow", "canonicalization defect", "unexpected_error")] * 5
+    ] == [("TensorFlow", "canonicalization defect", "unexpected_error")]
 
 
 def test_content_drop_categories_exclude_the_unexpected_category() -> None:

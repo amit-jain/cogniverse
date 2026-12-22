@@ -441,16 +441,20 @@ Each routing example is grounded in one sampled item, and each distinct sampled
 topic yields at most one example per generation. Generation draws the topics
 without an example, in their returned order, until it fills the requested count
 or hits a 5x candidate budget: a topic that produced a kept example is not drawn
-again, while a topic whose draw was rejected is drawn again within the budget,
-so the 3-call routing path cannot spin forever. A document item therefore
+again. The entity agent labels each topic once per generation; a topic whose
+labelling is rejected (no entities, or labels that fail validation) is one drop
+and is not drawn again, while a topic whose query or routing label was rejected
+is drawn again with the same labels within the budget, so the routing path
+cannot spin forever. A document item therefore
 cannot receive entities from a video item or a video route, and the same
 invariant holds for every supported modality. A query drawn again is dropped as
 a duplicate even when the entity agent or the gateway labels it differently
 this time, so the service never receives one query twice. A full target-sized
 streak of duplicate queries ends the run early, and a repeated query never gets
-fabricated into a new example. When every topic has its example before the
-requested count is met, each missing example is recorded as a `duplicate_label`
-drop naming a topic it would have reused.
+fabricated into a new example. When every topic has its example or was
+rejected at labelling before the requested count is met, each example still
+missing beyond the rejected topics is recorded as a `duplicate_label` drop
+naming a topic it would have reused.
 Routing takes each sampled item's topic as the most corpus-distinctive span of
 at most six words in its text (`extract_topic`) before entity labeling and
 query generation. Sampled items without a topic are skipped with a warning
@@ -481,8 +485,8 @@ the validation error as its cause. It never fabricates a template query. LM
 execution failures and timeouts raise `RuntimeError`/`TimeoutError` with the
 attempted entities. Inside `generate`, a candidate whose topic yields no
 entities or whose query is rejected after the retries is recorded as a drop
-(candidate = topic) and the next candidate is drawn; execution failures still
-abort the run. An empty entity list is invalid.
+(candidate = topic) and the next candidate is drawn; execution failures,
+including an entity-agent outage, still abort the run. An empty entity list is invalid.
 Successful output records only `retry_count`, `max_retries`, `reasoning`, and
 `source_topic` inside `metadata._generation_metadata`; there is no fallback marker. Entity
 records contain only the production extractor's source-derived text and type,

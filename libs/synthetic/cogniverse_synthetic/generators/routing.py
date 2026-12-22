@@ -107,6 +107,8 @@ def _missing_topic_content_words(query: str, topic: str) -> list[str]:
 
 # Type alias for canonical labels: (query, sorted entity tuples, chosen_agent)
 CanonicalLabel = tuple[str, tuple[tuple[str, str], ...], str]
+# A topic's canonical entities and relationships from the entity agent
+TopicLabels = tuple[List[Dict[str, str]], List[Dict[str, str]]]
 
 
 class DuplicateLabelFilter:
@@ -249,12 +251,14 @@ class RoutingGenerator(BaseGenerator):
         Generate RoutingExperience data
 
         Each distinct sampled topic yields at most one example: once a topic
-        produced a kept example it is not drawn again, while a topic whose
-        draw was rejected is drawn again within the candidate budget. The
-        budget allows five draws per requested example; routing spends three
-        production calls per draw, so the 5x surplus bounds retries of
-        rejected draws. When every topic has its example before
-        ``target_count`` is met, each missing example is recorded as a
+        produced a kept example it is not drawn again. The entity agent labels
+        each topic once per request; a topic whose labelling is rejected (no
+        entities, or labels that fail validation) is one drop and is not drawn
+        again, while a topic whose query or routing label was rejected is
+        drawn again with its labels within the candidate budget. The budget
+        allows five draws per requested example. When every topic has its
+        example or was rejected at labelling before ``target_count`` is met,
+        each example still missing beyond the rejected topics is recorded as a
         ``duplicate_label`` drop.
 
         Args:
@@ -296,6 +300,8 @@ class RoutingGenerator(BaseGenerator):
         # on a second draw, never yield two examples of one topic.
         topics = list(dict.fromkeys(sources))
         labelled_topics: set[str] = set()
+        unlabellable_topics: set[str] = set()
+        topic_labels: dict[str, TopicLabels] = {}
         examples = []
         duplicate_filter = DuplicateLabelFilter()
         last_validation_error: Exception | None = None
@@ -303,22 +309,30 @@ class RoutingGenerator(BaseGenerator):
         attempt_budget = self._routing_candidate_budget(target_count)
 
         while len(examples) < target_count and attempts < attempt_budget:
-            pending = [topic for topic in topics if topic not in labelled_topics]
+            pending = [
+                topic
+                for topic in topics
+                if topic not in labelled_topics and topic not in unlabellable_topics
+            ]
             if not pending:
                 break
             topic = pending[attempts % len(pending)]
             attempts += 1
 
+            if topic not in topic_labels:
+                try:
+                    topic_labels[topic] = await self._label_topic(topic, tenant_id)
+                except (ValueError, ValidationError) as exc:
+                    last_validation_error = exc
+                    unlabellable_topics.add(topic)
+                    if isinstance(generation_tracker, GenerationTracker):
+                        generation_tracker.record_drop(
+                            topic, exc, category=rejection_category(exc)
+                        )
+                    continue
+            entities, relationships = topic_labels[topic]
+
             try:
-                labelled = await self.entity_labeler.generate(
-                    sampled_content=[{"topic": topic}],
-                    target_count=1,
-                    tenant_id=tenant_id,
-                )
-                entities = self._canonicalize_entities(labelled[0].entities)
-                relationships = self._canonicalize_relationships(
-                    labelled[0].relationships, entities
-                )
                 query, generation_metadata = await self._generate_entity_query(
                     entities, topic
                 )
@@ -414,17 +428,25 @@ class RoutingGenerator(BaseGenerator):
             examples.append(example)
             labelled_topics.add(topic)
 
-        if len(labelled_topics) == len(topics) and len(examples) < target_count:
+        unexplained = target_count - len(examples) - len(unlabellable_topics)
+        if (
+            len(labelled_topics) + len(unlabellable_topics) == len(topics)
+            and unexplained > 0
+        ):
             exhausted = ContentRejection(
                 "duplicate_label",
-                f"every one of the {len(topics)} sampled topics already has an "
-                "example; a topic yields one example per generation",
+                f"every one of the {len(topics)} sampled topics was drawn: "
+                f"{len(labelled_topics)} have an example and "
+                f"{len(unlabellable_topics)} were rejected at entity labelling; "
+                "a topic yields one example per generation",
             )
             last_validation_error = exhausted
+            reusable = [topic for topic in topics if topic in labelled_topics]
+            reusable = reusable or topics
             if isinstance(generation_tracker, GenerationTracker):
-                for missing in range(target_count - len(examples)):
+                for missing in range(unexplained):
                     generation_tracker.record_drop(
-                        topics[missing % len(topics)],
+                        reusable[missing % len(reusable)],
                         exhausted,
                         category="duplicate_label",
                     )
@@ -445,6 +467,19 @@ class RoutingGenerator(BaseGenerator):
 
         logger.info(f"Generated {len(examples)} RoutingExperience examples")
         return examples
+
+    async def _label_topic(self, topic: str, tenant_id: str) -> TopicLabels:
+        """The entity agent's canonical entities and relationships for ``topic``."""
+        labelled = await self.entity_labeler.generate(
+            sampled_content=[{"topic": topic}],
+            target_count=1,
+            tenant_id=tenant_id,
+        )
+        entities = self._canonicalize_entities(labelled[0].entities)
+        relationships = self._canonicalize_relationships(
+            labelled[0].relationships, entities
+        )
+        return entities, relationships
 
     @staticmethod
     def _routing_candidate_budget(target_count: int) -> int:
