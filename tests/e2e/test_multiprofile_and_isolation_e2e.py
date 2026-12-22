@@ -142,15 +142,19 @@ _TERMINAL_UPLOAD_KEYS = frozenset(
         "graph_nodes",
         "graph_edges",
         "transcript_dropped_chunks",
+        "profile",
+        "beside",
     }
 )
 
 
-def _assert_upload_completed(data: dict) -> None:
-    """Pin the terminal success shape; on a failed run the message carries the
-    worker's ``error`` and ``error_type`` instead of a bare status diff."""
+def _assert_upload_completed(data: dict, profile: str) -> None:
+    """Pin the terminal success shape of an upload indexed under ``profile``
+    alone; on a failed run the message carries the worker's ``error`` and
+    ``error_type`` instead of a bare status diff."""
     assert (data["status"], data["state"]) == ("success", "complete"), data
     assert set(data) == _TERMINAL_UPLOAD_KEYS, data
+    assert (data["profile"], data["beside"]) == (profile, []), data
 
 
 def _expected_hits(top_k: int, sources_fed: int) -> int:
@@ -264,7 +268,7 @@ class TestMultiProfileIngestion:
             _deploy_schema(client, PROFILE, TENANT_ID)
 
             data = _upload_file(client, real_video_path, PROFILE, TENANT_ID, force=True)
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == expected_documents_fed
@@ -292,14 +296,14 @@ class TestMultiProfileIngestion:
             data1 = _upload_file(
                 client, real_video_path, PROFILE, TENANT_ID, force=True
             )
-            _assert_upload_completed(data1)
+            _assert_upload_completed(data1, PROFILE)
             assert data1["status"] == "success"
             assert data1["existing"] is False, data1
             assert data1["chunks_created"] == expected_documents_fed
             assert data1["documents_fed"] == expected_documents_fed
 
             data2 = _upload_file(client, real_video_path, PROFILE, TENANT_ID)
-            _assert_upload_completed(data2)
+            _assert_upload_completed(data2, PROFILE)
             assert data2["status"] == "success"
             assert data2["existing"] is True, data2
             assert data2["state"] == "complete"
@@ -324,7 +328,7 @@ class TestMultiProfileIngestion:
                 mime_type="text/markdown",
                 force=True,
             )
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, DOCUMENT_PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == len(windows)
@@ -343,7 +347,7 @@ class TestMultiProfileIngestion:
                 mime_type="audio/wav",
                 force=True,
             )
-            _assert_upload_completed(data)
+            _assert_upload_completed(data, AUDIO_PROFILE)
             assert data["status"] == "success"
             assert data["existing"] is False, data
             assert data["chunks_created"] == 1
@@ -493,7 +497,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_a,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
@@ -588,7 +592,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_b,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
@@ -724,7 +728,7 @@ class TestCrossTenantIsolation:
                     PROFILE,
                     tenant_id,
                 )
-                _assert_upload_completed(data)
+                _assert_upload_completed(data, PROFILE)
                 assert data["status"] == "success"
                 assert data["chunks_created"] == expected_documents_fed
                 assert data["documents_fed"] == expected_documents_fed
