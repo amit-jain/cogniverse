@@ -25,9 +25,15 @@ class GenerateModalityQuery(dspy.Signature):
 
 
 class GenerateEntityQuery(dspy.Signature):
-    """Generate a search query containing every provided entity exactly."""
+    """Generate a search query containing every provided entity and topic word."""
 
-    topics: str = dspy.InputField(desc="Comma-separated topics from content")
+    topics: str = dspy.InputField(desc="Topic phrase from the source content")
+    topic_words: str = dspy.InputField(
+        desc=(
+            "JSON array of words from the topic. The query must contain every "
+            "array item as a whole word."
+        )
+    )
     entities: str = dspy.InputField(
         desc=(
             "JSON array of ordered named-entity strings. The query must contain "
@@ -40,12 +46,25 @@ class GenerateEntityQuery(dspy.Signature):
             "entities array"
         )
     )
+    rejected_queries: str = dspy.InputField(
+        desc=(
+            "JSON array of earlier queries for these inputs that were rejected, "
+            "each with the entities and topic words it left out. The new query "
+            "must include everything they left out. Empty on the first attempt."
+        )
+    )
 
     reasoning: str = dspy.OutputField(
-        desc="Brief explanation of how every supplied entity is used in the query"
+        desc=(
+            "Brief explanation of how every supplied entity and topic word is "
+            "used in the query"
+        )
     )
     query: str = dspy.OutputField(
-        desc="Natural query containing every supplied entity as a complete, exact span"
+        desc=(
+            "Natural query containing every supplied entity as a complete, exact "
+            "span and every topic word as a whole word"
+        )
     )
 
 

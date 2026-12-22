@@ -20,6 +20,7 @@ from cogniverse_synthetic.approval.confidence_extractor import (
 from cogniverse_synthetic.dspy_modules import (
     EntityQueryValidationError,
     ValidatedEntityQueryGenerator,
+    topic_content_words,
 )
 from cogniverse_synthetic.generators.base import (
     CONTENT_DROP_CATEGORIES,
@@ -326,7 +327,7 @@ def test_validation_retries_until_every_complete_entity_is_present() -> None:
     generator.generate = lambda **kwargs: next(outputs)
 
     result = generator.forward(
-        topics="machine learning",
+        topics="practical PyTorch",
         entities=["practical lesson", "PyTorch"],
         entity_types=["EVENT", "TECHNOLOGY"],
     )
@@ -365,7 +366,7 @@ def test_validation_preserves_punctuated_entity_identity_at_dspy_boundary() -> N
     def generate(**kwargs):
         observed_inputs.append(kwargs)
         return SimpleNamespace(
-            query="show Washington, D.C. reports from Meta AI",
+            query="show Washington, D.C. policy reports from Meta AI",
             reasoning="Used both complete entities.",
         )
 
@@ -377,12 +378,14 @@ def test_validation_preserves_punctuated_entity_identity_at_dspy_boundary() -> N
         entity_types=["PLACE", "ORGANIZATION"],
     )
 
-    assert result.query == "show Washington, D.C. reports from Meta AI"
+    assert result.query == "show Washington, D.C. policy reports from Meta AI"
     assert observed_inputs == [
         {
             "topics": "policy",
+            "topic_words": '["policy"]',
             "entities": '["Washington, D.C.", "Meta AI"]',
             "entity_types": '["PLACE", "ORGANIZATION"]',
+            "rejected_queries": "[]",
         }
     ]
 
@@ -419,6 +422,117 @@ def test_validation_allows_case_change_for_complete_query_span() -> None:
     )
 
     assert result.query == "show washington, d.c. policy reports"
+
+
+BUMPER_PLATES_TOPIC = "several large, colorful bumper plates, some"
+BUMPER_PLATES_ENTITY = "several large, colorful bumper plates"
+BUMPER_PLATES_TOPIC_WORDS = (
+    '["several", "large", "colorful", "bumper", "plates", "some"]'
+)
+
+
+def test_validation_feeds_rejected_queries_back_until_every_topic_word_is_present() -> (
+    None
+):
+    generator = ValidatedEntityQueryGenerator(max_retries=3)
+    observed_inputs = []
+    outputs = iter(
+        [
+            SimpleNamespace(
+                query="find videos of several large, colorful bumper plates",
+                reasoning="Used the complete entity.",
+            ),
+            SimpleNamespace(
+                query=(
+                    "find several large, colorful bumper plates, some stacked "
+                    "against a wall"
+                ),
+                reasoning="Kept the entity and every topic word.",
+            ),
+        ]
+    )
+
+    def generate(**kwargs):
+        observed_inputs.append(kwargs)
+        return next(outputs)
+
+    generator.generate = generate
+
+    result = generator.forward(
+        topics=BUMPER_PLATES_TOPIC,
+        entities=[BUMPER_PLATES_ENTITY],
+        entity_types=["CONCEPT"],
+    )
+
+    assert result.query == (
+        "find several large, colorful bumper plates, some stacked against a wall"
+    )
+    assert result._retry_count == 1
+    assert result._max_retries == 3
+    assert observed_inputs == [
+        {
+            "topics": BUMPER_PLATES_TOPIC,
+            "topic_words": BUMPER_PLATES_TOPIC_WORDS,
+            "entities": '["several large, colorful bumper plates"]',
+            "entity_types": '["CONCEPT"]',
+            "rejected_queries": "[]",
+        },
+        {
+            "topics": BUMPER_PLATES_TOPIC,
+            "topic_words": BUMPER_PLATES_TOPIC_WORDS,
+            "entities": '["several large, colorful bumper plates"]',
+            "entity_types": '["CONCEPT"]',
+            "rejected_queries": (
+                '[{"query": "find videos of several large, colorful bumper '
+                'plates", "missing_entities": [], "missing_topic_words": '
+                '["some"]}]'
+            ),
+        },
+    ]
+
+
+def test_validation_exhaustion_names_every_rejected_query_and_omission() -> None:
+    generator = ValidatedEntityQueryGenerator(max_retries=2)
+    outputs = iter(
+        [
+            SimpleNamespace(
+                query="find several large colorful bumper plates",
+                reasoning="Dropped the comma.",
+            ),
+            SimpleNamespace(query=None, reasoning="No query."),
+        ]
+    )
+    generator.generate = lambda **kwargs: next(outputs)
+
+    with pytest.raises(EntityQueryValidationError) as error:
+        generator.forward(
+            topics=BUMPER_PLATES_TOPIC,
+            entities=[BUMPER_PLATES_ENTITY],
+            entity_types=["CONCEPT"],
+        )
+
+    assert str(error.value) == (
+        "Entity query validation failed after 2 attempts for entities: "
+        "several large, colorful bumper plates; topic words: several, large, "
+        "colorful, bumper, plates, some; rejected queries: "
+        '[{"query": "find several large colorful bumper plates", '
+        '"missing_entities": ["several large, colorful bumper plates"], '
+        '"missing_topic_words": ["some"]}, '
+        '{"query": "", '
+        '"missing_entities": ["several large, colorful bumper plates"], '
+        '"missing_topic_words": ["several", "large", "colorful", "bumper", '
+        '"plates", "some"]}]'
+    )
+
+
+def test_topic_content_words_are_distinct_long_words_in_topic_order() -> None:
+    assert topic_content_words("Plates and plates, some PLATES near a rack") == [
+        "Plates",
+        "some",
+        "near",
+        "rack",
+    ]
+    assert topic_content_words("a man on it") == []
 
 
 def test_routing_generator_requires_production_entity_extractor() -> None:
@@ -1199,6 +1313,201 @@ async def test_generation_rejects_noncanonical_gateway_confidence(
     )
 
 
+# Five records the seeded tenant sampled for a routing request, verbatim.
+RECORDED_ROUTING_SAMPLE = [
+    {
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "source_id": "ad10d4d00bde8e6aaf479ec572da90c3ea359446e64749bbe75158eb4c22c1e4",
+        "segment_id": 1,
+        "description": (
+            "A man wearing a green cap, a tan and black jacket, and black gloves "
+            "is using a shovel to clear snow in a snowy outdoor area with stone "
+            "walls. He leans forward and lifts the shovel to move a pile of snow "
+            "while standing in front of a stone structure."
+        ),
+    },
+    {
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "source_id": "739064ebcf629a4ca93a7bb50177ff6cdab0d539a8008bba1dae766b957f8f2d",
+        "segment_id": 0,
+        "description": (
+            "These frames show a night softball or baseball game played on a dirt "
+            "and grass field under bright stadium lights. Players in uniforms "
+            "move across the field, including a runner rounding a base and a "
+            "fielder in a blue jersey preparing to catch a ball. Several cars are "
+            "parked behind a fence in the background, and no text is visible."
+        ),
+    },
+    {
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "source_id": "a1e071ec33a0937c3cb67ab4780f9c3214cf00c36fe4e0dbf9991fc679bf3b17",
+        "segment_id": 4,
+        "description": (
+            'A man in a white lab coat with a stethoscope and the name "Andrew S. '
+            '... MD" stands in a medical setting with cabinets, a sink, and a '
+            "computer monitor. The scene then cuts to a person wearing a white "
+            "coat and blue overalls who is using a blue shovel to move snow "
+            "outdoors."
+        ),
+    },
+    {
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "source_id": "7a3f548576b6e9070d4604e883c6a98c78e22c2862a21af70d57e887457f047d",
+        "segment_id": 0,
+        "description": (
+            "A man in a yellow t-shirt is shown outdoors in a wooded area, "
+            "initially looking down at a red bag and a small torch. The sequence "
+            "then focuses on a small campfire being built on the ground using "
+            "logs, dry grass, and a blue tarp. In the final frames, the fire "
+            "catches and begins to burn with small orange flames."
+        ),
+    },
+    {
+        "profile_name": "video_embeddinggemma2_sv_chunk_30s",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "source_id": "178dd6860d6bdc47cf1bd29a1ce6b29b684d8674a31fd58c9bb18e8b7064558c",
+        "segment_id": 0,
+        "description": (
+            "In a gym setting with a red door and a metal rolling door, a man in "
+            "a black shirt and shorts performs a clean and jerk with a barbell. "
+            "He starts by pulling the weighted bar from the floor to his "
+            "shoulders, then drives it upward to catch it in a front rack "
+            "position before lowering it back down. The barbell is loaded with "
+            "several large, colorful bumper plates, some of which feature the "
+            'text "ELEIKO."'
+        ),
+    },
+]
+# What the entity agent returned for each sampled topic in that run.
+RECORDED_TOPIC_ENTITIES = {
+    "snowy outdoor area with stone walls": [
+        {"text": "snowy outdoor area", "type": "PLACE"},
+        {"text": "stone walls", "type": "CONCEPT"},
+    ],
+    "grass field under bright stadium lights": [],
+    "white coat and blue overalls who": [
+        {"text": "white coat", "type": "CONCEPT"},
+        {"text": "blue overalls", "type": "CONCEPT"},
+    ],
+    "yellow t-shirt is shown outdoors": [
+        {"text": "yellow t-shirt", "type": "CONCEPT"},
+        {"text": "outdoors", "type": "PLACE"},
+    ],
+    BUMPER_PLATES_TOPIC: [{"text": BUMPER_PLATES_ENTITY, "type": "CONCEPT"}],
+}
+# The served LM's query for each topic's first prompt in that run; it wrote
+# the bumper-plates query without "some" on every draw.
+RECORDED_FIRST_QUERIES = {
+    "snowy outdoor area with stone walls": "snowy outdoor area with stone walls",
+    "white coat and blue overalls who": "white coat and blue overalls who",
+    "yellow t-shirt is shown outdoors": "yellow t-shirt is shown outdoors",
+    BUMPER_PLATES_TOPIC: BUMPER_PLATES_ENTITY,
+}
+
+
+async def test_a_topic_whose_first_query_omits_a_topic_word_keeps_its_example() -> None:
+    """The served LM answers one prompt the same way every time, so a query
+    that omits a topic word is corrected only when the retry names the
+    omission; every topic with entities then keeps its example."""
+    predictor_inputs = []
+
+    def predictor(**kwargs):
+        predictor_inputs.append((kwargs["topics"], kwargs.get("rejected_queries")))
+        if json.loads(kwargs.get("rejected_queries", "[]")):
+            return SimpleNamespace(
+                query="several large, colorful bumper plates, some with text",
+                reasoning="Added the topic word the rejected query left out.",
+            )
+        return SimpleNamespace(
+            query=RECORDED_FIRST_QUERIES[kwargs["topics"]],
+            reasoning="Used every supplied entity.",
+        )
+
+    async def extract_entities(text: str, tenant_id: str):
+        return {
+            "query": text,
+            "entities": RECORDED_TOPIC_ENTITIES[text],
+            "relationships": [],
+        }
+
+    generator = RoutingGenerator(
+        entity_extractor=extract_entities,
+        routing_decider=_route_query,
+        optimizer_config=_routing_generator().optimizer_config,
+    )
+    validated_generator = ValidatedEntityQueryGenerator(max_retries=3)
+    validated_generator.generate = predictor
+    generator.query_generator = validated_generator
+    tracker = GenerationTracker(optimizer="routing", target_count=5, floor_count=1)
+
+    examples = await generator.generate(
+        sampled_content=RECORDED_ROUTING_SAMPLE,
+        target_count=5,
+        tenant_id="flywheel_org:production",
+        generation_tracker=tracker,
+        generation_floor_count=1,
+    )
+
+    assert [
+        (
+            example.metadata["_generation_metadata"]["source_topic"],
+            example.query,
+            example.entities,
+            example.metadata["_generation_metadata"]["retry_count"],
+        )
+        for example in examples
+    ] == [
+        (
+            "snowy outdoor area with stone walls",
+            "snowy outdoor area with stone walls",
+            RECORDED_TOPIC_ENTITIES["snowy outdoor area with stone walls"],
+            0,
+        ),
+        (
+            "white coat and blue overalls who",
+            "white coat and blue overalls who",
+            RECORDED_TOPIC_ENTITIES["white coat and blue overalls who"],
+            0,
+        ),
+        (
+            BUMPER_PLATES_TOPIC,
+            "several large, colorful bumper plates, some with text",
+            RECORDED_TOPIC_ENTITIES[BUMPER_PLATES_TOPIC],
+            1,
+        ),
+        (
+            "yellow t-shirt is shown outdoors",
+            "yellow t-shirt is shown outdoors",
+            RECORDED_TOPIC_ENTITIES["yellow t-shirt is shown outdoors"],
+            0,
+        ),
+    ]
+    metadata = tracker.to_metadata()
+    assert (
+        metadata["returned_count"],
+        metadata["shortfall_count"],
+        metadata["dropped_count"],
+    ) == (4, 1, 21)
+    assert {
+        (drop["candidate"], drop["category"]) for drop in metadata["dropped_examples"]
+    } == {("grass field under bright stadium lights", "ungrounded_source")}
+    assert predictor_inputs == [
+        ("snowy outdoor area with stone walls", "[]"),
+        ("white coat and blue overalls who", "[]"),
+        (BUMPER_PLATES_TOPIC, "[]"),
+        (
+            BUMPER_PLATES_TOPIC,
+            '[{"query": "several large, colorful bumper plates", '
+            '"missing_entities": [], "missing_topic_words": ["some"]}]',
+        ),
+        ("yellow t-shirt is shown outdoors", "[]"),
+    ]
+
+
 async def test_generation_drops_query_missing_topic_content_words() -> None:
     class _MissingTopicContentWordGenerator:
         max_retries = 3
@@ -1551,7 +1860,7 @@ async def test_concurrent_validated_dspy_boundaries_keep_inputs_separate() -> No
             boundary_inputs.append(kwargs)
             entity_text = " ".join(json.loads(kwargs["entities"]))
             return SimpleNamespace(
-                query=f"find {entity_text}",
+                query=f"find {entity_text} for machine learning",
                 reasoning=f"Used {entity_text}.",
             )
 
@@ -1571,20 +1880,115 @@ async def test_concurrent_validated_dspy_boundaries_keep_inputs_separate() -> No
         ),
     )
 
-    assert pytorch[0] == "find PyTorch"
-    assert tensorflow[0] == "find TensorFlow"
+    assert pytorch[0] == "find PyTorch for machine learning"
+    assert tensorflow[0] == "find TensorFlow for machine learning"
     assert sorted(boundary_inputs, key=lambda item: item["entities"]) == [
         {
             "topics": "machine learning",
+            "topic_words": '["machine", "learning"]',
             "entities": '["PyTorch"]',
             "entity_types": '["TECHNOLOGY"]',
+            "rejected_queries": "[]",
         },
         {
             "topics": "machine learning",
+            "topic_words": '["machine", "learning"]',
             "entities": '["TensorFlow"]',
             "entity_types": '["TECHNOLOGY"]',
+            "rejected_queries": "[]",
         },
     ]
+
+
+async def test_concurrent_retries_feed_back_only_their_own_rejected_query() -> None:
+    first_attempts = threading.Barrier(2)
+    boundary_inputs = []
+    inputs_lock = threading.Lock()
+
+    def predictor(**kwargs):
+        entity = json.loads(kwargs["entities"])[0]
+        with inputs_lock:
+            boundary_inputs.append(kwargs)
+        if kwargs["rejected_queries"] == "[]":
+            first_attempts.wait(timeout=1)
+            return SimpleNamespace(query=f"find {entity}", reasoning="First draft.")
+        return SimpleNamespace(
+            query=f"find {entity} for machine learning",
+            reasoning="Added the topic words.",
+        )
+
+    generator = _routing_generator()
+    validated_generator = ValidatedEntityQueryGenerator(max_retries=3)
+    validated_generator.generate = predictor
+    generator.query_generator = validated_generator
+
+    pytorch, tensorflow = await asyncio.gather(
+        generator._generate_entity_query(
+            [{"text": "PyTorch", "type": "TECHNOLOGY"}], "machine learning"
+        ),
+        generator._generate_entity_query(
+            [{"text": "TensorFlow", "type": "TECHNOLOGY"}], "machine learning"
+        ),
+    )
+
+    assert pytorch[0] == "find PyTorch for machine learning"
+    assert tensorflow[0] == "find TensorFlow for machine learning"
+    assert sorted(
+        (inputs["entities"], inputs["rejected_queries"]) for inputs in boundary_inputs
+    ) == [
+        ('["PyTorch"]', "[]"),
+        (
+            '["PyTorch"]',
+            '[{"query": "find PyTorch", "missing_entities": [], '
+            '"missing_topic_words": ["machine", "learning"]}]',
+        ),
+        ('["TensorFlow"]', "[]"),
+        (
+            '["TensorFlow"]',
+            '[{"query": "find TensorFlow", "missing_entities": [], '
+            '"missing_topic_words": ["machine", "learning"]}]',
+        ),
+    ]
+
+
+async def test_lm_failure_during_a_feedback_retry_raises_instead_of_dropping() -> None:
+    calls = []
+
+    def predictor(**kwargs):
+        calls.append(kwargs["rejected_queries"])
+        if kwargs["rejected_queries"] != "[]":
+            raise TimeoutError("primary LM timed out")
+        return SimpleNamespace(query="find PyTorch", reasoning="First draft.")
+
+    generator = _routing_generator()
+    validated_generator = ValidatedEntityQueryGenerator(max_retries=3)
+    validated_generator.generate = predictor
+    generator.query_generator = validated_generator
+    tracker = GenerationTracker(optimizer="routing", target_count=1, floor_count=1)
+
+    with pytest.raises(
+        RuntimeError,
+        match="^entity query generation failed for entities: PyTorch$",
+    ) as error:
+        await generator.generate(
+            sampled_content=[
+                {"description": "PyTorch machine learning"},
+                {"description": "unrelated garden footage"},
+            ],
+            target_count=1,
+            tenant_id="acme:routing",
+            generation_tracker=tracker,
+            generation_floor_count=1,
+        )
+
+    assert type(error.value.__cause__) is TimeoutError
+    assert str(error.value.__cause__) == "primary LM timed out"
+    assert calls == [
+        "[]",
+        '[{"query": "find PyTorch", "missing_entities": [], '
+        '"missing_topic_words": ["machine", "learning"]}]',
+    ]
+    assert tracker.dropped_examples == []
 
 
 def test_query_generator_cold_build_constructs_once_under_thread_contention(

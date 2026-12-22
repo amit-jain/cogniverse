@@ -26,6 +26,19 @@ class EntityQueryValidationError(ValueError):
     """No generated entity query passed validation within the retry budget."""
 
 
+def topic_content_words(topic: str) -> list[str]:
+    """The distinct words of ``topic`` longer than three characters, in order."""
+    words: dict[str, str] = {}
+    for word in re.findall(r"\w+", topic):
+        if len(word) > 3:
+            words.setdefault(word.casefold(), word)
+    return list(words.values())
+
+
+def _whole_span_pattern(text: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w){re.escape(text)}(?!\w)", flags=re.IGNORECASE)
+
+
 def _strict_json(value: Mapping[str, Any]) -> str:
     return json.dumps(
         dict(value),
@@ -116,10 +129,11 @@ class ValidatedSyntheticExampleRegenerator(dspy.Module):
 
 class ValidatedEntityQueryGenerator(dspy.Module):
     """
-    Entity query generator that requires every complete entity in the query.
+    Entity query generator that requires every complete entity and every topic
+    content word in the query.
 
-    Uses ChainOfThought for better quality outputs - LLM reasons about which entities to include.
-    Validates output and retries if needed.
+    The prompt names the required topic words, and each retry carries the
+    rejected queries with what each left out.
     """
 
     def __init__(
@@ -143,7 +157,7 @@ class ValidatedEntityQueryGenerator(dspy.Module):
         Generate entity-rich query with validation.
 
         Args:
-            topics: Comma-separated topics
+            topics: Topic phrase from the source content
             entities: Ordered entity names
             entity_types: Entity types aligned one-to-one with ``entities``
 
@@ -153,6 +167,8 @@ class ValidatedEntityQueryGenerator(dspy.Module):
         Raises:
             EntityQueryValidationError: If no generated query passes validation
         """
+        if not isinstance(topics, str) or not topics.strip():
+            raise ValueError("topics must be a non-empty string")
         if isinstance(entities, (str, bytes)) or not isinstance(entities, Sequence):
             raise TypeError("entities must be a sequence of strings")
         if isinstance(entity_types, (str, bytes)) or not isinstance(
@@ -179,51 +195,59 @@ class ValidatedEntityQueryGenerator(dspy.Module):
                     f"entity_types[{index}] must not contain outer whitespace"
                 )
 
+        topic_words = topic_content_words(topics)
+        serialized_topic_words = json.dumps(topic_words, ensure_ascii=False)
         serialized_entities = json.dumps(entity_list, ensure_ascii=False)
         serialized_types = json.dumps(type_list, ensure_ascii=False)
+        entity_patterns = [_whole_span_pattern(entity) for entity in entity_list]
+        topic_word_patterns = [_whole_span_pattern(word) for word in topic_words]
 
-        entity_patterns = [
-            re.compile(
-                rf"(?<!\w){re.escape(entity)}(?!\w)",
-                flags=re.IGNORECASE,
-            )
-            for entity in entity_list
-        ]
-
+        rejected_queries: list[dict[str, Any]] = []
         for attempt in range(self.max_retries):
             context = dspy.context(lm=self.lm) if self.lm is not None else nullcontext()
             with context:
                 result = self.generate(
                     topics=topics,
+                    topic_words=serialized_topic_words,
                     entities=serialized_entities,
                     entity_types=serialized_types,
+                    rejected_queries=json.dumps(rejected_queries, ensure_ascii=False),
                 )
 
-            # Every supplied entity must appear as a complete, case-insensitive span.
-            # This keeps labels aligned with the exact text the annotator can mark.
-            # DSPy may return None when the LM fails to produce the output field.
-            if not result.query:
+            # DSPy returns None when the LM fails to produce the output field.
+            query = result.query or ""
+            missing_entities = [
+                entity
+                for entity, pattern in zip(entity_list, entity_patterns)
+                if not pattern.search(query)
+            ]
+            missing_topic_words = [
+                word
+                for word, pattern in zip(topic_words, topic_word_patterns)
+                if not pattern.search(query)
+            ]
+            if query and not missing_entities and not missing_topic_words:
                 logger.debug(
-                    f"Attempt {attempt + 1}/{self.max_retries}: query is empty"
+                    "Generated valid query on attempt %d: %s", attempt + 1, query
                 )
-                continue
-            if entity_patterns and all(
-                pattern.search(result.query) for pattern in entity_patterns
-            ):
-                logger.debug(
-                    f"Generated valid query on attempt {attempt + 1}: {result.query}"
-                )
-
-                # Add generation metadata to result
                 result._retry_count = attempt
                 result._max_retries = self.max_retries
-
                 return result
 
             logger.debug(
-                f"Attempt {attempt + 1}/{self.max_retries}: "
-                f"Query '{result.query}' does not contain every complete entity from "
-                f"{entity_list}"
+                "Attempt %d/%d: query %r misses entities %s and topic words %s",
+                attempt + 1,
+                self.max_retries,
+                query,
+                missing_entities,
+                missing_topic_words,
+            )
+            rejected_queries.append(
+                {
+                    "query": query,
+                    "missing_entities": missing_entities,
+                    "missing_topic_words": missing_topic_words,
+                }
             )
 
         attempt_label = "attempt" if self.max_retries == 1 else "attempts"
@@ -231,6 +255,10 @@ class ValidatedEntityQueryGenerator(dspy.Module):
             "Entity query validation failed after "
             f"{self.max_retries} {attempt_label} for entities: "
             + ", ".join(entity_list)
+            + "; topic words: "
+            + ", ".join(topic_words)
+            + "; rejected queries: "
+            + json.dumps(rejected_queries, ensure_ascii=False)
         )
 
 

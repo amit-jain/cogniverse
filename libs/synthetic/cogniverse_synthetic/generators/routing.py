@@ -20,7 +20,10 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     OptimizerGenerationConfig,
 )
-from cogniverse_synthetic.dspy_modules import EntityQueryValidationError
+from cogniverse_synthetic.dspy_modules import (
+    EntityQueryValidationError,
+    topic_content_words,
+)
 from cogniverse_synthetic.generators.base import (
     DEFAULT_SYNTHETIC_GENERATION_FLOOR_COUNT,
     BaseGenerator,
@@ -91,10 +94,9 @@ def _enhance_entity_query(query: str, entities: List[Dict]) -> str:
 
 def _missing_topic_content_words(query: str, topic: str) -> list[str]:
     """Return topic words longer than 3 chars that do not appear in the query."""
-    topic_words = [word for word in re.findall(r"\w+", topic) if len(word) > 3]
     return [
         word
-        for word in topic_words
+        for word in topic_content_words(topic)
         if not re.search(
             rf"(?<!\w){re.escape(word)}(?!\w)",
             query,
@@ -483,8 +485,9 @@ class RoutingGenerator(BaseGenerator):
         """
         Generate query mentioning entities using validated DSPy module.
 
-        ValidatedEntityQueryGenerator uses retry logic to get the entities into
-        the query. Empty entity inputs and exhausted output-validation retries
+        ValidatedEntityQueryGenerator retries with feedback until the query
+        holds every entity and topic word. Empty entity inputs and exhausted
+        output-validation retries
         fail instead of fabricating an ungrounded query.
 
         Returns:

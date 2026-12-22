@@ -451,7 +451,8 @@ streak of duplicate queries ends the run early, and a repeated query never gets
 fabricated into a new example. When every topic has its example before the
 requested count is met, each missing example is recorded as a `duplicate_label`
 drop naming a topic it would have reused.
-Routing truncates the extracted topic to 20 words before entity labeling and
+Routing takes each sampled item's topic as the most corpus-distinctive span of
+at most six words in its text (`extract_topic`) before entity labeling and
 query generation. Sampled items without a topic are skipped with a warning
 before candidates are drawn; generation raises `sampled routing content
 requires a non-empty topic` only when no sampled item has one. Entity texts are deduplicated case-insensitively while
@@ -467,9 +468,14 @@ one identity. The synchronous DSPy call runs outside the event-loop thread and
 is bounded by the routing production-label deadline. The nested production
 entity call uses its separate entity-extraction deadline. Concurrent requests
 retain their own entity inputs.
+A query must also contain every topic word (`topic_content_words(topics)`: the
+distinct topic words longer than three characters) as a whole word. The prompt
+lists those words as `topic_words`, and each retry passes the queries rejected
+so far, with the entities and topic words each left out, as
+`rejected_queries`.
 If every generated query fails validation, `ValidatedEntityQueryGenerator`
-raises `EntityQueryValidationError` (a `ValueError`) with the retry limit and
-attempted entities; `RoutingGenerator` re-raises it as the same "Failed to
+raises `EntityQueryValidationError` (a `ValueError`) with the retry limit, the
+entities, the topic words, and every rejected query; `RoutingGenerator` re-raises it as the same "Failed to
 generate valid entity query" `ValueError` its malformed-output path uses, with
 the validation error as its cause. It never fabricates a template query. LM
 execution failures and timeouts raise `RuntimeError`/`TimeoutError` with the
@@ -477,8 +483,8 @@ attempted entities. Inside `generate`, a candidate whose topic yields no
 entities or whose query is rejected after the retries is recorded as a drop
 (candidate = topic) and the next candidate is drawn; execution failures still
 abort the run. An empty entity list is invalid.
-Successful output records only `retry_count`, `max_retries`, and `reasoning`
-inside `metadata._generation_metadata`; there is no fallback marker. Entity
+Successful output records only `retry_count`, `max_retries`, `reasoning`, and
+`source_topic` inside `metadata._generation_metadata`; there is no fallback marker. Entity
 records contain only the production extractor's source-derived text and type,
 never an invented confidence. Because generation does not execute a search or
 target agent,
@@ -502,8 +508,10 @@ DSPy boundary.
 
 - `GenerateModalityQuery` maps `modality`, `topics`, and `context` inputs to a
   natural-language `query`.
-- `GenerateEntityQuery` maps `topics`, `entities`, and `entity_types` inputs to
-  `reasoning` and a query containing every supplied entity as a complete span.
+- `GenerateEntityQuery` maps `topics`, `topic_words`, `entities`,
+  `entity_types`, and `rejected_queries` inputs to `reasoning` and a query
+  containing every supplied entity as a complete span and every topic word as
+  a whole word.
 - `InferAgentFromModality` maps `modality`, `query`, and `available_agents` to
   `agent_name` and `reasoning` outputs.
 - `RegenerateSyntheticExample` maps a complete source record, reviewer
@@ -514,7 +522,8 @@ DSPy boundary.
 the configured DSPy signature, module type, LM settings, and retry limit.
 `entities` and `entity_types` are ordered string sequences with equal lengths;
 the module serializes them as JSON arrays for the LM. It accepts only a query
-containing every complete case-insensitive entity span.
+containing every complete case-insensitive entity span and every topic word of
+`topics`, and feeds each rejected query back on the next attempt.
 `ValidatedSyntheticExampleRegenerator.forward(...)` retries malformed model
 outputs and returns a `dspy.Prediction` carrying the parsed `updates` patch,
 reasoning, and retry metadata. `SyntheticDataFeedbackHandler` applies that patch
