@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,12 +25,14 @@ import pytest
 from cogniverse_core.common.models.model_loaders import (
     OMNI_QUERY_PROMPT,
     ModelLoaderFactory,
+    NoAudioStreamError,
     RemoteInferenceClient,
     _extract_audio_wav_b64,
     _extract_segment_b64,
     audio_windows,
     get_or_load_model,
 )
+from cogniverse_core.ingestion.exceptions import is_transient_failure
 from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
 )
@@ -343,6 +346,123 @@ def test_a_frames_only_profile_sends_no_audio(tmp_path):
     assert [part["type"] for part in body["messages"][0]["content"]] == [
         "video_url",
     ]
+
+
+def test_a_chunk_of_a_video_without_audio_is_its_frames_alone(tmp_path):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 2.0)
+    with _OmniServer(lambda body: _ok(_vector(3.0, 4.0))) as server:
+        chunk = _loader(server.url, ["video", "audio"]).process_video_segment(
+            video, 0.0, 2.0
+        )
+        _loader(server.url, ["video"]).process_video_segment(video, 0.0, 2.0)
+
+    with_audio_profile, frames_only_profile = server.bodies
+    assert with_audio_profile["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "video_url",
+                    "video_url": {
+                        "url": "data:video/mp4;base64,"
+                        + _extract_segment_b64(video, 0.0, 2.0)
+                    },
+                }
+            ],
+        }
+    ]
+    assert with_audio_profile == frames_only_profile
+    np.testing.assert_allclose(
+        chunk["embeddings_np"], _vector(0.6, 0.8), rtol=0, atol=1e-7
+    )
+
+
+@pytest.mark.parametrize(
+    "embed",
+    (
+        lambda wrapper, video: wrapper.process_video_segment(video, 0.0, 1.0),
+        lambda wrapper, video: wrapper.embed_audio_window(video, 0.0, 1.0),
+        lambda wrapper, video: wrapper.embed_audio_clip(video),
+    ),
+    ids=("segment", "window", "clip"),
+)
+def test_an_audio_profile_refuses_media_without_audio(tmp_path, embed):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    with _OmniServer(lambda body: _ok(_vector(1.0))) as server:
+        with pytest.raises(NoAudioStreamError) as caught:
+            embed(_loader(server.url, ["audio"]), video)
+
+    assert str(caught.value) == f"{video} has no audio stream to embed"
+    assert server.bodies == []
+
+
+def test_a_failed_audio_probe_is_not_read_as_a_silent_video(tmp_path, monkeypatch):
+    video = _tone_video(tmp_path / "tone.mp4", 1.0)
+    run = subprocess.run
+
+    def probe_dies(args, **kwargs):
+        if args[0] == "ffprobe":
+            raise subprocess.CalledProcessError(1, args, stderr="moov atom not found")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", probe_dies)
+    with _OmniServer(lambda body: _ok(_vector(1.0))) as server:
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            _loader(server.url, ["video", "audio"]).process_video_segment(
+                video, 0.0, 1.0
+            )
+
+    assert caught.value.stderr == "moov atom not found"
+    assert server.bodies == []
+
+
+def test_a_silent_chunk_on_a_failing_service_raises_after_one_attempt(tmp_path):
+    video = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    with _OmniServer(lambda body: (503, {"error": "engine loading"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _loader(server.url, ["video", "audio"]).process_video_segment(
+                video, 0.0, 1.0
+            )
+
+    assert str(caught.value) == (
+        f'vllm_omni_embed at {server.url} failed (503): {{"error": "engine loading"}}'
+    )
+    assert is_transient_failure(caught.value) is True
+    assert [
+        [part["type"] for part in body["messages"][0]["content"]]
+        for body in server.bodies
+    ] == [["video_url"]]
+
+
+def test_concurrent_silent_and_sounding_chunks_each_send_their_own_parts(tmp_path):
+    silent = _silent_track_video(tmp_path / "no_audio.mp4", 1.0)
+    sounding = _tone_video(tmp_path / "tone.mp4", 1.0)
+    in_flight = threading.Barrier(8, timeout=60)
+
+    def answer(body):
+        in_flight.wait()
+        parts = [part["type"] for part in body["messages"][0]["content"]]
+        return _ok(
+            {
+                ("video_url",): _vector(1.0),
+                ("video_url", "input_audio"): _vector(0.0, 1.0),
+            }[tuple(parts)]
+        )
+
+    with _OmniServer(answer) as server:
+        wrapper = _loader(server.url, ["video", "audio"])
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            vectors = list(
+                pool.map(
+                    lambda video: wrapper.process_video_segment(video, 0.0, 1.0)[
+                        "embeddings_np"
+                    ],
+                    [silent, sounding] * 4,
+                )
+            )
+
+    assert [int(np.argmax(vector)) for vector in vectors] == [0, 1] * 4
+    assert len(server.bodies) == 8
 
 
 def test_cached_profiles_on_one_service_send_their_own_modalities(tmp_path):

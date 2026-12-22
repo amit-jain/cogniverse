@@ -394,6 +394,10 @@ def _has_audio_stream(media_path: Path) -> bool:
     return bool(result.stdout.strip())
 
 
+class NoAudioStreamError(ValueError):
+    """The media holds no audio stream."""
+
+
 def _extract_audio_wav_b64(
     media_path: Path,
     start_time: float,
@@ -405,7 +409,7 @@ def _extract_audio_wav_b64(
     import tempfile
 
     if not _has_audio_stream(media_path):
-        raise ValueError(f"{media_path} has no audio stream to embed")
+        raise NoAudioStreamError(f"{media_path} has no audio stream to embed")
     # A file, not a pipe: ffmpeg can only write the WAV header's data length
     # once it can seek back to it.
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1094,6 +1098,9 @@ class _EmbeddingGemma2Remote:
     def process_video_segment(
         self, video_path: Path, start_time: float, end_time: float
     ) -> Dict[str, Any]:
+        """One chunk's vector, its frames and audio sent as one input. A video
+        without an audio stream is embedded from its frames alone; a profile
+        that embeds only audio raises ``NoAudioStreamError`` on it."""
         started = time.monotonic()
         content: List[Dict[str, Any]] = []
         if "video" in self.modalities:
@@ -1105,7 +1112,11 @@ class _EmbeddingGemma2Remote:
                 }
             )
         if "audio" in self.modalities:
-            content.append(self._audio_part(video_path, start_time, end_time))
+            try:
+                content.append(self._audio_part(video_path, start_time, end_time))
+            except NoAudioStreamError:
+                if not content:
+                    raise
         vector = self.client.embed_messages(
             content, timeout=SEGMENT_EMBED_TIMEOUT_S, retried=False
         )

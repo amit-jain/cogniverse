@@ -847,7 +847,7 @@ flowchart TB
 #### Single-Vector Chunk Profiles
 **Example**: `video_embeddinggemma2_sv_chunk_6s`
 - Segments video into 6-second chunks with 1 s overlap
-- Embeds each chunk's frames (1 fps) and audio track together into one 768-dim vector, in the same space as text
+- Embeds each chunk's frames (1 fps) and audio track together into one 768-dim vector, in the same space as text; a video without an audio track is embedded from its frames alone
 - Schema: `tensor<float>(v[768])` plus a 96-byte binary code
 - Best for: Text-to-clip retrieval
 
