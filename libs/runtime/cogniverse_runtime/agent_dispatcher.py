@@ -5638,13 +5638,13 @@ class AgentDispatcher:
 
         Tenant schemas deploy on first ingest, so a tenant that ingested only
         text documents has no page schema. Querying it makes Vespa reject the
-        whole search; a registry lookup failure raises and is not read as an
-        undeployed schema.
+        whole search, so the target names the schemas whose registry row has
+        landed, from the dispatcher's ``DeployedSchemaNames``; a registry
+        that cannot be read raises and is not read as an undeployed schema.
         """
         from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
         from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5653,12 +5653,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            document_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = document_search_target(backend_config, registered.__contains__)
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
         agent = DocumentAgent(

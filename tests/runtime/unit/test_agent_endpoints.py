@@ -32,12 +32,15 @@ from cogniverse_agents.routing.annotation_queue import (
 )
 from cogniverse_agents.search.vespa_query import HTTP_TIMEOUT_MARGIN_S
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.exceptions import RegistryStorageError
+from cogniverse_core.registries.schema_registry import SCHEMA_REGISTRY_SERVICE
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, _GatewayAgentEntry
 from cogniverse_runtime.routers import agents as agents_router
 from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
+from tests.utils.memory_store import register_deployed_schema
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 
@@ -84,6 +87,43 @@ def _dispatcher_over(schema_loader) -> AgentDispatcher:
 def dispatcher():
     """Create an AgentDispatcher with mock dependencies."""
     return _dispatcher_over(MagicMock())
+
+
+def _deploy(dispatcher: AgentDispatcher, tenant_id: str, *schemas: str) -> None:
+    """Record ``schemas`` as deployed for the tenant, through the registry's
+    own write."""
+    for schema in schemas:
+        register_deployed_schema(dispatcher._config_manager, tenant_id, schema)
+
+
+def _registry_reads(dispatcher: AgentDispatcher, monkeypatch) -> list[tuple]:
+    """Every schema-registry read the dispatcher's store serves from here on,
+    as (method, tenant)."""
+    store = dispatcher._config_manager.store
+    seen: list[tuple] = []
+    for method in ("get_config", "list_configs"):
+        original = getattr(store, method)
+
+        def recording(*args, _method=method, _original=original, **kwargs):
+            if kwargs.get("service") == SCHEMA_REGISTRY_SERVICE:
+                seen.append((_method, kwargs.get("tenant_id")))
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(store, method, recording)
+    return seen
+
+
+def _registry_unreadable(dispatcher: AgentDispatcher, monkeypatch) -> None:
+    """Fail every read of the tenant's schema-registry rows."""
+    store = dispatcher._config_manager.store
+    original = store.list_configs
+
+    def unreadable(*args, **kwargs):
+        if kwargs.get("service") == SCHEMA_REGISTRY_SERVICE:
+            raise RuntimeError("schema registry unavailable")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "list_configs", unreadable)
 
 
 # The dispatcher asks which of these the tenant has deployed, in this order.
@@ -884,13 +924,7 @@ class TestModalitySearchDispatchSerialization:
             "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
             RecordingTelemetryManager,
         )
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema == "document_text"
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        _deploy(dispatcher, "acme:prod", "document_text")
         real_agent = document_agent.DocumentAgent
 
         def build_agent(*, deps, **kwargs):
@@ -1168,17 +1202,13 @@ class TestModalitySearchDispatchSerialization:
                 )
             ]
         )
-        backend = MagicMock()
-        schema_calls = []
-
-        def schema_exists(base_schema, tenant_id):
-            schema_calls.append((base_schema, tenant_id))
-            return True
-
-        backend.schema_exists = schema_exists
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "document_pplx_page_mv",
+            "document_text_embeddinggemma2_sv",
         )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
         captured = {}
 
         def build_agent(*, deps, **kwargs):
@@ -1205,12 +1235,10 @@ class TestModalitySearchDispatchSerialization:
             {"name": "DocumentAgent.process", "tenant_id": "acme:prod"}
         ]
         assert result["span_id"] is None
-        # The tenant's deployed document schemas are read once each and handed
-        # to the agent, which narrows its search strategy to them.
-        assert schema_calls == [
-            ("document_pplx_page_mv", "acme:prod"),
-            ("document_text_embeddinggemma2_sv", "acme:prod"),
-        ]
+        # The tenant's deployed schemas are read once and those of its
+        # document profiles handed to the agent, which narrows its search
+        # strategy to them.
+        assert registry_reads == [("list_configs", "acme:prod")]
         deps = captured["deps"]
         assert isinstance(deps, DocumentAgentDeps)
         assert deps.tenant_id == "acme:prod"
@@ -1238,15 +1266,8 @@ class TestModalitySearchDispatchSerialization:
         told so it never queries it."""
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: (
-                schema == "document_text_embeddinggemma2_sv"
-            )
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        _deploy(dispatcher, "acme:prod", "document_text_embeddinggemma2_sv")
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
         from cogniverse_agents.document_agent import DocumentAgent
 
         monkeypatch.setattr(
@@ -1269,10 +1290,7 @@ class TestModalitySearchDispatchSerialization:
             "report", "acme:prod", 5
         )
 
-        assert backend.schema_exists.call_args_list == [
-            call("document_pplx_page_mv", "acme:prod"),
-            call("document_text_embeddinggemma2_sv", "acme:prod"),
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
         assert captured["deps"].deployed_document_schemas == (
             "document_text_embeddinggemma2_sv",
         )
@@ -1293,13 +1311,8 @@ class TestModalitySearchDispatchSerialization:
         """A registry outage is not "no document schema": it must surface
         before any agent is built."""
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=RuntimeError("schema registry unavailable")
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        _registry_unreadable(dispatcher, monkeypatch)
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
 
         def _must_not_build(*a, **k):
             raise AssertionError("document agent must not be built when lookup fails")
@@ -1309,12 +1322,14 @@ class TestModalitySearchDispatchSerialization:
             _must_not_build,
         )
 
-        with pytest.raises(RuntimeError, match="^schema registry unavailable$"):
+        with pytest.raises(RegistryStorageError) as failure:
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
 
-        assert backend.schema_exists.call_args_list == [
-            call("document_pplx_page_mv", "acme:prod")
-        ]
+        assert str(failure.value) == (
+            "Cannot read deployed schemas for tenant 'acme:prod': RuntimeError: "
+            "schema registry unavailable"
+        )
+        assert registry_reads == [("list_configs", "acme:prod")]
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -1325,11 +1340,13 @@ class TestModalitySearchDispatchSerialization:
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "document_pplx_page_mv",
+            "document_text_embeddinggemma2_sv",
         )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
         from cogniverse_agents.document_agent import DocumentAgent
 
         monkeypatch.setattr(
@@ -1346,21 +1363,13 @@ class TestModalitySearchDispatchSerialization:
             )
             return agent
 
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
         monkeypatch.setattr(
             "cogniverse_agents.document_agent.DocumentAgent", build_agent
         )
 
         with pytest.raises(VespaSearchDegraded, match="code 12"):
             await dispatcher._execute_document_search_task("report", "acme:prod", 5)
-        assert backend.schema_exists.call_args_list == [
-            call("document_pplx_page_mv", "acme:prod"),
-            call("document_text_embeddinggemma2_sv", "acme:prod"),
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
 
 
 @pytest.mark.unit
@@ -1618,6 +1627,12 @@ class TestStreamingAgentConstruction:
         backend.schema_exists = MagicMock(return_value=True)
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "document_pplx_page_mv",
+            "document_text_embeddinggemma2_sv",
         )
         entry = MagicMock()
         entry.capabilities = [capability]

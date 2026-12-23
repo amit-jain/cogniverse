@@ -35,6 +35,9 @@ from cogniverse_core.registries.exceptions import RegistryStorageError
 from cogniverse_core.registries.schema_deployment_intents import (
     _SERVICE as INTENTS_SERVICE,
 )
+from cogniverse_core.registries.schema_deployment_intents import (
+    SchemaDeploymentIntents,
+)
 from cogniverse_core.registries.schema_registry import (
     DEPLOYED_SCHEMAS_MAX_STALENESS_S,
     DEPLOYED_SCHEMAS_REFRESH_S,
@@ -103,6 +106,19 @@ CONCURRENT = 8
 
 def _schema(profile: str) -> str:
     return _PROFILES[profile]["schema_name"]
+
+
+# (page profile, text profile, deployed schemas) of each tenant's document
+# search.
+DOCUMENT_TARGET = {
+    ALPHA: (PAGE_PROFILE, TEXT_PROFILE, (_schema(PAGE_PROFILE), _schema(TEXT_PROFILE))),
+    BETA: (PAGE_PROFILE, TEXT_PROFILE, (_schema(TEXT_PROFILE),)),
+}
+
+
+def _document_target(agent) -> tuple:
+    deps = agent.deps
+    return (deps.visual_profile, deps.text_profile, deps.deployed_document_schemas)
 
 
 def _sources(profiles) -> tuple:
@@ -514,6 +530,7 @@ async def test_a_schema_this_process_registers_or_withdraws_is_seen_at_once(
     dispatcher = _dispatcher(stack)
 
     before = await dispatcher._sources_beside("document", BETA, ("audio",))
+    document_before = _document_target(await dispatcher._document_search_agent(BETA))
     reads.clear()
     try:
         stack.register(BETA, AUDIO_PROFILE)
@@ -522,12 +539,16 @@ async def test_a_schema_this_process_registers_or_withdraws_is_seen_at_once(
         registered_reads = reads.lookups()
         stack.register(BETA, WIKI_PROFILE)
         with_wiki = await dispatcher._sources_beside("document", BETA, ("audio",))
+        stack.register(BETA, PAGE_PROFILE)
+        with_pages = _document_target(await dispatcher._document_search_agent(BETA))
+        stack.unregister(BETA, PAGE_PROFILE)
+        without_pages = _document_target(await dispatcher._document_search_agent(BETA))
         stack.unregister(BETA, AUDIO_PROFILE)
         reads.clear()
         withdrawn = await dispatcher._sources_beside("document", BETA, ("audio",))
         withdrawn_reads = reads.lookups()
     finally:
-        for profile in (AUDIO_PROFILE, WIKI_PROFILE):
+        for profile in (AUDIO_PROFILE, WIKI_PROFILE, PAGE_PROFILE):
             stack.unregister(BETA, profile)
 
     assert before == ()
@@ -536,6 +557,11 @@ async def test_a_schema_this_process_registers_or_withdraws_is_seen_at_once(
     assert with_wiki == ("audio", "wiki")
     assert withdrawn == ("wiki",)
     assert withdrawn_reads == ONE_LOOKUP
+    assert (document_before, with_pages, without_pages) == (
+        DOCUMENT_TARGET[BETA],
+        DOCUMENT_TARGET[ALPHA],
+        DOCUMENT_TARGET[BETA],
+    )
 
 
 _OTHER_PROCESS = """
@@ -604,6 +630,9 @@ async def test_another_processes_change_is_seen_once_the_entry_is_past_its_bound
         other.stdin.flush()
         assert other.stdout.readline() == "done\n", other.stderr.read()
 
+    async def document() -> tuple:
+        return _document_target(await dispatcher._document_search_agent(BETA))
+
     async def past_the_bound(filled: float) -> None:
         await asyncio.sleep(
             max(0.0, filled + OTHER_PROCESS_BOUND_S + 0.5 - time.monotonic())
@@ -614,29 +643,34 @@ async def test_another_processes_change_is_seen_once_the_entry_is_past_its_bound
         filled = time.monotonic()
         before = await dispatcher._sources_beside("document", BETA, ("image",))
         reads.clear()
-        await asyncio.to_thread(
-            tell, "register", stack.registration(BETA, IMAGE_PROFILE)
-        )
+        for profile in (IMAGE_PROFILE, PAGE_PROFILE):
+            await asyncio.to_thread(tell, "register", stack.registration(BETA, profile))
         within = await dispatcher._sources_beside("document", BETA, ("image",))
+        document_within = await document()
         within_reads = reads.lookups()
         within_after = time.monotonic() - filled
         await past_the_bound(filled)
         refilled = time.monotonic()
         after = await dispatcher._sources_beside("document", BETA, ("image",))
+        document_after = await document()
         after_reads = reads.lookups()
 
         reads.clear()
-        await asyncio.to_thread(tell, "unregister", _schema(IMAGE_PROFILE))
+        for profile in (IMAGE_PROFILE, PAGE_PROFILE):
+            await asyncio.to_thread(tell, "unregister", _schema(profile))
         still = await dispatcher._sources_beside("document", BETA, ("image",))
+        document_still = await document()
         still_reads = reads.lookups()
         still_after = time.monotonic() - refilled
         await past_the_bound(refilled)
         gone = await dispatcher._sources_beside("document", BETA, ("image",))
+        document_gone = await document()
         gone_reads = reads.lookups()
     finally:
         other.kill()
         other.wait(timeout=30)
-        stack.unregister(BETA, IMAGE_PROFILE)
+        for profile in (IMAGE_PROFILE, PAGE_PROFILE):
+            stack.unregister(BETA, profile)
 
     assert max(within_after, still_after) < OTHER_PROCESS_BOUND_S, (
         f"the within-bound reads ran {within_after:.1f}s and {still_after:.1f}s "
@@ -647,6 +681,12 @@ async def test_another_processes_change_is_seen_once_the_entry_is_past_its_bound
     assert (after, after_reads) == (("image",), ONE_LOOKUP)
     assert (still, still_reads) == (("image",), NO_LOOKUP)
     assert (gone, gone_reads) == ((), ONE_LOOKUP)
+    assert (document_within, document_after, document_still, document_gone) == (
+        DOCUMENT_TARGET[BETA],
+        DOCUMENT_TARGET[ALPHA],
+        DOCUMENT_TARGET[ALPHA],
+        DOCUMENT_TARGET[BETA],
+    )
 
 
 async def test_a_registry_read_that_fails_midway_raises_and_holds_nothing(stack, reads):
@@ -760,3 +800,143 @@ async def test_a_failed_early_read_fails_only_the_request_that_needs_it(stack, r
     )
     assert dispatcher.searched == [("routed", "wiki_search_agent")]
     assert unretrieved == []
+
+
+async def test_a_document_search_is_targeted_from_the_held_schemas(stack, reads):
+    dispatcher = _dispatcher(stack)
+
+    began = time.monotonic()
+    first = await dispatcher._document_search_agent(ALPHA)
+    cold_reads = reads.lookups()
+    cold_s = time.monotonic() - began
+    reads.clear()
+    began = time.monotonic()
+    later = [await dispatcher._document_search_agent(ALPHA) for _ in range(10)]
+    warm_s = (time.monotonic() - began) / 10
+    warm_reads = reads.lookups()
+    other = await dispatcher._document_search_agent(BETA)
+
+    print(f"TIMING document agent: first {cold_s:.4f}s, then {warm_s:.4f}s a build")
+    assert cold_s + 10 * warm_s < DEPLOYED_SCHEMAS_REFRESH_S
+    assert [_document_target(agent) for agent in (first, *later)] == (
+        [DOCUMENT_TARGET[ALPHA]] * 11
+    )
+    assert (cold_reads, warm_reads) == (ONE_LOOKUP, NO_LOOKUP)
+    assert _document_target(other) == DOCUMENT_TARGET[BETA]
+    assert reads.lookups() == ONE_LOOKUP
+    assert reads.lookup_tenants() == [BETA]
+
+
+async def test_a_schema_still_activating_is_a_source_and_is_not_searched(stack):
+    """The tenant's page schema is being activated: its row has not landed.
+    It counts toward the tenant's sources, and a document search does not
+    name it, since Vespa rejects a query naming a schema it does not serve."""
+    dispatcher = _dispatcher(stack)
+    intents = SchemaDeploymentIntents(stack.config_manager.store)
+    registration = {
+        **stack.registration(BETA, PAGE_PROFILE),
+        "config": {},
+        "deployment_time": "2026-12-01T00:00:00+00:00",
+    }
+
+    intents.prepare(registration, grace_s=600)
+    try:
+        names = await asyncio.to_thread(dispatcher._deployed_schema_names.names, BETA)
+        agent = await dispatcher._document_search_agent(BETA)
+    finally:
+        intents.delete(registration["full_schema_name"])
+        dispatcher._deployed_schema_names.invalidate(BETA)
+
+    assert (names, names.registered) == (
+        frozenset({_schema(TEXT_PROFILE), _schema(PAGE_PROFILE)}),
+        frozenset({_schema(TEXT_PROFILE)}),
+    )
+    assert _document_target(agent) == DOCUMENT_TARGET[BETA]
+
+
+async def test_concurrent_document_searches_share_one_read_a_tenant(stack, reads):
+    """Every build of both tenants is waiting on its tenant's deployed
+    schemas while the first registry read of each is held; each tenant's
+    builds then share that one lookup and get their own tenant's target."""
+    entered: list = []
+    release = threading.Event()
+
+    class _Entered(DeployedSchemaNames):
+        def names(self, tenant_id):
+            entered.append(tenant_id)
+            return super().names(tenant_id)
+
+    dispatcher = _dispatcher(stack)
+    dispatcher._deployed_schema_names = _Entered(stack.config_manager)
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=4 * CONCURRENT)
+    )
+    reads.before = lambda method, service: (
+        release.wait(timeout=60) if service == SCHEMA_REGISTRY_SERVICE else None
+    )
+
+    builds = [
+        asyncio.ensure_future(dispatcher._document_search_agent(tenant_id))
+        for _ in range(CONCURRENT)
+        for tenant_id in (ALPHA, BETA)
+    ]
+    try:
+        deadline = time.monotonic() + 30
+        while len(entered) < 2 * CONCURRENT and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        held = (reads.lookups(), [build.done() for build in builds])
+    finally:
+        release.set()
+    agents = await asyncio.gather(*builds)
+
+    assert sorted(entered) == sorted([ALPHA, BETA] * CONCURRENT)
+    assert held == (
+        Counter({("list_configs", SCHEMA_REGISTRY_SERVICE): 2}),
+        [False] * (2 * CONCURRENT),
+    )
+    assert [_document_target(agent) for agent in agents[0::2]] == (
+        [DOCUMENT_TARGET[ALPHA]] * CONCURRENT
+    )
+    assert [_document_target(agent) for agent in agents[1::2]] == (
+        [DOCUMENT_TARGET[BETA]] * CONCURRENT
+    )
+    assert reads.lookups() == Counter({key: 2 for key in ONE_LOOKUP})
+    assert sorted(reads.lookup_tenants()) == [ALPHA, BETA]
+
+
+async def test_a_document_search_fails_when_the_registry_cannot_be_read(stack, reads):
+    dispatcher = _dispatcher(stack)
+    dispatcher._deployed_schema_names = DeployedSchemaNames(
+        stack.config_manager, refresh_after_s=0.2, max_staleness_s=1.5
+    )
+
+    def registry_down(method: str, service: str) -> None:
+        if service == SCHEMA_REGISTRY_SERVICE:
+            raise ConnectionError("config store unreachable")
+
+    reads.before = registry_down
+    with pytest.raises(RegistryStorageError) as cold:
+        await dispatcher._document_search_agent(ALPHA)
+    reads.before = None
+    warm = await dispatcher._document_search_agent(ALPHA)
+    filled = time.monotonic()
+    reads.before = registry_down
+    await asyncio.sleep(0.4)
+    # Past the refresh age: the entry answers while its refresh fails.
+    stale = await dispatcher._document_search_agent(ALPHA)
+    stale_after = time.monotonic() - filled
+    await asyncio.sleep(max(0.0, filled + 1.6 - time.monotonic()))
+    with pytest.raises(RegistryStorageError) as past_bound:
+        await dispatcher._document_search_agent(ALPHA)
+
+    unreadable = (
+        f"Cannot read deployed schemas for tenant '{ALPHA}': ConnectionError: "
+        "config store unreachable"
+    )
+    assert stale_after < 1.5, f"the stale build ran {stale_after:.2f}s after the fill"
+    assert (str(cold.value), str(past_bound.value)) == (unreadable, unreadable)
+    assert (_document_target(warm), _document_target(stale)) == (
+        DOCUMENT_TARGET[ALPHA],
+        DOCUMENT_TARGET[ALPHA],
+    )
