@@ -16,6 +16,10 @@ from cogniverse_runtime.agent_dispatcher import (
     hit_identity,
     plan_failure_reason,
 )
+from cogniverse_vespa.search_backend import (
+    EMBEDDING_CLOSENESS_FEATURE,
+    FLOAT_BINARY_SIMILARITY_FEATURE,
+)
 
 
 def _reply(span_id, *hits):
@@ -250,8 +254,19 @@ def test_an_item_found_twice_at_one_passage_or_with_no_text_is_unchanged():
 GEMMA = "google/embeddinggemma-2"
 
 
-def _like(value: float, model: str = GEMMA, **hit) -> dict:
-    return {**hit, "similarity": {"model": model, "value": value}}
+def _like(
+    value: float,
+    model: str = GEMMA,
+    measure: str = EMBEDDING_CLOSENESS_FEATURE,
+    **hit,
+) -> dict:
+    return {**hit, "similarity": {"model": model, "measure": measure, "value": value}}
+
+
+def _scored(value: float, **hit) -> dict:
+    """A video or photo hit: its score is the query's float vector against
+    its sign bits, which its ranking reports."""
+    return _like(value, measure=FLOAT_BINARY_SIMILARITY_FEATURE, **hit)
 
 
 def test_searches_measured_by_one_model_are_ranked_by_similarity():
@@ -407,4 +422,180 @@ def test_an_item_a_search_returns_twice_counts_once_at_its_best_rank():
             "transcript": "part one",
             "passages": ["part one", "part two"],
         },
+    ]
+
+
+def _media() -> tuple:
+    video = _reply(
+        "s-v",
+        _scored(12.9, id="v1"),
+        _scored(7.5, id="v2"),
+        _scored(6.0, id="v3"),
+    )
+    photo = _reply("s-i", _scored(8.3, image_id="i1"), _scored(7.0, image_id="i2"))
+    return video, photo
+
+
+@pytest.mark.parametrize("routed", ["image", "video"])
+def test_video_and_photos_ranked_on_one_scale_merge_by_score(routed):
+    """The photo list is routed and the right video is in the list beside it;
+    the video's score is higher, so no photo is placed above it."""
+    video, photo = _media()
+    searches = [("image", photo), ("video", video)]
+    if routed == "video":
+        searches.reverse()
+
+    hits = fuse_hits(searches, 10)
+
+    assert _ids(hits) == [
+        ("video", "v1"),
+        ("image", "i1"),
+        ("video", "v2"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+    assert hits[0] == {"source": "video", "span_id": "s-v", **_scored(12.9, id="v1")}
+    assert _ids(fuse_hits(searches, 2)) == [("video", "v1"), ("image", "i1")]
+
+
+COLQWEN = "TomoroAI/tomoro-colqwen3-embed-4b"
+
+
+@pytest.mark.parametrize(
+    "photo_hit",
+    [
+        lambda value, name: _like(value, COLQWEN, "max_sim", image_id=name),
+        lambda value, name: _like(value, COLQWEN, image_id=name),
+        lambda value, name: _like(value, image_id=name),
+        lambda value, name: {"image_id": name, "relevance_score": value},
+    ],
+    ids=["other_model_and_measure", "other_model", "other_measure", "none_reported"],
+)
+def test_photos_ranked_on_another_scale_keep_taking_turns_with_video(photo_hit):
+    """A late-interaction photo profile scores with another model; a score is
+    only compared with one the same model and rank feature produced."""
+    video, _ = _media()
+    photo = _reply("s-i", photo_hit(30.1, "i1"), photo_hit(29.4, "i2"))
+
+    assert _ids(fuse_hits([("image", photo), ("video", video)], 10)) == [
+        ("image", "i1"),
+        ("video", "v1"),
+        ("image", "i2"),
+        ("video", "v2"),
+        ("video", "v3"),
+    ]
+    assert _ids(fuse_hits([("video", video), ("image", photo)], 10)) == [
+        ("video", "v1"),
+        ("image", "i1"),
+        ("video", "v2"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+
+
+def test_audio_takes_turns_with_the_video_and_photos_merged_by_score():
+    """Audio is ranked by another model: it is a ranking of its own beside
+    the one the video and the photos form."""
+    video, photo = _media()
+    audio = _reply("s-a", {"audio_id": "a1"}, {"audio_id": "a2"})
+
+    assert _ids(
+        fuse_hits([("image", photo), ("video", video), ("audio", audio)], 10)
+    ) == [
+        ("video", "v1"),
+        ("audio", "a1"),
+        ("image", "i1"),
+        ("audio", "a2"),
+        ("video", "v2"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+    assert _ids(
+        fuse_hits([("audio", audio), ("video", video), ("image", photo)], 10)
+    ) == [
+        ("audio", "a1"),
+        ("video", "v1"),
+        ("audio", "a2"),
+        ("image", "i1"),
+        ("video", "v2"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+
+
+def test_video_scores_are_never_compared_with_the_closeness_of_text():
+    """Code and video are embedded by one model and measured by two rank
+    features: a video's 12.9 says nothing beside a chunk's 0.61."""
+    video, photo = _media()
+    code = _reply("s-c", _like(0.61, id="c1"), _like(0.55, id="c2"))
+    notes = _reply("s-n", _like(0.58, document_id="n1"))
+
+    assert _ids(
+        fuse_hits(
+            [("code", code), ("video", video), ("document", notes), ("image", photo)],
+            10,
+        )
+    ) == [
+        ("code", "c1"),
+        ("video", "v1"),
+        ("document", "n1"),
+        ("image", "i1"),
+        ("code", "c2"),
+        ("video", "v2"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+
+
+def test_equal_scores_keep_the_order_of_the_searches_then_of_each_list():
+    video = _reply(
+        None, _scored(9.0, id="v1"), _scored(8.0, id="v2"), _scored(8.0, id="v3")
+    )
+    photo = _reply(None, _scored(9.0, image_id="i1"), _scored(8.0, image_id="i2"))
+
+    assert _ids(fuse_hits([("image", photo), ("video", video)], 10)) == [
+        ("image", "i1"),
+        ("video", "v1"),
+        ("image", "i2"),
+        ("video", "v2"),
+        ("video", "v3"),
+    ]
+    assert _ids(fuse_hits([("video", video), ("image", photo)], 10)) == [
+        ("video", "v1"),
+        ("image", "i1"),
+        ("video", "v2"),
+        ("video", "v3"),
+        ("image", "i2"),
+    ]
+
+
+def test_a_video_hit_with_no_score_stays_right_behind_the_hit_above_it():
+    """It is placed at the score of the hit above it in its own list, so it
+    neither leads the reply nor drops behind every scored hit."""
+    unscored = {"id": "v2", "score": 7.5}
+    video = _reply("s-v", _scored(12.9, id="v1"), unscored, _scored(6.0, id="v3"))
+    _, photo = _media()
+
+    hits = fuse_hits([("image", photo), ("video", video)], 10)
+
+    assert _ids(hits) == [
+        ("video", "v1"),
+        ("video", "v2"),
+        ("image", "i1"),
+        ("image", "i2"),
+        ("video", "v3"),
+    ]
+    assert hits[1] == {"source": "video", "span_id": "s-v", "id": "v2", "score": 7.5}
+    assert unscored == {"id": "v2", "score": 7.5}
+
+
+def test_a_first_video_hit_with_no_score_goes_with_the_first_scored_one():
+    video = _reply(None, {"id": "v0", "score": 13.0}, _scored(9.0, id="v1"))
+    photo = _reply(None, _scored(9.5, image_id="i1"), _scored(8.0, image_id="i2"))
+
+    assert _ids(fuse_hits([("video", video), ("image", photo)], 10)) == [
+        ("image", "i1"),
+        ("video", "v0"),
+        ("video", "v1"),
+        ("image", "i2"),
     ]

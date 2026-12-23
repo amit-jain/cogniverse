@@ -42,7 +42,11 @@ def test_already_public_shaped_result_passes_through():
 
 
 def test_similarity_sits_beside_the_score_not_in_the_payload():
-    similarity = {"model": "google/embeddinggemma-2", "value": 0.61}
+    similarity = {
+        "model": "google/embeddinggemma-2",
+        "measure": "closeness(field,embedding)",
+        "value": 0.61,
+    }
 
     assert _format_public_result(
         {"id": "c1", "score": 0.65, "similarity": similarity, "chunk_name": "f"}
