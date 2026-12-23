@@ -2552,7 +2552,7 @@ moves where the request is refused.
 
 **Location:** `libs/agents/cogniverse_agents/document_agent.py`
 
-Document analysis and search with dual strategy support (visual + text). The dispatcher passes the tenant's page profile and text profile (`document_search_target`: the default document profile and the profiles beside it; the one whose segmentation renders pages is the page profile) with the base schemas the tenant has deployed. A one-vector-per-page profile (`document_embeddinggemma2_sv`) is searched through the shared search backend; a patch profile (`document_visual_colpali`) and a band profile (`document_pplx_page_mv`, each band one patch) with MaxSim. A document both legs find keeps its page and takes the text leg's window. With `reranking.enabled`, the first hits are re-ordered by the second pass (see [search-reranking](search-reranking.md)). Dispatched and streamed searches build the agent the same way (`_document_search_agent`, and `_audio_search_agent` for audio).
+Document analysis and search with dual strategy support (visual + text). The dispatcher passes the tenant's page profile and text profile (`document_search_target`: the default document profile and the profiles beside it; the one whose segmentation renders pages is the page profile) with the base schemas the tenant has deployed: those whose registry row has landed, from the dispatcher's `DeployedSchemaNames.registered` (core module), so a schema another process deploys or deletes is searched or dropped within `DEPLOYED_SCHEMAS_MAX_STALENESS_S`. A one-vector-per-page profile (`document_embeddinggemma2_sv`) is searched through the shared search backend; a patch profile (`document_visual_colpali`) and a band profile (`document_pplx_page_mv`, each band one patch) with MaxSim. A document both legs find keeps its page and takes the text leg's window. With `reranking.enabled`, the first hits are re-ordered by the second pass (see [search-reranking](search-reranking.md)). Dispatched and streamed searches build the agent the same way (`_document_search_agent`, and `_audio_search_agent` for audio).
 
 A text hit carries the start of its matched window as `content_preview`, the whole window as `metadata.full_text`, the window's page as `page_number` and its heading chain as `metadata.section_headings`.
 
@@ -2667,7 +2667,7 @@ for doc in result.results:
 
 **Location:** `libs/agents/cogniverse_agents/image_search_agent.py`
 
-Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none.
+Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none. Deployed means a registry row has landed, read from the dispatcher's `DeployedSchemaNames.registered` (core module). A dispatched search runs in an `ImageSearchAgent.process` span that records the query text (empty for a photo query), its hits and `modality` `image` (`record_search_io_on_current_span`).
 
 ```mermaid
 flowchart LR
@@ -2968,6 +2968,10 @@ The dispatcher searches the tenant's deployed audio profile
 (`audio_search_target`): the only audio-type profile whose schema the tenant
 has deployed, else `backend.default_profiles.audio` among several
 (`select_type_profile`); a tenant with none deployed gets a no-content answer.
+Deployed means a registry row has landed, read from the dispatcher's
+`DeployedSchemaNames.registered` (core module). A dispatched search runs in an
+`AudioAnalysisAgent.process` span that records the query, its hits and
+`modality` `audio` (`record_search_io_on_current_span`).
 `AudioAnalysisDeps` carries that `audio_profile`, its
 `audio_schema`, the `acoustic_service` that embeds its `acoustic_embedding`
 field (`clap_embed` or `vllm_omni_embed`) and that service's

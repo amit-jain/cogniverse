@@ -63,6 +63,7 @@ from cogniverse_core.events import (
     create_status_event,
 )
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.session_state import (
     ConversationLedger,
@@ -1146,6 +1147,8 @@ class AgentDispatcher:
             _new_rail_chains_cache()
         )
         self._rail_chains_cache_lock = threading.Lock()
+        # Which schemas each tenant has deployed, held for the request path.
+        self._deployed_schema_names = DeployedSchemaNames(config_manager)
         # Per-tenant OrchestratorAgent cache — the orchestration path (dispatch
         # and streaming) resolves through it so the workflow corpus is read once
         # per TTL, not per complex query.
@@ -4389,6 +4392,7 @@ class AgentDispatcher:
         from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
+        self._read_served_sources_early(tenant_id)
 
         input_data = GatewayInput(query=query, tenant_id=tenant_id)
         # Front-door rails already run in the dispatcher, so the direct
@@ -4574,10 +4578,7 @@ class AgentDispatcher:
         is written from its search as typed and the wiki's hits beside it,
         with no plan. Further searches are planned only for what that answer
         reports missing, and ``plan`` is in the reply only then."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
             SearchPlanAgent,
@@ -4626,9 +4627,7 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
-            sources = await asyncio.to_thread(
-                served_sources, self._config_manager, tenant_id
-            )
+            sources = await asyncio.to_thread(self._served_sources, tenant_id)
             agent.set_dispatched_artefact(
                 await self._request_overlay(SEARCH_PLAN_AGENT, tenant_id, request_seed)
             )
@@ -4909,6 +4908,29 @@ class AgentDispatcher:
             "missing": answer.missing,
         }
 
+    def _served_sources(self, tenant_id: str) -> Tuple[str, ...]:
+        """The sources ``tenant_id`` can be searched in (``served_sources``),
+        its deployed schemas answered by the dispatcher's
+        ``DeployedSchemaNames``: no registry read while its entry is fresh,
+        and another process's deployment or deletion is seen within
+        ``DEPLOYED_SCHEMAS_MAX_STALENESS_S``. Blocking: config-store reads."""
+        from cogniverse_agents.gateway_agent import served_sources
+
+        return served_sources(
+            self._config_manager, tenant_id, self._deployed_schema_names.names
+        )
+
+    def _read_served_sources_early(self, tenant_id: str) -> None:
+        """Start the tenant's served-sources read without waiting for it.
+
+        The routing decision does not depend on it, so the two run together;
+        the reply's own read then joins this one or is answered from what it
+        read. A failure here is left for that read to raise."""
+        task = asyncio.create_task(asyncio.to_thread(self._served_sources, tenant_id))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
     async def _sources_beside(
         self, modality: str, tenant_id: str, paired: Tuple[str, ...]
     ) -> Tuple[str, ...]:
@@ -4916,16 +4938,11 @@ class AgentDispatcher:
         each of ``paired`` the tenant serves, when it serves ``modality`` too,
         then the wiki when the tenant serves one. Empty for the wiki itself
         and for a modality that is not a search source."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
         if modality == "wiki" or modality not in RETRIEVAL_AGENT_OF_SOURCE:
             return ()
-        sources = await asyncio.to_thread(
-            served_sources, self._config_manager, tenant_id
-        )
+        sources = await asyncio.to_thread(self._served_sources, tenant_id)
         if modality not in sources:
             paired = ()
         return tuple(source for source in (*paired, "wiki") if source in sources)
@@ -5478,15 +5495,16 @@ class AgentDispatcher:
         (``image_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        images has no image schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        images has no image schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.image_search_agent import (
             ImageSearchAgent,
             ImageSearchDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5495,12 +5513,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            image_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = image_search_target(backend_config, registered.__contains__)
         if target is None:
             return None
 
@@ -5544,10 +5560,17 @@ class AgentDispatcher:
         import base64
         import binascii
 
+        from cogniverse_agents.image_search_agent import ImageSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._photo_search_agent(tenant_id)
         if agent is None:
             return self._no_photos_reply(tenant_id)
 
+        image_bytes = None
         if image_b64:
             try:
                 image_bytes = base64.b64decode(image_b64, validate=True)
@@ -5555,11 +5578,31 @@ class AgentDispatcher:
                 raise ValueError(
                     f"media_content_b64 is not valid base64: {exc}"
                 ) from exc
-            results = await agent.search_by_image(image_bytes, limit=top_k)
-            message = f"Found {len(results)} images matching the supplied image"
-        else:
-            results = await agent.search_images(query=query, limit=top_k)
-            message = f"Found {len(results)} images for '{query}'"
+        # A photo query searches no text, so its span records none.
+        searched_text = "" if image_bytes is not None else query
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            ImageSearchInput(query=searched_text, limit=top_k, tenant_id=tenant_id)
+        ):
+            if image_bytes is not None:
+                results = await agent.search_by_image(image_bytes, limit=top_k)
+                message = f"Found {len(results)} images matching the supplied image"
+            else:
+                results = await agent.search_images(query=query, limit=top_k)
+                message = f"Found {len(results)} images for '{query}'"
+            record_search_io_on_current_span(
+                searched_text,
+                [
+                    {
+                        "document_id": result.image_id,
+                        "score": result.relevance_score,
+                        "content": result.description or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "image",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
@@ -5585,15 +5628,16 @@ class AgentDispatcher:
         (``audio_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        audio has no audio schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        audio has no audio schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.audio_analysis_agent import (
             AudioAnalysisAgent,
             AudioAnalysisDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5602,12 +5646,13 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            audio_search_target,
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
+        )
+        target = audio_search_target(
             backend_config,
             sys_cfg.inference_service_urls or {},
-            lambda schema: backend.schema_exists(schema, tenant_id),
+            registered.__contains__,
         )
         if target is None:
             return None
@@ -5635,11 +5680,34 @@ class AgentDispatcher:
     async def _execute_audio_search_task(
         self, query: str, tenant_id: str, top_k: int
     ) -> Dict[str, Any]:
+        from cogniverse_agents.audio_analysis_agent import AudioSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._audio_search_agent(tenant_id)
         if agent is None:
             return self._no_audio_reply(tenant_id)
 
-        results = await agent.search_audio(query=query, limit=top_k)
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            AudioSearchInput(query=query, limit=top_k, tenant_id=tenant_id)
+        ):
+            results = await agent.search_audio(query=query, limit=top_k)
+            record_search_io_on_current_span(
+                query,
+                [
+                    {
+                        "document_id": result.audio_id,
+                        "score": result.relevance_score,
+                        "content": result.transcript or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "audio",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
@@ -5656,13 +5724,13 @@ class AgentDispatcher:
 
         Tenant schemas deploy on first ingest, so a tenant that ingested only
         text documents has no page schema. Querying it makes Vespa reject the
-        whole search; a registry lookup failure raises and is not read as an
-        undeployed schema.
+        whole search, so the target names the schemas whose registry row has
+        landed, from the dispatcher's ``DeployedSchemaNames``; a registry
+        that cannot be read raises and is not read as an undeployed schema.
         """
         from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
         from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5671,12 +5739,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            document_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = document_search_target(backend_config, registered.__contains__)
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
         agent = DocumentAgent(

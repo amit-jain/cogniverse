@@ -946,7 +946,10 @@ servability readers.
   names every missing inference service and undeployed schema when none is
   servable. `ProfileGenerator`, the profile selection agent, the orchestrator,
   `GET /search/profiles` and the optimizer read the tenant's profiles through
-  them; see [foundation](foundation.md) for the servability rule.
+  them; see [foundation](foundation.md) for the servability rule. Each reads
+  the tenant's deployed schemas from the registry unless given
+  `deployed_names`, a `(tenant_id) -> frozenset[str]` that answers it; the
+  dispatcher's request path passes `DeployedSchemaNames.names` (core module).
 
 - **`AgentInferrer`** (`agent_inference.py`) — infers routing agents from
   modality, content characteristics, workflow shape, or task text through

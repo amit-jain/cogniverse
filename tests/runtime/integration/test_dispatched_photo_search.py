@@ -4,7 +4,9 @@ it has deployed, else the configured default among several.
 Tenants hold EmbeddingGemma 2 photos in the real Vespa; a stand-in for the
 ``vllm_omni_embed`` service answers each query text, and each query photo,
 with the vector of the photo it names. No ColPali service is configured, so a
-search that reached the ColPali profile would fail.
+search that reached the ColPali profile would fail. Each search is recorded on
+an ``ImageSearchAgent.process`` span, read from a tracer that keeps every
+finished span in memory.
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 import requests
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 from PIL import Image
 
 from cogniverse_core.common.models.model_loaders import OMNI_QUERY_PROMPT
@@ -34,6 +41,13 @@ from cogniverse_core.query.encoders import (
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_foundation.telemetry.config import (
+    BatchExportConfig,
+    TelemetryConfig,
+    TelemetryLevel,
+)
+from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_foundation.telemetry.span_contract import OP_SEARCH
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from tests.utils.vespa_test_helpers import (
@@ -276,6 +290,179 @@ def _found(answer: dict) -> list[str]:
     return [result["image_id"] for result in answer["results"]]
 
 
+def keep_spans(monkeypatch) -> InMemorySpanExporter:
+    """Hand the dispatcher a telemetry manager whose tracer keeps every
+    finished span."""
+    manager = TelemetryManager(
+        TelemetryConfig(
+            enabled=True,
+            otlp_endpoint="http://localhost:4317",
+            service_name="dispatched-search-test",
+            environment="test",
+            level=TelemetryLevel.DETAILED,
+            batch_config=BatchExportConfig(use_sync_export=True),
+        )
+    )
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("dispatched-search-test")
+    manager._get_tracer_for_project = lambda tenant_id, project_name=None: tracer
+    monkeypatch.setattr(
+        "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
+        lambda: manager,
+    )
+    return exporter
+
+
+def search_spans(exporter: InMemorySpanExporter, name: str) -> list[dict]:
+    """What each finished span called ``name`` recorded, by tenant."""
+    recorded = []
+    for span in exporter.get_finished_spans():
+        if span.name != name:
+            continue
+        attributes = dict(span.attributes)
+        rows = json.loads(attributes.get("output.value", "null"))
+        recorded.append(
+            {
+                "tenant": attributes["tenant.id"],
+                "query": attributes.get("input.value"),
+                "operation": attributes.get("operation"),
+                "modality": attributes.get("modality"),
+                "found": rows
+                and [
+                    (row["document_id"], row["score"], row["source_title"])
+                    for row in rows
+                ],
+                "status": span.status.status_code.name,
+            }
+        )
+    return sorted(recorded, key=lambda span: span["tenant"])
+
+
+def _hits(answer: dict) -> list[tuple]:
+    """A reply's hits as its span records them."""
+    return [
+        (result["image_id"], result["relevance_score"], result["title"])
+        for result in answer["results"]
+    ]
+
+
+@pytest.fixture
+def spans(monkeypatch):
+    # The manager is one per process: start from none so this test's is built.
+    TelemetryManager.reset()
+    yield keep_spans(monkeypatch)
+    TelemetryManager.reset()
+
+
+PHOTO_SPAN = "ImageSearchAgent.process"
+
+
+def test_a_text_photo_search_is_recorded_on_its_span(stack, spans):
+    dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
+
+    answer = asyncio.run(
+        dispatcher._execute_image_search_task("a red tram on a hill", tenant, 5)
+    )
+
+    assert _found(answer) == ["tram", "lighthouse", "orchard"]
+    assert [hit[2] for hit in _hits(answer)] == [
+        "tram photo",
+        "lighthouse photo",
+        "orchard photo",
+    ]
+    assert search_spans(spans, PHOTO_SPAN) == [
+        {
+            "tenant": tenant,
+            "query": "a red tram on a hill",
+            "operation": OP_SEARCH,
+            "modality": "image",
+            "found": _hits(answer),
+            "status": "UNSET",
+        }
+    ]
+
+
+def test_a_photo_query_is_recorded_on_its_span_with_no_query_text(stack, spans):
+    dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
+
+    answer = asyncio.run(
+        dispatcher._execute_image_search_task(
+            "caption", tenant, 5, image_b64=base64.b64encode(_photo("tram")).decode()
+        )
+    )
+
+    assert _found(answer) == ["tram", "lighthouse", "orchard"]
+    assert search_spans(spans, PHOTO_SPAN) == [
+        {
+            "tenant": tenant,
+            "query": "",
+            "operation": OP_SEARCH,
+            "modality": "image",
+            "found": _hits(answer),
+            "status": "UNSET",
+        }
+    ]
+
+
+def test_two_tenants_searched_together_are_each_recorded_with_their_own_photos(
+    stack, spans
+):
+    dispatcher, tenants = stack["dispatcher"], stack["tenants"]
+    stack["omni"].gate = threading.Barrier(2, timeout=60)
+
+    async def both():
+        return await asyncio.gather(
+            dispatcher._execute_image_search_task(
+                "a red tram on a hill", tenants["gemma"], 5
+            ),
+            dispatcher._execute_image_search_task(
+                "a lighthouse at dusk", tenants["other"], 5
+            ),
+        )
+
+    try:
+        gemma, other = asyncio.run(both())
+    finally:
+        stack["omni"].gate = None
+
+    assert (_found(gemma), _found(other)) == (
+        ["tram", "lighthouse", "orchard"],
+        ["other_lighthouse", "other_tram", "other_orchard"],
+    )
+    assert search_spans(spans, PHOTO_SPAN) == sorted(
+        (
+            {
+                "tenant": tenant,
+                "query": query,
+                "operation": OP_SEARCH,
+                "modality": "image",
+                "found": _hits(answer),
+                "status": "UNSET",
+            }
+            for tenant, query, answer in (
+                (tenants["gemma"], "a red tram on a hill", gemma),
+                (tenants["other"], "a lighthouse at dusk", other),
+            )
+        ),
+        key=lambda span: span["tenant"],
+    )
+
+
+def test_a_tenant_without_photos_opens_no_search_span(stack, spans):
+    tenant = stack["tenants"]["none"]
+
+    answer = asyncio.run(
+        stack["dispatcher"]._execute_image_search_task(
+            "a lighthouse at dusk", tenant, 5
+        )
+    )
+
+    assert answer["message"] == f"No image content indexed for tenant '{tenant}'"
+    assert search_spans(spans, PHOTO_SPAN) == []
+
+
 def test_a_text_search_on_gemma2_photos_ranks_the_photo_it_describes_first(stack):
     dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
 
@@ -384,7 +571,7 @@ def test_two_tenants_searched_together_each_get_their_own_photos(stack):
     assert _found(other) == ["other_lighthouse", "other_tram", "other_orchard"]
 
 
-def test_a_down_embedding_service_fails_the_search_naming_it(stack):
+def test_a_down_embedding_service_fails_the_search_naming_it(stack, spans):
     down = f"http://127.0.0.1:{_closed_port()}"
     config_manager = make_config_manager(
         stack["shared_vespa"], inference_service_urls={"vllm_omni_embed": down}
@@ -418,3 +605,13 @@ def test_a_down_embedding_service_fails_the_search_naming_it(stack):
             f"vllm_omni_embed at {down} did not answer",
         ],
     )
+    assert search_spans(spans, PHOTO_SPAN) == [
+        {
+            "tenant": stack["tenants"]["gemma"],
+            "query": None,
+            "operation": None,
+            "modality": None,
+            "found": None,
+            "status": "ERROR",
+        }
+    ]

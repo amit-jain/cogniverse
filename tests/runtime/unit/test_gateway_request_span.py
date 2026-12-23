@@ -337,7 +337,7 @@ def _code_paired_with_audio(monkeypatch, audio):
     Returns it, the router's reply and the sources that met."""
     monkeypatch.setattr(
         "cogniverse_agents.gateway_agent.served_sources",
-        lambda config_manager, tenant_id: ("audio", "document", "code"),
+        lambda config_manager, tenant_id, deployed_names: ("audio", "document", "code"),
     )
     dispatcher = AgentDispatcher(
         agent_registry=MagicMock(),

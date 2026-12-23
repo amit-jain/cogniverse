@@ -1,7 +1,7 @@
 """Which of a tenant's backend profiles the runtime can serve."""
 
 import dataclasses
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_foundation.config.unified_config import (
@@ -34,7 +34,9 @@ class ProfileServability:
 
 
 def tenant_profile_servability(
-    config_manager: Any, tenant_id: str
+    config_manager: Any,
+    tenant_id: str,
+    deployed_names: Optional[Callable[[str], frozenset[str]]] = None,
 ) -> List[ProfileServability]:
     """The tenant's profiles with their servability state, in selection order.
 
@@ -50,7 +52,10 @@ def tenant_profile_servability(
     the tenant's schema for it is deployed; the two failures are separate
     states so a caller reports which one it hit. Deployment is read from the
     schema registry, so a registry outage raises rather than reporting the
-    tenant's schemas as undeployed.
+    tenant's schemas as undeployed. ``deployed_names(tenant_id)`` answers it
+    in place of that read: the serving path passes
+    ``DeployedSchemaNames.names``, whose answer may be as old as its
+    staleness bound.
     """
     from cogniverse_core.registries.schema_registry import (
         tenant_deployed_schema_names,
@@ -72,7 +77,11 @@ def tenant_profile_servability(
         .backend_profiles()
         .items()
     }
-    deployed = tenant_deployed_schema_names(config_manager, tenant_id)
+    deployed = (
+        tenant_deployed_schema_names(config_manager, tenant_id)
+        if deployed_names is None
+        else deployed_names(tenant_id)
+    )
     claimed = {
         profile_base_schema_name(name, data)
         for name, (_, data) in catalog.items()
@@ -110,12 +119,14 @@ def tenant_profile_servability(
 
 
 def servable_tenant_profiles(
-    config_manager: Any, tenant_id: str
+    config_manager: Any,
+    tenant_id: str,
+    deployed_names: Optional[Callable[[str], frozenset[str]]] = None,
 ) -> List[tuple[str, BackendProfileConfig]]:
     """The tenant's servable profiles as ``(name, profile)``, in selection order."""
     return [
         (row.name, row.profile)
-        for row in tenant_profile_servability(config_manager, tenant_id)
+        for row in tenant_profile_servability(config_manager, tenant_id, deployed_names)
         if row.state == PROFILE_SERVABLE
     ]
 

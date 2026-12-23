@@ -375,7 +375,11 @@ gateway's reply (`agent` is `gateway_agent`), with that reply again under `downs
 triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
 sources beside it that the tenant serves (`served_sources`): the paired sources, which are the
 router's next-ranked source when the router did not bind the routed one and the documents when the
-routed one is code, then the wiki.
+routed one is code, then the wiki. Which schemas the tenant has deployed comes from the
+dispatcher's `DeployedSchemaNames.names` (core module): the read starts beside the routing
+decision, the reply and a search plan made later are answered from it, and a schema another
+process deploys or deletes is seen within `DEPLOYED_SCHEMAS_MAX_STALENESS_S` (30 s). A registry
+that cannot be read fails the request with `RegistryStorageError`.
 
 - A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
   the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search

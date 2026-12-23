@@ -286,7 +286,21 @@ def drifted_schemas(config_manager, schema_loader) -> List[DriftedSchema]:
     return sorted(listed, key=lambda drifted: (drifted.tenant_id, drifted.schema_name))
 
 
-def tenant_deployed_schema_names(config_manager, tenant_id: str) -> frozenset[str]:
+class TenantSchemaNames(frozenset):
+    """Base schema names a tenant has deployed, activations in flight
+    included. ``registered`` is those whose registry row has landed: the
+    schemas a query can name."""
+
+    registered: frozenset[str]
+
+    def __new__(cls, registered=(), activating=()):
+        registered = frozenset(registered)
+        names = super().__new__(cls, (*registered, *activating))
+        names.registered = registered
+        return names
+
+
+def tenant_deployed_schema_names(config_manager, tenant_id: str) -> TenantSchemaNames:
     """Base schema names the tenant has deployed, activations in flight included.
 
     A registry row records a completed deployment; a pending deployment intent
@@ -313,17 +327,18 @@ def tenant_deployed_schema_names(config_manager, tenant_id: str) -> frozenset[st
             f"{type(exc).__name__}: {exc}"
         ) from exc
 
-    names = {
-        row.config_value["base_schema_name"]
-        for row in rows
-        if row.config_value.get("tenant_id") == tenant_id
-        and not row.config_value.get("deleted", False)
-    }
-    names.update(
-        record["registration"]["base_schema_name"]
-        for record in SchemaDeploymentIntents(store).pending_for_tenant(tenant_id)
+    return TenantSchemaNames(
+        registered=(
+            row.config_value["base_schema_name"]
+            for row in rows
+            if row.config_value.get("tenant_id") == tenant_id
+            and not row.config_value.get("deleted", False)
+        ),
+        activating=(
+            record["registration"]["base_schema_name"]
+            for record in SchemaDeploymentIntents(store).pending_for_tenant(tenant_id)
+        ),
     )
-    return frozenset(names)
 
 
 class DeployedSchemaNames:
@@ -344,6 +359,13 @@ class DeployedSchemaNames:
     for one tenant share one store read; a failed read raises to each caller
     waiting on it and caches nothing. A failed background read is logged and
     the entry keeps answering until ``max_staleness_s``.
+
+    ``names(tenant_id)`` is every name the tenant has deployed, as the entry
+    holds it: a caller that asks about several schemas, most of which the
+    tenant lacks, reads at most once. A name deployed or deleted by another
+    process is in or out of it within ``max_staleness_s``.
+    ``registered(tenant_id)`` is the names in it whose registry row has
+    landed.
     """
 
     _live: ClassVar["weakref.WeakSet[DeployedSchemaNames]"] = weakref.WeakSet()
@@ -356,7 +378,7 @@ class DeployedSchemaNames:
         max_staleness_s: float = DEPLOYED_SCHEMAS_MAX_STALENESS_S,
     ) -> None:
         self._config_manager = config_manager
-        self._names: RefreshingCache[str, frozenset[str]] = RefreshingCache(
+        self._names: RefreshingCache[str, TenantSchemaNames] = RefreshingCache(
             name="deployed-schemas",
             refresh_after_s=refresh_after_s,
             max_staleness_s=max_staleness_s,
@@ -386,6 +408,20 @@ class DeployedSchemaNames:
             accept=lambda held: base_schema_name in held,
         )
         return base_schema_name in names
+
+    def names(self, tenant_id: str) -> TenantSchemaNames:
+        """The tenant's deployed base schema names, from its entry while that
+        is younger than ``max_staleness_s``; a tenant with none is read on
+        every call."""
+        tenant_id = canonical_tenant_id(tenant_id)
+        return self._names.get(
+            tenant_id,
+            lambda: tenant_deployed_schema_names(self._config_manager, tenant_id),
+        )
+
+    def registered(self, tenant_id: str) -> frozenset[str]:
+        """The names of ``names(tenant_id)`` whose registry row has landed."""
+        return self.names(tenant_id).registered
 
     def invalidate(self, tenant_id: str) -> None:
         """Drop the tenant's entry and detach any read in flight for it."""
