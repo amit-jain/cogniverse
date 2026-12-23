@@ -240,7 +240,7 @@ def gateway_notes_and_code_reply(code_degraded: Optional[str] = None) -> Dict[st
         "confidence": 0.95,
     }
     if code_degraded is not None:
-        reply["searched_with"] = {"source": "code", "degraded": code_degraded}
+        reply["searched_with"] = [{"source": "code", "degraded": code_degraded}]
         return reply
     code = {
         "status": "success",
@@ -266,5 +266,5 @@ def gateway_notes_and_code_reply(code_degraded: Optional[str] = None) -> Dict[st
         {**heap, "source": "document", "span_id": NOTES_SPAN},
         {**sizing, "source": "code", "span_id": CODE_SPAN},
     ]
-    reply["searched_with"] = {"source": "code", **code}
+    reply["searched_with"] = [{"source": "code", **code}]
     return reply

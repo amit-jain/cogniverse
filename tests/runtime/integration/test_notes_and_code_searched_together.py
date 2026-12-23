@@ -102,10 +102,12 @@ CODE_QUERY = "how much heap does the vespa config server get"
 ALL_NOTES_QUERY = "how often does the harbour tide gauge poll its sensor"
 SUMMARY_QUERY = "give me the gist of how often the tide gauge polls the harbour"
 BOUND_NOTES_QUERY = "which port is the web client's server bound to"
+BOUND_CODE_QUERY = "function that builds the vespa config server heap flags"
 ANSWERS = {
     f"{ROUTER_QUERY_PREFIX}{NOTES_QUERY}": {"document": 0.60, "code": 0.40},
     f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {"document": 0.38, "code": 0.62},
     f"{ROUTER_QUERY_PREFIX}{BOUND_NOTES_QUERY}": {"document": 0.95, "code": 0.05},
+    f"{ROUTER_QUERY_PREFIX}{BOUND_CODE_QUERY}": {"document": 0.05, "code": 0.95},
     f"{ROUTER_QUERY_PREFIX}{ALL_NOTES_QUERY}": {
         "document": 0.55,
         "wiki": 0.30,
@@ -562,7 +564,45 @@ async def _code_alone(dispatcher, query: str, tenant_id: str, top_k: int = 10):
     )
 
 
-async def test_a_notes_query_merges_the_notes_and_the_code_rank_by_rank(stack):
+async def test_every_text_search_reports_how_similar_its_hits_are(stack):
+    """The closeness of each hit's vector to the query's, whatever the
+    ranking adds to it, from the model every text collection is embedded
+    with."""
+    dispatcher = _dispatcher(stack)
+    notes = await _notes_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    code = await _code_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    wiki = await dispatcher._execute_search_task(
+        ALL_NOTES_QUERY, ALL, 2, modality="wiki", agent_name="wiki_search_agent"
+    )
+
+    [model] = {
+        _PROFILES[profile]["embedding_model"]
+        for profile in (NOTES_PROFILE, CODE_PROFILE, WIKI_PROFILE)
+    }
+    reported = [
+        (source, hit["similarity"]["model"], hit["similarity"]["value"])
+        for source, reply in (("document", notes), ("code", code), ("wiki", wiki))
+        for hit in reply["results"]
+    ]
+    assert [(source, of) for source, of, _ in reported] == [
+        ("document", model),
+        ("code", model),
+        ("code", model),
+        ("wiki", model),
+        ("wiki", model),
+    ]
+    assert [value for _, _, value in reported] == pytest.approx(
+        [0.6465, 0.6497, 0.5196, 0.6627, 0.5334], abs=1e-3
+    )
+    # The notes are ranked by their text too, so their score is not it.
+    assert notes["results"][0]["relevance_score"] == pytest.approx(0.6864, abs=1e-3)
+    assert [
+        sorted(key for key in hit["metadata"] if key.endswith("features"))
+        for hit in code["results"]
+    ] == [[], []]
+
+
+async def test_a_notes_query_merges_the_notes_and_the_code_most_similar_first(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     notes = await _notes_alone(dispatcher, NOTES_QUERY, BOTH)
     code = await _code_alone(dispatcher, NOTES_QUERY, BOTH)
@@ -591,7 +631,7 @@ async def test_a_notes_query_merges_the_notes_and_the_code_rank_by_rank(stack):
             _tagged(heap, "document", notes),
             _tagged(sizing, "code", code),
         ],
-        "searched_with": {"source": "code", **code},
+        "searched_with": [{"source": "code", **code}],
     }
     assert _tagged_ids(reply["results"]) == [
         ("document", "both_port_notes"),
@@ -605,7 +645,7 @@ async def test_a_notes_query_merges_the_notes_and_the_code_rank_by_rank(stack):
     ]
 
 
-async def test_a_code_query_merges_the_code_and_the_notes_rank_by_rank(stack):
+async def test_a_code_query_puts_the_more_similar_notes_ahead_of_the_code(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     code = await _code_alone(dispatcher, CODE_QUERY, BOTH)
     notes = await _notes_alone(dispatcher, CODE_QUERY, BOTH)
@@ -625,18 +665,18 @@ async def test_a_code_query_merges_the_code_and_the_notes_rank_by_rank(stack):
         "message": f"Found 4 results for '{CODE_QUERY}'",
         "results_count": 4,
         "results": [
-            _tagged(sizing, "code", code),
             _tagged(heap, "document", notes),
-            _tagged(web, "code", code),
+            _tagged(sizing, "code", code),
             _tagged(port, "document", notes),
+            _tagged(web, "code", code),
         ],
-        "searched_with": {"source": "document", **notes},
+        "searched_with": [{"source": "document", **notes}],
     }
     assert _tagged_ids(reply["results"]) == [
-        ("code", VESPA_SIZING),
         ("document", "both_heap_notes"),
-        ("code", WEB_SERVER),
+        ("code", VESPA_SIZING),
         ("document", "both_port_notes"),
+        ("code", WEB_SERVER),
     ]
     assert sorted(dispatcher.searches) == [
         (BOTH, "code", "code_search_agent", 10),
@@ -663,14 +703,14 @@ async def test_the_merged_hits_stop_at_top_k(stack):
         ],
     )
     assert reply["message"] == f"Found 3 results for '{NOTES_QUERY}'"
-    assert reply["searched_with"] == {"source": "code", **code}
+    assert reply["searched_with"] == [{"source": "code", **code}]
     assert sorted(dispatcher.searches) == [
         (BOTH, "code", "code_search_agent", 3),
         (BOTH, "document", "document_agent", 3),
     ]
 
 
-async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki(
+async def test_the_more_similar_code_leads_the_notes_beside_the_wiki(
     stack,
 ):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
@@ -696,11 +736,11 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
         "message": f"Found 3 results for '{ALL_NOTES_QUERY}'",
         "results_count": 3,
         "results": [
-            _tagged(tide, "document", notes),
             _tagged(gauge, "code", code),
+            _tagged(tide, "document", notes),
             _tagged(crane, "code", code),
         ],
-        "searched_with": {"source": "code", **code},
+        "searched_with": [{"source": "code", **code}],
         "wiki": {
             "agent": "wiki_search_agent",
             "profile": WIKI_PROFILE,
@@ -709,8 +749,8 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
         },
     }
     assert _tagged_ids(reply["results"]) == [
-        ("document", "all_tide_notes"),
         ("code", TIDE_GAUGE),
+        ("document", "all_tide_notes"),
         ("code", CRANE_SCHEDULE),
     ]
     # The tenant's wiki holds filed replies and its index page, none of them a
@@ -724,7 +764,62 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
     ]
 
 
-async def test_a_source_the_router_binds_is_searched_alone(stack):
+async def test_code_the_router_binds_is_searched_with_the_notes(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, BOUND_CODE_QUERY, BOTH)
+    notes = await _notes_alone(dispatcher, BOUND_CODE_QUERY, BOTH)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(BOUND_CODE_QUERY, {}, BOTH)
+
+    sizing, web = code["results"]
+    heap, port = notes["results"]
+    assert set(reply) == CODE_MERGED_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "bound",
+        "code_search_agent",
+    )
+    assert _without_gateway(reply) == {
+        **_today(code),
+        "message": f"Found 4 results for '{BOUND_CODE_QUERY}'",
+        "results_count": 4,
+        "results": [
+            _tagged(sizing, "code", code),
+            _tagged(heap, "document", notes),
+            _tagged(port, "document", notes),
+            _tagged(web, "code", code),
+        ],
+        "searched_with": [{"source": "document", **notes}],
+    }
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "document", "document_agent", 10),
+    ]
+
+
+async def test_a_failed_notes_search_beside_bound_code_leaves_the_code(stack):
+    code = await _code_alone(_dispatcher(stack), BOUND_CODE_QUERY, BOTH)
+
+    dead = f"http://127.0.0.1:{_free_port()}"
+    with _inference_at(stack.config_manager, NOTES_SERVICE, dead):
+        reply = await _dispatcher(stack)._execute_gateway_task(
+            BOUND_CODE_QUERY, {}, BOTH
+        )
+
+    (paired,) = reply["searched_with"]
+    told, _, _ = paired["degraded"].partition(": HTTPConnectionPool(")
+    assert (paired["source"], told) == (
+        "document",
+        "document search failed: EncoderUnavailableError: Query encoder for "
+        f"profile '{NOTES_PROFILE}' is unavailable — inference service "
+        f"'{NOTES_SERVICE}' at {dead} did not serve the request: "
+        f"InferenceServiceUnavailableError: {NOTES_SERVICE} at {dead} did not "
+        "answer: ConnectionError",
+    )
+    assert _without_gateway(reply) == {**_today(code), "searched_with": [paired]}
+
+
+async def test_notes_the_router_binds_are_searched_alone(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     notes = await _notes_alone(dispatcher, BOUND_NOTES_QUERY, BOTH)
     dispatcher.searches.clear()
@@ -794,7 +889,7 @@ async def test_a_failed_code_search_leaves_the_notes_and_names_the_code(stack, c
     assert set(reply) == NOTES_MERGED_KEYS
     assert _without_gateway(reply) == {
         **_today(notes),
-        "searched_with": {"source": "code", "degraded": reason},
+        "searched_with": [{"source": "code", "degraded": reason}],
     }
     assert _beside_warnings(caplog, "code") == [
         f"Code search beside the routed source degraded for tenant {BOTH}: {reason}"
@@ -819,10 +914,9 @@ async def test_a_notes_search_past_its_budget_leaves_the_code_and_names_the_note
 
     assert _without_gateway(reply) == {
         **_today(code),
-        "searched_with": {
-            "source": "document",
-            "degraded": "document search timed out after 2 s",
-        },
+        "searched_with": [
+            {"source": "document", "degraded": "document search timed out after 2 s"}
+        ],
     }
     assert budget_s <= elapsed < budget_s + 1.5, (
         f"a {budget_s}s notes budget returned in {elapsed:.2f}s"
@@ -891,7 +985,7 @@ async def test_a_failed_routed_search_raises_and_cancels_the_other(
     assert elapsed < hold_s
 
 
-@pytest.mark.parametrize("query", [NOTES_QUERY, CODE_QUERY])
+@pytest.mark.parametrize("query", [NOTES_QUERY, CODE_QUERY, BOUND_CODE_QUERY])
 async def test_the_routed_search_and_the_other_run_together(stack, query):
     delay_s = 2.0
     barrier = asyncio.Barrier(2)
@@ -975,8 +1069,8 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
             _tagged(both_code["results"][1], "code", both_code),
         ],
         ALL: [
-            _tagged(all_notes["results"][0], "document", all_notes),
             _tagged(all_code["results"][0], "code", all_code),
+            _tagged(all_notes["results"][0], "document", all_notes),
             _tagged(all_code["results"][1], "code", all_code),
         ],
     }
@@ -985,13 +1079,22 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
     score_keys = ("relevance_score", "score")
 
     def _split_scores(replies_hits):
-        """The hits without their scores, and the scores: queries embedded in
-        one batch differ in the last digits of their vectors."""
+        """The hits without their scores and similarity values, and those
+        numbers: queries embedded in one batch differ in the last digits of
+        their vectors."""
         bare = [
-            [{k: v for k, v in hit.items() if k not in score_keys} for hit in hits]
+            [
+                {
+                    **{k: v for k, v in hit.items() if k not in score_keys},
+                    "similarity": hit["similarity"]["model"],
+                }
+                for hit in hits
+            ]
             for hits in replies_hits
         ]
         return bare, [
+            hit["similarity"]["value"] for hits in replies_hits for hit in hits
+        ] + [
             hit[key]
             for hits in replies_hits
             for hit in hits
@@ -1002,7 +1105,7 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
     answered, scores = _split_scores([reply["results"] for reply in replies])
     expected, expected_scores = _split_scores([merged[t] for t in tenants])
     assert answered == expected
-    assert len(scores) == sum(len(hits) for hits in answered)
+    assert len(scores) == 2 * sum(len(hits) for hits in answered)
     assert scores == pytest.approx(expected_scores, abs=1e-3)
     assert [_tagged_ids(reply["results"]) for reply in replies] == [
         [
@@ -1012,8 +1115,8 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
             ("code", VESPA_SIZING),
         ],
         [
-            ("document", "all_tide_notes"),
             ("code", TIDE_GAUGE),
+            ("document", "all_tide_notes"),
             ("code", CRANE_SCHEDULE),
         ],
     ] * per_tenant
@@ -1188,8 +1291,8 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
         [_plan_answer("written", (PORT_SEARCH, "code"), (HEAP_SEARCH, "code"))],
         [
             _written_answer(
-                ("The notes give port 8090.", (3,)),
-                ("The code binds the same port.", (1, 3)),
+                ("The notes give port 8090.", (2,)),
+                ("The code binds the same port.", (3, 2)),
             )
         ],
         events,
@@ -1231,9 +1334,9 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
     assert write["messages"][1]["content"] == (
         f"[[ ## request ## ]]\n{PORT_COMPARISON}\n\n"
         "[[ ## items ## ]]\n"
-        f"[1] code: {_code_title(port_code['results'][0])} - {WEB_SERVER_TEXT}\n"
-        f"[2] code: {_code_title(port_code['results'][1])} - {VESPA_SIZING_TEXT}\n"
-        f"[3] {FOUND_NOTES.split(chr(10))[0][4:]}\n"
+        f"[1] code: {_code_title(port_code['results'][1])} - {VESPA_SIZING_TEXT}\n"
+        f"[2] {FOUND_NOTES.split(chr(10))[0][4:]}\n"
+        f"[3] code: {_code_title(port_code['results'][0])} - {WEB_SERVER_TEXT}\n"
         f"[4] {FOUND_NOTES.split(chr(10))[1][4:]}\n\n"
         "Respond with a JSON object in the following order of fields: "
         "`sentences` (must be formatted as a valid Python "
@@ -1241,19 +1344,19 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
     )
     assert reply["written"] == {
         "status": "written",
-        "text": ("The notes give port 8090. [3] The code binds the same port. [1][3]"),
+        "text": ("The notes give port 8090. [2] The code binds the same port. [2][3]"),
         "sentences": [
-            {"text": "The notes give port 8090.", "cites": [3]},
-            {"text": "The code binds the same port.", "cites": [1, 3]},
+            {"text": "The notes give port 8090.", "cites": [2]},
+            {"text": "The code binds the same port.", "cites": [2, 3]},
         ],
         "sources": [
-            _code_source(1, port_code["results"][0]),
             {
-                "n": 3,
+                "n": 2,
                 "source": "document",
                 "id": "both_port_notes",
                 "title": "Web Client Notes",
             },
+            _code_source(3, port_code["results"][0]),
         ],
         "missing": "",
     }
@@ -1277,22 +1380,17 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
         ],
         "refused": [],
     }
-    # Each code chunk is in both planned searches, first in one and second in
-    # the other, so it outscores a note found once.
-    assert _tagged_ids(reply["results"]) == [
-        ("code", WEB_SERVER),
-        ("code", VESPA_SIZING),
-        ("document", "both_port_notes"),
-        ("document", "both_heap_notes"),
-    ]
+    # Each code chunk is in both planned searches and is ranked at the one it
+    # is more similar to.
+    assert _tagged_ids(reply["results"]) == TWO_ROUNDS
     assert (reply["results_count"], reply["message"]) == (
         4,
         f"Found 4 results for '{PORT_COMPARISON}'",
     )
     assert reply["results"] == [
-        _tagged(port_code["results"][0], "code", port_code),
         _tagged(port_code["results"][1], "code", port_code),
         _tagged(notes["results"][0], "document", notes),
+        _tagged(port_code["results"][0], "code", port_code),
         _tagged(notes["results"][1], "document", notes),
     ]
 
@@ -1366,12 +1464,7 @@ async def test_the_planned_searches_run_together(stack):
     assert delay_s <= elapsed < 2 * delay_s, (
         f"two planned searches each held {delay_s}s returned in {elapsed:.2f}s"
     )
-    assert _tagged_ids(reply["results"]) == [
-        ("code", WEB_SERVER),
-        ("code", VESPA_SIZING),
-        ("document", "both_port_notes"),
-        ("document", "both_heap_notes"),
-    ]
+    assert _tagged_ids(reply["results"]) == TWO_ROUNDS
 
 
 @pytest.mark.parametrize(
@@ -1544,10 +1637,10 @@ async def test_concurrent_several_step_queries_each_get_their_own_plan(stack):
             ("code", VESPA_SIZING),
         ],
         HEAP_COMPARISON: [
-            ("document", "both_heap_notes"),
             ("code", VESPA_SIZING),
-            ("document", "both_port_notes"),
+            ("document", "both_heap_notes"),
             ("code", WEB_SERVER),
+            ("document", "both_port_notes"),
         ],
     }
     assert [_tagged_ids(reply["results"]) for reply in replies] == [
@@ -1630,8 +1723,8 @@ async def test_the_planner_reads_the_wiki_beside_and_the_wiki_stays_its_own_bloc
         "refused": [],
     }
     assert _tagged_ids(reply["results"]) == [
-        ("document", "all_tide_notes"),
         ("code", TIDE_GAUGE),
+        ("document", "all_tide_notes"),
         ("code", CRANE_SCHEDULE),
     ]
 
@@ -1661,16 +1754,16 @@ ONE_ROUND = [
     ("code", VESPA_SIZING),
 ]
 TWO_ROUNDS = [
-    ("code", WEB_SERVER),
     ("code", VESPA_SIZING),
     ("document", "both_port_notes"),
+    ("code", WEB_SERVER),
     ("document", "both_heap_notes"),
 ]
 
 
-def _port_answer(missing: str = "the heap the code sets") -> str:
+def _port_answer(missing: str = "the heap the code sets", item: int = 1) -> str:
     return _written_answer(
-        ("The web client's server listens on port 8090.", (1,)), missing=missing
+        ("The web client's server listens on port 8090.", (item,)), missing=missing
     )
 
 
@@ -1701,8 +1794,8 @@ async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_answer(
         [
             _port_answer(),
             _written_answer(
-                ("The code gives the config server a two gigabyte heap.", (2,)),
-                ("The notes say the same.", (4, 2)),
+                ("The code gives the config server a two gigabyte heap.", (1,)),
+                ("The notes say the same.", (4, 1)),
             ),
         ],
         events,
@@ -1743,18 +1836,18 @@ async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_answer(
     assert reply["written"] == {
         "status": "written",
         "text": (
-            "The code gives the config server a two gigabyte heap. [2] "
-            "The notes say the same. [2][4]"
+            "The code gives the config server a two gigabyte heap. [1] "
+            "The notes say the same. [1][4]"
         ),
         "sentences": [
             {
                 "text": "The code gives the config server a two gigabyte heap.",
-                "cites": [2],
+                "cites": [1],
             },
-            {"text": "The notes say the same.", "cites": [2, 4]},
+            {"text": "The notes say the same.", "cites": [1, 4]},
         ],
         "sources": [
-            _code_source(2, port_code["results"][1]),
+            _code_source(1, port_code["results"][1]),
             {
                 "n": 4,
                 "source": "document",
@@ -1783,12 +1876,9 @@ async def test_an_answer_still_missing_a_piece_after_one_more_round_names_it(sta
     requests: list = []
     answer = _lane_lm(
         [PORT_PLAN, HEAP_PLAN, _plan_answer("written", ("heap again", "code"))],
-        [_port_answer(), _port_answer("who chose the heap"), _port_answer()],
+        [_port_answer(), _port_answer("who chose the heap", item=2), _port_answer()],
     )
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
-    port_code = await _code_alone(dispatcher, PORT_SEARCH, BOTH)
-    assert _code_ids(port_code["results"]) == [WEB_SERVER, VESPA_SIZING]
-    dispatcher.searches.clear()
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
@@ -1797,8 +1887,19 @@ async def test_an_answer_still_missing_a_piece_after_one_more_round_names_it(sta
     assert len(dispatcher.searches) == 3
     assert _tagged_ids(reply["results"]) == TWO_ROUNDS
     assert reply["written"] == {
-        **PORT_ANSWER,
-        "sources": [_code_source(1, port_code["results"][0])],
+        "status": "written",
+        "text": "The web client's server listens on port 8090. [2]",
+        "sentences": [
+            {"text": "The web client's server listens on port 8090.", "cites": [2]}
+        ],
+        "sources": [
+            {
+                "n": 2,
+                "source": "document",
+                "id": "both_port_notes",
+                "title": "Web Client Notes",
+            }
+        ],
         "missing": "who chose the heap",
     }
 
@@ -2076,7 +2177,6 @@ async def test_concurrent_written_answers_each_cite_their_own_hits(stack):
     barrier = asyncio.Barrier(2 * per_query)
     loop = asyncio.get_running_loop()
     planned = {PORT_COMPARISON: PORT_SEARCH, HEAP_COMPARISON: HEAP_SEARCH}
-    first = {PORT_COMPARISON: "both_port_notes", HEAP_COMPARISON: "both_heap_notes"}
 
     def answer(request):
         user = request["messages"][1]["content"]
@@ -2087,6 +2187,11 @@ async def test_concurrent_written_answers_each_cite_their_own_hits(stack):
         return _written_answer((f"Answer to: {asked}", (1,)))
 
     dispatcher = _dispatcher(stack)
+    heap_code = await _code_alone(dispatcher, HEAP_SEARCH, BOTH)
+    first = {
+        PORT_COMPARISON: ("document", "both_port_notes"),
+        HEAP_COMPARISON: ("code", heap_code["results"][0]["document_id"]),
+    }
     queries = [PORT_COMPARISON, HEAP_COMPARISON] * per_query
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
@@ -2103,9 +2208,7 @@ async def test_concurrent_written_answers_each_cite_their_own_hits(stack):
             ],
         )
         for reply in replies
-    ] == [
-        (f"Answer to: {query} [1]", [("document", first[query])]) for query in queries
-    ]
+    ] == [(f"Answer to: {query} [1]", [first[query]]) for query in queries]
 
 
 def _section(prompt: str, name: str) -> list:
@@ -2338,8 +2441,8 @@ async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
         [
             _port_answer("the port the code binds"),
             _written_answer(
-                ("The notes give port 8090.", (1,)),
-                ("The code binds the same port.", (2,)),
+                ("The notes give port 8090.", (2,)),
+                ("The code binds the same port.", (1,)),
             ),
         ],
         events,
@@ -2371,15 +2474,23 @@ async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
         "searches": [{"query": PORT_SEARCH, "source": "code", "results_count": 2}],
         "refused": [],
     }
-    assert _tagged_ids(reply["results"]) == ONE_ROUND
+    assert _tagged_ids(reply["results"]) == [
+        ("code", WEB_SERVER),
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+        ("code", VESPA_SIZING),
+    ]
     assert reply["written"] == {
         "status": "written",
-        "text": "The notes give port 8090. [1] The code binds the same port. [2]",
+        "text": "The notes give port 8090. [2] The code binds the same port. [1]",
         "sentences": [
-            {"text": "The notes give port 8090.", "cites": [1]},
-            {"text": "The code binds the same port.", "cites": [2]},
+            {"text": "The notes give port 8090.", "cites": [2]},
+            {"text": "The code binds the same port.", "cites": [1]},
         ],
-        "sources": [PORT_SOURCE, _code_source(2, port_code["results"][0])],
+        "sources": [
+            _code_source(1, port_code["results"][0]),
+            {**PORT_SOURCE, "n": 2},
+        ],
         "missing": "",
     }
     assert remembered == [
@@ -2481,7 +2592,7 @@ async def test_a_question_reads_the_saved_page_beside_its_search(stack):
         user = request["messages"][-1]["content"]
         if _is_writer(request):
             prompts.append(user)
-            return _written_answer((serviced, (2,)))
+            return _written_answer((serviced, (1,)))
         # The wiki search's own query rewrite.
         return RECORDED_REFUSAL
 
@@ -2505,14 +2616,14 @@ async def test_a_question_reads_the_saved_page_beside_its_search(stack):
     title = f"Session — {TIDE_QUESTION}"
     assert _asked(reply) == ("simple", "one", "answer", "document_agent")
     assert [line.split(" - ")[0] for line in _section(prompts[0], "items")] == [
-        "[1] document: Harbour Office Notes",
-        f"[2] wiki: {title}",
+        f"[1] wiki: {title}",
+        "[2] document: Harbour Office Notes",
     ]
     assert [
         (hit["source"], flat.get("page_type"), flat.get("origin"))
         for hit in reply["results"]
         for flat in (_flatten_search_hit(hit),)
-    ] == [("document", None, None), ("wiki", "session", "saved")]
+    ] == [("wiki", "session", "saved"), ("document", None, None)]
     assert [
         (flat.get("page_type"), flat.get("origin"))
         for hit in reply["wiki"]["results"]
@@ -2520,11 +2631,11 @@ async def test_a_question_reads_the_saved_page_beside_its_search(stack):
     ] == [("session", "saved")]
     assert reply["written"] == {
         "status": "written",
-        "text": f"{serviced} [2]",
-        "sentences": [{"text": serviced, "cites": [2]}],
+        "text": f"{serviced} [1]",
+        "sentences": [{"text": serviced, "cites": [1]}],
         "sources": [
             {
-                "n": 2,
+                "n": 1,
                 "source": "wiki",
                 "id": f"id:wiki_content:{schema}::{saved.doc_id}",
                 "title": title,

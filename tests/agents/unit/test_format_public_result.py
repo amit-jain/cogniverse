@@ -39,3 +39,17 @@ def test_already_public_shaped_result_passes_through():
         "metadata": {"x": 1},
     }
     assert _format_public_result(public) is public
+
+
+def test_similarity_sits_beside_the_score_not_in_the_payload():
+    similarity = {"model": "google/embeddinggemma-2", "value": 0.61}
+
+    assert _format_public_result(
+        {"id": "c1", "score": 0.65, "similarity": similarity, "chunk_name": "f"}
+    ) == {
+        "id": "c1",
+        "document_id": "c1",
+        "score": 0.65,
+        "similarity": similarity,
+        "metadata": {"chunk_name": "f"},
+    }

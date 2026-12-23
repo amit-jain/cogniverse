@@ -176,11 +176,10 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
         assert search["query"] == " ".join(search["query"].split()), search
     planned = [(s["source"], s["query"].lower()) for s in plan["searches"]]
     assert len(set(planned)) == len(planned), plan
-    # The first search merges the routed source with the one searched beside
+    # The first search merges the routed source with those searched beside
     # it; each planned search adds its own.
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
-    if "searched_with" in data:
-        sources.add(data["searched_with"]["source"])
+    sources.update(paired["source"] for paired in data.get("searched_with", ()))
     # The wiki searched beside the routed source joins the first search.
     if "degraded" not in data.get("wiki", {"degraded": "not searched"}):
         sources.add("wiki")
@@ -193,7 +192,7 @@ def assert_searched_beside(data: dict, gw: dict, sources: set[str]) -> dict:
     it. Returns each source's own hits."""
     assert gw["router_decision"] in ("top2", "unsure"), gw
     assert gw["complexity"] == "simple", gw
-    beside = data["searched_with"]
+    (beside,) = data["searched_with"]
     assert {gw["modality"], beside["source"]} == sources, (gw, beside["source"])
     assert gw["routed_to"] == RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]], gw
     assert (beside["status"], beside["agent"]) == (

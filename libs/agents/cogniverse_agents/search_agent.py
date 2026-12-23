@@ -93,7 +93,11 @@ from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
 )
-from cogniverse_sdk.document import resolve_result_granularity
+from cogniverse_sdk.document import (
+    SearchResult,
+    resolve_result_granularity,
+    result_similarity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -363,6 +367,7 @@ _PUBLIC_RESULT_RANKING_KEYS = (
     "profile_ranks",
     "profile_scores",
     "num_profiles",
+    "similarity",
 )
 
 
@@ -1251,6 +1256,20 @@ class SearchAgent(
             service=self._encoder_service(self.active_profile),
         )
 
+    def _result_row(self, result: SearchResult, profile_name: str) -> Dict[str, Any]:
+        """A hit of ``profile_name``'s search as a flat row: its id, score,
+        similarity to the query when the ranking reports one, and fields."""
+        row = {
+            "id": result.document.id,
+            "score": result.score,
+            **result.document.metadata,
+        }
+        profiles = self.search_config.get("backend", {}).get("profiles", {})
+        similarity = result_similarity(result, profiles.get(profile_name, {}))
+        if similarity is not None:
+            row["similarity"] = similarity
+        return row
+
     def _encoder_service(self, profile_name: str) -> Optional[str]:
         """The inference service ``profile_name`` encodes queries with."""
         profiles = self.search_config.get("backend", {}).get("profiles", {})
@@ -1619,11 +1638,7 @@ class SearchAgent(
                 # Convert SearchResult objects to dict
                 results = []
                 for sr in search_results:
-                    result_dict = {
-                        "id": sr.document.id,
-                        "score": sr.score,
-                        **sr.document.metadata,
-                    }
+                    result_dict = self._result_row(sr, profile_name)
                     results.append(result_dict)
 
                 logger.info(f"Leg {leg.key}: {len(results)} results")
@@ -1838,11 +1853,7 @@ class SearchAgent(
             # Convert SearchResult objects to dict format
             results = []
             for sr in search_results:
-                result_dict = {
-                    "id": sr.document.id,
-                    "score": sr.score,
-                    **sr.document.metadata,
-                }
+                result_dict = self._result_row(sr, self.active_profile)
                 results.append(result_dict)
 
             logger.info(f"Text search completed: {len(results)} results")
@@ -1967,11 +1978,7 @@ class SearchAgent(
             # Convert SearchResult objects to dict format
             results = []
             for sr in search_results:
-                result_dict = {
-                    "id": sr.document.id,
-                    "score": sr.score,
-                    **sr.document.metadata,
-                }
+                result_dict = self._result_row(sr, self.active_profile)
                 results.append(result_dict)
 
             logger.info(f"Video search completed: {len(results)} results")
@@ -2072,11 +2079,7 @@ class SearchAgent(
             # Convert SearchResult objects to dict format
             results = []
             for sr in search_results:
-                result_dict = {
-                    "id": sr.document.id,
-                    "score": sr.score,
-                    **sr.document.metadata,
-                }
+                result_dict = self._result_row(sr, self.active_profile)
                 results.append(result_dict)
 
             logger.info(f"Image search completed: {len(results)} results")
@@ -2287,11 +2290,7 @@ class SearchAgent(
                 # Convert SearchResult objects to dict format
                 raw_results = []
                 for sr in search_results:
-                    result_dict = {
-                        "id": sr.document.id,
-                        "score": sr.score,
-                        **sr.document.metadata,
-                    }
+                    result_dict = self._result_row(sr, self.active_profile)
                     raw_results.append(result_dict)
                 variant_names = None
 
@@ -2429,11 +2428,7 @@ class SearchAgent(
                 search_results = self._search_backend(query_dict)
                 results = []
                 for sr in search_results:
-                    result_dict = {
-                        "id": sr.document.id,
-                        "score": sr.score,
-                        **sr.document.metadata,
-                    }
+                    result_dict = self._result_row(sr, self.active_profile)
                     results.append(result_dict)
                 logger.info(
                     f"Variant '{variant_name}': {len(results)} results for '{variant_query[:60]}'"

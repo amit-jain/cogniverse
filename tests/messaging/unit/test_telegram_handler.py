@@ -263,6 +263,16 @@ class TestNotesAndCodeMerged:
             "From the wiki: unavailable (wiki search timed out after 4 s)"
         ]
 
+    def test_every_search_beside_that_did_not_run_is_named(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["searched_with"].append(
+            {"source": "audio", "degraded": "audio search timed out after 4 s"}
+        )
+        assert format_agent_response(reply) == [
+            f"{GATEWAY_NOTES_REPLY}\n\nPartial results: {CODE_FAILED}; "
+            "audio search timed out after 4 s."
+        ]
+
     def test_an_off_type_searched_with_block_degrades_to_no_notice(self):
         reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
         reply["searched_with"] = "code search failed"

@@ -245,16 +245,20 @@ def decide_source(
     return "unsure", top, (top,), top_p
 
 
-def source_searched_beside(
-    decision: Optional[str], probabilities: Mapping[str, float]
-) -> Optional[str]:
-    """The source searched beside the routed one: the router's next-ranked
-    source when it did not bind the top one. The wiki is never it; the wiki is
-    searched beside every routed source on its own."""
-    if decision not in ("top2", "unsure"):
-        return None
-    ranked = sorted(probabilities.items(), key=lambda item: -item[1])
-    return next((source for source, _ in ranked[1:] if source != "wiki"), None)
+def sources_searched_beside(
+    routed: str, decision: Optional[str], probabilities: Mapping[str, float]
+) -> Tuple[str, ...]:
+    """The sources searched beside ``routed``: the router's next-ranked source
+    when it did not bind the top one, then the documents when ``routed`` is
+    the code. The wiki is never one of them; it is searched beside every
+    routed source on its own."""
+    beside: List[str] = []
+    if decision in ("top2", "unsure"):
+        ranked = sorted(probabilities.items(), key=lambda item: -item[1])
+        beside = [source for source, _ in ranked[1:] if source != "wiki"][:1]
+    if routed == "code" and "document" not in beside:
+        beside.append("document")
+    return tuple(beside)
 
 
 # ---------------------------------------------------------------------------

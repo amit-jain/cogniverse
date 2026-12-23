@@ -306,9 +306,9 @@ config_dict = config.to_dict()
   thresholds calibrated with it, and the steps adapter `(id, uri)`). `_ask_router` sends the router one
   request per query carrying the source question (when the router chooses the tenant's source) and the
   steps question, each under its own adapter. The router decides the source (`decide_source`): a top probability at
-  or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
+  or above `bind` binds that source (`bound`); otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
-  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
+  next-ranked source other than the wiki is searched beside it, and the documents are searched beside code whether or not it is bound (`sources_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
   router off or no calibrated source adapter (`router_off`), or the router unable to answer
   (`router_unavailable`, or `adapter_unavailable` on the service's 424 for either question's adapter), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
   sources; with no signal it is the tenant's first source at zero confidence, which goes to the
@@ -319,7 +319,7 @@ config_dict = config.to_dict()
   when that label has the higher probability, else `one`; `router_off` when the tenant turned the router
   off or the deployment runs no gliclass service, and `router_unavailable` or `adapter_unavailable` when
   the call fails. Only `several` makes a query complex; a tenant with one source is asked too
-- Several steps: a query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search by reciprocal rank (`fuse_hits`) under `results`. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
+- Several steps: a query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one from the same embedding model, by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
 - Answer first: a one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing` (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing.
 - Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision`, `steps_several_probability`, `wants_decision` and `wants_answer_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id`, `steps_several_probability`, `wants_decision`, `wants_adapter_id` and `wants_answer_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
@@ -373,8 +373,9 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 **Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
 gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
 triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
-sources beside it that the tenant serves (`served_sources`): the paired source, which is the
-router's next-ranked source when the router did not bind the routed one, then the wiki.
+sources beside it that the tenant serves (`served_sources`): the paired sources, which are the
+router's next-ranked source when the router did not bind the routed one and the documents when the
+routed one is code, then the wiki.
 
 - A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
   the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search
@@ -382,12 +383,16 @@ router's next-ranked source when the router did not bind the routed one, then th
   overruns the budget leaves `{"degraded": "<source> search failed: <Type>: <message>"}` or
   `{"degraded": "<source> search timed out after <budget> s"}`, logged as a warning, and the routed
   hits unchanged.
-  - The paired source's reply is under `searched_with` as `{"source": "<source>", ...its reply}`, and
-    its hits are merged into the reply's (`interleave_hits`): `results` alternates rank by rank between
-    the routed hits and the paired hits (routed 1, paired 1, routed 2, ...; the longer list continues
-    once the shorter runs out) up to `top_k`, each hit tagged with `source` and the `span_id` of the
+  - Each paired source's reply is an entry of the `searched_with` list, `{"source": "<source>", ...its reply}`, and
+    its hits are merged into the reply's (`fuse_hits`): searches whose hits carry a `similarity` to the
+    query from the same embedding model (documents, code and the wiki on the shipped profiles) are one
+    ranking, the most similar hit first; any other search is a ranking of its own, and rankings take
+    turns (routed 1, paired 1, routed 2, ...; the longer list continues once the shorter runs out). A
+    hit with no similarity (a document found by its pages only), and a wiki page an answer may not
+    cite, stays behind the hit above it. An item a search returns twice (a long recording's transcript
+    rows) appears once. `results` holds up to `top_k`, each hit tagged with `source` and the `span_id` of the
     search that returned it, and `results_count` and `message` (`Found N results for '<query>'`, or
-    `No results found for '<query>'`) count the merged list. A degraded paired search leaves the routed reply as it is, with `searched_with`
+    `No results found for '<query>'`) count the merged list. A degraded paired search adds no hits; its `searched_with` entry is
     `{"source": "<source>", "degraded": ...}`.
   - The wiki's top three hits are under `wiki`: `{"agent": "wiki_search_agent", "profile", "results",
     "results_count"}` in the search's own hit shape, or the degraded form. The wiki search beside the
@@ -397,16 +402,16 @@ router's next-ranked source when the router did not bind the routed one, then th
     the pages saved on purpose first, then filed replies, then the index page.
 
   The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
-  `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
+  `[<source>]`, then `Partial results: <reason>; <reason>.` for the degraded paired searches, then the wiki section;
   the wiki auto-file hook files a written answer only (`written.text` with the ids of the items it
   cites), never the listed hits. Before filing, the router service's base model is asked `SUPPORT_INSTRUCTION`
   (`SUPPORT_CRITERIA`, `SUPPORT_TEXT` in `router_vocabulary.py`) of each sentence beside each item it
   cites.
 - A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
-  is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
+  is `[<source>, <paired sources>, "wiki"]`, each only when served) and carries neither block.
 
 A query routed to the wiki, a query whose source the router bound for a tenant without a wiki, a
-tenant that serves neither the paired source nor a wiki, and an orchestrated query get the routed
+tenant that serves neither a paired source nor a wiki, and an orchestrated query get the routed
 reply alone.
 
 ---

@@ -245,14 +245,17 @@ def _format_wiki(wiki: Any) -> Optional[str]:
 
 
 def _format_searched_with(searched_with: Any) -> Optional[str]:
-    """Why the hits are the routed search's alone: the reason the paired
-    source's search, which names that source, did not run."""
-    if not isinstance(searched_with, Mapping):
+    """What the hits are missing: the reason of each search beside the routed
+    one that did not run, which names its source."""
+    if not isinstance(searched_with, list):
         return None
-    degraded = searched_with.get("degraded")
-    if isinstance(degraded, str) and degraded.strip():
-        return f"Partial results: {degraded.strip()}."
-    return None
+    reasons = [
+        paired["degraded"].strip()
+        for paired in searched_with
+        if isinstance(paired, Mapping) and isinstance(paired.get("degraded"), str)
+    ]
+    reasons = [reason for reason in reasons if reason]
+    return f"Partial results: {'; '.join(reasons)}." if reasons else None
 
 
 def _describe_entities(payload: Mapping[str, Any]) -> str:

@@ -188,6 +188,9 @@
         }
       ],
       "first_phase": "closeness(field, embedding)",
+      "summary_features": [
+        "closeness(field, embedding)"
+      ],
       "timeout": 2.0
     },
     {
@@ -214,6 +217,9 @@
         }
       ],
       "first_phase": "vector_sim + text_score",
+      "summary_features": [
+        "closeness(field, embedding)"
+      ],
       "timeout": 2.0
     }
   ],

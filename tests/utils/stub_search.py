@@ -8,7 +8,6 @@ span are the production code.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 
@@ -17,6 +16,7 @@ import numpy as np
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_sdk.document import ContentType, Document, SearchResult
 from tests.utils.memory_store import InMemoryConfigStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,22 +32,22 @@ class StubEncoder:
         return np.zeros((1, 128), dtype=np.float32)
 
 
+def stub_result(doc_id: str, score: float, metadata: Dict[str, Any]) -> SearchResult:
+    """One hit as the backend returns it."""
+    return SearchResult(
+        Document(id=doc_id, content_type=ContentType.VIDEO, metadata=dict(metadata)),
+        score,
+    )
+
+
 class StubBackend:
-    """Answers every search with ``hits`` as backend ``SearchResult`` rows,
-    the shape ``_search_by_text`` reads (``.document.id``, ``.score``,
-    ``.document.metadata``)."""
+    """Answers every search with ``hits`` as backend ``SearchResult`` rows."""
 
     def __init__(self, hits: List[Hit]) -> None:
         self._hits = hits
 
     def search(self, query_dict):
-        return [
-            SimpleNamespace(
-                document=SimpleNamespace(id=doc_id, metadata=dict(metadata)),
-                score=score,
-            )
-            for doc_id, score, metadata in self._hits
-        ]
+        return [stub_result(*hit) for hit in self._hits]
 
 
 def memory_config_manager() -> ConfigManager:

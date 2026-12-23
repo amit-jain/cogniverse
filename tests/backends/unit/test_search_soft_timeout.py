@@ -127,6 +127,32 @@ def test_process_results_parses_clean_response():
     assert [r.document.id for r in results] == ["doc1", "doc2"]
 
 
+@pytest.mark.parametrize("reported_under", ["matchfeatures", "summaryfeatures"])
+def test_a_hit_carries_the_closeness_its_rank_profile_reports(reported_under):
+    """Vespa names the feature without the space the schema writes it with,
+    and a grouped search returns the summary features only; a hit whose rank
+    profile reports none has no similarity. The features stay out of the
+    document's metadata."""
+    backend = object.__new__(VespaSearchBackend)
+    body = _clean_body()
+    body["root"]["children"][0]["fields"][reported_under] = {
+        "closeness(field,embedding)": 0.608,
+        "bm25(title)": 3.2,
+    }
+
+    results = backend._process_results(_response(body), "corr-close", "document")
+
+    assert [(r.document.id, r.score, r.similarity) for r in results] == [
+        ("doc1", 0.9, 0.608),
+        ("doc2", 0.8, None),
+    ]
+    assert [r.to_dict().get("similarity", "absent") for r in results] == [
+        0.608,
+        "absent",
+    ]
+    assert reported_under not in results[0].document.metadata
+
+
 @pytest.mark.parametrize(
     ("query_type", "expected"),
     [

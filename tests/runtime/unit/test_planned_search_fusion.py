@@ -245,3 +245,166 @@ def test_an_item_found_twice_at_one_passage_or_with_no_text_is_unchanged():
         },
         {"source": "image", "span_id": None, "image_id": "i", "description": ""},
     ]
+
+
+GEMMA = "google/embeddinggemma-2"
+
+
+def _like(value: float, model: str = GEMMA, **hit) -> dict:
+    return {**hit, "similarity": {"model": model, "value": value}}
+
+
+def test_searches_measured_by_one_model_are_ranked_by_similarity():
+    """The note that answers is second in its own list and closer to the query
+    than every code chunk, so no chunk or wiki page is placed above it."""
+    notes = _reply(
+        "s-notes",
+        _like(0.57, document_id="n1"),
+        _like(0.61, document_id="answer"),
+    )
+    code = _reply(
+        "s-code", _like(0.576, id="c1"), _like(0.573, id="c2"), _like(0.55, id="c3")
+    )
+    wiki = _reply("s-wiki", _like(0.56, id="w1"))
+
+    hits = fuse_hits([("code", code), ("document", notes), ("wiki", wiki)], 10)
+
+    assert _ids(hits) == [
+        ("document", "answer"),
+        ("code", "c1"),
+        ("code", "c2"),
+        ("document", "n1"),
+        ("wiki", "w1"),
+        ("code", "c3"),
+    ]
+    assert hits[0] == {
+        "source": "document",
+        "span_id": "s-notes",
+        **_like(0.61, document_id="answer"),
+    }
+
+
+def test_a_search_with_no_similarity_takes_turns_with_the_similarity_list():
+    video = _reply("s-v", {"id": "v1"}, {"id": "v2"}, {"id": "v3"})
+    code = _reply("s-c", _like(0.55, id="c1"), _like(0.54, id="c2"))
+    wiki = _reply("s-w", _like(0.60, id="w1"))
+
+    assert _ids(fuse_hits([("video", video), ("code", code), ("wiki", wiki)], 10)) == [
+        ("video", "v1"),
+        ("wiki", "w1"),
+        ("video", "v2"),
+        ("code", "c1"),
+        ("video", "v3"),
+        ("code", "c2"),
+    ]
+
+
+def test_similarities_of_two_models_are_never_compared():
+    notes = _reply(None, _like(0.9, "model-a", document_id="n1"))
+    more = _reply(None, _like(0.8, "model-a", id="k1"))
+    code = _reply(None, _like(0.1, "model-b", id="c1"), _like(0.05, "model-b", id="c2"))
+
+    assert _ids(
+        fuse_hits([("code", code), ("document", notes), ("wiki", more)], 10)
+    ) == [
+        ("code", "c1"),
+        ("document", "n1"),
+        ("code", "c2"),
+        ("wiki", "k1"),
+    ]
+
+
+def test_one_search_keeps_its_own_order():
+    """A search ranks by more than similarity (keywords, a document's pages);
+    with nothing to compare it to, its order stands."""
+    notes = _reply(None, _like(0.5, document_id="a"), _like(0.6, document_id="b"))
+
+    assert _ids(fuse_hits([("document", notes)], 10)) == [
+        ("document", "a"),
+        ("document", "b"),
+    ]
+
+
+def test_a_hit_with_no_similarity_stays_right_behind_the_hit_above_it():
+    """A scanned page has no text to measure; it keeps its place in its list."""
+    notes = _reply(
+        None,
+        _like(0.60, document_id="n1"),
+        {"document_id": "scan"},
+        _like(0.52, document_id="n2"),
+    )
+    code = _reply(None, _like(0.59, id="c1"), _like(0.53, id="c2"))
+
+    assert _ids(fuse_hits([("document", notes), ("code", code)], 10)) == [
+        ("document", "n1"),
+        ("document", "scan"),
+        ("code", "c1"),
+        ("code", "c2"),
+        ("document", "n2"),
+    ]
+
+
+def test_a_first_hit_with_no_similarity_goes_with_the_first_measured_one():
+    notes = _reply(None, {"document_id": "scan"}, _like(0.55, document_id="n1"))
+    code = _reply(None, _like(0.60, id="c1"), _like(0.50, id="c2"))
+
+    assert _ids(fuse_hits([("document", notes), ("code", code)], 10)) == [
+        ("code", "c1"),
+        ("document", "scan"),
+        ("document", "n1"),
+        ("code", "c2"),
+    ]
+
+
+def test_a_filed_page_never_passes_the_saved_page_above_it():
+    """The wiki ranks pages saved on purpose before filed replies, however
+    close a filed reply is to the query."""
+
+    def page(name, origin, value):
+        return _like(value, id=name, metadata={"page_type": "topic", "origin": origin})
+
+    wiki = _reply(None, page("saved", "saved", 0.55), page("filed", "filed", 0.90))
+    code = _reply(None, _like(0.58, id="c1"), _like(0.51, id="c2"))
+
+    assert _ids(fuse_hits([("wiki", wiki), ("code", code)], 10)) == [
+        ("code", "c1"),
+        ("wiki", "saved"),
+        ("wiki", "filed"),
+        ("code", "c2"),
+    ]
+
+
+def test_an_item_found_by_two_searches_counts_at_its_best_similarity():
+    first = _reply(None, _like(0.58, id="x"), _like(0.57, id="y"))
+    planned = _reply(None, _like(0.62, id="y"), _like(0.40, id="x"))
+
+    assert _ids(fuse_hits([("code", first), ("code", planned)], 10)) == [
+        ("code", "y"),
+        ("code", "x"),
+    ]
+
+
+def test_an_item_a_search_returns_twice_counts_once_at_its_best_rank():
+    """A long recording's transcript is several rows of one audio id."""
+    audio = _reply(
+        "s-a",
+        {"audio_id": "one", "transcript": "first"},
+        {"audio_id": "long", "transcript": "part one"},
+        {"audio_id": "long", "transcript": "part two"},
+    )
+
+    assert fuse_hits([("audio", audio)], 10) == [
+        {
+            "source": "audio",
+            "span_id": "s-a",
+            "audio_id": "one",
+            "transcript": "first",
+        },
+        {
+            "source": "audio",
+            "span_id": "s-a",
+            "audio_id": "long",
+            "transcript": "part one",
+            "passages": ["part one", "part two"],
+        },
+    ]

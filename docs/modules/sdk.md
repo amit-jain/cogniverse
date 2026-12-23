@@ -1048,6 +1048,7 @@ result = SearchResult(
     document=doc,               # Document: the matched document
     score=0.87,                 # float: relevance score
     highlights={"text": "..."},  # Optional[Dict[str, Any]]: highlighted snippets
+    similarity=0.61,            # Optional[float]: closeness to the query's vector, when the ranking reports it
 )
 
 # Convert to a dict for an API response
@@ -1057,6 +1058,7 @@ result_dict = result.to_dict()
 #     "score": 0.87,
 #     "metadata": doc.metadata,
 #     "highlights": {"text": "..."},
+#     "similarity": 0.61,      # absent when None
 #     # "source_id" included if present in doc.metadata
 #     # "source_title" included if present in doc.metadata
 #     # "temporal_info" (start_time/end_time/duration) included if both

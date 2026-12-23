@@ -1786,6 +1786,12 @@ on source-granularity results. Each matched segment row includes
 `document_id`, `score`, and any temporal keys present in the schema; segment
 granularity omits both fields.
 
+A rank profile that lists `closeness(field, embedding)` under
+`summary_features` gives each hit a `similarity`, that closeness alone, whatever
+else the profile's score adds; listed under `match_features`, only the hits of
+segment granularity carry it, since a grouped search returns no match features. The shipped document, code and wiki rankings that read the query
+vector list it.
+
 Source granularity sends one Vespa query that groups the matches by the
 schema's `document_mapping.id` field, which must be an attribute. It returns the
 best `top_k` sources ordered by their best segment's score, equal scores
