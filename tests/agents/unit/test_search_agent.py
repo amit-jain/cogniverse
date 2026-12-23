@@ -21,6 +21,7 @@ from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     SharedQueryEncoder,
 )
+from cogniverse_sdk.document import ContentType, Document, SearchResult
 
 
 def _memory_config_manager():
@@ -129,6 +130,14 @@ class TestContentProcessor:
         assert len(temp_files_after) == len(temp_files_before)  # No new temp files left
 
 
+def _hit(doc_id: str, score: float, metadata: dict) -> SearchResult:
+    """A search result as the backend returns it."""
+    document = Document(id=doc_id, content_type=ContentType.VIDEO)
+    for name, value in metadata.items():
+        document.add_metadata(name, value)
+    return SearchResult(document, score)
+
+
 @pytest.mark.unit
 class TestSearchAgent:
     """Test cases for SearchAgent class"""
@@ -151,15 +160,9 @@ class TestSearchAgent:
         """Mock search backend (Vespa)"""
         client = Mock()
         # Create mock search results with proper structure
-        result1 = Mock()
-        result1.document.id = "video1"
-        result1.document.metadata = {"video_id": "video1", "frame_id": "frame1"}
-        result1.score = 0.95
+        result1 = _hit("video1", 0.95, {"video_id": "video1", "frame_id": "frame1"})
 
-        result2 = Mock()
-        result2.document.id = "video2"
-        result2.document.metadata = {"video_id": "video2", "frame_id": "frame2"}
-        result2.score = 0.87
+        result2 = _hit("video2", 0.87, {"video_id": "video2", "frame_id": "frame2"})
 
         client.search.return_value = [result1, result2]
         return client
@@ -1486,14 +1489,12 @@ class TestMultiQueryFusion:
 
         def mock_search(query_dict):
             searched_queries.append(query_dict["query"])
-            sr = Mock()
-            sr.document.id = f"doc_{len(searched_queries)}"
-            sr.score = 0.9 - (len(searched_queries) * 0.05)
-            sr.document.metadata = {"title": f"Result for {query_dict['query'][:30]}"}
-            sr_shared = Mock()
-            sr_shared.document.id = "doc_shared"
-            sr_shared.score = 0.85
-            sr_shared.document.metadata = {"title": "Shared result"}
+            sr = _hit(
+                f"doc_{len(searched_queries)}",
+                0.9 - (len(searched_queries) * 0.05),
+                {"title": f"Result for {query_dict['query'][:30]}"},
+            )
+            sr_shared = _hit("doc_shared", 0.85, {"title": "Shared result"})
             return [sr, sr_shared]
 
         mock_backend = Mock()
@@ -1540,7 +1541,6 @@ class TestMultiQueryFusion:
         """A profile returning one result per source fuses variants on the
         source, as the ensemble does: every variant ranks video_a first, each
         through a different segment, and video_b second through one segment."""
-        from cogniverse_sdk.document import ContentType, Document, SearchResult
 
         agent = agent_with_mock_backend
         agent.search_config["backend"]["profiles"][
@@ -1650,10 +1650,7 @@ class TestMultiQueryFusion:
         def _flaky(query_dict):
             if "expansion" in query_dict["query"]:
                 raise RuntimeError("one leg down")
-            sr = Mock()
-            sr.document.id = "doc_ok"
-            sr.score = 0.9
-            sr.document.metadata = {"title": "ok"}
+            sr = _hit("doc_ok", 0.9, {"title": "ok"})
             return [sr]
 
         mock_backend = Mock()
@@ -1717,10 +1714,11 @@ class TestMultiQueryFusion:
         agent.query_encoder.encode = failing_encode
 
         def mock_search(query_dict):
-            sr = Mock()
-            sr.document.id = f"doc_{hash(query_dict['query']) % 100}"
-            sr.score = 0.9
-            sr.document.metadata = {"title": f"Result for {query_dict['query'][:30]}"}
+            sr = _hit(
+                f"doc_{hash(query_dict['query']) % 100}",
+                0.9,
+                {"title": f"Result for {query_dict['query'][:30]}"},
+            )
             return [sr]
 
         mock_backend = Mock()
@@ -1759,10 +1757,7 @@ class TestMultiQueryFusion:
         agent = agent_with_mock_backend
 
         def mock_search(query_dict):
-            sr = Mock()
-            sr.document.id = "doc1"
-            sr.score = 0.9
-            sr.document.metadata = {"title": "Test"}
+            sr = _hit("doc1", 0.9, {"title": "Test"})
             return [sr]
 
         mock_backend = Mock()
@@ -1819,14 +1814,10 @@ class TestMultiQueryFusion:
         agent = agent_with_mock_backend
 
         def mock_search(query_dict):
-            sr = Mock()
-            sr.document.id = f"doc_{hash(query_dict['query']) % 100}"
-            sr.score = 0.9
-            sr.document.metadata = {"title": "Test result"}
-            sr_shared = Mock()
-            sr_shared.document.id = "shared_doc"
-            sr_shared.score = 0.85
-            sr_shared.document.metadata = {"title": "Shared"}
+            sr = _hit(
+                f"doc_{hash(query_dict['query']) % 100}", 0.9, {"title": "Test result"}
+            )
+            sr_shared = _hit("shared_doc", 0.85, {"title": "Shared"})
             return [sr, sr_shared]
 
         mock_backend = Mock()
@@ -1863,10 +1854,9 @@ class TestMultiQueryFusion:
         agent = agent_with_mock_backend
 
         def mock_search(query_dict):
-            sr = Mock()
-            sr.document.id = f"doc_{hash(query_dict['query']) % 100}"
-            sr.score = 0.9
-            sr.document.metadata = {"title": "Test result"}
+            sr = _hit(
+                f"doc_{hash(query_dict['query']) % 100}", 0.9, {"title": "Test result"}
+            )
             return [sr]
 
         mock_backend = Mock()
@@ -2132,10 +2122,7 @@ class TestEnsembleVsFusionPaths:
         agent._search_ensemble = spy_ensemble
 
         def mock_search(query_dict):
-            sr = Mock()
-            sr.document.id = f"doc_{hash(query_dict['query']) % 100}"
-            sr.score = 0.9
-            sr.document.metadata = {"title": "Test"}
+            sr = _hit(f"doc_{hash(query_dict['query']) % 100}", 0.9, {"title": "Test"})
             return [sr]
 
         mock_backend = Mock()
@@ -2958,12 +2945,7 @@ class TestEnsembleSearchLegs:
 
     @staticmethod
     def _hit(doc_id: str, source_id: str, score: float):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            score=score,
-            document=SimpleNamespace(id=doc_id, metadata={"source_id": source_id}),
-        )
+        return _hit(doc_id, score, {"source_id": source_id})
 
     @pytest.mark.asyncio
     async def test_each_leg_searches_its_rank_profile_and_one_source_adds_up(self):

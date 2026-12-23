@@ -355,7 +355,7 @@ async def test_a_plan_that_could_not_be_made_is_recorded(recorded):
         return _Planner()
 
     async def _routed(*args, **kwargs):
-        return dict(SEARCH_REPLY)
+        return {**SEARCH_REPLY, "downstream_result": SEARCH_REPLY}
 
     dispatcher._get_or_build_generic_agent = _planner
     dispatcher._routed_reply = _routed
@@ -406,7 +406,7 @@ async def test_a_further_plan_after_a_partial_answer_that_could_not_be_made_is_r
         return _Planner()
 
     async def _routed(*args, **kwargs):
-        return dict(SEARCH_REPLY)
+        return {**SEARCH_REPLY, "downstream_result": SEARCH_REPLY}
 
     async def _written(*args, **kwargs):
         return dict(partial)
@@ -426,7 +426,15 @@ async def test_a_further_plan_after_a_partial_answer_that_could_not_be_made_is_r
 
     assert (reply["written"], sorted(reply)) == (
         partial,
-        ["agent", "message", "results", "results_count", "status", "written"],
+        [
+            "agent",
+            "downstream_result",
+            "message",
+            "results",
+            "results_count",
+            "status",
+            "written",
+        ],
     )
     assert collected == [
         Degradation(

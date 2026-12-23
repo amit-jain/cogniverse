@@ -611,7 +611,11 @@ class SearchResult:
         *,
         matched_segments: Optional[List[Dict[str, Any]]] = None,
         segments_in_window: Optional[int] = None,
+        similarity: Optional[float] = None,
     ):
+        """``similarity`` is how close the document's vector is to the
+        query's, whatever else ``score`` adds to it; None when the ranking
+        reports none."""
         if not isinstance(document, Document):
             raise TypeError(
                 f"document must be a Document, got {type(document).__name__}"
@@ -641,6 +645,12 @@ class SearchResult:
                 "segments_in_window must be a non-negative int or None, got "
                 f"{segments_in_window!r}"
             )
+        if similarity is not None and (
+            type(similarity) is not float or not math.isfinite(similarity)
+        ):
+            raise TypeError(
+                f"similarity must be a finite float or None, got {similarity!r}"
+            )
         self.document = document
         self.score = score
         self.highlights = {} if highlights is None else highlights
@@ -650,6 +660,7 @@ class SearchResult:
             else [dict(segment) for segment in matched_segments]
         )
         self.segments_in_window = segments_in_window
+        self.similarity = similarity
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for API responses."""
@@ -670,6 +681,8 @@ class SearchResult:
             result["matched_segments"] = self.matched_segments
         if self.segments_in_window is not None:
             result["segments_in_window"] = self.segments_in_window
+        if self.similarity is not None:
+            result["similarity"] = self.similarity
 
         # Add temporal info if present in metadata; duration only when both
         # bounds are numeric — string timecodes previously crashed the
@@ -688,6 +701,17 @@ class SearchResult:
             result["temporal_info"] = temporal
 
         return result
+
+
+def result_similarity(
+    result: SearchResult, profile_config: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """``result``'s similarity to the query with the embedding model of the
+    profile it was found on, which is what makes two of them comparable; None
+    when its ranking reports none."""
+    if result.similarity is None:
+        return None
+    return {"model": profile_config["embedding_model"], "value": result.similarity}
 
 
 ALLOWED_RESULT_GRANULARITIES = ("source", "segment")

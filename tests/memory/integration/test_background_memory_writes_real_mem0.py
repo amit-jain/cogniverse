@@ -40,6 +40,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.utils.stub_search import stub_result
 from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID, MEMORY_TENANT_ID
 
 pytestmark = [pytest.mark.integration]
@@ -524,12 +525,6 @@ async def test_shutdown_drain_logs_the_writes_still_pending_at_its_budget(
     assert _stored_eventually(memory_env, tokens, landed) == landed
 
 
-class _FakeHit:
-    def __init__(self, doc_id):
-        self.document = SimpleNamespace(id=doc_id, metadata={"title": doc_id})
-        self.score = 0.9
-
-
 @pytest.fixture
 async def shared_search_agent(shared_memory_vespa, text_embedder_url):
     """One SearchAgent instance serving two tenants, as a shared agent does:
@@ -547,7 +542,7 @@ async def shared_search_agent(shared_memory_vespa, text_embedder_url):
     agent.search_config = {}
     agent.query_encoder = SimpleNamespace(encode=lambda q: [[0.0] * 4])
     agent._build_date_filter = lambda *a, **k: None
-    agent._search_backend = lambda query_dict: [_FakeHit("d1")]
+    agent._search_backend = lambda query_dict: [stub_result("d1", 0.9, {"title": "d1"})]
 
     def bind(tenant_id):
         return _initialize(

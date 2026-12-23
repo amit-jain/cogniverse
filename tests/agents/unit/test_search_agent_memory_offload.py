@@ -21,20 +21,9 @@ import pytest
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
 from cogniverse_agents.search_agent import EnsembleOutcome, SearchAgent
+from tests.utils.stub_search import stub_result
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
-
-
-class _FakeDoc:
-    def __init__(self, doc_id):
-        self.id = doc_id
-        self.metadata = {"title": f"doc-{doc_id}"}
-
-
-class _FakeSearchResult:
-    def __init__(self, doc_id, score):
-        self.document = _FakeDoc(doc_id)
-        self.score = score
 
 
 @pytest.mark.asyncio
@@ -58,7 +47,7 @@ async def test_ensemble_remember_success_runs_off_the_event_loop():
     agent._memory_tenant_id = "acme:acme"
     agent.remember_success = _rec_remember_success
     agent._get_backend = lambda: SimpleNamespace(
-        search=lambda query_dict: [_FakeSearchResult("d1", 0.9)]
+        search=lambda query_dict: [stub_result("d1", 0.9, {"title": "doc-d1"})]
     )
     agent._build_date_filter = lambda *a, **k: None
     agent._fuse_results_rrf = lambda profile_results, k, top_k, fusion_fields=None: [
@@ -110,7 +99,7 @@ async def test_ensemble_answers_while_its_memory_write_is_held():
         search_config={"backend": {"profiles": {"p1": {}}}},
         remember_success=remember_success,
         _get_backend=lambda: SimpleNamespace(
-            search=lambda query_dict: [_FakeSearchResult("d1", 0.9)]
+            search=lambda query_dict: [stub_result("d1", 0.9, {"title": "doc-d1"})]
         ),
         _fuse_results_rrf=lambda profile_results, k, top_k, fusion_fields=None: [
             {"id": "d1", "score": 0.9}
@@ -148,7 +137,9 @@ async def test_text_search_answers_while_its_memory_write_is_held():
 
     agent = _single_modality_agent(
         remember_success=remember_success,
-        _search_backend=lambda query_dict: [_FakeSearchResult("d1", 0.9)],
+        _search_backend=lambda query_dict: [
+            stub_result("d1", 0.9, {"title": "doc-d1"})
+        ],
     )
 
     try:
@@ -226,7 +217,9 @@ async def test_a_failing_search_memory_write_is_logged_and_the_search_answers(
 
     agent = _single_modality_agent(
         remember_success=remember_success,
-        _search_backend=lambda query_dict: [_FakeSearchResult("d1", 0.9)],
+        _search_backend=lambda query_dict: [
+            stub_result("d1", 0.9, {"title": "doc-d1"})
+        ],
     )
 
     with caplog.at_level(logging.ERROR):

@@ -46,7 +46,7 @@ from cogniverse_runtime.agent_dispatcher import (
     AnswerGrounding,
     AnswerGroundingUnavailable,
     _flatten_search_hit,
-    interleave_hits,
+    fuse_hits,
 )
 from tests.utils.memory_store import (
     InMemoryConfigStore,
@@ -567,7 +567,7 @@ class TestSearchBesideRunsEachSourcesOwnSearch:
         assert reply == {"results": [], "ran": expected[0]}
 
 
-class TestInterleaveHits:
+class TestSearchesWithNoSimilarity:
     """The gateway's merged list of a routed search and its paired source's
     search: ranks alternate, each hit tagged with its source and the span of
     the search that returned it."""
@@ -583,7 +583,7 @@ class TestInterleaveHits:
     CODE = {"span_id": "00000000000000b2", "results": [{"id": "c1"}]}
 
     def test_ranks_alternate_and_the_longer_list_continues(self):
-        assert interleave_hits(("document", self.NOTES), ("code", self.CODE), 10) == [
+        assert fuse_hits([("document", self.NOTES), ("code", self.CODE)], 10) == [
             {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
             {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
             {"document_id": "n2", "source": "document", "span_id": "00000000000000a1"},
@@ -591,26 +591,26 @@ class TestInterleaveHits:
         ]
 
     def test_the_routed_search_leads_whichever_source_it_is(self):
-        assert interleave_hits(("code", self.CODE), ("document", self.NOTES), 3) == [
+        assert fuse_hits([("code", self.CODE), ("document", self.NOTES)], 3) == [
             {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
             {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
             {"document_id": "n2", "source": "document", "span_id": "00000000000000a1"},
         ]
 
     def test_the_merged_list_stops_at_top_k(self):
-        assert interleave_hits(("document", self.NOTES), ("code", self.CODE), 2) == [
+        assert fuse_hits([("document", self.NOTES), ("code", self.CODE)], 2) == [
             {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
             {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
         ]
 
     def test_an_empty_routed_search_leaves_the_others_hits(self):
         empty = {"span_id": None, "results": []}
-        assert interleave_hits(("document", empty), ("code", self.CODE), 10) == [
+        assert fuse_hits([("document", empty), ("code", self.CODE)], 10) == [
             {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
         ]
 
     def test_the_replies_own_hits_are_left_untagged(self):
-        interleave_hits(("document", self.NOTES), ("code", self.CODE), 10)
+        fuse_hits([("document", self.NOTES), ("code", self.CODE)], 10)
         assert (self.NOTES["results"][0], self.CODE["results"][0]) == (
             {"document_id": "n1"},
             {"id": "c1"},

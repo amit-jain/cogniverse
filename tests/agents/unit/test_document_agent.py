@@ -8,7 +8,6 @@ import asyncio
 import copy
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -24,6 +23,7 @@ from cogniverse_agents.search.vespa_query import (
 )
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import RankingUnavailableError
+from cogniverse_sdk.document import ContentType, Document, SearchResult
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
@@ -574,7 +574,12 @@ class TestDocumentAgent:
 
         visual_results = [found("doc_001", page_number=4), found("doc_002")]
         text_results = [
-            found("doc_002", content_preview="window", metadata={"full_text": "w"}),
+            found(
+                "doc_002",
+                content_preview="window",
+                metadata={"full_text": "w"},
+                similarity={"model": "text-model", "value": 0.61},
+            ),
             found("doc_003"),
         ]
 
@@ -588,6 +593,11 @@ class TestDocumentAgent:
         assert [(r.page_number, r.content_preview, r.metadata) for r in fused[:2]] == [
             (None, "window", {"full_text": "w"}),
             (4, "", {}),
+        ]
+        assert [r.similarity for r in fused] == [
+            {"model": "text-model", "value": 0.61},
+            None,
+            None,
         ]
 
     def test_a_document_both_searches_hold_gets_no_credit_twice(self):
@@ -685,20 +695,18 @@ if __name__ == "__main__":
 TEXT_PROFILE = "document_text_embeddinggemma2_sv"
 
 
-def _window_hit(document_id: str, text: str, score: float) -> SimpleNamespace:
-    return SimpleNamespace(
-        score=score,
-        document=SimpleNamespace(
-            metadata={
-                "document_id": document_id,
-                "document_title": f"{document_id}.md",
-                "document_path": f"/docs/{document_id}.md",
-                "document_type": "md",
-                "full_text": text,
-                "section_headings": "Decision",
-            }
-        ),
-    )
+def _window_hit(document_id: str, text: str, score: float) -> SearchResult:
+    document = Document(id=f"{document_id}_0", content_type=ContentType.DOCUMENT)
+    for name, value in {
+        "document_id": document_id,
+        "document_title": f"{document_id}.md",
+        "document_path": f"/docs/{document_id}.md",
+        "document_type": "md",
+        "full_text": text,
+        "section_headings": "Decision",
+    }.items():
+        document.add_metadata(name, value)
+    return SearchResult(document, score, similarity=score - 0.25)
 
 
 class TestTextWithOneVectorPerWindow:
@@ -752,6 +760,10 @@ class TestTextWithOneVectorPerWindow:
                 content_preview=text[:200],
                 relevance_score=score,
                 strategy_used="text",
+                similarity={
+                    "model": "google/embeddinggemma-2",
+                    "value": score - 0.25,
+                },
                 metadata={"full_text": text, "section_headings": "Decision"},
             ).model_dump()
             for document_id, text, score in (

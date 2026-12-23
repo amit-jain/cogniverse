@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import itertools
 import logging
 import threading
 import time
@@ -700,36 +699,10 @@ CITABLE_WIKI_FILTERS = {"origin": WIKI_ORIGIN_SAVED}
 GENERATION_FAILURE_LOGGED_CHARS = 500
 
 
-def interleave_hits(
-    routed: Tuple[str, Dict[str, Any]],
-    other: Tuple[str, Dict[str, Any]],
-    top_k: int,
-) -> List[Dict[str, Any]]:
-    """The hits of two ``(source, search reply)`` pairs alternated rank by
-    rank, the routed reply's first and the longer list continuing once the
-    shorter runs out, up to ``top_k``. Each hit is tagged with its ``source``
-    and the ``span_id`` of the search that returned it."""
-    tagged = [
-        [
-            {**hit, "source": source, "span_id": reply.get("span_id")}
-            for hit in reply["results"]
-        ]
-        for source, reply in (routed, other)
-    ]
-    merged = [
-        hit
-        for rank in itertools.zip_longest(*tagged)
-        for hit in rank
-        if hit is not None
-    ]
-    return merged[:top_k]
-
-
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
-# Reciprocal rank fusion constant for a first search and the searches planned
-# after it.
+# Reciprocal rank fusion constant for the searches one reply is made of.
 PLANNED_FUSION_K = 60
 
 _HIT_ID_KEYS = ("document_id", "id", "image_id", "audio_id")
@@ -829,33 +802,85 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
     )
 
 
+def _similarity_model(hits: List[Dict[str, Any]]) -> Optional[str]:
+    """The one embedding model a search's hits carry their similarity to the
+    query from; None when they carry none, or from several models."""
+    models = {hit["similarity"]["model"] for hit in hits if hit.get("similarity")}
+    return models.pop() if len(models) == 1 else None
+
+
+def _placed_similarities(hits: List[Dict[str, Any]]) -> List[float]:
+    """What each hit of a measured search is ranked at beside another
+    search's: its similarity to the query. A hit with none (a scanned page
+    has no text), and a wiki page an answer may not cite, takes that of the
+    hit above it, so it never passes it; ahead of every measured hit, that of
+    the first one."""
+    values = [
+        hit["similarity"]["value"] if hit.get("similarity") else None for hit in hits
+    ]
+    above = next(value for value in values if value is not None)
+    placed = []
+    for hit, value in zip(hits, values):
+        if value is not None and (_is_citable(hit) or value < above):
+            above = value
+        placed.append(above)
+    return placed
+
+
 def fuse_hits(
     searches: List[Tuple[str, Dict[str, Any]]], top_k: int, citable_only: bool = False
 ) -> List[Dict[str, Any]]:
-    """The hits of several ``(source, search reply)`` pairs by reciprocal
-    rank: an item scores ``1 / (PLANNED_FUSION_K + rank)`` in each list it
-    is in, the best ``top_k`` first, ties in the order first met. Each hit is
-    tagged with its ``source`` and the ``span_id`` of the search that returned
-    it unless it already carries them; an item returned twice appears once,
-    as first met, with every different text it was found at under
-    ``passages``. ``citable_only`` ranks only the hits an answer may cite, so
-    the best ``top_k`` are all ones its writer reads."""
-    scores: Dict[Tuple[Any, Any], float] = {}
+    """The hits of several ``(source, search reply)`` pairs as one list, the
+    best ``top_k`` first.
+
+    Searches whose hits carry a ``similarity`` to the query from the same
+    embedding model are one ranking, the most similar hit first. Every other
+    search is a ranking of its own, in the order it returned. An item scores
+    ``1 / (PLANNED_FUSION_K + rank)`` in each ranking it is in, ties in the
+    order of the rankings, so rankings that share nothing take turns.
+
+    Each hit is tagged with its ``source`` and the ``span_id`` of the search
+    that returned it unless it already carries them; an item returned twice,
+    by one search or by several, appears once, as first met, with every
+    different text it was found at under ``passages``. ``citable_only`` ranks
+    only the hits an answer may cite, so the best ``top_k`` are all ones its
+    writer reads."""
     hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
     texts: Dict[Tuple[Any, Any], List[str]] = {}
-    for source, reply in searches:
-        for rank, hit in enumerate(reply["results"]):
+    models = [_similarity_model(reply["results"]) for _, reply in searches]
+    shared = {model for model in models if model and models.count(model) > 1}
+    rankings: List[List[Tuple[Any, Any]]] = []
+    ranking_of: Dict[str, List[Tuple[Any, Any]]] = {}
+    measured: Dict[str, Dict[Tuple[Any, Any], float]] = {}
+    for (source, reply), model in zip(searches, models):
+        keys = []
+        for hit in reply["results"]:
             tagged = {"source": source, "span_id": reply.get("span_id"), **hit}
             key = hit_identity(tagged)
             if key[1] is None:
                 key = (source, id(hit))
-            scores[key] = scores.get(key, 0.0) + 1.0 / (PLANNED_FUSION_K + rank)
+            keys.append(key)
             hits.setdefault(key, tagged)
             text = _found_text(tagged)
             if text and text not in texts.setdefault(key, []):
                 texts[key].append(text)
-    order = {key: position for position, key in enumerate(hits)}
-    ranked = sorted(hits, key=lambda key: (-scores[key], order[key]))
+        if model not in shared:
+            rankings.append(list(dict.fromkeys(keys)))
+            continue
+        if model not in measured:
+            measured[model] = {}
+            rankings.append([])
+            ranking_of[model] = rankings[-1]
+        for key, value in zip(keys, _placed_similarities(reply["results"])):
+            measured[model][key] = max(value, measured[model].get(key, value))
+    for model, values in measured.items():
+        ranking_of[model].extend(sorted(values, key=lambda key: -values[key]))
+
+    scores: Dict[Tuple[Any, Any], float] = {}
+    for ranking in rankings:
+        for rank, key in enumerate(ranking):
+            scores[key] = scores.get(key, 0.0) + 1.0 / (PLANNED_FUSION_K + rank)
+    ranked = sorted(scores, key=lambda key: -scores[key])
     if citable_only:
         ranked = [key for key in ranked if _is_citable(hits[key])]
     return [
@@ -4548,6 +4573,10 @@ class AgentDispatcher:
                 await asyncio.gather(remembered, return_exceptions=True)
             raise
         first = [(result.modality, {**final, "results": list(final["results"])})]
+        typed = [(result.modality, final["downstream_result"])]
+        paired = final.get("searched_with")
+        if paired is not None and "degraded" not in paired:
+            typed.append((paired["source"], paired))
         wiki = final.get("wiki")
         if isinstance(wiki, dict) and "degraded" not in wiki:
             first.append(("wiki", wiki))
@@ -4606,7 +4635,7 @@ class AgentDispatcher:
             beside = first[1:] if written else []
             return fuse_hits(
                 [
-                    first[0],
+                    *typed,
                     *beside,
                     *(
                         (search.source, reply)
@@ -4672,7 +4701,9 @@ class AgentDispatcher:
         else:
             try:
                 plan = await plan_from(
-                    found_items(fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)),
+                    found_items(
+                        fuse_hits([*typed, *first[1:]], top_k + WIKI_BESIDE_TOP_K)
+                    ),
                     "",
                     await remembered,
                 )
@@ -4962,7 +4993,7 @@ class AgentDispatcher:
         if paired is not None:
             final["searched_with"] = {"source": other, **paired}
             if "degraded" not in paired:
-                hits = interleave_hits((modality, downstream), (other, paired), top_k)
+                hits = fuse_hits([(modality, downstream), (other, paired)], top_k)
                 final["results"] = hits
                 final["results_count"] = len(hits)
                 final["message"] = (

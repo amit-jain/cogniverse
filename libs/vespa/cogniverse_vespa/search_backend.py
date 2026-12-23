@@ -334,6 +334,13 @@ def source_group_hits(
     return total_count, sources
 
 
+# The feature a rank profile reports a hit's closeness to the query vector
+# under, as Vespa names it in a response. A hit of a grouped search carries
+# only the profile's summary features, any other hit its match features too.
+EMBEDDING_CLOSENESS_FEATURE = "closeness(field,embedding)"
+_RANK_FEATURE_FIELDS = ("matchfeatures", "summaryfeatures")
+
+
 def _result_source_key(result: SearchResult) -> str:
     """Return the source identity key for one search hit."""
     source_id = result.document.metadata.get("source_id") or result.document.id
@@ -391,6 +398,7 @@ def _collapse_results_by_source(
                     for result in source_results
                 ],
                 segments_in_window=segment_counts[source_key],
+                similarity=best_result.similarity,
             )
         )
 
@@ -2221,7 +2229,7 @@ class VespaSearchBackend(SearchBackend):
                 break
 
         for key, value in fields.items():
-            if value is not None:
+            if value is not None and key not in _RANK_FEATURE_FIELDS:
                 document.add_metadata(key, value)
 
         source_id = None
@@ -2362,7 +2370,15 @@ class VespaSearchBackend(SearchBackend):
         except KeyError as exc:
             raise ValueError("Vespa hit is missing relevance") from exc
         highlights = hit.get("summaryfeatures", {})
-        return SearchResult(doc, score, highlights)
+        fields = hit.get("fields") or {}
+        features = {
+            name: value
+            for source in _RANK_FEATURE_FIELDS
+            for name, value in (fields.get(source) or {}).items()
+        }
+        return SearchResult(
+            doc, score, highlights, similarity=features.get(EMBEDDING_CLOSENESS_FEATURE)
+        )
 
     @staticmethod
     def _healthy_response_root(response: Any, correlation_id: str) -> Mapping:

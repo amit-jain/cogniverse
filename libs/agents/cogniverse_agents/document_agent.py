@@ -39,6 +39,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
 )
+from cogniverse_sdk.document import result_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,14 @@ class DocumentResult(AgentOutput):
     content_preview: str = Field("", description="Content preview")
     relevance_score: float = Field(0.0, description="Relevance score")
     strategy_used: str = Field("unknown", description="Strategy: visual, text, hybrid")
+    similarity: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "How close the document's text window is to the query: the "
+            "embedding model and its value; None for a document found by its "
+            "pages only or by a ranking that reports none"
+        ),
+    )
     metadata: Dict[str, Any] = Field(
         default_factory=dict, description="Additional metadata"
     )
@@ -687,6 +696,11 @@ class DocumentAgent(
                     content_preview=(fields.get("full_text") or "")[:200],
                     relevance_score=hit.score,
                     strategy_used=strategy,
+                    similarity=(
+                        result_similarity(hit, self._profile_config(self._text_profile))
+                        if strategy == "text"
+                        else None
+                    ),
                     metadata=(
                         {
                             "full_text": fields.get("full_text", ""),
@@ -809,6 +823,7 @@ class DocumentAgent(
             text_result = found.get(doc_id)
             if text_result is not None:
                 result.content_preview = text_result.content_preview
+                result.similarity = text_result.similarity
                 result.metadata = {**result.metadata, **text_result.metadata}
             found[doc_id] = result
 

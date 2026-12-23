@@ -16,7 +16,6 @@ import json
 import logging
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -30,7 +29,7 @@ from cogniverse_agents.search_agent import SearchContext, SearchInput
 from cogniverse_evaluation.recorded_searches import SEARCH_SPAN_NAME
 from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.telemetry.span_contract import search_result_row
-from tests.utils.stub_search import StubBackend, build_stub_search_agent
+from tests.utils.stub_search import StubBackend, build_stub_search_agent, stub_result
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -93,11 +92,7 @@ def _recorded(exporter):
 
 def _rows(hits):
     return [
-        search_result_row(
-            SimpleNamespace(
-                document=SimpleNamespace(id=doc_id, metadata=dict(meta)), score=score
-            )
-        )
+        search_result_row(stub_result(doc_id, score, meta))
         for doc_id, score, meta in hits
     ]
 
