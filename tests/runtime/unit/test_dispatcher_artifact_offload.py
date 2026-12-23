@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_foundation.config.unified_config import (
     RoutingConfigUnified,
     SystemConfig,
@@ -65,6 +66,8 @@ async def test_gateway_load_artifact_runs_off_the_event_loop(monkeypatch):
     # reads the tenant's sources, through the production ConfigManager.
     d._config_manager = memory_config_manager()
     d._config_manager.set_system_config(SystemConfig(inference_service_urls={}))
+    d._deployed_schema_names = DeployedSchemaNames(d._config_manager)
+    d._background_tasks = set()
     d._config_manager.set_routing_config(
         RoutingConfigUnified(
             tenant_id="acme:acme",

@@ -718,6 +718,13 @@ tenant share one store read; a failed read raises `RegistryStorageError` to each
 caller and caches nothing. A failed background read is logged and the entry
 keeps answering until `max_staleness_s`, after which the next call raises.
 
+`reader.names(tenant_id) -> frozenset[str]` is the whole entry, on the same
+ages: a caller that asks about several schemas reads at most once. A schema
+another process deploys or deletes is in or out of it within
+`max_staleness_s`; one this process deploys or deletes, at once. The runtime's
+`AgentDispatcher` holds one reader and answers a gateway request's served
+sources from `names`.
+
 ```python
 from cogniverse_core.registries.schema_registry import tenant_deployed_schema_names
 

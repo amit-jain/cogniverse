@@ -344,6 +344,11 @@ class DeployedSchemaNames:
     for one tenant share one store read; a failed read raises to each caller
     waiting on it and caches nothing. A failed background read is logged and
     the entry keeps answering until ``max_staleness_s``.
+
+    ``names(tenant_id)`` is every name the tenant has deployed, as the entry
+    holds it: a caller that asks about several schemas, most of which the
+    tenant lacks, reads at most once. A name deployed or deleted by another
+    process is in or out of it within ``max_staleness_s``.
     """
 
     _live: ClassVar["weakref.WeakSet[DeployedSchemaNames]"] = weakref.WeakSet()
@@ -386,6 +391,16 @@ class DeployedSchemaNames:
             accept=lambda held: base_schema_name in held,
         )
         return base_schema_name in names
+
+    def names(self, tenant_id: str) -> frozenset[str]:
+        """The tenant's deployed base schema names, from its entry while that
+        is younger than ``max_staleness_s``; a tenant with none is read on
+        every call."""
+        tenant_id = canonical_tenant_id(tenant_id)
+        return self._names.get(
+            tenant_id,
+            lambda: tenant_deployed_schema_names(self._config_manager, tenant_id),
+        )
 
     def invalidate(self, tenant_id: str) -> None:
         """Drop the tenant's entry and detach any read in flight for it."""

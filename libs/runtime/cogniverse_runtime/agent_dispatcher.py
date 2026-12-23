@@ -62,6 +62,7 @@ from cogniverse_core.events import (
     create_status_event,
 )
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.session_state import (
     ConversationLedger,
@@ -1143,6 +1144,8 @@ class AgentDispatcher:
             _new_rail_chains_cache()
         )
         self._rail_chains_cache_lock = threading.Lock()
+        # Which schemas each tenant has deployed, held for the request path.
+        self._deployed_schema_names = DeployedSchemaNames(config_manager)
         # Per-tenant OrchestratorAgent cache — the orchestration path (dispatch
         # and streaming) resolves through it so the workflow corpus is read once
         # per TTL, not per complex query.
@@ -4354,6 +4357,7 @@ class AgentDispatcher:
         from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
+        self._read_served_sources_early(tenant_id)
 
         input_data = GatewayInput(query=query, tenant_id=tenant_id)
         # Front-door rails already run in the dispatcher, so the direct
@@ -4539,10 +4543,7 @@ class AgentDispatcher:
         is written from its search as typed and the wiki's hits beside it,
         with no plan. Further searches are planned only for what that answer
         reports missing, and ``plan`` is in the reply only then."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
             SearchPlanAgent,
@@ -4591,9 +4592,7 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
-            sources = await asyncio.to_thread(
-                served_sources, self._config_manager, tenant_id
-            )
+            sources = await asyncio.to_thread(self._served_sources, tenant_id)
             agent.set_dispatched_artefact(
                 await self._request_overlay(SEARCH_PLAN_AGENT, tenant_id, request_seed)
             )
@@ -4874,6 +4873,29 @@ class AgentDispatcher:
             "missing": answer.missing,
         }
 
+    def _served_sources(self, tenant_id: str) -> Tuple[str, ...]:
+        """The sources ``tenant_id`` can be searched in (``served_sources``),
+        its deployed schemas answered by the dispatcher's
+        ``DeployedSchemaNames``: no registry read while its entry is fresh,
+        and another process's deployment or deletion is seen within
+        ``DEPLOYED_SCHEMAS_MAX_STALENESS_S``. Blocking: config-store reads."""
+        from cogniverse_agents.gateway_agent import served_sources
+
+        return served_sources(
+            self._config_manager, tenant_id, self._deployed_schema_names.names
+        )
+
+    def _read_served_sources_early(self, tenant_id: str) -> None:
+        """Start the tenant's served-sources read without waiting for it.
+
+        The routing decision does not depend on it, so the two run together;
+        the reply's own read then joins this one or is answered from what it
+        read. A failure here is left for that read to raise."""
+        task = asyncio.create_task(asyncio.to_thread(self._served_sources, tenant_id))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
     async def _sources_beside(
         self, modality: str, tenant_id: str, paired: Tuple[str, ...]
     ) -> Tuple[str, ...]:
@@ -4881,16 +4903,11 @@ class AgentDispatcher:
         each of ``paired`` the tenant serves, when it serves ``modality`` too,
         then the wiki when the tenant serves one. Empty for the wiki itself
         and for a modality that is not a search source."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
         if modality == "wiki" or modality not in RETRIEVAL_AGENT_OF_SOURCE:
             return ()
-        sources = await asyncio.to_thread(
-            served_sources, self._config_manager, tenant_id
-        )
+        sources = await asyncio.to_thread(self._served_sources, tenant_id)
         if modality not in sources:
             paired = ()
         return tuple(source for source in (*paired, "wiki") if source in sources)
