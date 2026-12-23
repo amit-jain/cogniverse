@@ -270,6 +270,45 @@ def _without_gateway(reply: dict) -> dict:
     return {key: value for key, value in reply.items() if key != "gateway"}
 
 
+# A hit's scores, and how far apart two searches of one query may put them:
+# the served embedder's vector for a text differs in its last digits with the
+# requests it shares a batch with.
+_SCORE_KEYS = ("relevance_score", "score", "value")
+SCORE_REPEATABILITY = 1e-3
+
+
+def _served(expected, key=None):
+    """``expected`` with each score a search computed held to within
+    ``SCORE_REPEATABILITY`` of it; everything else compares exactly."""
+    if isinstance(expected, dict):
+        return {name: _served(value, name) for name, value in expected.items()}
+    if isinstance(expected, list):
+        return [_served(value) for value in expected]
+    if key in _SCORE_KEYS and isinstance(expected, float):
+        return pytest.approx(expected, abs=SCORE_REPEATABILITY)
+    return expected
+
+
+def _own_searches_hits(reply: dict) -> list:
+    """The reply's hits as its own searches returned them, in the reply's
+    order: the routed search's when no search beside it ran, else each
+    looked up by source and id in the search that returned it and tagged as
+    a merged reply carries it."""
+    ran = [s for s in reply.get("searched_with", []) if "degraded" not in s]
+    if not ran:
+        return reply["downstream_result"]["results"]
+    searches = {
+        reply["gateway"]["modality"]: reply["downstream_result"],
+        **{search["source"]: search for search in ran},
+    }
+    own = {
+        (source, _IDS_OF_SOURCE[source]([hit])[0]): _tagged(hit, source, search)
+        for source, search in searches.items()
+        for hit in search["results"]
+    }
+    return [own[key] for key in _tagged_ids(reply["results"])]
+
+
 def _beside_warnings(caplog, source: str) -> list:
     return [
         record.getMessage()
@@ -601,10 +640,12 @@ async def test_every_text_search_reports_how_similar_its_hits_are(stack):
         for _, _, value in reported
     ]
     assert [value for _, _, value in reported] == pytest.approx(
-        [0.6465, 0.6497, 0.5196, 0.6627, 0.5334], abs=1e-3
+        [0.6465, 0.6497, 0.5196, 0.6627, 0.5334], abs=SCORE_REPEATABILITY
     )
     # The notes are ranked by their text too, so their score is not it.
-    assert notes["results"][0]["relevance_score"] == pytest.approx(0.6864, abs=1e-3)
+    assert notes["results"][0]["relevance_score"] == pytest.approx(
+        0.6864, abs=SCORE_REPEATABILITY
+    )
     assert [
         sorted(key for key in hit["metadata"] if key.endswith("features"))
         for hit in code["results"]
@@ -630,18 +671,21 @@ async def test_a_notes_query_merges_the_notes_and_the_code_most_similar_first(st
         "top2",
         "document_agent",
     )
-    assert _without_gateway(reply) == {
-        **_today(notes),
-        "message": f"Found 4 results for '{NOTES_QUERY}'",
-        "results_count": 4,
-        "results": [
-            _tagged(port, "document", notes),
-            _tagged(web, "code", code),
-            _tagged(heap, "document", notes),
-            _tagged(sizing, "code", code),
-        ],
-        "searched_with": [{"source": "code", **code}],
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(notes),
+            "message": f"Found 4 results for '{NOTES_QUERY}'",
+            "results_count": 4,
+            "results": [
+                _tagged(port, "document", notes),
+                _tagged(web, "code", code),
+                _tagged(heap, "document", notes),
+                _tagged(sizing, "code", code),
+            ],
+            "searched_with": [{"source": "code", **code}],
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert _tagged_ids(reply["results"]) == [
         ("document", "both_port_notes"),
         ("code", WEB_SERVER),
@@ -669,18 +713,21 @@ async def test_a_code_query_puts_the_more_similar_notes_ahead_of_the_code(stack)
         "top2",
         "code_search_agent",
     )
-    assert _without_gateway(reply) == {
-        **_today(code),
-        "message": f"Found 4 results for '{CODE_QUERY}'",
-        "results_count": 4,
-        "results": [
-            _tagged(heap, "document", notes),
-            _tagged(sizing, "code", code),
-            _tagged(port, "document", notes),
-            _tagged(web, "code", code),
-        ],
-        "searched_with": [{"source": "document", **notes}],
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(code),
+            "message": f"Found 4 results for '{CODE_QUERY}'",
+            "results_count": 4,
+            "results": [
+                _tagged(heap, "document", notes),
+                _tagged(sizing, "code", code),
+                _tagged(port, "document", notes),
+                _tagged(web, "code", code),
+            ],
+            "searched_with": [{"source": "document", **notes}],
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert _tagged_ids(reply["results"]) == [
         ("document", "both_heap_notes"),
         ("code", VESPA_SIZING),
@@ -740,23 +787,26 @@ async def test_the_more_similar_code_leads_the_notes_beside_the_wiki(
     (tide,) = notes["results"]
     gauge, crane = code["results"]
     assert set(reply) == NOTES_MERGED_KEYS | {"wiki"}
-    assert _without_gateway(reply) == {
-        **_today(notes),
-        "message": f"Found 3 results for '{ALL_NOTES_QUERY}'",
-        "results_count": 3,
-        "results": [
-            _tagged(gauge, "code", code),
-            _tagged(tide, "document", notes),
-            _tagged(crane, "code", code),
-        ],
-        "searched_with": [{"source": "code", **code}],
-        "wiki": {
-            "agent": "wiki_search_agent",
-            "profile": WIKI_PROFILE,
-            "results": wiki["results"],
-            "results_count": 0,
-        },
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(notes),
+            "message": f"Found 3 results for '{ALL_NOTES_QUERY}'",
+            "results_count": 3,
+            "results": [
+                _tagged(gauge, "code", code),
+                _tagged(tide, "document", notes),
+                _tagged(crane, "code", code),
+            ],
+            "searched_with": [{"source": "code", **code}],
+            "wiki": {
+                "agent": "wiki_search_agent",
+                "profile": WIKI_PROFILE,
+                "results": wiki["results"],
+                "results_count": 0,
+            },
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert _tagged_ids(reply["results"]) == [
         ("code", TIDE_GAUGE),
         ("document", "all_tide_notes"),
@@ -788,18 +838,21 @@ async def test_code_the_router_binds_is_searched_with_the_notes(stack):
         "bound",
         "code_search_agent",
     )
-    assert _without_gateway(reply) == {
-        **_today(code),
-        "message": f"Found 4 results for '{BOUND_CODE_QUERY}'",
-        "results_count": 4,
-        "results": [
-            _tagged(sizing, "code", code),
-            _tagged(heap, "document", notes),
-            _tagged(port, "document", notes),
-            _tagged(web, "code", code),
-        ],
-        "searched_with": [{"source": "document", **notes}],
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(code),
+            "message": f"Found 4 results for '{BOUND_CODE_QUERY}'",
+            "results_count": 4,
+            "results": [
+                _tagged(sizing, "code", code),
+                _tagged(heap, "document", notes),
+                _tagged(port, "document", notes),
+                _tagged(web, "code", code),
+            ],
+            "searched_with": [{"source": "document", **notes}],
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert sorted(dispatcher.searches) == [
         (BOTH, "code", "code_search_agent", 10),
         (BOTH, "document", "document_agent", 10),
@@ -825,7 +878,10 @@ async def test_a_failed_notes_search_beside_bound_code_leaves_the_code(stack):
         f"InferenceServiceUnavailableError: {NOTES_SERVICE} at {dead} did not "
         "answer: ConnectionError",
     )
-    assert _without_gateway(reply) == {**_today(code), "searched_with": [paired]}
+    assert _without_gateway(reply) == _served(
+        {**_today(code), "searched_with": [paired]}
+    )
+    assert reply["results"] == _own_searches_hits(reply)
 
 
 async def test_notes_the_router_binds_are_searched_alone(stack):
@@ -840,7 +896,8 @@ async def test_notes_the_router_binds_are_searched_alone(stack):
         "bound",
         "document_agent",
     )
-    assert _without_gateway(reply) == _today(notes)
+    assert _without_gateway(reply) == _served(_today(notes))
+    assert reply["results"] == _own_searches_hits(reply)
     assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
     assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
 
@@ -857,7 +914,8 @@ async def test_a_tenant_serving_only_code_gets_the_code_reply_alone(stack):
         "single_source",
         "code_search_agent",
     )
-    assert _without_gateway(reply) == _today(code)
+    assert _without_gateway(reply) == _served(_today(code))
+    assert reply["results"] == _own_searches_hits(reply)
     assert _code_ids(reply["results"]) == [VESPA_SIZING, WEB_SERVER]
     assert dispatcher.searches == [(CODE_ONLY, "code", "code_search_agent", 10)]
 
@@ -874,7 +932,8 @@ async def test_a_tenant_serving_only_notes_gets_the_notes_reply_alone(stack):
         "single_source",
         "document_agent",
     )
-    assert _without_gateway(reply) == _today(notes)
+    assert _without_gateway(reply) == _served(_today(notes))
+    assert reply["results"] == _own_searches_hits(reply)
     assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
     assert dispatcher.searches == [(NOTES_ONLY, "document", "document_agent", 10)]
 
@@ -896,10 +955,13 @@ async def test_a_failed_code_search_leaves_the_notes_and_names_the_code(stack, c
         "InferenceServiceUnavailableError"
     )
     assert set(reply) == NOTES_MERGED_KEYS
-    assert _without_gateway(reply) == {
-        **_today(notes),
-        "searched_with": [{"source": "code", "degraded": reason}],
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(notes),
+            "searched_with": [{"source": "code", "degraded": reason}],
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert _beside_warnings(caplog, "code") == [
         f"Code search beside the routed source degraded for tenant {BOTH}: {reason}"
     ]
@@ -921,12 +983,18 @@ async def test_a_notes_search_past_its_budget_leaves_the_code_and_names_the_note
         reply = await dispatcher._execute_gateway_task(CODE_QUERY, {}, BOTH)
         elapsed = time.perf_counter() - started
 
-    assert _without_gateway(reply) == {
-        **_today(code),
-        "searched_with": [
-            {"source": "document", "degraded": "document search timed out after 2 s"}
-        ],
-    }
+    assert _without_gateway(reply) == _served(
+        {
+            **_today(code),
+            "searched_with": [
+                {
+                    "source": "document",
+                    "degraded": "document search timed out after 2 s",
+                }
+            ],
+        }
+    )
+    assert reply["results"] == _own_searches_hits(reply)
     assert budget_s <= elapsed < budget_s + 1.5, (
         f"a {budget_s}s notes budget returned in {elapsed:.2f}s"
     )
@@ -1115,7 +1183,7 @@ async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack)
     expected, expected_scores = _split_scores([merged[t] for t in tenants])
     assert answered == expected
     assert len(scores) == 2 * sum(len(hits) for hits in answered)
-    assert scores == pytest.approx(expected_scores, abs=1e-3)
+    assert scores == pytest.approx(expected_scores, abs=SCORE_REPEATABILITY)
     assert [_tagged_ids(reply["results"]) for reply in replies] == [
         [
             ("document", "both_port_notes"),
@@ -1396,12 +1464,14 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
         4,
         f"Found 4 results for '{PORT_COMPARISON}'",
     )
-    assert reply["results"] == [
-        _tagged(port_code["results"][1], "code", port_code),
-        _tagged(notes["results"][0], "document", notes),
-        _tagged(port_code["results"][0], "code", port_code),
-        _tagged(notes["results"][1], "document", notes),
-    ]
+    assert reply["results"] == _served(
+        [
+            _tagged(port_code["results"][1], "code", port_code),
+            _tagged(notes["results"][0], "document", notes),
+            _tagged(port_code["results"][0], "code", port_code),
+            _tagged(notes["results"][1], "document", notes),
+        ]
+    )
 
 
 async def test_a_plan_with_no_further_search_replies_with_the_first_search(stack):
@@ -1415,14 +1485,23 @@ async def test_a_plan_with_no_further_search_replies_with_the_first_search(stack
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
     assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
-    assert {k: v for k, v in _without_gateway(reply).items() if k != "span_id"} == {
-        **{k: v for k, v in _today(notes).items() if k != "span_id"},
-        "downstream_result": reply["downstream_result"],
-        "message": f"Found 2 results for '{PORT_COMPARISON}'",
-        "results": [_tagged(hit, "document", reply) for hit in notes["results"]],
-        "plan": {"status": "planned", "wants": "list", "searches": [], "refused": []},
-    }
-    assert reply["downstream_result"]["results"] == notes["results"]
+    assert {
+        k: v for k, v in _without_gateway(reply).items() if k != "span_id"
+    } == _served(
+        {
+            **{k: v for k, v in _today(notes).items() if k != "span_id"},
+            "downstream_result": reply["downstream_result"],
+            "message": f"Found 2 results for '{PORT_COMPARISON}'",
+            "results": [_tagged(hit, "document", reply) for hit in notes["results"]],
+            "plan": {
+                "status": "planned",
+                "wants": "list",
+                "searches": [],
+                "refused": [],
+            },
+        }
+    )
+    assert reply["downstream_result"]["results"] == _served(notes["results"])
 
 
 async def test_a_planned_search_in_a_source_the_tenant_lacks_is_refused(stack):
@@ -1501,12 +1580,16 @@ async def test_a_plan_the_planner_cannot_give_leaves_the_first_search_and_says_w
             reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
     assert _planned(reply) == ("complex", "bound", "several", "search_plan_agent")
-    assert {k: v for k, v in _without_gateway(reply).items() if k != "span_id"} == {
-        **{k: v for k, v in _today(notes).items() if k != "span_id"},
-        "downstream_result": reply["downstream_result"],
-        "plan": {"status": "unavailable", "reason": reason},
-    }
-    assert reply["results"] == notes["results"]
+    assert {
+        k: v for k, v in _without_gateway(reply).items() if k != "span_id"
+    } == _served(
+        {
+            **{k: v for k, v in _today(notes).items() if k != "span_id"},
+            "downstream_result": reply["downstream_result"],
+            "plan": {"status": "unavailable", "reason": reason},
+        }
+    )
+    assert reply["results"] == _served(notes["results"])
     assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
     assert _plan_warnings(caplog) == [
         f"Search plan unavailable for tenant {BOTH}; replying with the first "
