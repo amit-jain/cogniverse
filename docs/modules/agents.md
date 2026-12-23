@@ -2662,7 +2662,7 @@ for doc in result.results:
 
 **Location:** `libs/agents/cogniverse_agents/image_search_agent.py`
 
-Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none.
+Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none. Deployed means a registry row has landed, read from the dispatcher's `DeployedSchemaNames.registered` (core module). A dispatched search runs in an `ImageSearchAgent.process` span that records the query text (empty for a photo query), its hits and `modality` `image` (`record_search_io_on_current_span`).
 
 ```mermaid
 flowchart LR
@@ -2963,6 +2963,10 @@ The dispatcher searches the tenant's deployed audio profile
 (`audio_search_target`): the only audio-type profile whose schema the tenant
 has deployed, else `backend.default_profiles.audio` among several
 (`select_type_profile`); a tenant with none deployed gets a no-content answer.
+Deployed means a registry row has landed, read from the dispatcher's
+`DeployedSchemaNames.registered` (core module). A dispatched search runs in an
+`AudioAnalysisAgent.process` span that records the query, its hits and
+`modality` `audio` (`record_search_io_on_current_span`).
 `AudioAnalysisDeps` carries that `audio_profile`, its
 `audio_schema`, the `acoustic_service` that embeds its `acoustic_embedding`
 field (`clap_embed` or `vllm_omni_embed`) and that service's

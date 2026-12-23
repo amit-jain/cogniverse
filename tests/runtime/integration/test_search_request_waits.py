@@ -121,6 +121,32 @@ def _document_target(agent) -> tuple:
     return (deps.visual_profile, deps.text_profile, deps.deployed_document_schemas)
 
 
+# ((photo profile, schema), (audio profile, schema, acoustic service)) of each
+# tenant's photo and audio searches; None for a kind it has deployed nothing of.
+MEDIA_TARGET = {
+    ALPHA: (
+        (IMAGE_PROFILE, _schema(IMAGE_PROFILE)),
+        (
+            AUDIO_PROFILE,
+            _schema(AUDIO_PROFILE),
+            _PROFILES[AUDIO_PROFILE]["inference_services"]["acoustic_embedding"],
+        ),
+    ),
+    BETA: (None, None),
+}
+
+
+async def _media_target(dispatcher: AgentDispatcher, tenant_id: str) -> tuple:
+    photo = await dispatcher._photo_search_agent(tenant_id)
+    audio = await dispatcher._audio_search_agent(tenant_id)
+    return (
+        None if photo is None else (photo._image_profile, photo._image_schema),
+        None
+        if audio is None
+        else (audio._audio_profile, audio._audio_schema, audio._acoustic_service),
+    )
+
+
 def _sources(profiles) -> tuple:
     """The sources ``profiles`` are searched in, in router order."""
     types = {_PROFILES[name]["type"] for name in profiles}
@@ -828,30 +854,41 @@ async def test_a_document_search_is_targeted_from_the_held_schemas(stack, reads)
 
 
 async def test_a_schema_still_activating_is_a_source_and_is_not_searched(stack):
-    """The tenant's page schema is being activated: its row has not landed.
-    It counts toward the tenant's sources, and a document search does not
-    name it, since Vespa rejects a query naming a schema it does not serve."""
+    """The tenant's page, photo and audio schemas are being activated: their
+    rows have not landed. They count toward the tenant's sources, and no
+    search names them, since Vespa rejects a query naming a schema it does
+    not serve."""
     dispatcher = _dispatcher(stack)
     intents = SchemaDeploymentIntents(stack.config_manager.store)
-    registration = {
-        **stack.registration(BETA, PAGE_PROFILE),
-        "config": {},
-        "deployment_time": "2026-12-01T00:00:00+00:00",
-    }
+    activating = (PAGE_PROFILE, IMAGE_PROFILE, AUDIO_PROFILE)
+    registrations = [
+        {
+            **stack.registration(BETA, profile),
+            "config": {},
+            "deployment_time": "2026-12-01T00:00:00+00:00",
+        }
+        for profile in activating
+    ]
 
-    intents.prepare(registration, grace_s=600)
+    for registration in registrations:
+        intents.prepare(registration, grace_s=600)
     try:
         names = await asyncio.to_thread(dispatcher._deployed_schema_names.names, BETA)
+        sources = await asyncio.to_thread(dispatcher._served_sources, BETA)
         agent = await dispatcher._document_search_agent(BETA)
+        media = await _media_target(dispatcher, BETA)
     finally:
-        intents.delete(registration["full_schema_name"])
+        for registration in registrations:
+            intents.delete(registration["full_schema_name"])
         dispatcher._deployed_schema_names.invalidate(BETA)
 
     assert (names, names.registered) == (
-        frozenset({_schema(TEXT_PROFILE), _schema(PAGE_PROFILE)}),
+        frozenset(_schema(profile) for profile in (TEXT_PROFILE, *activating)),
         frozenset({_schema(TEXT_PROFILE)}),
     )
+    assert sources == ("image", "audio", "document")
     assert _document_target(agent) == DOCUMENT_TARGET[BETA]
+    assert media == MEDIA_TARGET[BETA]
 
 
 async def test_concurrent_document_searches_share_one_read_a_tenant(stack, reads):
@@ -940,3 +977,124 @@ async def test_a_document_search_fails_when_the_registry_cannot_be_read(stack, r
         DOCUMENT_TARGET[ALPHA],
         DOCUMENT_TARGET[ALPHA],
     )
+
+
+async def test_photo_and_audio_searches_are_targeted_from_the_held_schemas(
+    stack, reads
+):
+    dispatcher = _dispatcher(stack)
+
+    first = await _media_target(dispatcher, ALPHA)
+    cold_reads = reads.lookups()
+    reads.clear()
+    began = time.monotonic()
+    later = [await _media_target(dispatcher, ALPHA) for _ in range(10)]
+    warm_s = (time.monotonic() - began) / 10
+    warm_reads = reads.lookups()
+    other = await _media_target(dispatcher, BETA)
+
+    print(f"TIMING photo and audio agents: {warm_s:.4f}s a pair of builds")
+    assert 10 * warm_s < DEPLOYED_SCHEMAS_REFRESH_S
+    assert [first, *later] == [MEDIA_TARGET[ALPHA]] * 11
+    assert (cold_reads, warm_reads) == (ONE_LOOKUP, NO_LOOKUP)
+    assert other == MEDIA_TARGET[BETA]
+    assert reads.lookups() == ONE_LOOKUP
+    assert reads.lookup_tenants() == [BETA]
+
+
+async def test_concurrent_photo_and_audio_builds_share_one_read_a_tenant(stack, reads):
+    """Every photo and audio build of both tenants is waiting on its
+    tenant's deployed schemas while the first registry read of each is held;
+    each tenant's builds then share that one lookup and get their own
+    tenant's targets."""
+    entered: list = []
+    release = threading.Event()
+
+    class _Entered(DeployedSchemaNames):
+        def names(self, tenant_id):
+            entered.append(tenant_id)
+            return super().names(tenant_id)
+
+    dispatcher = _dispatcher(stack)
+    dispatcher._deployed_schema_names = _Entered(stack.config_manager)
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=4 * CONCURRENT)
+    )
+    reads.before = lambda method, service: (
+        release.wait(timeout=60) if service == SCHEMA_REGISTRY_SERVICE else None
+    )
+
+    async def target(build) -> tuple:
+        agent = await build
+        if agent is None:
+            return None
+        if hasattr(agent, "_image_profile"):
+            return (agent._image_profile, agent._image_schema)
+        return (agent._audio_profile, agent._audio_schema, agent._acoustic_service)
+
+    builds = [
+        asyncio.ensure_future(target(build(tenant_id)))
+        for _ in range(CONCURRENT // 2)
+        for tenant_id in (ALPHA, BETA)
+        for build in (dispatcher._photo_search_agent, dispatcher._audio_search_agent)
+    ]
+    try:
+        deadline = time.monotonic() + 30
+        while len(entered) < 2 * CONCURRENT and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        held = (reads.lookups(), [build.done() for build in builds])
+    finally:
+        release.set()
+    targets = await asyncio.gather(*builds)
+
+    assert sorted(entered) == sorted([ALPHA, BETA] * CONCURRENT)
+    assert held == (
+        Counter({("list_configs", SCHEMA_REGISTRY_SERVICE): 2}),
+        [False] * (2 * CONCURRENT),
+    )
+    assert targets == [*MEDIA_TARGET[ALPHA], *MEDIA_TARGET[BETA]] * (CONCURRENT // 2)
+    assert reads.lookups() == Counter({key: 2 for key in ONE_LOOKUP})
+    assert sorted(reads.lookup_tenants()) == [ALPHA, BETA]
+
+
+async def test_photo_and_audio_searches_follow_the_registry_and_fail_with_it(
+    stack, reads
+):
+    """A photo or audio schema this process registers or withdraws is
+    searched or dropped by the next request; a registry that cannot be read
+    fails the search instead of answering that the tenant has no content."""
+    dispatcher = _dispatcher(stack)
+
+    def registry_down(method: str, service: str) -> None:
+        if service == SCHEMA_REGISTRY_SERVICE:
+            raise ConnectionError("config store unreachable")
+
+    before = await _media_target(dispatcher, BETA)
+    try:
+        for profile in (IMAGE_PROFILE, AUDIO_PROFILE):
+            stack.register(BETA, profile)
+        registered = await _media_target(dispatcher, BETA)
+        for profile in (IMAGE_PROFILE, AUDIO_PROFILE):
+            stack.unregister(BETA, profile)
+        withdrawn = await _media_target(dispatcher, BETA)
+    finally:
+        for profile in (IMAGE_PROFILE, AUDIO_PROFILE):
+            stack.unregister(BETA, profile)
+    dispatcher._deployed_schema_names.invalidate(ALPHA)
+    reads.before = registry_down
+    with pytest.raises(RegistryStorageError) as photo:
+        await dispatcher._execute_image_search_task("a lighthouse", ALPHA, 5)
+    with pytest.raises(RegistryStorageError) as audio:
+        await dispatcher._execute_audio_search_task("a foghorn", ALPHA, 5)
+
+    unreadable = (
+        f"Cannot read deployed schemas for tenant '{ALPHA}': ConnectionError: "
+        "config store unreachable"
+    )
+    assert (before, registered, withdrawn) == (
+        MEDIA_TARGET[BETA],
+        MEDIA_TARGET[ALPHA],
+        MEDIA_TARGET[BETA],
+    )
+    assert (str(photo.value), str(audio.value)) == (unreadable, unreadable)

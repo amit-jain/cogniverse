@@ -126,7 +126,7 @@ def _registry_unreadable(dispatcher: AgentDispatcher, monkeypatch) -> None:
     monkeypatch.setattr(store, "list_configs", unreadable)
 
 
-# The dispatcher asks which of these the tenant has deployed, in this order.
+# The schemas of the shipped photo profiles.
 _SHIPPED_PHOTO_SCHEMAS = [
     profile["schema_name"]
     for profile in json.loads(Path("configs/config.json").read_text())["backend"][
@@ -805,11 +805,12 @@ class TestModalitySearchDispatchSerialization:
         from cogniverse_agents.image_search_agent import ImageResult
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            *_SHIPPED_PHOTO_SCHEMAS,
         )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
         stub = MagicMock()
         stub.search_images = AsyncMock(
             return_value=[ImageResult(image_id="img1", image_url="http://x/1.jpg")]
@@ -837,9 +838,7 @@ class TestModalitySearchDispatchSerialization:
             "image_embeddinggemma2_sv",
             "image_embeddinggemma2_sv",
         )
-        assert backend.schema_exists.call_args_list == [
-            call(schema, "acme:prod") for schema in _SHIPPED_PHOTO_SCHEMAS
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -859,12 +858,10 @@ class TestModalitySearchDispatchSerialization:
             )
         )
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema == "image_colpali_mv"
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "image_colpali_mv",
         )
         real_agent = image_search_agent.ImageSearchAgent
 
@@ -956,11 +953,7 @@ class TestModalitySearchDispatchSerialization:
         self, dispatcher, monkeypatch
     ):
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=False)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
 
         def _must_not_build(*a, **k):
             raise AssertionError("image agent must not be built without a schema")
@@ -972,9 +965,7 @@ class TestModalitySearchDispatchSerialization:
 
         result = await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
 
-        assert backend.schema_exists.call_args_list == [
-            call(schema, "acme:prod") for schema in _SHIPPED_PHOTO_SCHEMAS
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
         assert result == {
             "status": "success",
             "agent": "image_search_agent",
@@ -989,13 +980,7 @@ class TestModalitySearchDispatchSerialization:
         self, dispatcher, monkeypatch
     ):
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=RuntimeError("schema registry unavailable")
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        _registry_unreadable(dispatcher, monkeypatch)
 
         def _must_not_build(*a, **k):
             raise AssertionError("image agent must not be built when lookup fails")
@@ -1005,8 +990,13 @@ class TestModalitySearchDispatchSerialization:
             _must_not_build,
         )
 
-        with pytest.raises(RuntimeError, match="^schema registry unavailable$"):
+        with pytest.raises(RegistryStorageError) as failure:
             await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
+
+        assert str(failure.value) == (
+            "Cannot read deployed schemas for tenant 'acme:prod': RuntimeError: "
+            "schema registry unavailable"
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -1019,13 +1009,12 @@ class TestModalitySearchDispatchSerialization:
         )
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema == "audio_clap_embeddinggemma2"
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "audio_clap_embeddinggemma2",
         )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
         stub = MagicMock()
         stub.search_audio = AsyncMock(
             return_value=[AudioResult(audio_id="aud1", audio_url="http://x/1.mp3")]
@@ -1043,11 +1032,7 @@ class TestModalitySearchDispatchSerialization:
 
         result = await dispatcher._execute_audio_search_task("speech", "acme:prod", 5)
 
-        assert backend.schema_exists.call_args_list == [
-            call("audio_content", "acme:prod"),
-            call("audio_clap_embeddinggemma2", "acme:prod"),
-            call("audio_embeddinggemma2", "acme:prod"),
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
         deps = captured["deps"]
         assert isinstance(deps, AudioAnalysisDeps)
         assert deps.backend_type == "vespa"
@@ -1074,12 +1059,10 @@ class TestModalitySearchDispatchSerialization:
         from cogniverse_agents.audio_analysis_agent import AudioResult
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant: schema == "audio_embeddinggemma2"
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "audio_embeddinggemma2",
         )
         stub = MagicMock()
         stub.search_audio = AsyncMock(
@@ -1122,11 +1105,7 @@ class TestModalitySearchDispatchSerialization:
         audio has no audio schema, and a query for it is a real
         no-content answer, not a Vespa error."""
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=False)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        registry_reads = _registry_reads(dispatcher, monkeypatch)
 
         def _must_not_build(*a, **k):
             raise AssertionError("audio agent must not be built without a schema")
@@ -1138,11 +1117,7 @@ class TestModalitySearchDispatchSerialization:
 
         result = await dispatcher._execute_audio_search_task("speech", "acme:prod", 5)
 
-        assert backend.schema_exists.call_args_list == [
-            call("audio_content", "acme:prod"),
-            call("audio_clap_embeddinggemma2", "acme:prod"),
-            call("audio_embeddinggemma2", "acme:prod"),
-        ]
+        assert registry_reads == [("list_configs", "acme:prod")]
         assert result == {
             "status": "success",
             "agent": "audio_analysis_agent",
@@ -1158,13 +1133,7 @@ class TestModalitySearchDispatchSerialization:
     ):
         """A registry outage is not "no audio content": it must surface."""
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(
-            side_effect=RuntimeError("schema registry unavailable")
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        _registry_unreadable(dispatcher, monkeypatch)
 
         def _must_not_build(*a, **k):
             raise AssertionError("audio agent must not be built when lookup fails")
@@ -1174,8 +1143,13 @@ class TestModalitySearchDispatchSerialization:
             _must_not_build,
         )
 
-        with pytest.raises(RuntimeError, match="^schema registry unavailable$"):
+        with pytest.raises(RegistryStorageError) as failure:
             await dispatcher._execute_audio_search_task("speech", "acme:prod", 5)
+
+        assert str(failure.value) == (
+            "Cannot read deployed schemas for tenant 'acme:prod': RuntimeError: "
+            "schema registry unavailable"
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -1623,10 +1597,13 @@ class TestStreamingAgentConstruction:
             lambda self: None,
             raising=False,
         )
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            *_SHIPPED_PHOTO_SCHEMAS,
+            "audio_content",
+            "audio_clap_embeddinggemma2",
+            "audio_embeddinggemma2",
         )
         _deploy(
             dispatcher,
@@ -1696,11 +1673,6 @@ class TestStreamingAgentConstruction:
         from cogniverse_runtime.agent_dispatcher import NothingToSearch
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=False)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
         entry = MagicMock()
         entry.capabilities = ["image_search"]
         dispatcher._registry.get_agent.return_value = entry
@@ -1725,11 +1697,6 @@ class TestStreamingAgentConstruction:
         from cogniverse_runtime.agent_dispatcher import NothingToSearch
 
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=False)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
         entry = MagicMock()
         entry.capabilities = ["audio_analysis"]
         dispatcher._registry.get_agent.return_value = entry
@@ -2248,13 +2215,11 @@ class TestAudioTextSearchBackendContract:
             "cogniverse_agents.audio_analysis_agent.AudioAnalysisAgent._get_backend",
             lambda self: search_backend,
         )
-        tenant_backend = MagicMock()
-        tenant_backend.schema_exists = MagicMock(
-            side_effect=lambda schema, tenant_id: schema != "audio_embeddinggemma2"
-        )
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend",
-            lambda: tenant_backend,
+        _deploy(
+            dispatcher,
+            "acme:prod",
+            "audio_content",
+            "audio_clap_embeddinggemma2",
         )
         assert "clap_embed" not in (
             dispatcher._config_manager.get_system_config().inference_service_urls or {}

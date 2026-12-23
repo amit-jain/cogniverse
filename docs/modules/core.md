@@ -726,8 +726,8 @@ another process deploys or deletes is in or out of it within
 is the subset with a registry row; the rest are activations in flight, which
 Vespa does not serve yet. `reader.registered(tenant_id)` returns that subset.
 The runtime's `AgentDispatcher` holds one reader and answers a gateway
-request's served sources from `names` and a document search's schemas from
-`registered`.
+request's served sources from `names` and a document, image or audio search's
+schemas from `registered`.
 
 ```python
 from cogniverse_core.registries.schema_registry import tenant_deployed_schema_names

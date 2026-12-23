@@ -5460,15 +5460,16 @@ class AgentDispatcher:
         (``image_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        images has no image schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        images has no image schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.image_search_agent import (
             ImageSearchAgent,
             ImageSearchDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5477,12 +5478,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            image_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = image_search_target(backend_config, registered.__contains__)
         if target is None:
             return None
 
@@ -5526,10 +5525,17 @@ class AgentDispatcher:
         import base64
         import binascii
 
+        from cogniverse_agents.image_search_agent import ImageSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._photo_search_agent(tenant_id)
         if agent is None:
             return self._no_photos_reply(tenant_id)
 
+        image_bytes = None
         if image_b64:
             try:
                 image_bytes = base64.b64decode(image_b64, validate=True)
@@ -5537,11 +5543,31 @@ class AgentDispatcher:
                 raise ValueError(
                     f"media_content_b64 is not valid base64: {exc}"
                 ) from exc
-            results = await agent.search_by_image(image_bytes, limit=top_k)
-            message = f"Found {len(results)} images matching the supplied image"
-        else:
-            results = await agent.search_images(query=query, limit=top_k)
-            message = f"Found {len(results)} images for '{query}'"
+        # A photo query searches no text, so its span records none.
+        searched_text = "" if image_bytes is not None else query
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            ImageSearchInput(query=searched_text, limit=top_k, tenant_id=tenant_id)
+        ):
+            if image_bytes is not None:
+                results = await agent.search_by_image(image_bytes, limit=top_k)
+                message = f"Found {len(results)} images matching the supplied image"
+            else:
+                results = await agent.search_images(query=query, limit=top_k)
+                message = f"Found {len(results)} images for '{query}'"
+            record_search_io_on_current_span(
+                searched_text,
+                [
+                    {
+                        "document_id": result.image_id,
+                        "score": result.relevance_score,
+                        "content": result.description or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "image",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
@@ -5567,15 +5593,16 @@ class AgentDispatcher:
         (``audio_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        audio has no audio schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        audio has no audio schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.audio_analysis_agent import (
             AudioAnalysisAgent,
             AudioAnalysisDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5584,12 +5611,13 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            audio_search_target,
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
+        )
+        target = audio_search_target(
             backend_config,
             sys_cfg.inference_service_urls or {},
-            lambda schema: backend.schema_exists(schema, tenant_id),
+            registered.__contains__,
         )
         if target is None:
             return None
@@ -5617,11 +5645,34 @@ class AgentDispatcher:
     async def _execute_audio_search_task(
         self, query: str, tenant_id: str, top_k: int
     ) -> Dict[str, Any]:
+        from cogniverse_agents.audio_analysis_agent import AudioSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._audio_search_agent(tenant_id)
         if agent is None:
             return self._no_audio_reply(tenant_id)
 
-        results = await agent.search_audio(query=query, limit=top_k)
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            AudioSearchInput(query=query, limit=top_k, tenant_id=tenant_id)
+        ):
+            results = await agent.search_audio(query=query, limit=top_k)
+            record_search_io_on_current_span(
+                query,
+                [
+                    {
+                        "document_id": result.audio_id,
+                        "score": result.relevance_score,
+                        "content": result.transcript or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "audio",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
