@@ -35,7 +35,7 @@ from cogniverse_runtime.optimization_cli import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
-TEACHER_MODEL = "Qwen/Qwen3-14B-AWQ"
+TEACHER_MODEL = "RedHatAI/Qwen3.8-27B-INT4"
 QUERY = "What are the people doing behind the car at the beginning of the video?"
 RECORDED_ENTITIES = [
     {"text": "people", "type": "PERSON"},

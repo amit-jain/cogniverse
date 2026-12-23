@@ -342,8 +342,8 @@ _IMAGE_PART = {
 
 
 class TestImageBearingCallsStayOnTheMultimodalStudent:
-    """The teacher is a text-only model (Qwen3-14B-AWQ answers 400
-    "is not a multimodal model" to any image part), so a routed call that
+    """The teacher is served text-only (it refuses any image part), so a
+    routed call that
     carries an image part enters on the vision entry and the student answers
     it for every tier; the same tenant's text-only call still reaches the
     teacher."""

@@ -188,7 +188,7 @@ inference:
         cpu: "4"
         memory: "24Gi"
 
-  # Qwen3 14B at AWQ-INT4 needs ~9.29 GiB of weights before any KV cache.
+  # Qwen3.8 27B at INT4 holds 17.98 GiB before any KV cache.
   # On demand: a teacher run (argo.optimization.teacherRun) stops the
   # paused services for room and starts it for the run's duration.
   vllm_llm_teacher:
@@ -199,26 +199,33 @@ inference:
     imagesByDevice: *vllmRocmImage
     extraArgs:
       - "--max-model-len"
-      - "4096"
+      - "16384"
       - "--enforce-eager"
-      # 0.20 = 19.2 GiB against the 96 GiB pool: 9.3 GiB of AWQ weights
-      # plus activation and a 4096-token cache at max-num-seqs 1. vLLM
-      # charges this budget against its own process only.
+      # 0.22 = 21.1 GiB against the 96 GiB pool: 17.98 GiB of weights and
+      # runtime, 1.3 GiB of activations and a 27,781-token cache at
+      # max-num-seqs 1. At 0.20 no cache block is left. vLLM charges this
+      # budget against its own process only.
       - "--gpu-memory-utilization"
-      - "0.20"
+      - "0.22"
       - "--max-num-seqs"
       - "1"
       - "--reasoning-parser"
       - "qwen3"
-    # Eager mode, like the student: a new prompt length is a new GEMM shape.
+      # Text only: the vision tower's processor cache stays empty.
+      - "--limit-mm-per-prompt"
+      - '{"image":0,"video":0}'
+      # The model's own multi-token-prediction head drafts two tokens.
+      - "--speculative-config"
+      - '{"method":"mtp","num_speculative_tokens":2}'
+    # Eager mode: a new prompt length is a new GEMM shape.
     tunableOpTuning: false
     resources:
       limits:
         cpu: "4"
-        memory: "20Gi"
+        memory: "24Gi"
       requests:
         cpu: "4"
-        memory: "20Gi"
+        memory: "24Gi"
 
   # Gemma 4 12B at AWQ-INT4: writes answers and describes each 30-second
   # chunk of the default video profile. It holds the pool reservation

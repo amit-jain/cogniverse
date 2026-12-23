@@ -78,7 +78,7 @@ class _RecordingLM(dspy.BaseLM):
     """An LM that records the kwargs the adapter puts on the wire."""
 
     def __init__(self, completion: str = CONFORMING_COMPLETION):
-        super().__init__(model="openai/Qwen/Qwen3-14B-AWQ")
+        super().__init__(model="openai/RedHatAI/Qwen3.8-27B-INT4")
         self.completion = completion
         self.calls: list[dict[str, Any]] = []
 

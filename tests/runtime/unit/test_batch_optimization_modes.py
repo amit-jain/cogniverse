@@ -12660,7 +12660,9 @@ class TestTeacherEndpointReachability:
                 payload = _json.dumps(
                     {
                         "object": "list",
-                        "data": [{"id": "Qwen/Qwen3-14B-AWQ", "max_model_len": 4096}],
+                        "data": [
+                            {"id": "RedHatAI/Qwen3.8-27B-INT4", "max_model_len": 4096}
+                        ],
                     }
                 ).encode()
                 self.send_response(200)
@@ -12677,7 +12679,7 @@ class TestTeacherEndpointReachability:
         api_base = f"http://127.0.0.1:{server.server_address[1]}/v1"
         cfg = SimpleNamespace(
             resolve_teacher=lambda: LLMEndpointConfig(
-                model="openai/Qwen/Qwen3-14B-AWQ",
+                model="openai/RedHatAI/Qwen3.8-27B-INT4",
                 api_base=api_base,
                 api_key="placeholder-no-auth-needed",
                 max_tokens=2048,
@@ -12685,13 +12687,13 @@ class TestTeacherEndpointReachability:
         )
 
         try:
-            lm = teacher_lm_or_raise(cfg, probe=lambda url: "Qwen/Qwen3-14B-AWQ")
+            lm = teacher_lm_or_raise(cfg, probe=lambda url: "RedHatAI/Qwen3.8-27B-INT4")
             budget = lm.budget
         finally:
             server.shutdown()
 
         assert isinstance(lm, BudgetedLM)
-        assert lm.model == "openai/Qwen/Qwen3-14B-AWQ"
+        assert lm.model == "openai/RedHatAI/Qwen3.8-27B-INT4"
         assert lm.kwargs["max_tokens"] == 2048
         assert budget.context_window == 4096
         assert budget.reserved_output == 2048

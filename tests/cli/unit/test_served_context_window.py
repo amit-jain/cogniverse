@@ -70,7 +70,7 @@ def test_the_vllm_services_declare_the_windows_they_are_launched_with():
         "vllm_colpali": 4096,
         "denseon": None,
         "vllm_llm_student": 8192,
-        "vllm_llm_teacher": 4096,
+        "vllm_llm_teacher": 16384,
         "vllm_asr": 448,
     }
 
@@ -123,11 +123,11 @@ def test_the_teacher_launch_command_carries_the_window_and_nothing_else():
     assert _vllm_command(spec, port=8001) == (
         "vllm",
         "serve",
-        "Qwen/Qwen3-14B-AWQ",
+        "RedHatAI/Qwen3.8-27B-INT4",
         "--revision",
-        "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+        "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
         "--served-model-name",
-        "Qwen/Qwen3-14B-AWQ",
+        "RedHatAI/Qwen3.8-27B-INT4",
         "--host",
         "127.0.0.1",
         "--port",

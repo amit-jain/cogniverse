@@ -214,7 +214,7 @@ class _EmptyObjectLM(dspy.BaseLM):
     """
 
     def __init__(self):
-        super().__init__(model="openai/Qwen/Qwen3-14B-AWQ")
+        super().__init__(model="openai/RedHatAI/Qwen3.8-27B-INT4")
         self.calls = 0
 
     def __call__(self, prompt=None, messages=None, **kwargs):
@@ -463,7 +463,7 @@ class TestEntityExtractionModule:
         costs = {query: count(messages) for query, messages in prompts.items()}
         longest = max(costs, key=costs.get)
 
-        assert budget.input_budget == 2048
+        assert budget.input_budget == 14336
         assert (longest, costs[longest]) == (
             "Can you describe Michal Navratil’s diving maneuvers in detail "
             "from the provided video description?",

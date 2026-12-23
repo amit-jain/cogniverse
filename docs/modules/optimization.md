@@ -516,7 +516,7 @@ empty recorded label set raises. Before the bootstrap walk, `_sample_entity_self
 `create_sampling_dspy_lm(..., temperature=SELF_CONSISTENCY_TEMPERATURE,
 max_tokens=SELF_CONSISTENCY_MAX_TOKENS)` — an LM with the cache off and no seed, so each draw
 is an independent request. A sampled draw occasionally falls into a repetition loop that runs
-to the token limit and never closes its JSON: on the served teacher (Qwen3-14B-AWQ) about 1 in
+to the token limit and never closes its JSON: on Qwen3-14B-AWQ about 1 in
 100 draws of a query it reasons about word by word, while the longest answer that parsed over
 3,160 measured draws was 470 tokens. `SELF_CONSISTENCY_MAX_TOKENS` (1024) ends such a loop at
 half the teacher's completion budget. A draw whose answer does not parse
@@ -2068,7 +2068,7 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
     },
     "overrides": {
       "orchestrator_agent": {
-        "model": "openai/Qwen/Qwen3-14B-AWQ",
+        "model": "openai/RedHatAI/Qwen3.8-27B-INT4",
         "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
       }

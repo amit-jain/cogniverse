@@ -180,14 +180,14 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
         ),
         "vllm_llm_teacher": _spec(
             "vllm_llm_teacher",
-            "Qwen/Qwen3-14B-AWQ",
-            "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+            "RedHatAI/Qwen3.8-27B-INT4",
+            "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
             None,
             "H100",
             "A100-80GB",
             "L40S",
             requires_hf_token=True,
-            context_window=4096,
+            context_window=16384,
         ),
         "vllm_llm_pro": InferenceServiceSpec(
             name="vllm_llm_pro",

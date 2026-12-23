@@ -635,7 +635,7 @@ class TestAProPodServesProReasoning:
         llm_config = _rendered_config_json(docs)["llm_config"]
         assert llm_config["pro"] == PRO_ENDPOINT_CONFIG
         assert (llm_config["teacher"]["model"], llm_config["teacher"]["api_base"]) == (
-            "openai/Qwen/Qwen3-14B-AWQ",
+            "openai/RedHatAI/Qwen3.8-27B-INT4",
             "http://cogniverse-vllm-llm-teacher:8000/v1",
         )
         assert _pro_and_teacher_workloads(docs) == [
@@ -707,7 +707,7 @@ class TestAProPodServesProReasoning:
             (
                 ("inference.vllm_llm_teacher.replicaCount=1",),
                 (
-                    "openai/Qwen/Qwen3-14B-AWQ",
+                    "openai/RedHatAI/Qwen3.8-27B-INT4",
                     "http://cogniverse-vllm-llm-teacher:8000/v1",
                 ),
             ),
