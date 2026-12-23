@@ -186,10 +186,12 @@ export function wikiOf(state: unknown): WikiFacts | undefined {
   return degraded ? { degraded } : undefined;
 }
 
-/** Why a reply's hits are the routed search's alone: the reason the paired
- * source's search, which names that source, did not run. */
+/** What a reply's hits are missing: the reason of each search beside the
+ * routed one that did not run, which names its source. */
 export function searchedWithDegradedOf(state: unknown): string | undefined {
-  return text(record(record(record(state)?.result)?.searched_with)?.degraded);
+  const searched = record(record(state)?.result)?.searched_with;
+  if (!Array.isArray(searched)) return undefined;
+  return searched.flatMap((paired) => text(record(paired)?.degraded) ?? []).join('; ') || undefined;
 }
 
 /** The key points an answer agent (the summarizer) gave with its reply. */

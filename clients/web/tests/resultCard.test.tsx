@@ -323,6 +323,7 @@ const CODE_HIT = {
     source_title: 'serve_web_client',
   },
 };
+const AUDIO_LATE = 'audio search timed out after 4 s';
 const CODE_FAILED = "code search failed: EncoderUnavailableError: Query encoder for profile 'code_lateon_mv' is unavailable";
 
 /** A gateway reply for a notes search of a tenant that also serves code, as
@@ -350,7 +351,7 @@ function notesAndCodeState({ codeDegraded, codeSpan = CODE_SPAN }: { codeDegrade
         agent: 'gateway_agent',
         downstream_result: notes,
         gateway,
-        searched_with: { source: 'code', degraded: codeDegraded },
+        searched_with: [{ source: 'code', degraded: codeDegraded }],
       },
     };
   const code = {
@@ -379,7 +380,7 @@ function notesAndCodeState({ codeDegraded, codeSpan = CODE_SPAN }: { codeDegrade
       ],
       downstream_result: notes,
       gateway,
-      searched_with: { source: 'code', ...code },
+      searched_with: [{ source: 'code', ...code }],
     },
   };
 }
@@ -445,5 +446,12 @@ describe('notes and code merged into one list', () => {
     expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
     expect(titlesOf(panel)).toEqual(['Web Client Notes', 'Vespa Sizing Notes']);
     expect(alertsOf(panel)).toEqual([`Partial results: ${CODE_FAILED}.`]);
+  });
+
+  it('names every search beside the routed one that did not run', () => {
+    const state = notesAndCodeState({ codeDegraded: CODE_FAILED });
+    const result = state.result as { searched_with: unknown[] };
+    result.searched_with.push({ source: 'audio', degraded: AUDIO_LATE });
+    expect(alertsOf(renderPanel(state))).toEqual([`Partial results: ${CODE_FAILED}; ${AUDIO_LATE}.`]);
   });
 });

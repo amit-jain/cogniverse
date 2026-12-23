@@ -306,9 +306,9 @@ config_dict = config.to_dict()
   thresholds calibrated with it, and the steps adapter `(id, uri)`). `_ask_router` sends the router one
   request per query carrying the source question (when the router chooses the tenant's source) and the
   steps question, each under its own adapter. The router decides the source (`decide_source`): a top probability at
-  or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
+  or above `bind` binds that source (`bound`); otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
-  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
+  next-ranked source other than the wiki is searched beside it, and the documents are searched beside code whether or not it is bound (`sources_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
   router off or no calibrated source adapter (`router_off`), or the router unable to answer
   (`router_unavailable`, or `adapter_unavailable` on the service's 424 for either question's adapter), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
   sources; with no signal it is the tenant's first source at zero confidence, which goes to the
@@ -373,8 +373,9 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 **Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
 gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
 triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
-sources beside it that the tenant serves (`served_sources`): the paired source, which is the
-router's next-ranked source when the router did not bind the routed one, then the wiki.
+sources beside it that the tenant serves (`served_sources`): the paired sources, which are the
+router's next-ranked source when the router did not bind the routed one and the documents when the
+routed one is code, then the wiki.
 
 - A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
   the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search
@@ -382,7 +383,7 @@ router's next-ranked source when the router did not bind the routed one, then th
   overruns the budget leaves `{"degraded": "<source> search failed: <Type>: <message>"}` or
   `{"degraded": "<source> search timed out after <budget> s"}`, logged as a warning, and the routed
   hits unchanged.
-  - The paired source's reply is under `searched_with` as `{"source": "<source>", ...its reply}`, and
+  - Each paired source's reply is an entry of the `searched_with` list, `{"source": "<source>", ...its reply}`, and
     its hits are merged into the reply's (`fuse_hits`): searches whose hits carry a `similarity` to the
     query from the same embedding model (documents, code and the wiki on the shipped profiles) are one
     ranking, the most similar hit first; any other search is a ranking of its own, and rankings take
@@ -391,7 +392,7 @@ router's next-ranked source when the router did not bind the routed one, then th
     cite, stays behind the hit above it. An item a search returns twice (a long recording's transcript
     rows) appears once. `results` holds up to `top_k`, each hit tagged with `source` and the `span_id` of the
     search that returned it, and `results_count` and `message` (`Found N results for '<query>'`, or
-    `No results found for '<query>'`) count the merged list. A degraded paired search leaves the routed reply as it is, with `searched_with`
+    `No results found for '<query>'`) count the merged list. A degraded paired search adds no hits; its `searched_with` entry is
     `{"source": "<source>", "degraded": ...}`.
   - The wiki's top three hits are under `wiki`: `{"agent": "wiki_search_agent", "profile", "results",
     "results_count"}` in the search's own hit shape, or the degraded form. The wiki search beside the
@@ -401,16 +402,16 @@ router's next-ranked source when the router did not bind the routed one, then th
     the pages saved on purpose first, then filed replies, then the index page.
 
   The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
-  `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
+  `[<source>]`, then `Partial results: <reason>; <reason>.` for the degraded paired searches, then the wiki section;
   the wiki auto-file hook files a written answer only (`written.text` with the ids of the items it
   cites), never the listed hits. Before filing, the router service's base model is asked `SUPPORT_INSTRUCTION`
   (`SUPPORT_CRITERIA`, `SUPPORT_TEXT` in `router_vocabulary.py`) of each sentence beside each item it
   cites.
 - A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
-  is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
+  is `[<source>, <paired sources>, "wiki"]`, each only when served) and carries neither block.
 
 A query routed to the wiki, a query whose source the router bound for a tenant without a wiki, a
-tenant that serves neither the paired source nor a wiki, and an orchestrated query get the routed
+tenant that serves neither a paired source nor a wiki, and an orchestrated query get the routed
 reply alone.
 
 ---

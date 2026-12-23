@@ -4448,7 +4448,7 @@ class AgentDispatcher:
     ) -> Dict[str, Any]:
         """The gateway's reply for a query run on ``routed_to``, the agent of
         its routed source, with the sources searched beside it."""
-        from cogniverse_agents.gateway_agent import source_searched_beside
+        from cogniverse_agents.gateway_agent import sources_searched_beside
 
         conversation_history = context.get("conversation_history", [])
         enrichment = {
@@ -4462,10 +4462,13 @@ class AgentDispatcher:
             )
             if k in context
         }
-        second = source_searched_beside(
-            result.router_decision, result.router_probabilities
+        beside = await self._sources_beside(
+            result.modality,
+            tenant_id,
+            sources_searched_beside(
+                result.modality, result.router_decision, result.router_probabilities
+            ),
         )
-        beside = await self._sources_beside(result.modality, tenant_id, second)
         routed_modalities = getattr(result, "detected_modalities", None)
         modalities = (
             list(routed_modalities)
@@ -4511,9 +4514,7 @@ class AgentDispatcher:
             )
         else:
             downstream = await routed
-        return self._gateway_reply(
-            downstream, found, result.modality, second, query, top_k
-        )
+        return self._gateway_reply(downstream, found, result.modality, query, top_k)
 
     async def _execute_planned_search(
         self,
@@ -4574,9 +4575,11 @@ class AgentDispatcher:
             raise
         first = [(result.modality, {**final, "results": list(final["results"])})]
         typed = [(result.modality, final["downstream_result"])]
-        paired = final.get("searched_with")
-        if paired is not None and "degraded" not in paired:
-            typed.append((paired["source"], paired))
+        typed.extend(
+            (paired["source"], paired)
+            for paired in final.get("searched_with", ())
+            if "degraded" not in paired
+        )
         wiki = final.get("wiki")
         if isinstance(wiki, dict) and "degraded" not in wiki:
             first.append(("wiki", wiki))
@@ -4872,12 +4875,12 @@ class AgentDispatcher:
         }
 
     async def _sources_beside(
-        self, modality: str, tenant_id: str, second: Optional[str]
+        self, modality: str, tenant_id: str, paired: Tuple[str, ...]
     ) -> Tuple[str, ...]:
         """The sources a query routed to ``modality`` is also searched in:
-        ``second``, the router's next-ranked source, when the tenant serves
-        both, then the wiki when the tenant serves one. Empty for the wiki
-        itself and for a modality that is not a search source."""
+        each of ``paired`` the tenant serves, when it serves ``modality`` too,
+        then the wiki when the tenant serves one. Empty for the wiki itself
+        and for a modality that is not a search source."""
         from cogniverse_agents.gateway_agent import (
             RETRIEVAL_AGENT_OF_SOURCE,
             served_sources,
@@ -4888,8 +4891,9 @@ class AgentDispatcher:
         sources = await asyncio.to_thread(
             served_sources, self._config_manager, tenant_id
         )
-        paired = second if modality in sources else None
-        return tuple(source for source in (paired, "wiki") if source in sources)
+        if modality not in sources:
+            paired = ()
+        return tuple(source for source in (*paired, "wiki") if source in sources)
 
     async def _with_searches_beside(
         self,
@@ -4977,23 +4981,29 @@ class AgentDispatcher:
         downstream: Dict[str, Any],
         found: Dict[str, Dict[str, Any]],
         modality: str,
-        other: Optional[str],
         query: str,
         top_k: int,
     ) -> Dict[str, Any]:
         """The gateway's reply for a simple route: the downstream agent's
-        reply, its raw payload under ``downstream_result``. The search reply
-        of ``other``, the source searched beside the routed one, sits under
-        ``searched_with``, its hits merged into the reply's unless it
-        degraded; the wiki's top hits sit under ``wiki``."""
+        reply, its raw payload under ``downstream_result``. The reply of each
+        search in ``found`` other than the wiki's sits under
+        ``searched_with``, in the order searched, its hits merged into the
+        reply's unless it degraded; the wiki's top hits sit under ``wiki``."""
         final = dict(downstream)
         final["agent"] = "gateway_agent"
         final["downstream_result"] = downstream
-        paired = found.get(other) if other else None
-        if paired is not None:
-            final["searched_with"] = {"source": other, **paired}
-            if "degraded" not in paired:
-                hits = fuse_hits([(modality, downstream), (other, paired)], top_k)
+        paired = [
+            (source, reply) for source, reply in found.items() if source != "wiki"
+        ]
+        if paired:
+            final["searched_with"] = [
+                {"source": source, **reply} for source, reply in paired
+            ]
+            ran = [
+                (source, reply) for source, reply in paired if "degraded" not in reply
+            ]
+            if ran:
+                hits = fuse_hits([(modality, downstream), *ran], top_k)
                 final["results"] = hits
                 final["results_count"] = len(hits)
                 final["message"] = (

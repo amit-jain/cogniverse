@@ -21,7 +21,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
-from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
+from cogniverse_agents.gateway_agent import (
+    GatewayAgent,
+    GatewayDeps,
+    GatewayInput,
+    GatewayOutput,
+)
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry.config import (
     BatchExportConfig,
@@ -302,6 +307,122 @@ async def test_a_search_beside_past_its_budget_is_recorded_as_timed_out():
             "document_search_timed_out", "document search timed out after 0.05 s"
         )
     ]
+
+
+def _code_paired_with_audio(monkeypatch, audio):
+    """A dispatcher routing a code query whose next-ranked source is audio,
+    for a tenant serving code, documents and audio; its searches meet at a
+    barrier of three, then ``audio`` answers or raises for the audio one.
+    Returns it, the router's reply and the sources that met."""
+    monkeypatch.setattr(
+        "cogniverse_agents.gateway_agent.served_sources",
+        lambda config_manager, tenant_id: ("audio", "document", "code"),
+    )
+    dispatcher = AgentDispatcher(
+        agent_registry=MagicMock(),
+        config_manager=_config_manager(),
+        schema_loader=MagicMock(),
+    )
+    barrier, met = asyncio.Barrier(3), []
+
+    async def _search(source):
+        await asyncio.wait_for(barrier.wait(), timeout=10)
+        met.append(source)
+        if source == "audio":
+            audio()
+        hits = [{"id": f"{source}-{n}"} for n in (1, 2)]
+        return {"agent": source, "results": hits, "results_count": 2}
+
+    async def _budget(tenant_id):
+        return 10.0
+
+    async def _routed(**kwargs):
+        return await _search("code")
+
+    async def _documents(query, tenant_id, top_k):
+        return await _search("document")
+
+    async def _audio(query, tenant_id, top_k):
+        return await _search("audio")
+
+    dispatcher._grounding_search_budget_s = _budget
+    dispatcher._execute_downstream_agent = _routed
+    dispatcher._execute_document_search_task = _documents
+    dispatcher._execute_audio_search_task = _audio
+    routed = GatewayOutput(
+        query="what logs the horn",
+        complexity="simple",
+        modality="code",
+        generation_type="raw_results",
+        routed_to="code_search_agent",
+        confidence=0.6,
+        fast_path_confidence_threshold=0.4,
+        gliner_threshold=0.3,
+        reasoning="",
+        router_decision="unsure",
+        router_probabilities={"code": 0.6, "audio": 0.3, "document": 0.1},
+    )
+    return dispatcher, routed, met
+
+
+async def _routed_reply(dispatcher, routed):
+    return await dispatcher._routed_reply(
+        routed, routed.routed_to, "raw_results", routed.query, {}, TENANT, 10
+    )
+
+
+async def test_code_is_searched_with_the_next_source_and_the_documents_at_once(
+    monkeypatch,
+):
+    dispatcher, routed, met = _code_paired_with_audio(monkeypatch, lambda: None)
+
+    reply = await _routed_reply(dispatcher, routed)
+
+    assert sorted(met) == ["audio", "code", "document"]
+    assert reply["searched_with"] == [
+        {
+            "source": source,
+            "agent": source,
+            "results": [{"id": f"{source}-1"}, {"id": f"{source}-2"}],
+            "results_count": 2,
+        }
+        for source in ("audio", "document")
+    ]
+    assert [(hit["source"], hit["id"]) for hit in reply["results"]] == [
+        ("code", "code-1"),
+        ("audio", "audio-1"),
+        ("document", "document-1"),
+        ("code", "code-2"),
+        ("audio", "audio-2"),
+        ("document", "document-2"),
+    ]
+    assert (reply["results_count"], reply["message"]) == (
+        6,
+        "Found 6 results for 'what logs the horn'",
+    )
+
+
+async def test_one_failed_search_beside_code_keeps_the_other(monkeypatch):
+    def _down():
+        raise RuntimeError("sound index gone")
+
+    dispatcher, routed, met = _code_paired_with_audio(monkeypatch, _down)
+
+    with collecting_degradations() as collected:
+        reply = await _routed_reply(dispatcher, routed)
+
+    reason = "audio search failed: RuntimeError: sound index gone"
+    assert sorted(met) == ["audio", "code", "document"]
+    assert [
+        (paired["source"], paired.get("degraded")) for paired in reply["searched_with"]
+    ] == [("audio", reason), ("document", None)]
+    assert [hit["id"] for hit in reply["results"]] == [
+        "code-1",
+        "document-1",
+        "code-2",
+        "document-2",
+    ]
+    assert collected == [Degradation("audio_search_failed", reason)]
 
 
 async def test_an_answer_the_writer_could_not_write_is_recorded():

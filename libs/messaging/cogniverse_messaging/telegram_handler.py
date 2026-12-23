@@ -88,19 +88,22 @@ def _format_wiki(wiki: Any) -> Optional[str]:
 
 
 def _format_searched_with(searched_with: Any) -> Optional[str]:
-    """Why the results are the routed search's alone: the reason the paired
-    source's search, which names that source, did not run."""
+    """What the results are missing: the reason of each search beside the
+    routed one that did not run, which names its source."""
     if searched_with is None:
         return None
-    if not isinstance(searched_with, dict):
+    if not isinstance(searched_with, list):
         logger.error(
             "Agent searched_with field has unexpected shape: %r", type(searched_with)
         )
         return None
-    degraded = searched_with.get("degraded")
-    if isinstance(degraded, str) and degraded.strip():
-        return f"Partial results: {degraded.strip()}."
-    return None
+    reasons = [
+        paired["degraded"].strip()
+        for paired in searched_with
+        if isinstance(paired, dict) and isinstance(paired.get("degraded"), str)
+    ]
+    reasons = [reason for reason in reasons if reason]
+    return f"Partial results: {'; '.join(reasons)}." if reasons else None
 
 
 def _hit_field(result: Dict[str, Any], keys: Tuple[str, ...]) -> Any:

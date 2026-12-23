@@ -102,10 +102,12 @@ CODE_QUERY = "how much heap does the vespa config server get"
 ALL_NOTES_QUERY = "how often does the harbour tide gauge poll its sensor"
 SUMMARY_QUERY = "give me the gist of how often the tide gauge polls the harbour"
 BOUND_NOTES_QUERY = "which port is the web client's server bound to"
+BOUND_CODE_QUERY = "function that builds the vespa config server heap flags"
 ANSWERS = {
     f"{ROUTER_QUERY_PREFIX}{NOTES_QUERY}": {"document": 0.60, "code": 0.40},
     f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {"document": 0.38, "code": 0.62},
     f"{ROUTER_QUERY_PREFIX}{BOUND_NOTES_QUERY}": {"document": 0.95, "code": 0.05},
+    f"{ROUTER_QUERY_PREFIX}{BOUND_CODE_QUERY}": {"document": 0.05, "code": 0.95},
     f"{ROUTER_QUERY_PREFIX}{ALL_NOTES_QUERY}": {
         "document": 0.55,
         "wiki": 0.30,
@@ -629,7 +631,7 @@ async def test_a_notes_query_merges_the_notes_and_the_code_most_similar_first(st
             _tagged(heap, "document", notes),
             _tagged(sizing, "code", code),
         ],
-        "searched_with": {"source": "code", **code},
+        "searched_with": [{"source": "code", **code}],
     }
     assert _tagged_ids(reply["results"]) == [
         ("document", "both_port_notes"),
@@ -668,7 +670,7 @@ async def test_a_code_query_puts_the_more_similar_notes_ahead_of_the_code(stack)
             _tagged(port, "document", notes),
             _tagged(web, "code", code),
         ],
-        "searched_with": {"source": "document", **notes},
+        "searched_with": [{"source": "document", **notes}],
     }
     assert _tagged_ids(reply["results"]) == [
         ("document", "both_heap_notes"),
@@ -701,7 +703,7 @@ async def test_the_merged_hits_stop_at_top_k(stack):
         ],
     )
     assert reply["message"] == f"Found 3 results for '{NOTES_QUERY}'"
-    assert reply["searched_with"] == {"source": "code", **code}
+    assert reply["searched_with"] == [{"source": "code", **code}]
     assert sorted(dispatcher.searches) == [
         (BOTH, "code", "code_search_agent", 3),
         (BOTH, "document", "document_agent", 3),
@@ -738,7 +740,7 @@ async def test_the_more_similar_code_leads_the_notes_beside_the_wiki(
             _tagged(tide, "document", notes),
             _tagged(crane, "code", code),
         ],
-        "searched_with": {"source": "code", **code},
+        "searched_with": [{"source": "code", **code}],
         "wiki": {
             "agent": "wiki_search_agent",
             "profile": WIKI_PROFILE,
@@ -762,7 +764,62 @@ async def test_the_more_similar_code_leads_the_notes_beside_the_wiki(
     ]
 
 
-async def test_a_source_the_router_binds_is_searched_alone(stack):
+async def test_code_the_router_binds_is_searched_with_the_notes(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, BOUND_CODE_QUERY, BOTH)
+    notes = await _notes_alone(dispatcher, BOUND_CODE_QUERY, BOTH)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(BOUND_CODE_QUERY, {}, BOTH)
+
+    sizing, web = code["results"]
+    heap, port = notes["results"]
+    assert set(reply) == CODE_MERGED_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "bound",
+        "code_search_agent",
+    )
+    assert _without_gateway(reply) == {
+        **_today(code),
+        "message": f"Found 4 results for '{BOUND_CODE_QUERY}'",
+        "results_count": 4,
+        "results": [
+            _tagged(sizing, "code", code),
+            _tagged(heap, "document", notes),
+            _tagged(port, "document", notes),
+            _tagged(web, "code", code),
+        ],
+        "searched_with": [{"source": "document", **notes}],
+    }
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "document", "document_agent", 10),
+    ]
+
+
+async def test_a_failed_notes_search_beside_bound_code_leaves_the_code(stack):
+    code = await _code_alone(_dispatcher(stack), BOUND_CODE_QUERY, BOTH)
+
+    dead = f"http://127.0.0.1:{_free_port()}"
+    with _inference_at(stack.config_manager, NOTES_SERVICE, dead):
+        reply = await _dispatcher(stack)._execute_gateway_task(
+            BOUND_CODE_QUERY, {}, BOTH
+        )
+
+    (paired,) = reply["searched_with"]
+    told, _, _ = paired["degraded"].partition(": HTTPConnectionPool(")
+    assert (paired["source"], told) == (
+        "document",
+        "document search failed: EncoderUnavailableError: Query encoder for "
+        f"profile '{NOTES_PROFILE}' is unavailable — inference service "
+        f"'{NOTES_SERVICE}' at {dead} did not serve the request: "
+        f"InferenceServiceUnavailableError: {NOTES_SERVICE} at {dead} did not "
+        "answer: ConnectionError",
+    )
+    assert _without_gateway(reply) == {**_today(code), "searched_with": [paired]}
+
+
+async def test_notes_the_router_binds_are_searched_alone(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     notes = await _notes_alone(dispatcher, BOUND_NOTES_QUERY, BOTH)
     dispatcher.searches.clear()
@@ -832,7 +889,7 @@ async def test_a_failed_code_search_leaves_the_notes_and_names_the_code(stack, c
     assert set(reply) == NOTES_MERGED_KEYS
     assert _without_gateway(reply) == {
         **_today(notes),
-        "searched_with": {"source": "code", "degraded": reason},
+        "searched_with": [{"source": "code", "degraded": reason}],
     }
     assert _beside_warnings(caplog, "code") == [
         f"Code search beside the routed source degraded for tenant {BOTH}: {reason}"
@@ -857,10 +914,9 @@ async def test_a_notes_search_past_its_budget_leaves_the_code_and_names_the_note
 
     assert _without_gateway(reply) == {
         **_today(code),
-        "searched_with": {
-            "source": "document",
-            "degraded": "document search timed out after 2 s",
-        },
+        "searched_with": [
+            {"source": "document", "degraded": "document search timed out after 2 s"}
+        ],
     }
     assert budget_s <= elapsed < budget_s + 1.5, (
         f"a {budget_s}s notes budget returned in {elapsed:.2f}s"
@@ -929,7 +985,7 @@ async def test_a_failed_routed_search_raises_and_cancels_the_other(
     assert elapsed < hold_s
 
 
-@pytest.mark.parametrize("query", [NOTES_QUERY, CODE_QUERY])
+@pytest.mark.parametrize("query", [NOTES_QUERY, CODE_QUERY, BOUND_CODE_QUERY])
 async def test_the_routed_search_and_the_other_run_together(stack, query):
     delay_s = 2.0
     barrier = asyncio.Barrier(2)

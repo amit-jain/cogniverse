@@ -1051,17 +1051,17 @@ class TestDecideIndex:
         assert decide_source(self.PROBS, bind, top2_floor) == expected
 
     @pytest.mark.parametrize(
-        "decision, probabilities, expected",
+        "routed, decision, probabilities, expected",
         [
-            ("top2", PROBS, "image"),
-            ("unsure", PROBS, "image"),
-            ("bound", PROBS, None),
-            ("single_source", {"video": 1.0}, None),
-            ("router_off", {}, None),
-            (None, {}, None),
-            ("unsure", {"video": 0.5, "wiki": 0.3, "code": 0.2}, "code"),
-            ("unsure", {"wiki": 0.5, "code": 0.3, "video": 0.2}, "code"),
-            ("unsure", {"video": 0.6, "wiki": 0.4}, None),
+            ("video", "top2", PROBS, ("image",)),
+            ("video", "unsure", PROBS, ("image",)),
+            ("video", "bound", PROBS, ()),
+            ("video", "single_source", {"video": 1.0}, ()),
+            ("video", "router_off", {}, ()),
+            ("video", None, {}, ()),
+            ("video", "unsure", {"video": 0.5, "wiki": 0.3, "code": 0.2}, ("code",)),
+            ("wiki", "unsure", {"wiki": 0.5, "code": 0.3, "video": 0.2}, ("code",)),
+            ("video", "unsure", {"video": 0.6, "wiki": 0.4}, ()),
         ],
         ids=[
             "top2",
@@ -1076,11 +1076,47 @@ class TestDecideIndex:
         ],
     )
     def test_an_unbound_source_is_searched_with_the_next_ranked_one(
-        self, decision, probabilities, expected
+        self, routed, decision, probabilities, expected
     ):
-        from cogniverse_agents.gateway_agent import source_searched_beside
+        from cogniverse_agents.gateway_agent import sources_searched_beside
 
-        assert source_searched_beside(decision, probabilities) == expected
+        assert sources_searched_beside(routed, decision, probabilities) == expected
+
+    @pytest.mark.parametrize(
+        "routed, decision, probabilities, expected",
+        [
+            ("code", "bound", {"code": 0.97, "document": 0.03}, ("document",)),
+            ("code", "unsure", {"code": 0.6, "document": 0.4}, ("document",)),
+            (
+                "code",
+                "unsure",
+                {"code": 0.6, "audio": 0.3, "document": 0.1},
+                ("audio", "document"),
+            ),
+            ("code", "router_off", {}, ("document",)),
+            ("document", "bound", {"code": 0.03, "document": 0.97}, ()),
+            (
+                "audio",
+                "unsure",
+                {"audio": 0.6, "code": 0.3, "document": 0.1},
+                ("code",),
+            ),
+        ],
+        ids=[
+            "bound",
+            "documents-second",
+            "another-second",
+            "router-off",
+            "documents-routed",
+            "code-second",
+        ],
+    )
+    def test_the_documents_are_searched_beside_routed_code(
+        self, routed, decision, probabilities, expected
+    ):
+        from cogniverse_agents.gateway_agent import sources_searched_beside
+
+        assert sources_searched_beside(routed, decision, probabilities) == expected
 
 
 class TestIndexRouter:
