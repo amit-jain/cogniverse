@@ -31,6 +31,7 @@ from cogniverse_core.registries.backend_registry import (
     get_backend_registry,
     leased_backend,
 )
+from cogniverse_sdk.document import result_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,14 @@ class ImageResult(AgentOutput):
     title: str = Field("", description="Image title")
     description: str = Field("", description="Image description")
     relevance_score: float = Field(0.0, description="Relevance score")
+    similarity: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "How close the photo's vector is to the query's, with the "
+            "embedding model and the rank feature that measured it; None "
+            "when the ranking reports none"
+        ),
+    )
     detected_objects: List[str] = Field(
         default_factory=list, description="Detected objects"
     )
@@ -61,7 +70,11 @@ class ImageResult(AgentOutput):
     )
 
 
-def _image_result(fields: Dict[str, Any], score: float) -> ImageResult:
+def _image_result(
+    fields: Dict[str, Any],
+    score: float,
+    similarity: Optional[Dict[str, Any]] = None,
+) -> ImageResult:
     """One hit of an image schema as an ImageResult."""
     return ImageResult(
         image_id=fields.get("image_id", ""),
@@ -69,6 +82,7 @@ def _image_result(fields: Dict[str, Any], score: float) -> ImageResult:
         title=fields.get("image_title", ""),
         description=fields.get("image_description", ""),
         relevance_score=score,
+        similarity=similarity,
         detected_objects=fields.get("detected_objects", []),
         detected_scenes=fields.get("detected_scenes", []),
     )
@@ -455,7 +469,13 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             query_dict["query_embeddings"] = query_embeddings
         # backend.search is synchronous; keep the async API responsive.
         hits = await asyncio.to_thread(self._search_backend, query_dict)
-        return [_image_result(hit.document.metadata, hit.score) for hit in hits]
+        profile = self._encoder_config.get("backend")["profiles"][self._image_profile]
+        return [
+            _image_result(
+                hit.document.metadata, hit.score, result_similarity(hit, profile)
+            )
+            for hit in hits
+        ]
 
     def _ranking(self, search_mode: Optional[str]) -> str:
         """The rank profile ``search_mode`` names, or the image profile's

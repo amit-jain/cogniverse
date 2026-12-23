@@ -66,8 +66,9 @@ class DocumentResult(AgentOutput):
         None,
         description=(
             "How close the document's text window is to the query: the "
-            "embedding model and its value; None for a document found by its "
-            "pages only or by a ranking that reports none"
+            "embedding model, the rank feature that measured it and its "
+            "value; None for a document found by its pages only or by a "
+            "ranking that reports none"
         ),
     )
     metadata: Dict[str, Any] = Field(

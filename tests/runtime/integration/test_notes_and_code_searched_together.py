@@ -42,6 +42,7 @@ from cogniverse_runtime.agent_dispatcher import (
     document_search_target,
 )
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 from tests.runtime.integration.test_wiki_beside_routed_search import (
     DOCUMENT_REPLY_KEYS,
     SUMMARY_REPLY_KEYS,
@@ -590,6 +591,14 @@ async def test_every_text_search_reports_how_similar_its_hits_are(stack):
         ("code", model),
         ("wiki", model),
         ("wiki", model),
+    ]
+    assert [
+        sorted(hit["similarity"].items())
+        for reply in (notes, code, wiki)
+        for hit in reply["results"]
+    ] == [
+        [("measure", EMBEDDING_CLOSENESS_FEATURE), ("model", model), ("value", value)]
+        for _, _, value in reported
     ]
     assert [value for _, _, value in reported] == pytest.approx(
         [0.6465, 0.6497, 0.5196, 0.6627, 0.5334], abs=1e-3

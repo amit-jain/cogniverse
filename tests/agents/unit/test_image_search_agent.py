@@ -26,6 +26,7 @@ from cogniverse_agents.search.vespa_query import MAXSIM_RANKING_INPUTS
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_vespa.search_backend import FLOAT_BINARY_SIMILARITY_FEATURE
 from tests.fixtures.colpali_opt_in import COLPALI_PROFILES
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import schemas_with_budgets
@@ -857,7 +858,7 @@ class TestSingleVectorProfile:
 
     PROFILE = "image_embeddinggemma2_sv"
 
-    def _agent(self, hits=()):
+    def _agent(self, hits=(), **similarity):
         from cogniverse_sdk.document import ContentType, Document, SearchResult
 
         document = Document(id="tram", content_type=ContentType.IMAGE)
@@ -880,7 +881,7 @@ class TestSingleVectorProfile:
             )
         )
         backend = _RecordingBackend(
-            [SearchResult(document, 0.75)] if "tram" in hits else []
+            [SearchResult(document, 0.75, **similarity)] if "tram" in hits else []
         )
         agent._get_backend = lambda: backend
         return agent, backend
@@ -908,6 +909,38 @@ class TestSingleVectorProfile:
                 description="a red tram on a hill",
                 relevance_score=0.75,
             ).model_dump()
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_hit_carries_the_similarity_its_ranking_reports(self):
+        """With the photo profile's embedding model and the feature that
+        measured it, which is what a reply compares it to a video's by."""
+        agent, _ = self._agent(
+            hits=("tram",),
+            similarity=11.4,
+            similarity_measure=FLOAT_BINARY_SIMILARITY_FEATURE,
+        )
+
+        results = await agent.search_images("a red tram", limit=4)
+
+        assert [result.model_dump() for result in results] == [
+            {
+                "image_id": "tram",
+                "image_url": "s3://corpus/photos/tram.jpg",
+                "title": "tram photo",
+                "description": "a red tram on a hill",
+                "relevance_score": 0.75,
+                "similarity": {
+                    "model": _CONFIG["backend"]["profiles"][self.PROFILE][
+                        "embedding_model"
+                    ],
+                    "measure": "float_binary_similarity",
+                    "value": 11.4,
+                },
+                "detected_objects": [],
+                "detected_scenes": [],
+                "metadata": {},
+            }
         ]
 
     @pytest.mark.asyncio

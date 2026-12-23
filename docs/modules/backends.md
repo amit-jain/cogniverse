@@ -1786,11 +1786,20 @@ on source-granularity results. Each matched segment row includes
 `document_id`, `score`, and any temporal keys present in the schema; segment
 granularity omits both fields.
 
-A rank profile that lists `closeness(field, embedding)` under
-`summary_features` gives each hit a `similarity`, that closeness alone, whatever
-else the profile's score adds; listed under `match_features`, only the hits of
-segment granularity carry it, since a grouped search returns no match features. The shipped document, code and wiki rankings that read the query
-vector list it.
+A rank profile that lists one of `SIMILARITY_FEATURES` under
+`summary_features` gives each hit a `similarity`, that feature's value alone,
+whatever else the profile's score adds, and a `similarity_measure`, the
+feature's name; listed under `match_features`, only the hits of segment
+granularity carry it, since a grouped search returns no match features. A hit
+reporting both features raises `ValueError`.
+
+| Feature | Measures | Listed by |
+|---------|----------|-----------|
+| `closeness(field,embedding)` | Closeness of the hit's float embedding to the query vector | The shipped document, code and wiki rankings that read the query vector |
+| `float_binary_similarity` | The query's float vector against the sign bits of the hit's vector (`sum(query(qt) * unpack_binary_representation, v)`) | `default`, `phased` and `float_binary` of `video_embeddinggemma2_sv_chunk_30s`, `video_embeddinggemma2_sv_chunk_6s` and `image_embeddinggemma2_sv`, which rank by it |
+
+Values of two features are on different scales, and so are values of one
+feature from two embedding models.
 
 Source granularity sends one Vespa query that groups the matches by the
 schema's `document_mapping.id` field, which must be an attribute. It returns the

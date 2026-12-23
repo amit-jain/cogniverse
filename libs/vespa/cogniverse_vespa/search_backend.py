@@ -334,10 +334,14 @@ def source_group_hits(
     return total_count, sources
 
 
-# The feature a rank profile reports a hit's closeness to the query vector
-# under, as Vespa names it in a response. A hit of a grouped search carries
-# only the profile's summary features, any other hit its match features too.
+# The features a rank profile reports a hit's similarity to the query vector
+# under, as Vespa names them in a response: the closeness of the hit's float
+# embedding, and the query's float vector against the hit's sign bits. Each
+# is a scale of its own. A hit of a grouped search carries only the profile's
+# summary features, any other hit its match features too.
 EMBEDDING_CLOSENESS_FEATURE = "closeness(field,embedding)"
+FLOAT_BINARY_SIMILARITY_FEATURE = "float_binary_similarity"
+SIMILARITY_FEATURES = (EMBEDDING_CLOSENESS_FEATURE, FLOAT_BINARY_SIMILARITY_FEATURE)
 _RANK_FEATURE_FIELDS = ("matchfeatures", "summaryfeatures")
 
 
@@ -399,6 +403,7 @@ def _collapse_results_by_source(
                 ],
                 segments_in_window=segment_counts[source_key],
                 similarity=best_result.similarity,
+                similarity_measure=best_result.similarity_measure,
             )
         )
 
@@ -2376,8 +2381,16 @@ class VespaSearchBackend(SearchBackend):
             for source in _RANK_FEATURE_FIELDS
             for name, value in (fields.get(source) or {}).items()
         }
+        reported = [name for name in SIMILARITY_FEATURES if name in features]
+        if len(reported) > 1:
+            raise ValueError(f"Vespa hit reports several similarities: {reported}")
+        measure = reported[0] if reported else None
         return SearchResult(
-            doc, score, highlights, similarity=features.get(EMBEDDING_CLOSENESS_FEATURE)
+            doc,
+            score,
+            highlights,
+            similarity=features[measure] if measure else None,
+            similarity_measure=measure,
         )
 
     @staticmethod

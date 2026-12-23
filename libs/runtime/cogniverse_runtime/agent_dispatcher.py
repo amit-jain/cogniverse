@@ -802,11 +802,16 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
     )
 
 
-def _similarity_model(hits: List[Dict[str, Any]]) -> Optional[str]:
-    """The one embedding model a search's hits carry their similarity to the
-    query from; None when they carry none, or from several models."""
-    models = {hit["similarity"]["model"] for hit in hits if hit.get("similarity")}
-    return models.pop() if len(models) == 1 else None
+def _similarity_scale(hits: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+    """The one scale a search's hits carry their similarity to the query on:
+    the embedding model and the rank feature that measured it. None when they
+    carry none, or on several scales."""
+    scales = {
+        (hit["similarity"]["model"], hit["similarity"]["measure"])
+        for hit in hits
+        if hit.get("similarity")
+    }
+    return scales.pop() if len(scales) == 1 else None
 
 
 def _placed_similarities(hits: List[Dict[str, Any]]) -> List[float]:
@@ -833,9 +838,10 @@ def fuse_hits(
     """The hits of several ``(source, search reply)`` pairs as one list, the
     best ``top_k`` first.
 
-    Searches whose hits carry a ``similarity`` to the query from the same
-    embedding model are one ranking, the most similar hit first. Every other
-    search is a ranking of its own, in the order it returned. An item scores
+    Searches whose hits carry a ``similarity`` to the query on the same scale
+    (one embedding model, measured by one rank feature) are one ranking, the
+    most similar hit first, equal ones as first met. Every other search is a
+    ranking of its own, in the order it returned. An item scores
     ``1 / (PLANNED_FUSION_K + rank)`` in each ranking it is in, ties in the
     order of the rankings, so rankings that share nothing take turns.
 
@@ -847,12 +853,12 @@ def fuse_hits(
     writer reads."""
     hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
     texts: Dict[Tuple[Any, Any], List[str]] = {}
-    models = [_similarity_model(reply["results"]) for _, reply in searches]
-    shared = {model for model in models if model and models.count(model) > 1}
+    scales = [_similarity_scale(reply["results"]) for _, reply in searches]
+    shared = {scale for scale in scales if scale and scales.count(scale) > 1}
     rankings: List[List[Tuple[Any, Any]]] = []
-    ranking_of: Dict[str, List[Tuple[Any, Any]]] = {}
-    measured: Dict[str, Dict[Tuple[Any, Any], float]] = {}
-    for (source, reply), model in zip(searches, models):
+    ranking_of: Dict[Tuple[str, str], List[Tuple[Any, Any]]] = {}
+    measured: Dict[Tuple[str, str], Dict[Tuple[Any, Any], float]] = {}
+    for (source, reply), scale in zip(searches, scales):
         keys = []
         for hit in reply["results"]:
             tagged = {"source": source, "span_id": reply.get("span_id"), **hit}
@@ -864,17 +870,17 @@ def fuse_hits(
             text = _found_text(tagged)
             if text and text not in texts.setdefault(key, []):
                 texts[key].append(text)
-        if model not in shared:
+        if scale not in shared:
             rankings.append(list(dict.fromkeys(keys)))
             continue
-        if model not in measured:
-            measured[model] = {}
+        if scale not in measured:
+            measured[scale] = {}
             rankings.append([])
-            ranking_of[model] = rankings[-1]
+            ranking_of[scale] = rankings[-1]
         for key, value in zip(keys, _placed_similarities(reply["results"])):
-            measured[model][key] = max(value, measured[model].get(key, value))
-    for model, values in measured.items():
-        ranking_of[model].extend(sorted(values, key=lambda key: -values[key]))
+            measured[scale][key] = max(value, measured[scale].get(key, value))
+    for scale, values in measured.items():
+        ranking_of[scale].extend(sorted(values, key=lambda key: -values[key]))
 
     scores: Dict[Tuple[Any, Any], float] = {}
     for ranking in rankings:
