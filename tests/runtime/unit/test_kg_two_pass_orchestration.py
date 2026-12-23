@@ -14,6 +14,7 @@ import asyncio
 import dataclasses
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -945,11 +946,15 @@ async def test_a_stopped_stage_starts_no_further_piece(long_document_stage):
         release.wait(timeout=5)
         done.append(text.split()[0])
 
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(ingestion._KG_CLAIMS_CONCURRENCY))
     claims = _PieceClaims(before=_hold)
     stage = asyncio.create_task(
         long_document_stage.run(gliner=_PieceGliner(), claims=claims)
     )
-    await asyncio.to_thread(eight_running.wait, 5)
+    # The pieces fill the loop's own threads, so the wait needs one of its own.
+    with ThreadPoolExecutor(1) as waiter:
+        await loop.run_in_executor(waiter, eight_running.wait, 5)
     stage.cancel()
     with pytest.raises(asyncio.CancelledError):
         await stage
