@@ -45,6 +45,7 @@ from cogniverse_vespa.config.config_store import VespaConfigStore
 from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 from tests.runtime.integration.test_wiki_beside_routed_search import (
     DOCUMENT_REPLY_KEYS,
+    SCORE_REPEATABILITY,
     SUMMARY_REPLY_KEYS,
     WIKI_REPLY_KEYS,
     _adapter,
@@ -53,6 +54,7 @@ from tests.runtime.integration.test_wiki_beside_routed_search import (
     _grounding_budget,
     _inference_at,
     _RecordingDispatcher,
+    _served,
     _wait_for_documents,
 )
 from tests.utils.recorded_endpoints import (
@@ -268,25 +270,6 @@ def _today(reply_alone: dict) -> dict:
 
 def _without_gateway(reply: dict) -> dict:
     return {key: value for key, value in reply.items() if key != "gateway"}
-
-
-# A hit's scores, and how far apart two searches of one query may put them:
-# the served embedder's vector for a text differs in its last digits with the
-# requests it shares a batch with.
-_SCORE_KEYS = ("relevance_score", "score", "value")
-SCORE_REPEATABILITY = 1e-3
-
-
-def _served(expected, key=None):
-    """``expected`` with each score a search computed held to within
-    ``SCORE_REPEATABILITY`` of it; everything else compares exactly."""
-    if isinstance(expected, dict):
-        return {name: _served(value, name) for name, value in expected.items()}
-    if isinstance(expected, list):
-        return [_served(value) for value in expected]
-    if key in _SCORE_KEYS and isinstance(expected, float):
-        return pytest.approx(expected, abs=SCORE_REPEATABILITY)
-    return expected
 
 
 def _own_searches_hits(reply: dict) -> list:
@@ -752,14 +735,17 @@ async def test_the_merged_hits_stop_at_top_k(stack):
     web, _sizing = code["results"]
     assert (reply["results_count"], reply["results"]) == (
         3,
-        [
-            _tagged(port, "document", notes),
-            _tagged(web, "code", code),
-            _tagged(heap, "document", notes),
-        ],
+        _served(
+            [
+                _tagged(port, "document", notes),
+                _tagged(web, "code", code),
+                _tagged(heap, "document", notes),
+            ]
+        ),
     )
+    assert reply["results"] == _own_searches_hits(reply)
     assert reply["message"] == f"Found 3 results for '{NOTES_QUERY}'"
-    assert reply["searched_with"] == [{"source": "code", **code}]
+    assert reply["searched_with"] == _served([{"source": "code", **code}])
     assert sorted(dispatcher.searches) == [
         (BOTH, "code", "code_search_agent", 3),
         (BOTH, "document", "document_agent", 3),
