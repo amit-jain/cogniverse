@@ -147,7 +147,7 @@ def test_hub_weights_are_warmed_at_the_revision_the_server_loads() -> None:
             else None
         )
         assert (warm_env.get("DRAFT_MODEL"), warm_env.get("DRAFT_REVISION")) == (
-            (draft["model"], draft["revision"]) if draft else (None, None)
+            (draft.get("model"), draft.get("revision")) if draft else (None, None)
         ), svc
 
 

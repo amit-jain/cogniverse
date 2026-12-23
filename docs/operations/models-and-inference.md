@@ -71,13 +71,14 @@ is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 | Field | Value |
 |---|---|
 | Chart key | `inference.vllm_llm_teacher` |
-| Model | `Qwen/Qwen3-14B-AWQ` (AWQ-INT4, 9.3 GiB of weights) |
+| Model | `RedHatAI/Qwen3.8-27B-INT4` (INT4, 18 GiB resident), text only (`--limit-mm-per-prompt '{"image":0,"video":0}'`) |
 | Thinking | `--reasoning-parser qwen3`; optimization requests switch it off (`llm_config.teacher.extra_body.chat_template_kwargs.enable_thinking: false`) and take their reasoning as an output field |
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29011 |
 | Default state | **`enabled: true`, `replicaCount: 0`** — on demand |
-| `--max-model-len` | 262144 |
+| `--max-model-len` | 262144; 16384 on ROCm |
+| ROCm serving | `--gpu-memory-utilization 0.22` (21.1 GiB of the 96 GiB pool; at 0.20 no KV cache block is left), `--max-num-seqs 1`, and the model's own multi-token-prediction head drafting two tokens (`--speculative-config '{"method":"mtp","num_speculative_tokens":2}'`) |
 
 The teacher is **on demand**: it is needed only while
 `cogniverse_runtime.optimization_cli` runs a mode that calls it (the larger
@@ -159,7 +160,7 @@ above 0, or its `externalUrl`) and not marked `trainingOnly`; otherwise
 `pro-reasoning` is the student. The
 writer sends every found item it may cite, 1,500 characters of each passage,
 so the model serving it needs a `--max-model-len` that holds them: 16384 was
-measured to, the teacher's shipped 4096 does not.
+measured to.
 
 ### Pro model (written answers)
 

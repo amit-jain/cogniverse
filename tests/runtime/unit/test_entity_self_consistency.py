@@ -48,7 +48,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
-TEACHER_MODEL = "Qwen/Qwen3-14B-AWQ"
+TEACHER_MODEL = "RedHatAI/Qwen3.8-27B-INT4"
 QUERY = "a man riding a dirt bike"
 
 DEGENERATE = "degenerate"

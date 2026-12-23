@@ -44,8 +44,8 @@ EXPECTED_MODELS = {
         None,
     ),
     "vllm_llm_teacher": (
-        "Qwen/Qwen3-14B-AWQ",
-        "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+        "RedHatAI/Qwen3.8-27B-INT4",
+        "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
         None,
     ),
     "vllm_llm_pro": (
@@ -119,12 +119,12 @@ def test_teacher_definition_pins_the_production_chat_contract():
 
     assert spec == InferenceServiceSpec(
         name="vllm_llm_teacher",
-        model_id="Qwen/Qwen3-14B-AWQ",
-        model_revision="31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+        model_id="RedHatAI/Qwen3.8-27B-INT4",
+        model_revision="71dface38d4cbfa34121f1d446d4a0fa1025f13c",
         output_dimension=None,
         gpu_candidates=("H100", "A100-80GB", "L40S"),
         requires_hf_token=True,
-        context_window=4096,
+        context_window=16384,
     )
     assert spec.boot_deadline_seconds == 600.0
     assert spec.scaledown_window == 300
@@ -229,8 +229,8 @@ def test_a_non_positive_context_window_is_refused_at_construction(window: int):
     with pytest.raises(ValueError) as exc:
         InferenceServiceSpec(
             name="vllm_llm_teacher",
-            model_id="Qwen/Qwen3-14B-AWQ",
-            model_revision="31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+            model_id="RedHatAI/Qwen3.8-27B-INT4",
+            model_revision="71dface38d4cbfa34121f1d446d4a0fa1025f13c",
             output_dimension=None,
             gpu_candidates=("H100",),
             context_window=window,

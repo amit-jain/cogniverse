@@ -446,7 +446,7 @@ class TestTheAnswerEntry:
         model="openai/google/gemma-4-e4b-it", api_base=DIRECT, num_retries=1
     )
     TEACHER = LLMEndpointConfig(
-        model="openai/Qwen/Qwen3-14B-AWQ",
+        model="openai/RedHatAI/Qwen3.8-27B-INT4",
         api_base="http://vllm-teacher:8102/v1",
         context_window=16384,
         request_timeout=210.0,
@@ -477,7 +477,7 @@ class TestTheAnswerEntry:
         assert self._lm(tier).served_by == (
             ServingEndpoint(
                 api_base="http://vllm-teacher:8102/v1",
-                model="openai/Qwen/Qwen3-14B-AWQ",
+                model="openai/RedHatAI/Qwen3.8-27B-INT4",
                 context_window=16384,
                 num_retries=1,
                 request_timeout=210.0,
@@ -520,7 +520,7 @@ class TestTheAnswerEntry:
             lm = dspy.settings.lm
         assert (lm.tier, lm.model) == ("default", "openai/cogniverse-answer")
         assert [(e.api_base, e.model) for e in lm.served_by] == [
-            ("http://vllm-teacher:8102/v1", "openai/Qwen/Qwen3-14B-AWQ")
+            ("http://vllm-teacher:8102/v1", "openai/RedHatAI/Qwen3.8-27B-INT4")
         ]
 
     def test_the_context_resolves_a_deployed_pro_pod_ahead_of_the_teacher(
@@ -656,7 +656,7 @@ class TestRoutedLMContextFor:
             model="openai/google/gemma-4-e4b-it", api_base=DIRECT, num_retries=1
         )
         teacher = LLMEndpointConfig(
-            model="openai/Qwen/Qwen3-14B-AWQ",
+            model="openai/RedHatAI/Qwen3.8-27B-INT4",
             api_base=teacher_base,
             context_window=4096,
             request_timeout=210.0,
@@ -684,7 +684,7 @@ class TestRoutedLMContextFor:
             ),
             "teacher": ServingEndpoint(
                 api_base=teacher_base,
-                model="openai/Qwen/Qwen3-14B-AWQ",
+                model="openai/RedHatAI/Qwen3.8-27B-INT4",
                 context_window=4096,
                 num_retries=1,
                 request_timeout=210.0,
@@ -868,7 +868,7 @@ class TestRecordServedModel:
         from cogniverse_foundation.config.semantic_router import record_served_model
 
         assert not trace.get_current_span().get_span_context().is_valid
-        record_served_model({"model": "Qwen/Qwen3-14B-AWQ"})
+        record_served_model({"model": "RedHatAI/Qwen3.8-27B-INT4"})
 
     def test_an_active_span_receives_the_completion_model(self):
         from opentelemetry.sdk.trace import TracerProvider
@@ -886,10 +886,10 @@ class TestRecordServedModel:
         provider = TracerProvider()
         provider.add_span_processor(SimpleSpanProcessor(exporter))
         with provider.get_tracer("t").start_as_current_span("agent.call"):
-            record_served_model({"model": "Qwen/Qwen3-14B-AWQ"})
+            record_served_model({"model": "RedHatAI/Qwen3.8-27B-INT4"})
         (span,) = exporter.get_finished_spans()
         assert dict(span.attributes) == {
-            LLM_SERVED_MODEL_ATTRIBUTE: "Qwen/Qwen3-14B-AWQ"
+            LLM_SERVED_MODEL_ATTRIBUTE: "RedHatAI/Qwen3.8-27B-INT4"
         }
 
 

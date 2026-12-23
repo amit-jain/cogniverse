@@ -451,7 +451,7 @@ def test_shipped_configs_declare_identical_teacher_request_bounds():
         == {
             "temperature": 0.7,
             "max_tokens": 2048,
-            "context_window": 4096,
+            "context_window": 16384,
             "request_timeout": 210.0,
         }
     )

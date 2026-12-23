@@ -648,7 +648,7 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
     },
     "overrides": {
       "orchestrator_agent": {
-        "model": "openai/Qwen/Qwen3-14B-AWQ",
+        "model": "openai/RedHatAI/Qwen3.8-27B-INT4",
         "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
       }

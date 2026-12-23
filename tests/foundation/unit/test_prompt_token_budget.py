@@ -43,9 +43,9 @@ from cogniverse_foundation.config.token_budget import (
     split_demonstrations,
 )
 
-# The served teacher: Qwen/Qwen3-14B-AWQ behind --max-model-len 4096 with the
-# endpoint's max_tokens=2048 reservation (charts/cogniverse/files/config.json).
-TEACHER_MODEL = "openai/Qwen/Qwen3-14B-AWQ"
+# A teacher endpoint with a 4096-token window and the max_tokens=2048
+# reservation of charts/cogniverse/files/config.json.
+TEACHER_MODEL = "openai/RedHatAI/Qwen3.8-27B-INT4"
 TEACHER_CONTEXT_WINDOW = 4096
 TEACHER_RESERVED_OUTPUT = 2048
 
@@ -56,10 +56,10 @@ MODAL_TEACHER_LISTING = {
     "data": [
         {
             "created": 0,
-            "id": "Qwen/Qwen3-14B-AWQ",
+            "id": "RedHatAI/Qwen3.8-27B-INT4",
             "object": "model",
             "owned_by": "cogniverse",
-            "revision": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+            "revision": "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
         }
     ],
     "object": "list",
@@ -71,10 +71,10 @@ SERVED_LISTING = {
     "data": [
         {
             "created": 0,
-            "id": "Qwen/Qwen3-14B-AWQ",
+            "id": "RedHatAI/Qwen3.8-27B-INT4",
             "object": "model",
             "owned_by": "cogniverse",
-            "revision": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+            "revision": "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
             "max_model_len": 8192,
         }
     ],
@@ -113,7 +113,7 @@ class TestTeacherBudgetArithmetic:
             )
 
         assert str(exc.value) == (
-            "openai/Qwen/Qwen3-14B-AWQ reserves 4096 output tokens of a "
+            "openai/RedHatAI/Qwen3.8-27B-INT4 reserves 4096 output tokens of a "
             "4096-token context window, leaving no room for input"
         )
 
@@ -126,7 +126,7 @@ class TestTeacherBudgetArithmetic:
             )
 
         assert str(exc.value) == (
-            "openai/Qwen/Qwen3-14B-AWQ reserved_output must be positive, got 0"
+            "openai/RedHatAI/Qwen3.8-27B-INT4 reserved_output must be positive, got 0"
         )
 
 
@@ -219,7 +219,7 @@ class TestFitMessagesToTheServedWindow:
             fit_messages(messages, budget=budget, count_tokens=_count_words)
 
         assert str(exc.value) == (
-            "openai/Qwen/Qwen3-14B-AWQ prompt does not fit the served context "
+            "openai/RedHatAI/Qwen3.8-27B-INT4 prompt does not fit the served context "
             "window: context_window=4096 reserved_output=2048 input_budget=2048 "
             "input_tokens=2100 after dropping all 2 few-shot demonstrations"
         )
@@ -378,7 +378,7 @@ class TestServedContextWindowDiscovery:
             "object": "list",
             "data": [
                 {
-                    "id": "Qwen/Qwen3-14B-AWQ",
+                    "id": "RedHatAI/Qwen3.8-27B-INT4",
                     "object": "model",
                     "max_model_len": 4096,
                 }
@@ -456,7 +456,7 @@ class TestContextWindowPrecedence:
             server.shutdown()
 
         assert str(exc.value) == (
-            f"openai/Qwen/Qwen3-14B-AWQ at {base_url}/v1 publishes no context "
+            f"openai/RedHatAI/Qwen3.8-27B-INT4 at {base_url}/v1 publishes no context "
             f"window and declares none, so no request budget can be derived"
         )
         assert str(exc.value.__cause__) == (
@@ -475,7 +475,7 @@ class TestBudgetedLMOverTheWire:
         server, base_url, received = _serve_openai(
             {
                 "object": "list",
-                "data": [{"id": "Qwen/Qwen3-14B-AWQ", "max_model_len": 4096}],
+                "data": [{"id": "RedHatAI/Qwen3.8-27B-INT4", "max_model_len": 4096}],
             }
         )
         lm = BudgetedLM(
@@ -530,7 +530,7 @@ class TestBudgetResolutionUnderConcurrency:
         server, base_url, received = _serve_openai(
             {
                 "object": "list",
-                "data": [{"id": "Qwen/Qwen3-14B-AWQ", "max_model_len": 4096}],
+                "data": [{"id": "RedHatAI/Qwen3.8-27B-INT4", "max_model_len": 4096}],
             }
         )
         lm = BudgetedLM(
@@ -644,7 +644,7 @@ class TestBudgetFaultContract:
             lm.budget
 
         assert str(exc.value) == (
-            f"openai/Qwen/Qwen3-14B-AWQ at {base_url}/v1 is unreachable and "
+            f"openai/RedHatAI/Qwen3.8-27B-INT4 at {base_url}/v1 is unreachable and "
             f"declares no context window, so no request budget can be derived"
         )
         assert str(exc.value.__cause__) == (
@@ -661,7 +661,7 @@ class TestBudgetFaultContract:
             lm.budget
 
         assert str(exc.value) == (
-            "openai/Qwen/Qwen3-14B-AWQ reserves no completion tokens, so the "
+            "openai/RedHatAI/Qwen3.8-27B-INT4 reserves no completion tokens, so the "
             "input allowance of its context window is undefined"
         )
 
@@ -691,7 +691,7 @@ class _StubHandler(BaseHTTPRequestHandler):
                 "id": "chatcmpl-stub",
                 "object": "chat.completion",
                 "created": 0,
-                "model": "Qwen/Qwen3-14B-AWQ",
+                "model": "RedHatAI/Qwen3.8-27B-INT4",
                 "choices": [
                     {
                         "index": 0,
@@ -1528,7 +1528,7 @@ class TestCombinedAllowance:
 
         teacher = PromptAllowance(
             budget=TokenBudget(
-                model="openai/Qwen/Qwen3-14B-AWQ",
+                model="openai/RedHatAI/Qwen3.8-27B-INT4",
                 context_window=4096,
                 reserved_output=1000,
             ),

@@ -540,11 +540,11 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
 
     assert (total, _trainer_gib(documents), step_gib) == (110.125, 5813 / 1024, 0.75)
     # vllm_llm_pro 20Gi, vllm_asr 6Gi, pplx_page_embed 6Gi and two 2Gi
-    # ingestors stop; the 20Gi teacher starts.
-    assert swap == (36.0, 20.0)
+    # ingestors stop; the 24Gi teacher starts.
+    assert swap == (36.0, 24.0)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
         "serving": 113.012,
-        "teacher run": 97.012,
+        "teacher run": 101.012,
         "router run": 81.938,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
@@ -658,7 +658,7 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     assert total == 120.625
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
         "serving": 123.512,
-        "teacher run": 107.512,
+        "teacher run": 111.512,
         "router run": 98.762,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB

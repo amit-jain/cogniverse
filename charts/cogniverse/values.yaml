@@ -1525,20 +1525,12 @@ inference:
     trainingOnly: false
     engine: vllm_chat
     type: chat
-    # AWQ-INT4 Qwen3 14B (9.3 GiB of weights). Dense, so its activation
-    # footprint stays small; the hybrid-mamba Qwen3.6 27B needed 44.5 GiB
-    # before any KV cache and could not be resident beside the student.
-    # FP8 was tried first but vLLM
-    # 0.20.0 on ROCm/gfx1151 (Strix Halo, RDNA 3.5) cannot run FP8
-    # weights at all — both the MoE and dense FP8 paths bottom out in
-    # ``torch._scaled_mm`` which requires CUDA SM>=8.9 or ROCm MI300+
-    # (CDNA3). gfx1151 is RDNA, not CDNA, so neither Gemma-4-26B-A4B
-    # FP8 nor Gemma-4-31B FP8 would load. AWQ-INT4 uses Marlin/Triton
-    # INT4 kernels that do work on RDNA. Update this once vLLM ships
-    # an FP8 RDNA path or we move to MI300-class hardware.
-    model: Qwen/Qwen3-14B-AWQ
+    # Qwen3.8 27B at INT4 (18 GiB resident). INT4 because FP8 weights
+    # need ``torch._scaled_mm``, which ROCm has only on MI300-class GPUs,
+    # not on RDNA (gfx1151).
+    model: RedHatAI/Qwen3.8-27B-INT4
     # Must match INFERENCE_SERVICE_SPECS["vllm_llm_teacher"].model_revision.
-    revision: 31c69efc29464b6bb0aee1398b5a7b50a99340c3
+    revision: 71dface38d4cbfa34121f1d446d4a0fa1025f13c
     device: cpu
     gpuCount: 1
     nodeSelector: {}
@@ -1553,6 +1545,10 @@ inference:
       - "262144"
       - "--reasoning-parser"
       - "qwen3"
+      # Text only: an image part is refused, and the semantic router sends
+      # those calls to the student.
+      - "--limit-mm-per-prompt"
+      - '{"image":0,"video":0}'
     hfTokenSecret: "hf-token"
     replicaCount: 0                # scale-to-zero by default
     service:

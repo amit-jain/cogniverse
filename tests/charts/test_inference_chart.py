@@ -2872,14 +2872,68 @@ def test_the_teacher_serves_the_revision_its_spec_pins():
         "containers"
     ][0]
     assert INFERENCE_SERVICE_SPECS["vllm_llm_teacher"].model_revision == (
-        "31c69efc29464b6bb0aee1398b5a7b50a99340c3"
+        "71dface38d4cbfa34121f1d446d4a0fa1025f13c"
     )
     assert c["args"][:4] == [
         "serve",
-        "Qwen/Qwen3-14B-AWQ",
+        "RedHatAI/Qwen3.8-27B-INT4",
         "--revision",
-        "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+        "71dface38d4cbfa34121f1d446d4a0fa1025f13c",
     ]
+
+
+@pytest.mark.parametrize(
+    ("values", "serving_args", "memory"),
+    [
+        (
+            None,
+            [
+                "--max-model-len",
+                "262144",
+                "--reasoning-parser",
+                "qwen3",
+                "--limit-mm-per-prompt",
+                '{"image":0,"video":0}',
+            ],
+            "32Gi",
+        ),
+        (
+            ("values.k3s.yaml", "values.rocm.yaml"),
+            [
+                "--max-model-len",
+                "16384",
+                "--enforce-eager",
+                "--gpu-memory-utilization",
+                "0.22",
+                "--max-num-seqs",
+                "1",
+                "--reasoning-parser",
+                "qwen3",
+                "--limit-mm-per-prompt",
+                '{"image":0,"video":0}',
+                "--speculative-config",
+                '{"method":"mtp","num_speculative_tokens":2}',
+            ],
+            "24Gi",
+        ),
+    ],
+    ids=["base", "rocm"],
+)
+def test_the_teacher_is_served_text_only_with_its_overlay_arguments(
+    values, serving_args, memory
+):
+    """The teacher refuses image parts on every overlay; the ROCm overlay
+    adds its pool share, its window and the model's own draft head."""
+    docs = _render("inference.vllm_llm_teacher.enabled=true", values=values)
+    c = _inference_deployments(docs)["vllm_llm_teacher"]["spec"]["template"]["spec"][
+        "containers"
+    ][0]
+
+    assert c["args"][4:] == ["--host", "0.0.0.0", "--port", "8000", *serving_args]
+    assert c["resources"]["limits"]["memory"] == memory
+    assert c["resources"]["requests"]["memory"] == (
+        "20Gi" if values is None else memory
+    )
 
 
 def test_cpu_overlay_swaps_whisper_without_inheriting_the_turbo_revision():

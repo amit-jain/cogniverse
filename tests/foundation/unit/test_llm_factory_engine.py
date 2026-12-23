@@ -206,7 +206,7 @@ class TestBudgetedFactoryCarriesTheDeclaredWindow:
 
         lm = create_budgeted_dspy_lm(
             LLMEndpointConfig(
-                model="openai/Qwen/Qwen3-14B-AWQ",
+                model="openai/RedHatAI/Qwen3.8-27B-INT4",
                 api_base="http://x:1/v1",
                 max_tokens=2048,
                 context_window=4096,

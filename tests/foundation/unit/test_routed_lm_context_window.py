@@ -302,7 +302,7 @@ class TestRoutedPromptAllowance:
         )
 
 
-TEACHER = "openai/Qwen/Qwen3-14B-AWQ"
+TEACHER = "openai/RedHatAI/Qwen3.8-27B-INT4"
 SUMMARIZER = "summarizer_agent"
 ROUTER = "http://127.0.0.1:10/v1"
 
@@ -394,7 +394,9 @@ class TestTheEndpointsServingARoutedLM:
 class TestAPromptMustFitEveryServingEndpoint:
     def test_a_pro_summary_is_budgeted_by_the_teacher_and_the_student(self):
         student = serve_llm_endpoint(context_window=8192)
-        teacher = serve_llm_endpoint(model="Qwen/Qwen3-14B-AWQ", context_window=4096)
+        teacher = serve_llm_endpoint(
+            model="RedHatAI/Qwen3.8-27B-INT4", context_window=4096
+        )
         lm = _tiered_lm("pro", SUMMARIZER, student.api_base, teacher.api_base)
         messages = [{"role": "user", "content": "one two three"}]
         try:
@@ -411,7 +413,7 @@ class TestAPromptMustFitEveryServingEndpoint:
         assert allowance.tokens == 3064
         assert counted == 7
         assert teacher.posted("/tokenize") == [
-            {"model": "Qwen/Qwen3-14B-AWQ", "messages": messages}
+            {"model": "RedHatAI/Qwen3.8-27B-INT4", "messages": messages}
         ]
         assert student.posted("/tokenize") == [
             {"model": "google/gemma-4-e4b-it", "messages": messages}
@@ -419,7 +421,9 @@ class TestAPromptMustFitEveryServingEndpoint:
 
     def test_a_request_carrying_an_image_is_budgeted_by_the_student_alone(self):
         student = serve_llm_endpoint(context_window=8192)
-        teacher = serve_llm_endpoint(model="Qwen/Qwen3-14B-AWQ", context_window=4096)
+        teacher = serve_llm_endpoint(
+            model="RedHatAI/Qwen3.8-27B-INT4", context_window=4096
+        )
         lm = _tiered_lm("pro", SUMMARIZER, student.api_base, teacher.api_base)
         messages = [
             {
@@ -477,7 +481,9 @@ class TestAPromptMustFitEveryServingEndpoint:
 
     def test_concurrent_first_counts_read_each_window_once(self):
         student = serve_llm_endpoint(context_window=8192)
-        teacher = serve_llm_endpoint(model="Qwen/Qwen3-14B-AWQ", context_window=4096)
+        teacher = serve_llm_endpoint(
+            model="RedHatAI/Qwen3.8-27B-INT4", context_window=4096
+        )
         lm = _tiered_lm("pro", SUMMARIZER, student.api_base, teacher.api_base)
         threads = 8
         barrier = threading.Barrier(threads)

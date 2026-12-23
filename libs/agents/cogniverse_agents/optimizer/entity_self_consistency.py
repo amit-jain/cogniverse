@@ -19,8 +19,8 @@ SELF_CONSISTENCY_TEMPERATURE = 0.7
 """Sampling temperature for those draws; zero would return one answer thrice."""
 
 SELF_CONSISTENCY_MAX_TOKENS = 1024
-"""Completion cap for one draw. On the served teacher (Qwen3-14B-AWQ,
-temperature 0.7) the longest answer that parsed, over 3,160 draws of the
+"""Completion cap for one draw. On Qwen3-14B-AWQ at temperature 0.7 the
+longest answer that parsed, over 3,160 draws of the
 entity ground-truth queries, was 470 tokens (p99 292). A draw still running
 at the cap is a repetition loop whose JSON never closes; the cap ends it at
 half the teacher's 2,048-token completion budget."""
