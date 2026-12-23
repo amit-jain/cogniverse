@@ -1143,7 +1143,22 @@ on a `cogniverse.gateway_request` span from its arrival to its reply, with the
 fallbacks it ran on as `degraded` and `degraded_reasons`
 (`request_degradation.record_gateway_request`; the reasons are listed in
 [Telemetry](./telemetry.md)). A span that cannot be recorded is logged as a
-warning and the reply is returned unchanged.
+warning and the reply is returned unchanged
+(`AgentDispatcher.record_gateway_request_span`).
+
+A streamed gateway request (`a2a_executor.stream_agent_events` for an agent
+with the `gateway` capability, reached by `dispatch_stream` and the A2A
+`message/stream`) is recorded the same way: the collection is open from the
+stream's first step, the artefact overlay's resolution included, and the span
+is recorded as the stream's `final` event is delivered. A stream that ends in
+an `error` event or is abandoned records none.
+
+A dispatch that is a step of an orchestrator's run (its context carries
+`orchestration_step`) collects its fallbacks apart from any enclosing request
+and names them in its reply as
+`degradations: [{"reason", "detail"}]`, present only when it ran on one; the
+orchestrator takes the field out and records them for the gateway request the
+run belongs to. Other dispatches' replies carry no such field.
 
 #### Answer grounding
 

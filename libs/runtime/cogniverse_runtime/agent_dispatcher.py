@@ -28,6 +28,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Tuple,
     get_args,
 )
@@ -88,7 +89,9 @@ from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
 from cogniverse_foundation.telemetry.request_degradation import (
+    Degradation,
     collecting_degradations,
+    degradations_reply,
     record_degradation,
     record_gateway_request,
 )
@@ -2097,6 +2100,10 @@ class AgentDispatcher:
         ``context["learn"]`` false answers the request and keeps nothing it
         teaches: no agent memory, no workflow record, no wiki page.
 
+        A dispatch that is a step of an orchestrator's run names the
+        fallbacks it ran on under ``degradations`` in its reply, for the
+        request the run belongs to.
+
         Raises:
             ValueError: If agent is not found or has no supported execution
                 path, or ``context["learn"]`` is not a boolean.
@@ -2123,6 +2130,9 @@ class AgentDispatcher:
 
         from dspy.utils.exceptions import AdapterParseError
 
+        from cogniverse_agents.orchestrator_agent import (
+            ORCHESTRATION_STEP_CONTEXT_KEY,
+        )
         from cogniverse_foundation.config.lm_output_budget import (
             bound_output_token_budget,
             output_token_budget_from,
@@ -2131,11 +2141,12 @@ class AgentDispatcher:
         from cogniverse_foundation.telemetry.tenant_context import tenant_span_context
 
         output_budget = output_token_budget_from(context)
+        step = bool(context.get(ORCHESTRATION_STEP_CONTEXT_KEY))
         try:
             with (
                 tenant_span_context(canonical_tenant_id(tenant_id)),
                 tier_degradation_context() as degradation,
-                collecting_degradations(),
+                collecting_degradations(apart=step) as degradations,
                 bound_output_token_budget(output_budget),
                 request_learning(learn),
             ):
@@ -2144,13 +2155,14 @@ class AgentDispatcher:
                         agent, agent_name, query, context, tenant_id, top_k
                     )
                 except AdapterParseError as unparsed:
-                    return {
-                        **self._generation_failure_envelope(
-                            agent_name, context, unparsed
-                        ),
-                        **degradation,
-                    }
-                return {**result, **degradation}
+                    result = self._generation_failure_envelope(
+                        agent_name, context, unparsed
+                    )
+                return {
+                    **result,
+                    **degradation,
+                    **(degradations_reply(degradations) if step else {}),
+                }
         finally:
             # The request-scoped tenant bound during this dispatch must not
             # survive into a later caller on the same context.
@@ -3283,7 +3295,7 @@ class AgentDispatcher:
 
         capabilities = set(agent_entry.capabilities)
 
-        if capabilities & {"gateway"}:
+        if self.is_gateway_agent(agent_name):
             from cogniverse_agents.gateway_agent import GatewayInput
 
             gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
@@ -4281,31 +4293,54 @@ class AgentDispatcher:
         top_k: int = 10,
     ) -> Dict[str, Any]:
         """Route query through GatewayAgent for triage (``_triaged_reply``),
-        then record the request on its ``cogniverse.gateway_request`` span
-        with every fallback it ran on (``record_gateway_request``). A reply
-        is returned whether or not that span could be recorded."""
-        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-
+        then record the request with every fallback it ran on
+        (``record_gateway_request``)."""
         started_ns = time.time_ns()
         with collecting_degradations() as degradations:
             final = await self._triaged_reply(query, context, tenant_id, top_k)
-            try:
-                record_gateway_request(
-                    get_telemetry_manager(),
-                    tenant_id=tenant_id,
-                    query=query,
-                    routed_to=(final.get("gateway") or {}).get("routed_to"),
-                    degradations=list(degradations),
-                    started_ns=started_ns,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Gateway request span not recorded for tenant %s: %s: %s",
-                    tenant_id,
-                    type(exc).__name__,
-                    exc,
-                )
+            self.record_gateway_request_span(
+                tenant_id,
+                query,
+                (final.get("gateway") or {}).get("routed_to"),
+                degradations,
+                started_ns,
+            )
         return final
+
+    def is_gateway_agent(self, agent_name: str) -> bool:
+        """Whether a stream of ``agent_name`` is the gateway's own."""
+        agent = self._registry.get_agent(agent_name)
+        return bool(agent and "gateway" in agent.capabilities)
+
+    @staticmethod
+    def record_gateway_request_span(
+        tenant_id: str,
+        query: str,
+        routed_to: Optional[str],
+        degradations: Sequence[Degradation],
+        started_ns: int,
+    ) -> None:
+        """Record a gateway request that got its reply on a
+        ``cogniverse.gateway_request`` span, with the fallbacks it ran on. A
+        span that cannot be recorded is logged and the reply stands."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        try:
+            record_gateway_request(
+                get_telemetry_manager(),
+                tenant_id=tenant_id,
+                query=query,
+                routed_to=routed_to,
+                degradations=list(degradations),
+                started_ns=started_ns,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Gateway request span not recorded for tenant %s: %s: %s",
+                tenant_id,
+                type(exc).__name__,
+                exc,
+            )
 
     async def _triaged_reply(
         self,

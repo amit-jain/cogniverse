@@ -15,7 +15,8 @@ it through the dispatcher so agents can reason over prior turns.
 import contextlib
 import json
 import logging
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
@@ -28,6 +29,9 @@ from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.events import TaskCancelled
 from cogniverse_core.registries.agent_registry import AgentRegistryUnavailableError
 from cogniverse_foundation.telemetry.context import request_trace_context
+from cogniverse_foundation.telemetry.request_degradation import (
+    collecting_degradations,
+)
 from cogniverse_runtime.agent_dispatcher import (
     AgentDispatcher,
     NothingToSearch,
@@ -51,7 +55,8 @@ async def stream_agent_events(
 
     A workflow's final or error event is delivered after its task ended, and
     a workflow that stopped at a cancellation ends with a final event carrying
-    the cancelled-workflow result.
+    the cancelled-workflow result. The gateway's stream is recorded as a
+    gateway request (``_gateway_request_events``).
 
     ``context["learn"]`` binds the stream as it does ``AgentDispatcher.dispatch``.
     """
@@ -61,6 +66,8 @@ async def stream_agent_events(
         events = _agent_events(
             dispatcher, agent_name, query, tenant_id, context, request_seed
         )
+        if dispatcher.is_gateway_agent(agent_name):
+            events = _gateway_request_events(dispatcher, events, query, tenant_id)
         if not dispatcher.is_workflow_agent(agent_name):
             async with contextlib.aclosing(events):
                 async for event in events:
@@ -94,6 +101,31 @@ async def stream_agent_events(
             return
         if terminal is not None:
             yield terminal
+
+
+async def _gateway_request_events(
+    dispatcher: AgentDispatcher,
+    events: AsyncIterator[Dict[str, Any]],
+    query: str,
+    tenant_id: str,
+):
+    """The gateway's stream, recorded as a dispatched gateway request is
+    (``AgentDispatcher.record_gateway_request_span``): the fallbacks taken
+    while it ran are collected, and the request is recorded as its final
+    event is delivered. A stream that ends in an error records none."""
+    started_ns = time.time_ns()
+    with collecting_degradations() as degradations:
+        async with contextlib.aclosing(events):
+            async for event in events:
+                if event.get("type") == "final":
+                    dispatcher.record_gateway_request_span(
+                        tenant_id,
+                        query,
+                        (event.get("data") or {}).get("routed_to"),
+                        degradations,
+                        started_ns,
+                    )
+                yield event
 
 
 async def _agent_events(

@@ -1694,7 +1694,12 @@ Every dispatch the orchestrator makes for a run carries
 `step_context(tenant_id, session_id)` as its context: the tenant, the session
 and `orchestration_step`, which tells the runtime serving it that the dispatch
 is a step of a run and not an interaction to file in the wiki on its own. A run
-whose request does not learn (`request_learns()`) adds `learn: false`.
+whose request does not learn (`request_learns()`) adds `learn: false`. A
+step's reply names the fallbacks it ran on under `degradations`; the
+orchestrator takes the field out of the reply and records them for its request
+(`request_degradation.take_reply_degradations`) at each of its HTTP calls
+(a plan step, a coverage search, a graph expansion, a deep-synthesis
+question), so the request's `cogniverse.gateway_request` span names them.
 
 ```text
 async def _create_plan(

@@ -69,6 +69,9 @@ from cogniverse_core.messaging_redis import (
 )
 from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.telemetry.context import trace_headers
+from cogniverse_foundation.telemetry.request_degradation import (
+    take_reply_degradations,
+)
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     record_span_io,
@@ -1152,6 +1155,7 @@ class OrchestratorAgent(
                     "deep-synth sub-dispatch %s failed: %s", sub_agent_name, exc
                 )
                 return f"(sub-agent {sub_agent_name} call failed: {type(exc).__name__})"
+            take_reply_degradations(payload, sub_agent_name)
 
             if isinstance(payload, dict):
                 for key in ("answer", "output", "content", "result", "summary"):
@@ -2303,6 +2307,7 @@ class OrchestratorAgent(
                     )
                     response.raise_for_status()
                     result = response.json()
+                    take_reply_degradations(result, agent_name)
 
                     # Emit completion event
                     self.emit_progress(
@@ -2671,6 +2676,7 @@ class OrchestratorAgent(
                 result = response.json()
             except (httpx.HTTPError, ValueError) as exc:
                 failure = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
+            take_reply_degradations(result, endpoint.name)
 
             snippets: List[Dict[str, Any]] = []
             if failure is None and not isinstance(result, dict):
@@ -3021,6 +3027,7 @@ class OrchestratorAgent(
                 exc,
             )
             return []
+        take_reply_degradations(result, "kg_traversal_agent")
 
         self._emit_kg_traversal_span(
             tenant_id=tenant_id,
