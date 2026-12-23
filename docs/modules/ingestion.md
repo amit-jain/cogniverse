@@ -14,7 +14,7 @@ The runtime exposes two ingest entrypoints with different execution models:
 | Synchronous | `POST /ingestion/start` | `routers/ingestion.run_ingestion` background task imports `ingestion/` directly |
 | Async (queued) | `POST /ingestion/upload` | Runtime resolves and validates the canonical tenant's requested profile, or the default profile of the file's content type and each profile beside it that reads the file, uploads to MinIO once, then enqueues one ingest per profile on Redis Streams; the reply carries the first ingest and lists the others under `beside`. `POST /ingestion/reindex` (`tenant_id`, `content_type`) queues every stored upload of that type the same way, answering `existing: true` for ingests already run or in flight; `profile` queues them under that profile alone. The `cogniverse-ingestor` pod runs `python -m cogniverse_runtime.ingestion_worker.worker`, which consumes jobs and calls into `ingestion/` |
 
-`DELETE /ingestion/items/{item_id}` removes one uploaded item of a tenant: its documents, graph edges, idempotency markers and stored objects (`docs/modules/runtime.md`).
+`DELETE /ingestion/items/{item_id}` removes one uploaded item of a tenant: its documents, graph edges, mentions on graph nodes, idempotency markers and stored objects (`docs/modules/runtime.md`).
 
 Both paths invoke the same `VideoIngestionPipeline` followed by `routers/ingestion._extract_graph_per_segment` for KG provenance + face pipeline + back-ref PATCH.
 

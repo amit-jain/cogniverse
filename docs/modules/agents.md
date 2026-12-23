@@ -3421,9 +3421,18 @@ conditional write on the version read, repeated when another writer got in
 between, so concurrent uploads naming one entity keep each other's mentions.
 
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
-from one source and returns the count; nodes stay, since a node is shared by
-every source naming its entity. A failed query or delete raises and a repeat
-deletes the rest.
+from one source and returns the count. A failed query or delete raises and a
+repeat deletes the rest.
+
+`GraphManager.delete_mentions_of(source_doc_id)` removes the source's mentions
+from every node and deletes each node left with none, returning
+`{mentions_removed, nodes_deleted}`. The nodes are found by a Document v1 visit
+of the tenant's graph schema; each is a conditional write on the version read,
+repeated when another writer got in between, so sources deleted or indexed
+together keep each other's changes. An upsert only updates a node it read as
+stored, so it never restores the mentions of a node deleted since. A read or
+write that fails raises naming the node it stopped at, and a repeat does the
+rest.
 
 ### Document graph extraction
 

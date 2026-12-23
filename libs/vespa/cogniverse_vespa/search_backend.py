@@ -100,6 +100,7 @@ _SOURCE_GROUPING_MAX_ROWS = 10000
 VISIT_PAGE_DOCUMENTS = 16
 # Bytes of a visit response read off the stream at a time.
 _VISIT_READ_BYTES = 64 * 1024
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _schema_source_identity_field(
@@ -2585,16 +2586,41 @@ class VespaSearchBackend(SearchBackend):
         for document in self._visit_documents(schema, params, None):
             yield document["id"].rsplit("::", 1)[-1]
 
+    def iter_documents_matching(
+        self,
+        schema: str,
+        field_name: str,
+        pattern: str,
+        fields: Sequence[str],
+        namespace: str,
+    ) -> Iterator[Dict[str, Any]]:
+        """Yield the id and ``fields`` of every document of ``schema`` in
+        ``namespace`` whose string field ``field_name`` holds a match of the
+        regular expression ``pattern``.
+
+        Raises:
+            RuntimeError: A page could not be read in full
+        """
+        if not _FIELD_NAME.fullmatch(field_name):
+            raise ValueError(f"{field_name!r} is not a document field name")
+        params = {
+            "selection": f"{schema}.{field_name} =~ {yql_quote(pattern)}",
+            "fieldSet": f"{schema}:{','.join(fields)}",
+        }
+        yield from self._visit_documents(schema, params, None, namespace=namespace)
+
     def _visit_documents(
         self,
         target_schema: str,
         params: Dict[str, Any],
         max_documents: Optional[int],
+        namespace: str = "content",
     ) -> Iterator[Dict[str, Any]]:
-        """Page through a Document v1 visit of ``target_schema``."""
+        """Page through a Document v1 visit of ``target_schema`` in
+        ``namespace``."""
         visit_url = (
             f"{self.backend_url}:{self.backend_port}"
-            f"/document/v1/content/{target_schema}/docid"
+            f"/document/v1/{namespace}/{target_schema}/docid"
         )
         remaining = max_documents
         continuation = None

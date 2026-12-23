@@ -2597,6 +2597,113 @@ async def _upload_stub_item(http_client, name: str) -> dict:
     }
 
 
+class _UnitVectors:
+    """One fixed vector per node text: the tests that seed the graph through
+    ``GraphManager.upsert`` read the stored graph, not what embedded it."""
+
+    def encode(self, texts, is_query=False, titles=None):
+        import numpy as np
+
+        return np.asarray([[1.0] + [0.0] * 767] * len(texts), dtype=np.float32)
+
+
+_NO_GRAPH = {"graph_edges": 0, "graph_mentions": 0, "graph_nodes": 0}
+
+
+async def _two_items_naming_one_entity(http_client, graph_factory, monkeypatch) -> dict:
+    """Two stored items whose graphs each hold a node of their own, an edge
+    from it and a mention on one node both name. Returns the items as
+    ``gone`` and ``kept``, their ``manager`` and the node names."""
+    from cogniverse_agents.graph.graph_schema import (
+        Edge,
+        ExtractionResult,
+        Mention,
+        Node,
+    )
+
+    canonical = f"{TENANT_ID}:{TENANT_ID}"
+    gone = await _upload_stub_item(http_client, "gone.mp4")
+    kept = await _upload_stub_item(http_client, "kept.mp4")
+    manager = await asyncio.to_thread(graph_factory.get_graph_manager, canonical, True)
+    monkeypatch.setattr(manager, "_encoder", _UnitVectors())
+    tag = os.urandom(6).hex()
+    names = {
+        "shared": f"Shared Harbour {tag}",
+        "gone": f"Gone Pier {tag}",
+        "kept": f"Kept Pier {tag}",
+    }
+
+    def extracted(item_id: str, own: str) -> ExtractionResult:
+        segment = f"{item_id}_seg_0"
+        return ExtractionResult(
+            source_doc_id=item_id,
+            nodes=[
+                Node(
+                    tenant_id=canonical,
+                    name=name,
+                    kind="entity",
+                    label="Location",
+                    mentions=[
+                        Mention(
+                            source_doc_id=item_id,
+                            segment_id=segment,
+                            ts_start=0.0,
+                            ts_end=6.0,
+                            modality="transcript",
+                            evidence_span=f"{name} comes into view",
+                        )
+                    ],
+                )
+                for name in (names["shared"], own)
+            ],
+            edges=[
+                Edge(
+                    tenant_id=canonical,
+                    source=own,
+                    target=names["shared"],
+                    relation="part_of",
+                    evidence_span=f"{own} belongs to {names['shared']}",
+                    segment_id=segment,
+                    ts_start=0.0,
+                    ts_end=6.0,
+                    modality="transcript",
+                    source_doc_id=item_id,
+                )
+            ],
+        )
+
+    for item, own in ((gone, names["gone"]), (kept, names["kept"])):
+        upserted = await asyncio.to_thread(
+            manager.upsert, extracted(item["item_id"], own)
+        )
+        assert upserted == {"nodes_upserted": 2, "edges_upserted": 1, "failed_ids": []}
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and [
+        len(manager._visit("edge", top_k=400, source_doc_id=item["item_id"]))
+        for item in (gone, kept)
+    ] != [1, 1]:
+        await asyncio.sleep(1)
+    return {"gone": gone, "kept": kept, "manager": manager, "names": names}
+
+
+def _node_mention_sources(port: int, name: str):
+    """The source of each mention the node named ``name`` stores, or None
+    when the tenant's graph holds no such node."""
+    canonical = f"{TENANT_ID}_{TENANT_ID}"
+    response = requests.get(
+        f"http://localhost:{port}/document/v1/graph_content/"
+        f"knowledge_graph_{canonical}/docid/kg_node_{canonical}_{normalize_name(name)}",
+        timeout=15,
+    )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return [
+        mention["source_doc_id"]
+        for mention in json.loads(response.json()["fields"]["mentions"])
+    ]
+
+
 @pytest.mark.integration
 @pytest.mark.requires_docker
 class TestDeleteItem:
@@ -2665,8 +2772,42 @@ class TestDeleteItem:
         assert {
             d for d in documents_before if d.startswith((kept_id, gone_id))
         } == kept_documents | gone_documents
+
+        def node_sources() -> dict:
+            schema = f"knowledge_graph_{TENANT_ID}_{TENANT_ID}"
+            response = requests.get(
+                f"http://localhost:{port}/search/",
+                params={
+                    "yql": f'select * from {schema} where doc_type contains "node"',
+                    "hits": 400,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            return {
+                child["fields"]["doc_id"]: [
+                    mention["source_doc_id"]
+                    for mention in json.loads(child["fields"]["mentions"])
+                ]
+                for child in response.json()["root"].get("children", [])
+            }
+
         edges_before = edges()
         gone_edges = {d for d, source in edges_before.items() if source == gone_id}
+        nodes_before = node_sources()
+        nodes_without_gone = {
+            doc_id: [source for source in sources if source != gone_id]
+            for doc_id, sources in nodes_before.items()
+        }
+        nodes_after = {
+            doc_id: sources
+            for doc_id, sources in nodes_without_gone.items()
+            if sources or not nodes_before[doc_id]
+        }
+        assert {source for sources in nodes_before.values() for source in sources} == {
+            kept_id,
+            gone_id,
+        }
         assert _stored_keys(real_stack, canonical, {kept_id, gone_id}) == {
             f"{canonical}/{kept_id}.mp4",
             f"{canonical}/{gone_id}.mp4",
@@ -2681,6 +2822,10 @@ class TestDeleteItem:
             "item_id": gone_id,
             "documents": {PROFILE: EXPECTED_CHUNKS},
             "graph_edges": len(gone_edges),
+            "graph_mentions": sum(
+                sources.count(gone_id) for sources in nodes_before.values()
+            ),
+            "graph_nodes": len(nodes_before) - len(nodes_after),
             "markers": 1,
             "objects": 1,
         }
@@ -2689,6 +2834,7 @@ class TestDeleteItem:
             == documents_before - gone_documents
         )
         assert set(edges()) == set(edges_before) - gone_edges
+        assert node_sources() == nodes_after
         assert _stored_keys(real_stack, canonical, {kept_id, gone_id}) == {
             f"{canonical}/{kept_id}.mp4"
         }
@@ -2902,7 +3048,7 @@ class TestDeleteItem:
         item = await _upload_stub_item(http_client, "fault.mp4")
         url = f"/ingestion/items/{item['item_id']}"
         done_key = f"{idempotency.DONE_KEY_PREFIX}{item['sha']}"
-        nothing = {"documents": {}, "graph_edges": 0, "markers": 0, "objects": 0}
+        nothing = {"documents": {}, **_NO_GRAPH, "markers": 0, "objects": 0}
 
         def state() -> tuple:
             return _stored_keys(real_stack, canonical, {item["item_id"]})
@@ -2947,12 +3093,134 @@ class TestDeleteItem:
                 "tenant_id": canonical,
                 "item_id": item["item_id"],
                 "documents": {},
-                "graph_edges": 0,
+                **_NO_GRAPH,
                 "markers": 1,
                 "objects": 1,
             },
         )
         assert (state(), await real_stack["redis"].exists(done_key)) == (set(), 0)
+
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.asyncio
+    async def test_a_deleted_item_leaves_no_mention_on_a_node_another_item_names(
+        self, real_stack, graph_stub_worker, http_client, graph_factory, monkeypatch
+    ):
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        port = real_stack["vespa_http_port"]
+        seeded = await _two_items_naming_one_entity(
+            http_client, graph_factory, monkeypatch
+        )
+        gone, kept, names = seeded["gone"], seeded["kept"], seeded["names"]
+        assert [_node_mention_sources(port, names[n]) for n in names] == [
+            [gone["item_id"], kept["item_id"]],
+            [gone["item_id"]],
+            [kept["item_id"]],
+        ]
+
+        deleted = await http_client.delete(
+            f"/ingestion/items/{gone['item_id']}", params={"tenant_id": TENANT_ID}
+        )
+
+        assert deleted.status_code == 200, deleted.text
+        assert [_node_mention_sources(port, names[n]) for n in names] == [
+            [kept["item_id"]],
+            None,
+            [kept["item_id"]],
+        ]
+        assert deleted.json() == {
+            "tenant_id": canonical,
+            "item_id": gone["item_id"],
+            "documents": {},
+            "graph_edges": 1,
+            "graph_mentions": 2,
+            "graph_nodes": 1,
+            "markers": 1,
+            "objects": 1,
+        }
+        assert [
+            len(seeded["manager"]._visit("edge", top_k=400, source_doc_id=source))
+            for source in (gone["item_id"], kept["item_id"])
+        ] == [0, 1]
+
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("vllm_omni_embed")
+    @pytest.mark.asyncio
+    async def test_a_graph_failing_at_the_mentions_stops_the_delete_and_a_repeat_ends_it(
+        self, real_stack, graph_stub_worker, http_client, graph_factory, monkeypatch
+    ):
+        from cogniverse_runtime.ingestion_worker import idempotency
+
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        port = real_stack["vespa_http_port"]
+        seeded = await _two_items_naming_one_entity(
+            http_client, graph_factory, monkeypatch
+        )
+        gone, kept, names = seeded["gone"], seeded["kept"], seeded["names"]
+        url = f"/ingestion/items/{gone['item_id']}"
+        done_key = f"{idempotency.DONE_KEY_PREFIX}{gone['sha']}"
+        backend_type = type(seeded["manager"].backend_resolver())
+
+        def unreadable(self, *args, **kwargs):
+            raise ConnectionError("graph store went away")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(backend_type, "iter_documents_matching", unreadable)
+            stopped = await http_client.delete(url, params={"tenant_id": TENANT_ID})
+
+        detail = stopped.json()["detail"]
+        assert (
+            stopped.status_code,
+            detail["error"],
+            detail["step"],
+            detail["removed"],
+        ) == (
+            503,
+            "item_delete_incomplete",
+            "graph_mentions",
+            {
+                "documents": {},
+                "graph_edges": 1,
+                "graph_mentions": 0,
+                "graph_nodes": 0,
+                "markers": 0,
+                "objects": 0,
+            },
+        )
+        assert [_node_mention_sources(port, names[n]) for n in names] == [
+            [gone["item_id"], kept["item_id"]],
+            [gone["item_id"]],
+            [kept["item_id"]],
+        ]
+        assert (
+            _stored_keys(real_stack, canonical, {gone["item_id"]}),
+            await real_stack["redis"].exists(done_key),
+        ) == ({gone["key"]}, 1)
+
+        repeat = await http_client.delete(url, params={"tenant_id": TENANT_ID})
+
+        assert (repeat.status_code, repeat.json()) == (
+            200,
+            {
+                "tenant_id": canonical,
+                "item_id": gone["item_id"],
+                "documents": {},
+                "graph_edges": 0,
+                "graph_mentions": 2,
+                "graph_nodes": 1,
+                "markers": 1,
+                "objects": 1,
+            },
+        )
+        assert [_node_mention_sources(port, names[n]) for n in names] == [
+            [kept["item_id"]],
+            None,
+            [kept["item_id"]],
+        ]
+        assert (
+            _stored_keys(real_stack, canonical, {gone["item_id"]}),
+            await real_stack["redis"].exists(done_key),
+        ) == (set(), 0)
 
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.requires_inference("vllm_omni_embed")
