@@ -12,8 +12,8 @@ Output contract:
   unanswered (e.g. ``["work location", "year confirmation"]``).
 - ``confidence``: gate's own confidence in its sufficient/insufficient
   call, in ``[0.0, 1.0]``.
-- ``rationale``: short CoT-style explanation used for telemetry, audit
-  trails, and the trajectory golden in
+- ``rationale``: short explanation, written after the decision, used for
+  telemetry, audit trails, and the trajectory golden in
   ``tests/integration/test_iterative_retrieval_loop.py``.
 """
 

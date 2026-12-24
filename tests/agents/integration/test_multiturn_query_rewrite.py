@@ -4,7 +4,8 @@ Integration tests for ConversationalQueryRewriteModule with the real served LM.
 The module decides whether a query refers back to the conversation
 (``refers_to_history``) and resolves the references of one that does; the
 dispatcher searches the original query verbatim for every ``self_contained``
-decision. The fixture holds the 19 self-contained turns of a recorded Search
+decision, and asks the module only about a query ``needs_history_rewrite``
+cannot tell is standalone. The fixture holds the 19 self-contained turns of a recorded Search
 conversation, each with the exact history the module received — turns the
 previous prompt rewrote with content from earlier turns.
 """
@@ -40,6 +41,18 @@ _SHIPPED_CONFIG = json.loads(
     (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
 )
 TENANT = "rewrite_org:production"
+# The recorded turns the dispatcher returns as asked without an LM call.
+STANDALONE_WITHOUT_THE_LM = [
+    "What direction did the man look after throwing the disk?",
+    "What are the people doing behind the car at the beginning of the video?",
+    "man wearing a white lab coat standing in front of a platform and holding",
+    "What happens after the biker rides towards the middle of the dirt field?",
+    "man performs dives using",
+    "What types of diving maneuvers does the man perform in the video?",
+]
+DECIDED_BY_THE_LM = [
+    row for row in SELF_CONTAINED_TURNS if row["query"] not in STANDALONE_WITHOUT_THE_LM
+]
 
 pytestmark = pytest.mark.integration
 
@@ -114,8 +127,9 @@ class TestQueryRewriteWithRealLLM:
     async def test_every_recorded_self_contained_turn_is_searched_verbatim(
         self, dspy_lm
     ):
-        """Each recorded turn, with its exact history, is decided
-        self_contained and comes back from the dispatcher unchanged."""
+        """Every recorded turn comes back from the dispatcher unchanged; the
+        LM is asked, with the turn's exact history, about all but the clearly
+        standalone ones, and decides each is self_contained."""
         dispatcher = _dispatcher()
         calls = _recording_rewriter(dispatcher)
 
@@ -133,18 +147,14 @@ class TestQueryRewriteWithRealLLM:
                 f"{query!r}: {prediction.refers_to_history} -> "
                 f"{prediction.rewritten_query!r}"
             )
-        by_query = {query: (history, p) for query, history, p in calls}
-        assert [
-            (
-                row["query"],
-                by_query[row["query"]][0],
-                by_query[row["query"]][1].refers_to_history,
-            )
-            for row in SELF_CONTAINED_TURNS
-        ] == [
+        assert len(DECIDED_BY_THE_LM) == 13
+        assert sorted(
+            (query, history, prediction.refers_to_history)
+            for query, history, prediction in calls
+        ) == sorted(
             (row["query"], row["conversation_history"], SELF_CONTAINED)
-            for row in SELF_CONTAINED_TURNS
-        ]
+            for row in DECIDED_BY_THE_LM
+        )
         assert resolved == [row["query"] for row in SELF_CONTAINED_TURNS]
 
     @pytest.mark.parametrize(
@@ -362,7 +372,8 @@ class TestRewriteFaultContract:
                 cache=False,
             )
         )
-        row = SELF_CONTAINED_TURNS[0]
+        row = DECIDED_BY_THE_LM[0]
+        assert row["query"] == "a yellow t"
 
         with pytest.raises(litellm.InternalServerError) as refused:
             await dispatcher._rewrite_query_with_history(

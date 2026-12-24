@@ -632,11 +632,11 @@ class OrchestrationResult(BaseModel):
 # corresponding env vars at the main entry point and stores them on
 # SystemConfig; the orchestrator reads them via
 # ``self._config_manager.get_system_config()`` (no env access here).
-# Threshold (in characters of JSON-serialized evidence) above which the
-# sufficient-context gate is promoted from a single-prompt CoT to the
-# iterative RLM substrate. Mirrors the RLM-promotion rule for other large
-# prompts.
-_ITER_GATE_RLM_PROMOTION_CHARS = 6000
+# JSON-serialized evidence above this many characters does not fit one gate
+# prompt: at 2.3 characters a token, the densest measured, it leaves the
+# signature and a 1,000-token verdict room in a 16,384-token context. The gate
+# then reads it through the iterative RLM substrate, at 4-6 LM calls.
+_ITER_GATE_RLM_PROMOTION_CHARS = 30_000
 _ITER_GATE_RLM_MAX_ITERATIONS = 3
 # Approximate character budget consumed by the dspy chat adapter's
 # wrapping of ``SufficientContextSignature`` (input field descriptions,
@@ -2627,14 +2627,15 @@ class OrchestratorAgent(
         detected_modalities: List[str],
         top_k: int = 10,
     ) -> ModalityCoverage:
-        """Run one retrieval per detected modality.
+        """Run one retrieval per detected modality, all at once.
 
-        Each leg's answer is recorded under its agent's name; a leg that
-        fails (transport error, error status, unusable payload) is recorded
-        as an ``error`` entry naming the modality and the cause, and the
-        remaining legs still run. When two modalities resolve to one agent,
-        its first successful answer is kept. A modality with no retrieval
-        agent, or an unreadable agents config, raises.
+        Each leg's answer is recorded under its agent's name, in the order the
+        modalities were detected; a leg that fails (transport error, error
+        status, unusable payload) is recorded as an ``error`` entry naming the
+        modality and the cause, and leaves the other legs' answers as they
+        are. When two modalities resolve to one agent, its first successful
+        answer is kept. A modality with no retrieval agent, or an unreadable
+        agents config, raises before any leg runs.
         """
         coverage = ModalityCoverage()
         from cogniverse_foundation.config.utils import get_config
@@ -2644,12 +2645,18 @@ class OrchestratorAgent(
                 get_config, tenant_id=tenant_id, config_manager=self._config_manager
             )
         ).get("agents", {})
-        for modality in self._normalize_detected_modalities(detected_modalities):
-            endpoint = self._resolve_detected_modality_endpoint(
+        legs = [
+            (
                 modality,
-                tenant_id,
-                agents_config,
+                self._resolve_detected_modality_endpoint(
+                    modality, tenant_id, agents_config
+                ),
             )
+            for modality in self._normalize_detected_modalities(detected_modalities)
+        ]
+
+        async def retrieve(modality: str, endpoint: Any) -> tuple[Any, Optional[str]]:
+            """The leg's reply, and why it cannot be used when it cannot."""
             payload = {
                 "agent_name": endpoint.name,
                 "query": query,
@@ -2676,8 +2683,11 @@ class OrchestratorAgent(
                 result = response.json()
             except (httpx.HTTPError, ValueError) as exc:
                 failure = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
-            take_reply_degradations(result, endpoint.name)
+            return result, failure
 
+        replies = await asyncio.gather(*(retrieve(*leg) for leg in legs))
+        for (modality, endpoint), (result, failure) in zip(legs, replies):
+            take_reply_degradations(result, endpoint.name)
             snippets: List[Dict[str, Any]] = []
             if failure is None and not isinstance(result, dict):
                 failure = f"unexpected payload type {type(result).__name__}"
@@ -2816,10 +2826,10 @@ class OrchestratorAgent(
     def _build_gate_module(self, evidence_chars: int):
         """Return the DSPy module that drives the sufficient-context gate.
 
-        Promotes from a single-prompt ``ChainOfThought`` to ``InstrumentedRLM``
-        when the JSON-serialized evidence exceeds the promotion threshold.
-        The RLM substrate breaks the gate decision into iterative
-        reasoning steps so the prompt budget doesn't blow up.
+        One ``Predict`` call reads evidence that fits its prompt; its
+        ``rationale`` is the verdict's explanation. Evidence above the
+        promotion threshold goes through ``InstrumentedRLM``, which reads it in
+        iterative steps.
         """
         if evidence_chars > _ITER_GATE_RLM_PROMOTION_CHARS:
             from cogniverse_agents.inference.instrumented_rlm import InstrumentedRLM
@@ -2844,7 +2854,7 @@ class OrchestratorAgent(
                 else tenant_id,
                 max_iterations=_ITER_GATE_RLM_MAX_ITERATIONS,
             )
-        return dspy.ChainOfThought(SufficientContextSignature)
+        return dspy.Predict(SufficientContextSignature)
 
     async def _run_sufficiency_gate(
         self,

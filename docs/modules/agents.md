@@ -1602,7 +1602,7 @@ async def _process_impl(
         requested_modalities=[*input.detected_modalities, input.modality],
     )
 
-    # One retrieval per detected modality, before the plan runs
+    # One retrieval per detected modality, all at once, before the plan runs
     coverage = await self._collect_detected_modality_evidence(
         query=query,
         tenant_id=tenant_id,
@@ -1757,7 +1757,8 @@ Modality coverage: for each modality the gateway detected (`video`,
 `document`, `text` resolving to the document family, `audio`, `image`), one
 retrieval through the tenant's agent for that modality
 (`_resolve_detected_modality_endpoint`), whatever the planner chose. The
-returned `ModalityCoverage` carries:
+retrievals run at the same time; `legs` and `evidence` keep the order the
+modalities were detected in. The returned `ModalityCoverage` carries:
 
 - `evidence` — the hits as gate evidence, each tagged with its modality; it
   seeds the retrieval loop.
@@ -4401,11 +4402,11 @@ The promotion is **idempotent**: if the caller already supplied an
 `rlm` field (any value, including `None` for explicit opt-out), the
 orchestrator does not touch it.
 
-The orchestrator's iterative-retrieval sufficiency gate has a separate,
-smaller promotion threshold. When the JSON-serialized accumulated evidence
-exceeds 6,000 characters, the gate runs through `InstrumentedRLM` with a hard
-cap of three iterations; smaller evidence sets use
-`dspy.ChainOfThought(SufficientContextSignature)`. A `False` gate decision does
+The orchestrator's iterative-retrieval sufficiency gate has its own promotion
+threshold: what fits one prompt of a 16,384-token model. When the
+JSON-serialized accumulated evidence exceeds 30,000 characters, the gate runs
+through `InstrumentedRLM` with a hard cap of three iterations; smaller evidence
+sets take one `dspy.Predict(SufficientContextSignature)` call. A `False` gate decision does
 not mean the accumulated evidence is discarded: its rationale must cite
 concrete support already found and name only the facets still missing. The
 next retrieval round can therefore reformulate for the gaps without losing
