@@ -65,6 +65,7 @@ class TestRenderedEnvoyIsTheChartDataPlane:
             },
             "message_timeout": "30s",
             "max_message_timeout": "60s",
+            "allow_mode_override": True,
             "processing_mode": {
                 "request_header_mode": "SEND",
                 "request_body_mode": "BUFFERED",
