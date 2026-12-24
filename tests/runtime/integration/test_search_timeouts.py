@@ -743,7 +743,7 @@ def test_the_wiki_lists_a_tenants_pages_on_its_own_budget(stack):
 
     pages = wiki._list_pages()
 
-    assert sorted((p["doc_id"], p["page_type"], p["title"]) for p in pages) == [
+    assert [(p["doc_id"], p["page_type"], p["title"]) for p in pages] == [
         ("wiki_session_paddling", "session", "Session — where to paddle"),
         ("wiki_topic_kayaks", "topic", "Kayaks"),
     ]
