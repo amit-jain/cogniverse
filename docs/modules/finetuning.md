@@ -1001,7 +1001,7 @@ uv run modal deploy libs/finetuning/cogniverse_finetuning/training/modal_app.py
 
 ### Remote Modal configuration
 
-As of 2026-08-05, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
+As of 2026-12-24, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
 `A100-40GB`, `A100-80GB`, `RTX-PRO-6000`, `H100`, `H100!`, `H200`,
 `B200`, `B200+`, and `B300`. Its multi-GPU syntax is `TYPE:N`. See
 [Modal GPU acceleration](https://modal.com/docs/guide/gpu).
@@ -1013,15 +1013,15 @@ changed, every remote call must explicitly set a current identifier such as
 `gpu="A10"`; the deployed Modal app must also use a current identifier before it
 is deployed.
 
-Current GPU-only rates from [Modal pricing](https://modal.com/pricing) are:
+GPU-only rates from [Modal pricing](https://modal.com/pricing) on 2026-12-24:
 
 | GPU | Per second | Approximate per hour |
 |---|---:|---:|
-| T4 | $0.000164 | $0.59 |
-| A10 | $0.000306 | $1.10 |
-| A100 40 GB | $0.000583 | $2.10 |
-| A100 80 GB | $0.000694 | $2.50 |
-| H100 | $0.001097 | $3.95 |
+| T4 | $0.000150 | $0.54 |
+| A10 | $0.000275 | $0.99 |
+| A100 40 GB | $0.000608 | $2.19 |
+| A100 80 GB | $0.000747 | $2.69 |
+| H100 | $0.001192 | $4.29 |
 
 CPU, memory, storage, region multipliers, and non-preemptible execution are
 additional. Check the linked pricing page before budgeting because service rates

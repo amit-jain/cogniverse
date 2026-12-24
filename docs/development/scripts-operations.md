@@ -1031,10 +1031,10 @@ uv run python scripts/run_ingestion.py \
 # Found 3 video item(s) to process
 # ...
 # Profile video_embeddinggemma2_sv_chunk_30s completed!
-#    Time: 45.32 seconds
+#    Time: <elapsed> seconds
 #    Items: 3/3 successful
-#    Documents fed: 180
-#    Throughput: 4.0 docs/sec
+#    Documents fed: <count>
+#    Throughput: <documents fed / elapsed> docs/sec
 ```
 
 ### Example 2: Multi-Profile Ingestion
@@ -1258,11 +1258,21 @@ See [Web Client](../modules/web-client.md) to run it locally.
 # Adjust concurrency based on available resources
 --max-concurrent 5  # More concurrent videos (CPU/memory intensive)
 --max-concurrent 1  # Serial processing (safer for limited resources)
-
-# Throughput metrics:
-# - ColPali frame-based: ~4-5 docs/sec (GPU)
-# - ColQwen chunk-based: ~3-4 docs/sec (GPU)
 ```
+
+Measured 2026-11-05 on the reference host (AMD Ryzen AI Max+ 395, ROCm, one
+replica of each service), ingesting the 13 sample videos (33 minutes) one at a
+time through `VideoIngestionPipeline`, without knowledge-graph extraction or
+keyframe upload:
+
+| Profile | Documents | Elapsed | Embedding and feeding |
+|---|---:|---:|---:|
+| `video_colpali_smol500_mv_frame` | 995 frames | 3192 s | 401 s |
+| `video_embeddinggemma2_sv_chunk_6s` | 394 chunks | 804 s | 723 s |
+| `video_colqwen_omni_mv_chunk_30s` | 86 chunks | 260 s | 159 s |
+
+All three transcribe audio; the frame profile also describes its keyframes with
+a vision model.
 
 **Async Processing:**
 ```python
@@ -1299,7 +1309,7 @@ result = {
 
 # Overall statistics still reported:
 # Profile video_embeddinggemma2_sv_chunk_30s partially completed!
-#    Time: 52.7 seconds
+#    Time: <elapsed> seconds
 #    Items: 2/3 successful
 #    Failed: 1
 ```
@@ -1365,47 +1375,23 @@ tail -f outputs/logs/video_processing_*.log
 ### 4. Resource Management
 
 **Memory Management:**
-```python
-# Video processing is memory-intensive
-# Estimated memory per video:
-# - Frame extraction: ~200-500 MB
-# - Embedding generation: ~1-2 GB (GPU)
-# - Document building: ~50-100 MB
-
-# Total concurrent memory:
-# max_concurrent=3 → ~4-6 GB peak memory
-
-# Recommendations:
-# - 16 GB RAM minimum for production
-# - 32 GB RAM recommended for max_concurrent > 5
-```
+Each video in flight needs its own working memory, so the ingesting process's
+memory grows with `--max-concurrent`.
 
 **GPU Utilization:**
-```python
-# GPU required for:
-# - ColPali embedding generation
-# - ColQwen embedding generation
+The served models hold the GPU; the ingesting process calls them over HTTP. Pod
+memory peaks on the reference host, whose GPU shares system memory (2026-11-05):
 
-# GPU memory requirements:
-# - ColPali Smol 500M: ~2 GB VRAM
-# - ColQwen Omni: ~6 GB VRAM
-
-# For multiple profiles:
-# - Process sequentially (GPU memory limits)
-# - Or use multiple GPUs with CUDA_VISIBLE_DEVICES
-```
+| Service | Used by | Peak |
+|---|---|---:|
+| `vllm_colpali` | `video_colpali_*`, `video_colqwen_*` | 13.9 GiB |
+| `vllm_omni_embed` | `video_embeddinggemma2_*` | 6.7 GiB |
+| `vllm_asr` | transcription | 4.7 GiB |
 
 **Disk Space:**
-```python
-# Storage requirements per video:
-# - Original video: ~50-500 MB
-# - Extracted frames: ~10-50 MB
-# - Transcripts: ~10-50 KB
-# - Embeddings (binary): ~100-500 KB
-# - Embeddings (float): ~1-5 MB
-
-# Total for 1000 videos: ~100-500 GB
-```
+Each video stores its source file, extracted frames or chunks, transcript, and
+float and binary embeddings. Source files and frames grow with video length and
+resolution, embeddings with the number of frames or chunks.
 
 ### 5. Scaling Strategies
 
@@ -1425,7 +1411,7 @@ tail -f outputs/logs/video_processing_*.log
 **Vertical Scaling:**
 ```text
 # Increase concurrency with more resources:
---max-concurrent 10  # Requires 32+ GB RAM, 16+ CPU cores
+--max-concurrent 10
 
 # Benefits:
 # - Faster overall throughput

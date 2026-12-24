@@ -196,8 +196,8 @@ Symptoms map to the pieces above:
 |---|---|
 | `Sandbox gateway is unavailable` | Sandbox disabled, or the runtime cannot reach the gateway. |
 | Runtime: `OpenShell gateway unavailable: ... Name or service not known` | Gateway Service name ≠ the endpoint the runtime uses. The subchart `fullnameOverride: openshell` keeps them aligned. |
-| Gateway: `TLS handshake failed: received corrupt message` | TLS mismatch — one side plaintext, the other mTLS. In-cluster is mTLS end-to-end; the runtime must present client certs. |
-| Sandbox pod `RunContainerError: openshell-sandbox: no such file` | The supervisor binary isn't on the node — the node-installer DaemonSet didn't run or the `clusterImage` is wrong. |
+| Gateway: `TLS handshake failed` with `error=received corrupt message …` | TLS mismatch — one side plaintext, the other mTLS. In-cluster is mTLS end-to-end; the runtime must present client certs. |
+| Sandbox pod `RunContainerError`: `/opt/openshell/bin/openshell-sandbox` … `no such file or directory` | The supervisor binary isn't on the node — the node-installer DaemonSet didn't run or the `clusterImage` is wrong. |
 | Sandbox pod: `failed to read CA cert from /etc/openshell-tls/client/ca.crt` | The `openshell-client-tls` secret in the `openshell` namespace is missing `ca.crt`. |
 | Gateway: `sandboxes.agents.x-k8s.io is forbidden` (403) | The gateway's `Role`/`RoleBinding` isn't in the `openshell` namespace. |
 | Sandbox pod stuck `ContainerCreating: secret "openshell-client-tls" not found` | The client cert secret wasn't created in the `openshell` namespace. |

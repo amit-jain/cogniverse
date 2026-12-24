@@ -2709,10 +2709,10 @@ All factory methods require explicit dependency injection:
 | Value | Effect |
 |---|---|
 | `REQUIRED` | Refuse to start (`SandboxGatewayUnavailableError`). Use for production compliance. |
-| `OPTIONAL` | Log a warning and continue without sandbox enforcement. Default for dev. |
+| `OPTIONAL` | Log a warning and continue without sandbox enforcement. |
 | `DISABLED` | Skip entirely; `SandboxManager.available` is permanently False. |
 
-Resolution order: `COGNIVERSE_SANDBOX_POLICY` env var → `config["sandbox"]["policy"]` → default `optional`.
+Resolution order: `COGNIVERSE_SANDBOX_POLICY` env var → `config["sandbox"]["policy"]` → `optional` when `config["sandbox"]["enabled"]`, `COGNIVERSE_SANDBOX_ENABLED` or `OPENSHELL_GATEWAY_ENDPOINT` is set, else `disabled`.
 
 ### Multi-agent policy wiring
 

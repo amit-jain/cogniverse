@@ -483,7 +483,7 @@ sequenceDiagram
     loop for each segment (or remote frame batch)
         alt frame segment + RemoteInferenceClient processor
             Generator->>Model: _generate_frame_embeddings_batch(frame_paths)
-            Note over Model: batches up to _REMOTE_FRAME_BATCH frames per<br/>request; falls back to one-at-a-time on batch failure
+            Note over Model: batches up to _REMOTE_FRAME_BATCH frames per<br/>request, falls back to one-at-a-time on batch failure
         else local model / non-frame segment
             Generator->>Model: _generate_segment_embeddings(segment, video_path, video_data)
         end

@@ -965,7 +965,7 @@ sequenceDiagram
 
     Vespa-->>Runtime: Success response
     Runtime->>Foundation: Record telemetry span
-    Foundation->>Foundation: Send to Phoenix project: acme_corp_project
+    Foundation->>Foundation: Send to Phoenix project cogniverse-acme_corp:acme_corp
 
     Runtime-->>Script: Process result
 ```
@@ -1004,7 +1004,7 @@ sequenceDiagram
     Agents->>Core: Access TelemetryManager
     Core->>Foundation: Record routing span
     Foundation->>Foundation: Attach tenant_id attribute
-    Foundation->>Foundation: Send to Phoenix: acme_corp_project
+    Foundation->>Foundation: Send to Phoenix project cogniverse-acme_corp:acme_corp
 
     Agents-->>Runtime: {routed_to: "search_agent", complexity: "simple"}
 
@@ -1081,7 +1081,7 @@ sequenceDiagram
 
     Agents->>Core: Access TelemetryManager
     Core->>Foundation: Record search span with results
-    Foundation->>Foundation: Send to Phoenix: acme_corp_project
+    Foundation->>Foundation: Send to Phoenix project cogniverse-acme_corp:acme_corp
 
     Agents-->>Runtime: SearchOutput with results
     Runtime-->>User: Search response
@@ -1107,37 +1107,31 @@ sequenceDiagram
     Runtime->>Gateway: Route request
     Gateway->>Orchestrator: Dispatch to OrchestratorAgent
 
-    Note over Orchestrator: Large synthesis detected — delegates to DeepSynthesisWorkflow
+    Note over Orchestrator: synthesis_depth == "deep" — delegates to DeepSynthesisWorkflow
     Orchestrator->>DSW: DeepSynthesisWorkflow(rlm, sub_agent_dispatcher, config)
     Orchestrator->>DSW: workflow.run(query, tenant_id, seed_subagents)
 
-    loop iteration (bounded by config.max_iterations)
-        DSW->>KAgents: Fan out — MultiDocumentSynthesisAgent(docs_batch)
-        DSW->>KAgents: Fan out — KnowledgeGraphTraversalAgent(root_entity)
-        DSW->>KAgents: Fan out — CitationTracingAgent(memory_id)
+    DSW->>KAgents: Fan out the query to the seed sub-agents<br/>(the first six registered agents)
+    KAgents->>Core: Each agent's own reads, e.g. FederatedQueryAgent → FederationService,<br/>CitationTracingAgent → ProvenanceWalker, KnowledgeGraphTraversalAgent → get_all_memories
+    Core->>Vespa: Memory and provenance queries
+    Vespa-->>Core: Rows
+    Core-->>KAgents: Memories
+    KAgents-->>DSW: One text snippet per sub-agent
 
-        KAgents->>Core: FederationService.federated_get_all(tenant_id)
-        Core->>Core: Merge org trunk + tenant overlay
-        Core->>Core: ContradictionDetector.detect → reconcile(candidates)
-        Core->>Core: rank_with_trust → relevance × trust × confidence
-        Core->>Vespa: ProvenanceWalker.walk() BFS traversal via ProvenanceStore
-        Vespa-->>Core: Citation graph per root memory
-        Core-->>KAgents: Trust-ranked memories + provenance chain
-
-        KAgents-->>DSW: Sub-agent outputs + CitationGraph
-
+    loop iteration (bounded by config.max_iterations and hard_call_cap)
         DSW->>DSW: RLM.process(query, context): submit or ask for more?
-        alt sufficient material
+        alt SUBMIT()
             DSW->>DSW: Submit answer
-        else need more
-            DSW->>DSW: Request another fan-out round (ASK tokens)
+        else ASK(sub-agent: sub-query)
+            DSW->>KAgents: Fan out the asked sub-queries
+            KAgents-->>DSW: One text snippet per sub-agent
         end
     end
 
-    DSW-->>Orchestrator: Synthesized answer + provenance chain
+    DSW-->>Orchestrator: DeepSynthesisResult (answer, trajectory)
     Orchestrator-->>Gateway: Result
-    Gateway-->>Runtime: Response with provenance
-    Runtime-->>User: Synthesized answer with citations
+    Gateway-->>Runtime: Response
+    Runtime-->>User: Synthesized answer
 ```
 
 ### Sandbox Policy Flow

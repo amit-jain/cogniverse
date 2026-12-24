@@ -1286,6 +1286,7 @@ sequenceDiagram
     participant FS as FederationService
     participant MemA as Mem0MemoryManager (tenant acme:eu)
     participant MemB as Mem0MemoryManager (tenant acme:us)
+    participant Trunk as Mem0MemoryManager (tenant acme:_org_trunk)
 
     Caller->>XT: subject_key, tenant_ids=[acme:eu, acme:us], actor_role=org_admin
     XT->>XT: Check actor_role in {tenant_admin, org_admin}
@@ -1295,13 +1296,13 @@ sequenceDiagram
     else ACL check passes
         XT->>FS: federated_get_all(acme:eu, agent_name)
         FS->>MemA: get_all_memories(tenant_id=acme:eu)
-        FS->>MemA: get_all_memories(tenant_id=acme:_org_trunk)
-        MemA-->>FS: tenant + org-trunk rows, deduped by subject_key
+        FS->>Trunk: get_all_memories(tenant_id=acme:_org_trunk)
+        FS->>FS: Dedup by subject_key, tenant row wins
         FS-->>XT: merged rows for acme:eu
         XT->>FS: federated_get_all(acme:us, agent_name)
         FS->>MemB: get_all_memories(tenant_id=acme:us)
-        FS->>MemB: get_all_memories(tenant_id=acme:_org_trunk)
-        MemB-->>FS: tenant + org-trunk rows, deduped by subject_key
+        FS->>Trunk: get_all_memories(tenant_id=acme:_org_trunk)
+        FS->>FS: Dedup by subject_key, tenant row wins
         FS-->>XT: merged rows for acme:us
         XT->>XT: Filter to subject_key, build TenantViewOut per tenant
         XT-->>Caller: CrossTenantComparisonOutput(tenant_views, distinct_signatures_count)
