@@ -90,44 +90,44 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    subgraph SearchGroup[<span style='color:#000'>Search & Analysis Agents</span>]
-        search_agent[<span style='color:#000'>search_agent :8002</span>]
-        code_search_agent[<span style='color:#000'>code_search_agent :8002</span>]
-        wiki_search_agent[<span style='color:#000'>wiki_search_agent :8002</span>]
-        image_search_agent[<span style='color:#000'>image_search_agent :8006</span>]
-        document_agent[<span style='color:#000'>document_agent :8008</span>]
-        text_analysis_agent[<span style='color:#000'>text_analysis_agent :8003</span>]
-        audio_analysis_agent[<span style='color:#000'>audio_analysis_agent :8007</span>]
+    subgraph SearchGroup["<span style='color:#000'>Search & Analysis Agents</span>"]
+        search_agent["<span style='color:#000'>search_agent :8002</span>"]
+        code_search_agent["<span style='color:#000'>code_search_agent :8002</span>"]
+        wiki_search_agent["<span style='color:#000'>wiki_search_agent :8002</span>"]
+        image_search_agent["<span style='color:#000'>image_search_agent :8006</span>"]
+        document_agent["<span style='color:#000'>document_agent :8008</span>"]
+        text_analysis_agent["<span style='color:#000'>text_analysis_agent :8003</span>"]
+        audio_analysis_agent["<span style='color:#000'>audio_analysis_agent :8007</span>"]
     end
 
-    subgraph GenGroup[<span style='color:#000'>Generation & Routing Agents</span>]
-        gateway_agent[<span style='color:#000'>gateway_agent :8000</span>]
-        orchestrator_agent[<span style='color:#000'>orchestrator_agent :8013</span>]
-        summarizer_agent[<span style='color:#000'>summarizer_agent :8004</span>]
-        detailed_report_agent[<span style='color:#000'>detailed_report_agent :8005</span>]
-        profile_selection_agent[<span style='color:#000'>profile_selection_agent :8000*</span>]
-        query_enhancement_agent[<span style='color:#000'>query_enhancement_agent :8000*</span>]
-        entity_extraction_agent[<span style='color:#000'>entity_extraction_agent :8000*</span>]
+    subgraph GenGroup["<span style='color:#000'>Generation & Routing Agents</span>"]
+        gateway_agent["<span style='color:#000'>gateway_agent :8000</span>"]
+        orchestrator_agent["<span style='color:#000'>orchestrator_agent :8013</span>"]
+        summarizer_agent["<span style='color:#000'>summarizer_agent :8004</span>"]
+        detailed_report_agent["<span style='color:#000'>detailed_report_agent :8005</span>"]
+        profile_selection_agent["<span style='color:#000'>profile_selection_agent :8000*</span>"]
+        query_enhancement_agent["<span style='color:#000'>query_enhancement_agent :8000*</span>"]
+        entity_extraction_agent["<span style='color:#000'>entity_extraction_agent :8000*</span>"]
     end
 
-    subgraph ResearchGroup[<span style='color:#000'>Research & Coding Agents</span>]
-        deep_research_agent[<span style='color:#000'>deep_research_agent :8009</span>]
-        coding_agent[<span style='color:#000'>coding_agent :8010</span>]
+    subgraph ResearchGroup["<span style='color:#000'>Research & Coding Agents</span>"]
+        deep_research_agent["<span style='color:#000'>deep_research_agent :8009</span>"]
+        coding_agent["<span style='color:#000'>coding_agent :8010</span>"]
     end
 
-    subgraph KGGroup[<span style='color:#000'>Knowledge-Graph & Reasoning Agents</span>]
-        citation_tracing_agent[<span style='color:#000'>citation_tracing_agent :8019 (disabled)</span>]
-        contradiction_reconciliation_agent[<span style='color:#000'>contradiction_reconciliation_agent :8020 (disabled)</span>]
-        multi_document_synthesis_agent[<span style='color:#000'>multi_document_synthesis_agent :8021 (disabled)</span>]
-        kg_traversal_agent[<span style='color:#000'>kg_traversal_agent :8022 (disabled)</span>]
-        temporal_reasoning_agent[<span style='color:#000'>temporal_reasoning_agent :8025 (disabled)</span>]
-        knowledge_summarization_agent[<span style='color:#000'>knowledge_summarization_agent :8026 (disabled)</span>]
-        audit_explanation_agent[<span style='color:#000'>audit_explanation_agent :8027</span>]
+    subgraph KGGroup["<span style='color:#000'>Knowledge-Graph & Reasoning Agents</span>"]
+        citation_tracing_agent["<span style='color:#000'>citation_tracing_agent :8019 (disabled)</span>"]
+        contradiction_reconciliation_agent["<span style='color:#000'>contradiction_reconciliation_agent :8020 (disabled)</span>"]
+        multi_document_synthesis_agent["<span style='color:#000'>multi_document_synthesis_agent :8021 (disabled)</span>"]
+        kg_traversal_agent["<span style='color:#000'>kg_traversal_agent :8022 (disabled)</span>"]
+        temporal_reasoning_agent["<span style='color:#000'>temporal_reasoning_agent :8025 (disabled)</span>"]
+        knowledge_summarization_agent["<span style='color:#000'>knowledge_summarization_agent :8026 (disabled)</span>"]
+        audit_explanation_agent["<span style='color:#000'>audit_explanation_agent :8027</span>"]
     end
 
-    subgraph FedGroup[<span style='color:#000'>Multi-Tenant & Federation Agents</span>]
-        cross_tenant_comparison_agent[<span style='color:#000'>cross_tenant_comparison_agent :8023 (disabled)</span>]
-        federated_query_agent[<span style='color:#000'>federated_query_agent :8024 (disabled)</span>]
+    subgraph FedGroup["<span style='color:#000'>Multi-Tenant & Federation Agents</span>"]
+        cross_tenant_comparison_agent["<span style='color:#000'>cross_tenant_comparison_agent :8023 (disabled)</span>"]
+        federated_query_agent["<span style='color:#000'>federated_query_agent :8024 (disabled)</span>"]
     end
 
     style SearchGroup fill:#90caf9,stroke:#1565c0,color:#000
@@ -247,7 +247,7 @@ sequenceDiagram
     Gateway-->>Runtime: routed_to="search_agent"
     deactivate Gateway
 
-    Note over Runtime: SIMPLE_ROUTE_MAP[(video, raw_results)]<br/>= search_agent &rarr; _execute_search_task (in-process)
+    Note over Runtime: SIMPLE_ROUTE_MAP[(video, raw_results)]<br/>= search_agent → _execute_search_task (in-process)
 
     Runtime->>SearchAgent: SearchAgent._process_impl(SearchInput)
 
@@ -277,7 +277,7 @@ sequenceDiagram
 
     User->>Runtime: POST /agents/orchestrator_agent/process<br/>{query: "How does photosynthesis work?", tenant_id="startup"}
 
-    Runtime->>Orchestrator: OrchestratorAgent._process_impl(OrchestratorInput)<br/>(in-process; gateway classified this "both"/complex)
+    Runtime->>Orchestrator: OrchestratorAgent._process_impl(OrchestratorInput)<br/>(in-process, gateway classified this "both"/complex)
 
     Note over Orchestrator: Planning Phase: DSPy planner<br/>analyzes query and creates<br/>execution plan via OrchestrationSignature
 
@@ -337,7 +337,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>User Query<br/>tenant_id=acme</span>] --> Runtime[<span style='color:#000'>cogniverse_runtime<br/>FastAPI + Routers</span>]
+    Start["<span style='color:#000'>User Query<br/>tenant_id=acme</span>"] --> Runtime["<span style='color:#000'>cogniverse_runtime<br/>FastAPI + Routers</span>"]
 
     Runtime --> Orchestrator[<span style='color:#000'>OrchestratorAgent<br/>cogniverse_agents</span>]
 
@@ -595,17 +595,17 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>Query Execution<br/>tenant_id=acme</span>] --> Telemetry[<span style='color:#000'>Phoenix Records Spans<br/>cogniverse_telemetry_phoenix</span>]
+    Start["<span style='color:#000'>Query Execution<br/>tenant_id=acme</span>"] --> Telemetry["<span style='color:#000'>Phoenix Records Spans<br/>cogniverse_telemetry_phoenix</span>"]
 
-    Telemetry --> Extract[<span style='color:#000'>Gateway spans<br/>complexity, confidence, status</span>]
+    Telemetry --> Extract["<span style='color:#000'>Gateway spans<br/>complexity, confidence, status</span>"]
 
-    Extract --> OptCLI[<span style='color:#000'>optimization_cli --mode gateway-thresholds<br/>_compute_gateway_thresholds(spans_df)<br/>cogniverse_runtime</span>]
+    Extract --> OptCLI["<span style='color:#000'>optimization_cli --mode gateway-thresholds<br/>_compute_gateway_thresholds(spans_df)<br/>cogniverse_runtime</span>"]
 
-    OptCLI --> Calibrate[<span style='color:#000'>Calibrate fast_path_confidence_threshold<br/>+ gliner_threshold (numeric, no DSPy/LLM)</span>]
-    Calibrate --> SaveArtifact[<span style='color:#000'>ArtifactManager.save_blob<br/>kind="config", key="gateway_thresholds"</span>]
+    OptCLI --> Calibrate["<span style='color:#000'>Calibrate fast_path_confidence_threshold<br/>+ gliner_threshold (numeric, no DSPy/LLM)</span>"]
+    Calibrate --> SaveArtifact["<span style='color:#000'>ArtifactManager.save_blob<br/>kind=#quot;config#quot;, key=#quot;gateway_thresholds#quot;</span>"]
 
-    SaveArtifact --> Deploy[<span style='color:#000'>GatewayAgent._load_artifact()<br/>cogniverse_agents (loads on next init)</span>]
-    Deploy --> Monitor[<span style='color:#000'>Monitor Performance<br/>cogniverse_telemetry_phoenix</span>]
+    SaveArtifact --> Deploy["<span style='color:#000'>GatewayAgent._load_artifact()<br/>cogniverse_agents (loads on next init)</span>"]
+    Deploy --> Monitor["<span style='color:#000'>Monitor Performance<br/>cogniverse_telemetry_phoenix</span>"]
 
     Monitor --> Telemetry
 
@@ -651,21 +651,21 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    subgraph Labels[<span style='color:#000'>Label Derivation<br/>cogniverse_runtime</span>]
-        Q[<span style='color:#000'>Shipped label source<br/>query + expected_videos per row</span>] --> Derive[<span style='color:#000'>derive_profile_labels<br/>SearchService per query × usable profile</span>]
+    subgraph Labels["<span style='color:#000'>Label Derivation<br/>cogniverse_runtime</span>"]
+        Q["<span style='color:#000'>Shipped label source<br/>query + expected_videos per row</span>"] --> Derive["<span style='color:#000'>derive_profile_labels<br/>SearchService per query × usable profile</span>"]
     end
 
-    subgraph Synthesis[<span style='color:#000'>Synthetic Data<br/>cogniverse_synthetic</span>]
-        ProfileGen[<span style='color:#000'>ProfileGenerator<br/>ProfileSelectionExampleSchema from sampled content<br/>approved demos only</span>]
+    subgraph Synthesis["<span style='color:#000'>Synthetic Data<br/>cogniverse_synthetic</span>"]
+        ProfileGen["<span style='color:#000'>ProfileGenerator<br/>ProfileSelectionExampleSchema from sampled content<br/>approved demos only</span>"]
     end
 
-    subgraph Optimization[<span style='color:#000'>Optimization<br/>cogniverse_runtime</span>]
-        Derive --> OptCLI[<span style='color:#000'>run_profile_optimization<br/>BootstrapFewShot (scaled by trainset size)</span>]
+    subgraph Optimization["<span style='color:#000'>Optimization<br/>cogniverse_runtime</span>"]
+        Derive --> OptCLI["<span style='color:#000'>run_profile_optimization<br/>BootstrapFewShot (scaled by trainset size)</span>"]
         ProfileGen --> OptCLI
-        OptCLI --> Artifact[<span style='color:#000'>Artifact saved<br/>("model", "profile_selection")</span>]
+        OptCLI --> Artifact["<span style='color:#000'>Artifact saved<br/>(#quot;model#quot;, #quot;profile_selection#quot;)</span>"]
     end
 
-    Artifact --> Agent[<span style='color:#000'>ProfileSelectionAgent<br/>loads at startup</span>]
+    Artifact --> Agent["<span style='color:#000'>ProfileSelectionAgent<br/>loads at startup</span>"]
 
     style Labels fill:#90caf9,stroke:#1565c0,color:#000
     style Q fill:#64b5f6,stroke:#1565c0,color:#000
@@ -726,26 +726,26 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>Evaluation Request<br/>tenant_id=acme</span>] --> QuerySpans[<span style='color:#000'>query_routing_spans<br/>cogniverse_evaluation</span>]
+    Start["<span style='color:#000'>Evaluation Request<br/>tenant_id=acme</span>"] --> QuerySpans["<span style='color:#000'>query_routing_spans<br/>cogniverse_evaluation</span>"]
 
-    QuerySpans --> Loop{<span style='color:#000'>For each cogniverse.routing span</span>}
+    QuerySpans --> Loop{"<span style='color:#000'>For each cogniverse.routing span</span>"}
 
-    Loop --> Evaluate[<span style='color:#000'>evaluate_routing_decision(span_data)<br/>cogniverse_evaluation</span>]
-    Evaluate --> Classify[<span style='color:#000'>_classify_routing_outcome<br/>(downstream agent span status)</span>]
-    Classify --> Outcome[<span style='color:#000'>RoutingOutcome + metrics dict<br/>(chosen_agent, confidence, latency_ms, success)</span>]
+    Loop --> Evaluate["<span style='color:#000'>evaluate_routing_decision(span_data)<br/>cogniverse_evaluation</span>"]
+    Evaluate --> Classify["<span style='color:#000'>_classify_routing_outcome<br/>(downstream agent span status)</span>"]
+    Classify --> Outcome["<span style='color:#000'>RoutingOutcome + metrics dict<br/>(chosen_agent, confidence, latency_ms, success)</span>"]
 
     Outcome --> Loop
 
-    Loop --> CalcMetrics[<span style='color:#000'>calculate_metrics(routing_spans)<br/>cogniverse_evaluation</span>]
-    CalcMetrics --> Accuracy[<span style='color:#000'>routing_accuracy</span>]
-    CalcMetrics --> Calib[<span style='color:#000'>confidence_calibration</span>]
-    CalcMetrics --> PerAgent[<span style='color:#000'>per_agent_precision/recall/f1</span>]
+    Loop --> CalcMetrics["<span style='color:#000'>calculate_metrics(routing_spans)<br/>cogniverse_evaluation</span>"]
+    CalcMetrics --> Accuracy["<span style='color:#000'>routing_accuracy</span>"]
+    CalcMetrics --> Calib["<span style='color:#000'>confidence_calibration</span>"]
+    CalcMetrics --> PerAgent["<span style='color:#000'>per_agent_precision/recall/f1</span>"]
 
-    Accuracy --> Report[<span style='color:#000'>RoutingMetrics result</span>]
+    Accuracy --> Report["<span style='color:#000'>RoutingMetrics result</span>"]
     Calib --> Report
     PerAgent --> Report
 
-    Report --> Visualize[<span style='color:#000'>Optimization metrics view<br/>web client</span>]
+    Report --> Visualize["<span style='color:#000'>Optimization metrics view<br/>web client</span>"]
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style QuerySpans fill:#90caf9,stroke:#1565c0,color:#000
@@ -789,7 +789,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    Query[<span style='color:#000'>New Query<br/>tenant_id=acme</span>] --> CheckMemory{<span style='color:#000'>Check Tenant Memory<br/>cogniverse_core</span>}
+    Query["<span style='color:#000'>New Query<br/>tenant_id=acme</span>"] --> CheckMemory{"<span style='color:#000'>Check Tenant Memory<br/>cogniverse_core</span>"}
 
     CheckMemory -->|Memory Found| Retrieve[<span style='color:#000'>Retrieve Context<br/>agent_memories_acme_acme</span>]
     CheckMemory -->|No Memory| Direct[<span style='color:#000'>Direct Processing</span>]
@@ -907,7 +907,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Input[<span style='color:#000'>Video Files<br/>tenant_id=acme</span>] --> Runtime[<span style='color:#000'>Ingestion Pipeline<br/>cogniverse_runtime</span>]
+    Input["<span style='color:#000'>Video Files<br/>tenant_id=acme</span>"] --> Runtime["<span style='color:#000'>Ingestion Pipeline<br/>cogniverse_runtime</span>"]
 
     Runtime --> Strategy[<span style='color:#000'>Strategy Factory<br/>cogniverse_runtime</span>]
 
@@ -968,26 +968,26 @@ Profile selection is explicit and config-driven, not inferred from video propert
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>Video Input<br/>tenant_id=acme<br/>profile=video_colpali_smol500_mv_frame</span>] --> Runtime[<span style='color:#000'>cogniverse_runtime<br/>VideoIngestionPipeline</span>]
+    Start["<span style='color:#000'>Video Input<br/>tenant_id=acme<br/>profile=video_colpali_smol500_mv_frame</span>"] --> Runtime["<span style='color:#000'>cogniverse_runtime<br/>VideoIngestionPipeline</span>"]
 
-    Runtime --> HasProfile{<span style='color:#000'>schema_name set?</span>}
+    Runtime --> HasProfile{"<span style='color:#000'>schema_name set?</span>"}
 
-    HasProfile -->|No profile| Default[<span style='color:#000'>Basic default strategies<br/>FrameSegmentation + AudioTranscription<br/>+ NoDescription + MultiVectorEmbedding</span>]
-    HasProfile -->|profile given| Lookup[<span style='color:#000'>Look up backend.profiles.&lt;profile_name&gt;<br/>configs/config.json</span>]
+    HasProfile -->|No profile| Default["<span style='color:#000'>Basic default strategies<br/>FrameSegmentation + AudioTranscription<br/>+ NoDescription + MultiVectorEmbedding</span>"]
+    HasProfile -->|profile given| Lookup["<span style='color:#000'>Look up backend.profiles.&lt;profile_name&gt;<br/>configs/config.json</span>"]
 
-    Lookup --> HasStrategies{<span style='color:#000'>'strategies' key present?</span>}
-    HasStrategies -->|No| Error[<span style='color:#000'>raise ValueError<br/>profile missing 'strategies'</span>]
-    HasStrategies -->|Yes| Factory[<span style='color:#000'>StrategyFactory.create_from_profile_config<br/>cogniverse_runtime</span>]
+    Lookup --> HasStrategies{"<span style='color:#000'>'strategies' key present?</span>"}
+    HasStrategies -->|No| Error["<span style='color:#000'>raise ValueError<br/>profile missing 'strategies'</span>"]
+    HasStrategies -->|Yes| Factory["<span style='color:#000'>StrategyFactory.create_from_profile_config<br/>cogniverse_runtime</span>"]
 
-    Factory --> PerType[<span style='color:#000'>For each strategy_type:<br/>instantiate explicit "class" name + params<br/>(segmentation, transcription, description, embedding)</span>]
-    PerType --> InjectService[<span style='color:#000'>Inject inference_service kwarg<br/>from profile-level inference_services<br/>(only if constructor accepts it)</span>]
+    Factory --> PerType["<span style='color:#000'>For each strategy_type:<br/>instantiate explicit #quot;class#quot; name + params<br/>(segmentation, transcription, description, embedding)</span>"]
+    PerType --> InjectService["<span style='color:#000'>Inject inference_service kwarg<br/>from profile-level inference_services<br/>(only if constructor accepts it)</span>"]
 
-    Default --> StratSet[<span style='color:#000'>ProcessingStrategySet</span>]
+    Default --> StratSet["<span style='color:#000'>ProcessingStrategySet</span>"]
     InjectService --> StratSet
 
-    StratSet --> TenantRoute[<span style='color:#000'>VespaSchemaManager.get_tenant_schema_name<br/>cogniverse_vespa</span>]
+    StratSet --> TenantRoute["<span style='color:#000'>VespaSchemaManager.get_tenant_schema_name<br/>cogniverse_vespa</span>"]
 
-    TenantRoute --> Execute[<span style='color:#000'>Execute Ingestion<br/>process_video_async</span>]
+    TenantRoute --> Execute["<span style='color:#000'>Execute Ingestion<br/>process_video_async</span>"]
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#90caf9,stroke:#1565c0,color:#000
@@ -1014,7 +1014,7 @@ Package publishing runs in `.github/workflows/publish-packages.yml`, triggered b
 
 ```mermaid
 flowchart TB
-    Tag[<span style='color:#000'>Push tag v*.*.*<br/>or workflow_dispatch</span>] --> Build[<span style='color:#000'>scripts/build_packages.sh --clean<br/>builds release-set wheels + sdists<br/>and dist/BUILD_MANIFEST.json</span>]
+    Tag["<span style='color:#000'>Push tag v*.*.*<br/>or workflow_dispatch</span>"] --> Build["<span style='color:#000'>scripts/build_packages.sh --clean<br/>builds release-set wheels + sdists<br/>and dist/BUILD_MANIFEST.json</span>"]
 
     Build --> TestJob[<span style='color:#000'>Test Packages job<br/>real Vespa service container</span>]
     TestJob --> Install[<span style='color:#000'>Install every manifest wheel<br/>into a fresh venv</span>]
@@ -1048,19 +1048,19 @@ The runtime deploys as a Helm chart (`charts/cogniverse`), validated on every PR
 
 ```mermaid
 flowchart TB
-    PR[<span style='color:#000'>PR touching charts/**</span>] --> Validate[<span style='color:#000'>chart-validation.yml<br/>helm lint + helm template + kubeconform</span>]
-    Validate --> Merge[<span style='color:#000'>Merge to main</span>]
+    PR["<span style='color:#000'>PR touching charts/**</span>"] --> Validate["<span style='color:#000'>chart-validation.yml<br/>helm lint + helm template + kubeconform</span>"]
+    Validate --> Merge["<span style='color:#000'>Merge to main</span>"]
 
-    Merge --> Upgrade[<span style='color:#000'>helm upgrade cogniverse<br/>charts/cogniverse -f values.*.yaml</span>]
+    Merge --> Upgrade["<span style='color:#000'>helm upgrade cogniverse<br/>charts/cogniverse -f values.*.yaml</span>"]
 
-    Upgrade --> Deployments[<span style='color:#000'>Renders per-component Deployments</span>]
+    Upgrade --> Deployments["<span style='color:#000'>Renders per-component Deployments</span>"]
 
-    Deployments --> Recreate[<span style='color:#000'>strategy: Recreate<br/>runtime, llm, inference-&lt;agent&gt;<br/>(GPU/model-weight singleton pods)</span>]
-    Deployments --> Rolling[<span style='color:#000'>default RollingUpdate<br/>web, messaging</span>]
+    Deployments --> Recreate["<span style='color:#000'>strategy: Recreate<br/>runtime, llm, inference-&lt;agent&gt;<br/>(GPU/model-weight singleton pods)</span>"]
+    Deployments --> Rolling["<span style='color:#000'>default RollingUpdate<br/>web, messaging</span>"]
 
-    Recreate --> HPA{<span style='color:#000'>runtime.autoscaling.enabled?</span>}
-    HPA -->|Yes| Scale[<span style='color:#000'>HPA: min/maxReplicas<br/>CPU/memory utilization target</span>]
-    HPA -->|No| Fixed[<span style='color:#000'>Fixed replica count</span>]
+    Recreate --> HPA{"<span style='color:#000'>runtime.autoscaling.enabled?</span>"}
+    HPA -->|Yes| Scale["<span style='color:#000'>HPA: min/maxReplicas<br/>CPU/memory utilization target</span>"]
+    HPA -->|No| Fixed["<span style='color:#000'>Fixed replica count</span>"]
 
     style PR fill:#90caf9,stroke:#1565c0,color:#000
     style Validate fill:#ce93d8,stroke:#7b1fa2,color:#000

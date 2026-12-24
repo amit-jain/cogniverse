@@ -321,7 +321,7 @@ Conceptual classification of query-routing decisions within `GatewayAgent`: GLiN
 Component (`cogniverse_runtime/sandbox_manager.py`) that wraps the OpenShell SDK to create and manage per-agent execution sandboxes. Policy controlled by `SandboxPolicy` enum. Used by `CodingAgent` (code execution) and `OrchestratorAgent` (egress-restricted A2A sub-agent calls). Emits OpenTelemetry spans for every lifecycle event.
 
 ### SandboxPolicy
-Enum in `cogniverse_runtime/sandbox_manager.py` with three values: `REQUIRED` (refuse to start without gateway), `OPTIONAL` (warn and continue, default for dev), `DISABLED` (skip entirely). Resolved from `COGNIVERSE_SANDBOX_POLICY` env var → config → default `optional`.
+Enum in `cogniverse_runtime/sandbox_manager.py` with three values: `REQUIRED` (refuse to start without gateway), `OPTIONAL` (warn and continue), `DISABLED` (skip entirely). Resolved from `COGNIVERSE_SANDBOX_POLICY` env var → config → `optional` when sandboxing is enabled or a gateway endpoint is set, else `disabled`.
 
 ### Schema
 Vespa document schema defining fields and indexing. Tenant-specific schemas use `_tenant_id` suffix.

@@ -864,10 +864,9 @@ organization — `org_trunk_tenant_id("acme:production")` returns
   `subject_key` — the tenant's own memory wins over a trunk entry on the
   same subject.
 - **Promotion** (`promote_to_org_trunk(...)`): copies one tenant's memory
-  into the org trunk so every tenant in the org can see it. Requires the
-  actor's role to be `tenant_admin` or `org_admin` (checked against the
-  knowledge schema's `pinnable_by` floor); `tenant_private` memories are
-  never eligible — only memories classified `org_shared` can be promoted.
+  into the org trunk so every tenant in the org can see it. The
+  actor's role must be at or above the `pinnable_by` floor of the memory's
+  kind. A memory without a kind, or whose kind is `tenant_private`, is refused.
 
 ### cross_tenant_comparison_agent and federated_query_agent
 

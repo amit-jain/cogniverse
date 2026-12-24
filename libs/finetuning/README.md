@@ -70,13 +70,15 @@ modal deploy libs/finetuning/cogniverse_finetuning/training/modal_app.py
 
 ## Modal GPU Options
 
+GPU-only rates from [Modal pricing](https://modal.com/pricing) on 2026-12-24:
+
 | GPU | VRAM | Use Case | Cost (approx) |
 |-----|------|----------|---------------|
-| T4 | 16GB | SmolLM 135M/360M | $0.50/hr |
-| A10G | 24GB | SmolLM 1.7B, Qwen 3B | $1.10/hr |
-| A100-40GB | 40GB | Qwen 7B | $3.00/hr |
-| A100-80GB | 80GB | Large models | $5.00/hr |
-| H100 | 80GB | Fastest training | $8.00/hr |
+| T4 | 16GB | SmolLM 135M/360M | $0.54/hr |
+| A10 | 24GB | SmolLM 1.7B, Qwen 3B | $0.99/hr |
+| A100-40GB | 40GB | Qwen 7B | $2.19/hr |
+| A100-80GB | 80GB | Large models | $2.69/hr |
+| H100 | 80GB | Fastest training | $4.29/hr |
 
 ## Training Methods
 

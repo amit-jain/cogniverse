@@ -18,7 +18,7 @@ Two chart-installed `WorkflowTemplate`s are the shared execution primitive; ever
 flowchart LR
     subgraph triggers["Triggers"]
         API["<span style='color:#000'><b>Runtime admin API</b><br/>POST /admin/tenant/{id}/jobs<br/>POST /admin/tenant/{id}/optimize</span>"]
-        CRONS["<span style='color:#000'><b>Chart CronWorkflows</b><br/>agent-optimization, daily-gateway,<br/>synthetic-generation, tenant-job-*</span>"]
+        CRONS["<span style='color:#000'><b>Chart CronWorkflows</b><br/>agent-optimization, daily-gateway,<br/>serving-pause-reaper, tenant-job-*</span>"]
     end
 
     subgraph templates["Shared WorkflowTemplates"]
@@ -37,6 +37,8 @@ flowchart LR
         DISTILL["<span style='color:#000'><b>cogniverse-scheduled-distillation</b></span>"]
         QBANK["<span style='color:#000'><b>cogniverse-question-bank</b></span>"]
         REPORTS["<span style='color:#000'><b>cogniverse-monthly-reports</b></span>"]
+        SYNTH["<span style='color:#000'><b>cogniverse-synthetic-generation</b></span>"]
+        ANNOT["<span style='color:#000'><b>cogniverse-annotation-cycle/feedback</b></span>"]
     end
 
     STORES[("<span style='color:#000'><b>Vespa / Phoenix / MinIO</b></span>")]
@@ -54,6 +56,8 @@ flowchart LR
     DISTILL --> STORES
     QBANK --> STORES
     REPORTS --> STORES
+    SYNTH --> STORES
+    ANNOT --> STORES
 
     style triggers fill:#90caf9,stroke:#1565c0,color:#000
     style templates fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -70,6 +74,8 @@ flowchart LR
     style DISTILL fill:#ffb74d,stroke:#ef6c00,color:#000
     style QBANK fill:#ffb74d,stroke:#ef6c00,color:#000
     style REPORTS fill:#ffb74d,stroke:#ef6c00,color:#000
+    style SYNTH fill:#ffb74d,stroke:#ef6c00,color:#000
+    style ANNOT fill:#ffb74d,stroke:#ef6c00,color:#000
     style STORES fill:#90caf9,stroke:#1565c0,color:#000
 ```
 
