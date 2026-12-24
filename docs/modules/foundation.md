@@ -651,6 +651,11 @@ When `enabled`, `cogniverse_foundation.config.semantic_router` rewrites an `LLME
 
 Each call site names its router entry. `CLASSIFICATION_CALL_SITES` (entity extraction, gateway, orchestrator, profile selection, query enhancement, the search planner, and the search, code search and wiki search agents) produce a bounded output and send `classification_model`, which names the chart router's `cogniverse-classification` entrypoint: its recipe chooses the decision from the tenant tier alone; every tier's bounded call is served by `basic-chat` (it never crosses to the teacher), and the decision's exact response cache still applies. `SHORT_REASONING_CALL_SITES` (deep-research decomposition and evidence evaluation) send `short_reasoning_model`, which names the `cogniverse-short-reasoning` entrypoint: its recipe also tests the tier alone and serves `pro-reasoning` with reasoning on for pro and `basic-chat` with reasoning off for free and base, with the same exact response cache. `ANSWER_CALL_SITES` (the cited answer writer) send `answer_model`, which names the `cogniverse-answer` entrypoint: its recipe tests the tier alone and serves `pro-reasoning` with reasoning off to every tier, with the same exact response cache. `FREE_FORM_CALL_SITES` send `routed_model` (the `auto` alias), whose recipe serves `pro-reasoning` with thinking allowed for pro and `basic-chat` with reasoning off for free and base; a call site in no set takes `auto`. No recipe reads the request content. Every decision in every recipe caches with `mode: exact`.
 
+A streamed completion passes through the router's Envoy as the model writes
+it; one that is not streamed is held until it is whole, as the router reads
+both request and reply bodies (`files/semantic-router/envoy.yaml`,
+`allow_mode_override`).
+
 When the router is enabled, `inference.vllm_llm_pro` is not serving and
 `inference.vllm_llm_teacher` is neither served
 (enabled with `replicaCount` above 0) nor external, the chart serves
