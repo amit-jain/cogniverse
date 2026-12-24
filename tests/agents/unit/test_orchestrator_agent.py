@@ -16,6 +16,7 @@ import dspy
 import httpx
 import pytest
 
+from cogniverse_agents import orchestrator_agent as orchestrator_module
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
 from cogniverse_agents.orchestrator_agent import (
     AccumulatedEvidence,
@@ -44,6 +45,10 @@ from cogniverse_foundation.config.unified_config import (
     RoutingConfigUnified,
     SemanticRouterConfig,
     SystemConfig,
+)
+from cogniverse_foundation.dspy.lenient_json_adapter import LenientJSONAdapter
+from cogniverse_foundation.telemetry.request_degradation import (
+    collecting_degradations,
 )
 from tests.utils.memory_store import serve_every_shipped_profile
 from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
@@ -847,6 +852,87 @@ class TestDetectedModalityCoverage:
         }
 
     @pytest.mark.asyncio
+    async def test_detected_modalities_are_searched_at_the_same_time(
+        self, orchestrator_agent
+    ):
+        """All three searches are in flight together, a later one may finish
+        first, and the answers still come back in the detected order."""
+        together = asyncio.Barrier(3)
+        done = {name: asyncio.Event() for name in ("video", "audio", "image")}
+        waits_for = {"video": "audio", "audio": "image"}
+        finished: list[str] = []
+
+        async def post(url, json, **_kwargs):
+            modality = json["modality"]
+            await asyncio.wait_for(together.wait(), timeout=5)
+            if modality in waits_for:
+                await done[waits_for[modality]].wait()
+            finished.append(modality)
+            done[modality].set()
+            reply = _coverage_reply(modality)
+            reply.json.return_value["degradations"] = [
+                {"reason": "helper_down", "detail": modality}
+            ]
+            return reply
+
+        with collecting_degradations() as degradations:
+            coverage = await _collect_coverage(
+                orchestrator_agent, post, ["video", "audio", "image"]
+            )
+
+        assert finished == ["image", "audio", "video"]
+        assert [(d.reason, d.detail) for d in degradations] == [
+            ("helper_down", "video"),
+            ("helper_down", "audio"),
+            ("helper_down", "image"),
+        ]
+        assert coverage.legs == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+            {"modality": "audio", "agent": "audio_analysis_agent", "status": "success"},
+            {"modality": "image", "agent": "image_search_agent", "status": "success"},
+        ]
+        assert [hit["source_doc_id"] for hit in coverage.evidence] == [
+            "video-doc",
+            "audio-doc",
+            "image-doc",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_search_leaves_the_ones_beside_it_exact(
+        self, orchestrator_agent
+    ):
+        together = asyncio.Barrier(3)
+
+        async def post(url, json, **_kwargs):
+            await asyncio.wait_for(together.wait(), timeout=5)
+            if json["modality"] == "audio":
+                raise httpx.ConnectError("audio search is down")
+            return _coverage_reply(json["modality"])
+
+        coverage = await _collect_coverage(
+            orchestrator_agent, post, ["video", "audio", "image"]
+        )
+
+        assert [(leg["modality"], leg["status"]) for leg in coverage.legs] == [
+            ("video", "success"),
+            ("audio", "error"),
+            ("image", "success"),
+        ]
+        assert "audio search is down" in json.dumps(
+            coverage.agent_results["audio_analysis_agent"]
+        )
+        assert {
+            name: [
+                hit["document_id"] for hit in coverage.agent_results[name]["results"]
+            ]
+            for name in ("search_agent", "image_search_agent")
+        } == {"search_agent": ["video-doc"], "image_search_agent": ["image-doc"]}
+        assert [hit["source_doc_id"] for hit in coverage.evidence] == [
+            "video-doc",
+            "image-doc",
+        ]
+
+    @pytest.mark.asyncio
     async def test_shipped_config_resolves_every_gateway_detectable_modality(
         self, orchestrator_agent
     ):
@@ -904,6 +990,106 @@ class TestDetectedModalityCoverage:
             "code": "code_search_agent",
             "wiki": "wiki_search_agent",
         }
+
+
+def _coverage_reply(modality):
+    response = Mock()
+    response.raise_for_status = Mock()
+    response.json.return_value = {
+        "status": "success",
+        "results": [
+            {
+                "document_id": f"{modality}-doc",
+                "segment_id": "0",
+                "text": f"{modality} evidence",
+                "metadata": {"modality": modality},
+                "score": 1.0,
+            }
+        ],
+    }
+    return response
+
+
+async def _collect_coverage(orchestrator, post, modalities):
+    """Run the coverage searches of ``modalities`` against ``post``."""
+    from cogniverse_foundation.config.unified_config import BackendConfig
+
+    orchestrator._config_manager.get_backend_config = Mock(
+        return_value=BackendConfig(tenant_id="test:unit")
+    )
+    for name in ("search_agent", "audio_analysis_agent", "image_search_agent"):
+        endpoint = orchestrator.registry.agents[name]
+        endpoint.process_endpoint = "/process"
+        endpoint.timeout = 5
+    client = Mock()
+    client.post = AsyncMock(side_effect=post)
+    orchestrator._http_client_override = client
+    return await orchestrator._collect_detected_modality_evidence(
+        query="the dog barking",
+        tenant_id="test:unit",
+        detected_modalities=modalities,
+        top_k=2,
+    )
+
+
+class TestEvidenceCheckReadsInOneCall:
+    """Evidence that fits one prompt is judged by one call; only evidence
+    past the limit goes through the iterative reader."""
+
+    @staticmethod
+    def _module(orchestrator, evidence_chars):
+        return orchestrator._build_gate_module(evidence_chars=evidence_chars)
+
+    def test_the_limit_is_the_last_size_read_in_one_call(self, orchestrator_agent):
+        from cogniverse_agents.inference.instrumented_rlm import InstrumentedRLM
+
+        limit = orchestrator_module._ITER_GATE_RLM_PROMOTION_CHARS
+        assert [
+            type(self._module(orchestrator_agent, chars))
+            for chars in (0, limit, limit + 1)
+        ] == [dspy.Predict, dspy.Predict, InstrumentedRLM]
+
+    def test_the_limit_leaves_room_for_the_verdict(self):
+        """The densest evidence measured (2.31 characters a token) at the
+        limit, the prompt around it and a 1,000-token verdict fit the
+        16,384-token context the served model runs with."""
+        limit = orchestrator_module._ITER_GATE_RLM_PROMOTION_CHARS
+        around = orchestrator_module._GATE_PROMPT_SCAFFOLDING_CHARS
+        assert (limit + around) / 2.31 + 1000 < 16_384
+
+    @pytest.mark.asyncio
+    async def test_one_call_judges_a_page_of_evidence(self, orchestrator_agent):
+        requests: list = []
+        verdict = {
+            "sufficient": False,
+            "missing_aspects": ["the year"],
+            "confidence": 0.4,
+            "rationale": "doc-0 names the place but not the year.",
+        }
+        evidence = [
+            {
+                "source_doc_id": f"doc-{i}",
+                "segment_id": "0",
+                "text": "a long passage " * 60,
+            }
+            for i in range(20)
+        ]
+        assert 18_000 < len(json.dumps(evidence)) < 30_000
+        with (
+            recorded_completion_lm(json.dumps(verdict), requests) as lm,
+            dspy.context(lm=lm, adapter=LenientJSONAdapter()),
+        ):
+            output = await orchestrator_agent._run_sufficiency_gate(
+                original_query="where and when was it filmed",
+                accumulated_evidence=evidence,
+                iteration_idx=0,
+            )
+
+        assert output == verdict
+        (request,) = requests
+        prompt = json.dumps(request["messages"])
+        assert [f"doc-{i}" in prompt for i in range(20)] == [True] * 20
+        assert "reasoning" not in prompt
 
 
 class TestOrchestrationModule:
