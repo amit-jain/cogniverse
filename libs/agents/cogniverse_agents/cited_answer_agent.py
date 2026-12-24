@@ -3,18 +3,23 @@
 Every sentence of the answer cites the items it rests on by their numbers. A
 sentence that cites nothing, or an item it was not given, fails the answer.
 When the items answer no part of the request the answer has no sentence and
-names what a further search should look for. Every reply the writer gives,
+names what a further search should look for. A caller that listens
+(``on_sentence``) gets each sentence once it is complete and passed its own
+check, while the rest is still being written. Every reply the writer gives,
 accepted or rejected, is recorded with the outcome of that check.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import List, Optional
+import re
+from typing import Annotated, Callable, List, Optional
 
 import dspy
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.search_plan_agent import FoundItem, found_lines
@@ -153,6 +158,62 @@ def answer_text(sentences: List[CitedSentence]) -> str:
     )
 
 
+class SentenceReader:
+    """Hands over the sentences of an answer while it is being written.
+
+    ``read`` takes the LM's JSON response as far as it is written and calls
+    ``on_sentence`` for each entry of its ``sentences`` that is complete and
+    passes the citation check, in order and once. The first one that fails
+    the check ends the reading; the check of the whole reply then fails the
+    answer.
+    """
+
+    _LIST_OPENS = re.compile(r'"sentences"\s*:\s*\[')
+
+    def __init__(
+        self, item_count: int, on_sentence: Callable[[CitedSentence], None]
+    ) -> None:
+        self._item_count = item_count
+        self._on_sentence = on_sentence
+        self._decoder = json.JSONDecoder()
+        self._at: Optional[int] = None
+        self._handed = 0
+        self._failed = False
+
+    def read(self, response: str) -> None:
+        if self._at is None:
+            opens = self._LIST_OPENS.search(response)
+            if opens is None:
+                return
+            self._at = opens.end()
+        while not self._failed:
+            start = self._at
+            while start < len(response) and response[start] in ", \t\r\n":
+                start += 1
+            try:
+                value, self._at = self._decoder.raw_decode(response, start)
+            except ValueError:
+                return
+            try:
+                checked = checked_sentences(
+                    [CitedSentence.model_validate(value)], self._item_count
+                )
+            except ValueError:
+                self._failed = True
+                return
+            self._hand_over(checked)
+
+    def finish(self, sentences: List[CitedSentence]) -> None:
+        """Hand over those of the accepted reply's ``sentences`` that ``read``
+        has not."""
+        self._hand_over(sentences[self._handed :])
+
+    def _hand_over(self, sentences: List[CitedSentence]) -> None:
+        for sentence in sentences:
+            self._handed += 1
+            self._on_sentence(sentence)
+
+
 class CitedAnswerInput(AgentInput):
     query: str = Field(..., description="The request as the person typed it")
     tenant_id: str = Field(..., description="Tenant identifier (per-request)")
@@ -161,6 +222,16 @@ class CitedAnswerInput(AgentInput):
     )
     budget_s: Optional[float] = Field(
         None, description="Seconds the answer may take; None: no bound"
+    )
+    on_sentence: Annotated[
+        Optional[Callable[[CitedSentence], None]], SkipJsonSchema()
+    ] = Field(
+        None,
+        exclude=True,
+        description=(
+            "Called with each sentence once it is complete and passed the "
+            "citation check, while the rest is being written"
+        ),
     )
 
 
@@ -209,11 +280,17 @@ class CitedAnswerAgent(
             None if input.budget_s is None else LMCallDeadline.after(input.budget_s)
         )
         lines = found_lines(input.items, ANSWER_ITEM_TEXT_CHARS)
+        reader = (
+            None
+            if input.on_sentence is None
+            else SentenceReader(len(input.items), input.on_sentence)
+        )
         with routed_lm:
             prediction = await asyncio.wait_for(
                 self.call_dspy(
                     self.answer_module,
                     output_field="sentences",
+                    on_output=None if reader is None else reader.read,
                     deadline=deadline,
                     request=input.query,
                     items="\n".join(lines),
@@ -236,6 +313,8 @@ class CitedAnswerAgent(
                 },
             )
             raise
+        if reader is not None:
+            reader.finish(sentences)
         output = CitedAnswerOutput(
             sentences=sentences, text=answer_text(sentences), missing=missing
         )

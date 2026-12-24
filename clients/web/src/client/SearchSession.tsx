@@ -9,6 +9,7 @@ import {
   MAX_TOP_K,
   annotationExport,
   type AnnotationRecord,
+  type AnswerSetting,
   type SearchSettings,
   type TurnRecord,
 } from './session';
@@ -17,6 +18,12 @@ import {
 export const SUMMARIZER = 'summarizer_agent';
 /** The most hits the runtime grounds one answer in. */
 const MAX_GROUNDING_HITS = 50;
+
+const ANSWER_LABELS: [AnswerSetting, string][] = [
+  ['auto', 'When asked for'],
+  ['always', 'Always'],
+  ['never', 'Never, results only'],
+];
 
 /** The conversation's id, its turn count and the search settings every run sends. */
 export function SessionBar({
@@ -61,6 +68,19 @@ export function SessionBar({
             if (Number.isFinite(minScore) && minScore >= 0) onSettings({ ...settings, minScore });
           }}
         />
+      </label>
+      <label>
+        Written answer
+        <select
+          value={settings.answer}
+          onChange={(e) => onSettings({ ...settings, answer: e.target.value as AnswerSetting })}
+        >
+          {ANSWER_LABELS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
       </label>
     </div>
   );

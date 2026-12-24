@@ -26,6 +26,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterable,
     List,
     Optional,
     Sequence,
@@ -65,6 +66,11 @@ from cogniverse_core.events import (
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
+from cogniverse_runtime.reply_progress import (
+    NOTHING_SHOWN,
+    ReplyProgress,
+    answer_setting,
+)
 from cogniverse_runtime.session_state import (
     ConversationLedger,
     ConversationPersistFailed,
@@ -2109,13 +2115,18 @@ class AgentDispatcher:
         ``context["learn"]`` false answers the request and keeps nothing it
         teaches: no agent memory, no workflow record, no wiki page.
 
+        ``context["answer"]`` decides whether a gateway request gets a written
+        answer (``reply_progress.AnswerSetting``): ``auto``, the default, as
+        the router decides, ``always`` or ``never``.
+
         A dispatch that is a step of an orchestrator's run names the
         fallbacks it ran on under ``degradations`` in its reply, for the
         request the run belongs to.
 
         Raises:
             ValueError: If agent is not found or has no supported execution
-                path, or ``context["learn"]`` is not a boolean.
+                path, ``context["learn"]`` is not a boolean, or
+                ``context["answer"]`` is not a setting.
             AgentRegistryUnavailableError: If the shared registry cannot be read.
         """
         from cogniverse_agents.memory_aware_mixin import (
@@ -2127,6 +2138,7 @@ class AgentDispatcher:
         if context is None:
             context = {}
         learn = learning_from(context)
+        answer_setting(context)
 
         await self.refresh_agent_registry()
         agent = self._registry.get_agent(agent_name)
@@ -4366,7 +4378,17 @@ class AgentDispatcher:
         queries are forwarded to OrchestratorAgent for multi-agent
         coordination. Content rails run here (the front door): input rails on
         the incoming query, output rails on the final response.
+
+        ``context["answer"]`` ``never`` replies with the hits of the sources
+        the query is about, whatever the router decided, and calls neither the
+        planner nor the writer. ``always`` has every search answered.
+
+        While something reads the request's progress, the hits a plan or an
+        answer is still made from, and the answer's sentences, are shown as
+        they are ready (``ReplyProgress``), unless output rails have to check
+        the finished reply first.
         """
+        answer = answer_setting(context)
         # Consult + verify routing_agent egress policy at dispatch.
         await asyncio.to_thread(self.consult_egress_policy, "routing_agent")
         await asyncio.to_thread(self._verify_egress, "routing_agent", tenant_id)
@@ -4405,9 +4427,32 @@ class AgentDispatcher:
         # implementation hop stays intentional here.
         result = await gateway_agent._process_impl(input_data)
 
-        if result.routed_to == SEARCH_PLAN_AGENT:
+        progress = ReplyProgress(
+            held=rail_chains is not None and len(rail_chains[1]) > 0
+        )
+        routed_to = result.routed_to
+        if answer == "never":
+            about = self._sources_asked_about(result)
+            routed_to = RETRIEVAL_AGENT_OF_SOURCE[about[0]]
+            final = await self._routed_reply(
+                result.model_copy(update={"modality": about[0]}),
+                routed_to,
+                "raw_results",
+                query,
+                context,
+                tenant_id,
+                top_k,
+                also=tuple(source for source in about[1:] if source != "wiki"),
+            )
+        elif result.routed_to == SEARCH_PLAN_AGENT:
             final = await self._execute_planned_search(
-                result, query, context, tenant_id, top_k
+                result,
+                query,
+                context,
+                tenant_id,
+                top_k,
+                progress,
+                always_written=answer == "always",
             )
         elif result.complexity == "complex":
             orchestration_context = dict(context)
@@ -4430,11 +4475,16 @@ class AgentDispatcher:
                 )
             )
         elif (
-            result.wants_decision == "answer"
-            and result.routed_to == RETRIEVAL_AGENT_OF_SOURCE.get(result.modality)
-        ):
+            answer == "always" or result.wants_decision == "answer"
+        ) and result.routed_to == RETRIEVAL_AGENT_OF_SOURCE.get(result.modality):
             final = await self._execute_planned_search(
-                result, query, context, tenant_id, top_k, answer_first=True
+                result,
+                query,
+                context,
+                tenant_id,
+                top_k,
+                progress,
+                answer_first=True,
             )
         else:
             final = await self._routed_reply(
@@ -4453,7 +4503,7 @@ class AgentDispatcher:
             "complexity": result.complexity,
             "modality": result.modality,
             "generation_type": result.generation_type,
-            "routed_to": result.routed_to,
+            "routed_to": routed_to,
             "confidence": result.confidence,
             "fast_path_confidence_threshold": result.fast_path_confidence_threshold,
             "gliner_threshold": result.gliner_threshold,
@@ -4481,6 +4531,21 @@ class AgentDispatcher:
                 }
         return final
 
+    @staticmethod
+    def _sources_asked_about(result: Any) -> Tuple[str, ...]:
+        """The sources the gateway read in a query: its one modality, or each
+        one it detected when they are several, the wiki last, since it is
+        searched beside every other source and never the other way round."""
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
+
+        named = (
+            result.detected_modalities
+            if result.modality == "both"
+            else [result.modality]
+        )
+        searchable = [source for source in named if source in RETRIEVAL_AGENT_OF_SOURCE]
+        return tuple(sorted(searchable, key=lambda source: source == "wiki"))
+
     async def _routed_reply(
         self,
         result: Any,
@@ -4490,9 +4555,11 @@ class AgentDispatcher:
         context: Dict[str, Any],
         tenant_id: str,
         top_k: int,
+        also: Tuple[str, ...] = (),
     ) -> Dict[str, Any]:
         """The gateway's reply for a query run on ``routed_to``, the agent of
-        its routed source, with the sources searched beside it."""
+        its routed source, with the sources searched beside it: those of
+        ``also`` and those the router was torn between."""
         from cogniverse_agents.gateway_agent import sources_searched_beside
 
         conversation_history = context.get("conversation_history", [])
@@ -4510,8 +4577,19 @@ class AgentDispatcher:
         beside = await self._sources_beside(
             result.modality,
             tenant_id,
-            sources_searched_beside(
-                result.modality, result.router_decision, result.router_probabilities
+            tuple(
+                source
+                for source in dict.fromkeys(
+                    (
+                        *also,
+                        *sources_searched_beside(
+                            result.modality,
+                            result.router_decision,
+                            result.router_probabilities,
+                        ),
+                    )
+                )
+                if source != result.modality
             ),
         )
         routed_modalities = getattr(result, "detected_modalities", None)
@@ -4568,22 +4646,28 @@ class AgentDispatcher:
         context: Dict[str, Any],
         tenant_id: str,
         top_k: int,
+        progress: ReplyProgress = NOTHING_SHOWN,
         answer_first: bool = False,
+        always_written: bool = False,
     ) -> Dict[str, Any]:
         """The reply for a query that gets more than its routed search.
 
         A query the router judged to need several steps: the reply of its
         search as typed, then the searches planned from what that found, run
         together and fused with it under ``results``; an answer is written
-        when the plan wants one. ``plan`` reports the plan: ``planned`` with
-        what the person wants, each further search and what it found, or
-        ``unavailable`` with the reason, in which case the first search's
-        reply stands.
+        when the plan wants one, or whatever it wants when ``always_written``.
+        ``plan`` reports the plan: ``planned`` with what the person wants,
+        each further search and what it found, or ``unavailable`` with the
+        reason, in which case the first search's reply stands (and is
+        answered from when ``always_written``).
 
         ``answer_first``, a one-search query that asks a question: the answer
         is written from its search as typed and the wiki's hits beside it,
         with no plan. Further searches are planned only for what that answer
-        reports missing, and ``plan`` is in the reply only then."""
+        reports missing, and ``plan`` is in the reply only then.
+
+        ``progress`` is shown each round's hits before the planner or the
+        writer reads them, and the answer as it is written."""
         from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
@@ -4690,6 +4774,25 @@ class AgentDispatcher:
                 citable_only=written,
             )
 
+        def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
+            return {
+                **final,
+                "results": hits,
+                "results_count": len(hits),
+                "message": (
+                    f"Found {len(hits)} results for '{query}'"
+                    if hits
+                    else f"No results found for '{query}'"
+                ),
+            }
+
+        async def answered_from(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
+            """The answer written from ``hits``, both shown as they are ready."""
+            progress.results(reply_with(hits))
+            return await self._cited_answer(
+                asked, hits, tenant_id, session_id, request_seed, progress
+            )
+
         async def rewritten_for_missing(
             hits: List[Dict[str, Any]],
             written: Dict[str, Any],
@@ -4699,6 +4802,7 @@ class AgentDispatcher:
             what ``written`` reports missing, and whether a plan was made;
             both unchanged when no further search is planned or the answer
             written from them is no better."""
+            progress.searching_again(written["missing"])
             try:
                 again = await plan_from(
                     found_items(citable_hits(hits)),
@@ -4721,27 +4825,30 @@ class AgentDispatcher:
             refused.extend(again.refused)
             if again.searches:
                 more = await run(again.searches, True)
-                rewritten = await self._cited_answer(
-                    asked, more, tenant_id, session_id, request_seed
-                )
+                rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
                     rewritten["status"] == written["status"] == "unanswered"
                 ):
                     return more, rewritten, True
+                progress.restore_earlier(
+                    rewritten.get(
+                        "reason", "the further searches gave no better answer"
+                    )
+                )
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
         if answer_first:
             wants, was_planned = "written", False
             hits = await run([], True)
-            written = await self._cited_answer(
-                asked, hits, tenant_id, session_id, request_seed
-            )
+            written = await answered_from(hits)
+            progress.answered(written)
             if written.get("missing"):
                 hits, written, was_planned = await rewritten_for_missing(
                     hits, written, agent.past_outcomes(query, tenant_id)
                 )
         else:
+            progress.results(final)
             try:
                 plan = await plan_from(
                     found_items(
@@ -4764,30 +4871,29 @@ class AgentDispatcher:
                 )
                 record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
                 final["plan"] = {"status": "unavailable", "reason": reason}
+                if always_written:
+                    hits = await run([], True)
+                    written = await answered_from(hits)
+                    progress.answered(written)
+                    return {**reply_with(hits), "written": written}
                 return final
             finally:
                 if not remembered.done():
                     remembered.cancel()
 
-            wants, was_planned = plan.wants, True
+            wants = "written" if always_written else plan.wants
+            was_planned = True
             refused.extend(plan.refused)
             hits = await run(plan.searches, wants == "written")
             if wants == "written":
-                written = await self._cited_answer(
-                    asked, hits, tenant_id, session_id, request_seed
-                )
+                written = await answered_from(hits)
+                progress.answered(written)
                 if written.get("missing"):
                     hits, written, _ = await rewritten_for_missing(
                         hits, written, remembered
                     )
 
-        final["results"] = hits
-        final["results_count"] = len(hits)
-        final["message"] = (
-            f"Found {len(hits)} results for '{query}'"
-            if hits
-            else f"No results found for '{query}'"
-        )
+        final = reply_with(hits)
         if written is not None:
             final["written"] = written
         if not was_planned:
@@ -4841,6 +4947,7 @@ class AgentDispatcher:
         tenant_id: str,
         session_id: Optional[str],
         request_seed: str,
+        progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """The ``written`` block of a reply whose request wants an answer
         written from ``hits``.
@@ -4854,12 +4961,15 @@ class AgentDispatcher:
 
         The writer reads the hits an answer may cite, so its numbers count
         those; hits of which none may be cited are ``unanswered`` with the
-        request as what is missing, without a call to the writer."""
+        request as what is missing, without a call to the writer. Each
+        sentence goes to ``progress`` once it is complete and passed the
+        writer's citation check."""
         from cogniverse_agents.cited_answer_agent import (
             CITED_ANSWER_AGENT,
             CitedAnswerAgent,
             CitedAnswerDeps,
             CitedAnswerInput,
+            CitedSentence,
         )
 
         if not hits:
@@ -4867,6 +4977,21 @@ class AgentDispatcher:
         hits = citable_hits(hits)
         if not hits:
             return {"status": "unanswered", "missing": query}
+
+        def sources_of(numbers: Iterable[int]) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "n": number,
+                    "source": hits[number - 1].get("source"),
+                    "id": hit_identity(hits[number - 1])[1],
+                    "title": found_items([hits[number - 1]])[0].title,
+                }
+                for number in sorted(set(numbers))
+            ]
+
+        def show(sentence: CitedSentence) -> None:
+            progress.sentence(sentence.model_dump(), sources_of(sentence.cites))
+
         try:
             writer = await self._get_or_build_generic_agent(
                 CITED_ANSWER_AGENT, tenant_id, CitedAnswerAgent, CitedAnswerDeps
@@ -4882,6 +5007,7 @@ class AgentDispatcher:
                             tenant_id=tenant_id,
                             items=found_items(hits),
                             budget_s=CITED_ANSWER_BUDGET_S,
+                            on_sentence=show if progress.shown else None,
                         )
                     )
         except TaskCancelled:
@@ -4897,20 +5023,13 @@ class AgentDispatcher:
             return {"status": "unavailable", "reason": reason}
         if not answer.sentences:
             return {"status": "unanswered", "missing": answer.missing}
-        cited = sorted({n for sentence in answer.sentences for n in sentence.cites})
         return {
             "status": "written",
             "text": answer.text,
             "sentences": [sentence.model_dump() for sentence in answer.sentences],
-            "sources": [
-                {
-                    "n": number,
-                    "source": hits[number - 1].get("source"),
-                    "id": hit_identity(hits[number - 1])[1],
-                    "title": found_items([hits[number - 1]])[0].title,
-                }
-                for number in cited
-            ],
+            "sources": sources_of(
+                number for sentence in answer.sentences for number in sentence.cites
+            ),
             "missing": answer.missing,
         }
 

@@ -13,7 +13,8 @@ only; the browser talks only to the web server.
 
 - **Agent chat** — every agent in the runtime's registry appears in the
   sidebar. A run streams over the runtime's AG-UI surface (`POST /ag-ui/{agent}`)
-  and renders its results beside the conversation: search hits as result cards
+  and renders its results beside the conversation, a gateway search's hits
+  before its answer is written and the answer as it grows: search hits as result cards
   with relevance rating (a notes-and-code search shows one merged list, each
   card tagged with its source), the wiki pages found beside a search as a "From the
   wiki" section, the coding agent's files and run output, and an

@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -41,6 +42,7 @@ from cogniverse_runtime.agent_dispatcher import (
     _flatten_search_hit,
     document_search_target,
 )
+from cogniverse_runtime.reply_progress import REPLY_PHASES
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 from tests.runtime.integration.test_wiki_beside_routed_search import (
@@ -2747,3 +2749,148 @@ async def test_concurrent_questions_each_get_an_answer_from_their_own_hits(stack
         ("read [1] document: Web Client Notes [1]", "both_port_notes"),
         ("read [1] document: Harbour Office Notes [1]", "all_tide_notes"),
     ] * 3
+
+
+def _exactly_repeatable(reply: dict) -> tuple:
+    """What two runs of one request share to the last digit: its fields, its
+    hits in order and its answer. Scores and span ids belong to a run."""
+    return (
+        set(reply),
+        _tagged_ids(reply["results"]),
+        reply["message"],
+        reply["written"],
+        reply["answer"],
+        reply["gateway"],
+    )
+
+
+async def test_a_streamed_question_shows_its_hits_before_the_writer_reads_them(stack):
+    import dspy
+
+    shown = threading.Event()
+    writer_waited: list = []
+    seen: list = []
+
+    def answer(_request):
+        writer_waited.append((shown.wait(10), list(seen)))
+        return _port_answer("")
+
+    unlearned = {"tenant_id": BOTH, "learn": False}
+    dispatcher = _dispatcher(stack)
+    events: list = []
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        async for event in dispatcher.dispatch_stream(
+            "gateway_agent", PORT_QUESTION, unlearned
+        ):
+            events.append(event)
+            if event.get("phase") in REPLY_PHASES or event["type"] == "final":
+                seen.append(event.get("phase", "final"))
+                shown.set()
+        dispatched = await dispatcher.dispatch(
+            "gateway_agent", PORT_QUESTION, unlearned
+        )
+
+    assert writer_waited[0] == (True, ["results"])
+    assert seen == ["results", "answer_sentence", "final"]
+    results, sentence = (e["data"] for e in events if e.get("phase") in REPLY_PHASES)
+    reply = events[-1]["data"]
+    assert (results["round"], results["replaces"]) == (1, None)
+    assert _tagged_ids(results["reply"]["results"]) == PORT_NOTES
+    assert results["reply"]["results"] == reply["results"]
+    assert "written" not in results["reply"]
+    assert sentence == {
+        "round": 1,
+        "index": 0,
+        "sentence": {
+            "text": "The web client's server listens on port 8090.",
+            "cites": [1],
+        },
+        "sources": [PORT_SOURCE],
+    }
+    assert reply["written"]["sentences"] == [sentence["sentence"]]
+    assert _exactly_repeatable(reply) == _exactly_repeatable(dispatched)
+
+
+async def test_a_streamed_second_round_replaces_the_first_rounds_hits_and_answer(
+    stack, monkeypatch
+):
+    import dspy
+
+    _remembered_plans(monkeypatch)
+    answer = _lane_lm(
+        [PORT_PLAN],
+        [
+            _port_answer("the port the code binds"),
+            _written_answer(("The code binds the same port.", (1,))),
+        ],
+    )
+    dispatcher = _dispatcher(stack)
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        events = [
+            event
+            async for event in dispatcher.dispatch_stream(
+                "gateway_agent", PORT_QUESTION, {"tenant_id": BOTH, "learn": False}
+            )
+        ]
+
+    steps = [e for e in events if e.get("phase") in REPLY_PHASES]
+    assert [
+        (e["phase"], e["data"]["round"], e["data"].get("replaces")) for e in steps
+    ] == [
+        ("results", 1, None),
+        ("answer_sentence", 1, None),
+        ("searching_again", 2, None),
+        ("results", 2, 1),
+        ("answer_sentence", 2, None),
+    ]
+    reply = events[-1]["data"]
+    assert steps[2]["data"]["missing"] == "the port the code binds"
+    assert _tagged_ids(steps[3]["data"]["reply"]["results"]) == [
+        ("code", WEB_SERVER),
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+        ("code", VESPA_SIZING),
+    ]
+    assert steps[3]["data"]["reply"]["results"] == reply["results"]
+    assert steps[4]["data"]["sentence"] == reply["written"]["sentences"][0]
+    assert steps[4]["data"]["sources"] == reply["written"]["sources"]
+
+
+@pytest.mark.parametrize("query", [PORT_QUESTION, PORT_COMPARISON])
+async def test_a_request_that_wants_no_answer_gets_the_hits_and_calls_no_model(
+    stack, query
+):
+    import dspy
+
+    requests: list = []
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    alone = await _notes_alone(dispatcher, query, BOTH)
+    dispatcher.searches.clear()
+    with recorded_completion_lm(_port_answer(""), requests) as lm:
+        with dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(
+                query, {"answer": "never"}, BOTH
+            )
+
+    assert requests == []
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert _notes_ids(reply["results"]) == _notes_ids(alone["results"])
+
+
+async def test_a_request_that_always_wants_an_answer_gets_one_for_a_list_of_items(
+    stack,
+):
+    import dspy
+
+    dispatcher = _dispatcher(stack)
+    with recorded_completion_lm(_port_answer("")) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(
+            BOUND_NOTES_QUERY, {"answer": "always"}, BOTH
+        )
+
+    assert _asked(reply) == ("simple", "one", "items", "document_agent")
+    assert set(reply) == ANSWERED_REPLY_KEYS
+    assert reply["written"]["sentences"] == [
+        {"text": "The web client's server listens on port 8090.", "cites": [1]}
+    ]

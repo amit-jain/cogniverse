@@ -1014,7 +1014,10 @@ curl -X POST http://localhost:28000/a2a \
   }'
 ```
 
-The response is a Server-Sent Events stream with incremental results.
+The response is a Server-Sent Events stream with incremental results. A search
+through the gateway sends its hits first, then its written answer sentence by
+sentence, then the whole reply
+([events](../modules/runtime.md#reply-progress-and-the-answer-setting)).
 
 ### REST Alternative
 

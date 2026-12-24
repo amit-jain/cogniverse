@@ -240,8 +240,18 @@ dedicated LM stream loop, so its chunk handling never occupies the serving
 loop. Token streaming belongs to the agent that owns the active stream; nested
 agents do not emit answer tokens into their caller's stream.
 
+`call_dspy(..., on_output=fn)` streams the LM call whether or not the agent is
+streaming, calls `fn` with the raw response as far as it is written after each
+chunk, and emits no token event. Cancelling the call hangs up on the LM.
+
+`emit_progress_event(phase, message, data)` emits a progress event outside an
+agent, `progress_collected()` says whether anyone receives it, and
+`progress_then_result(start, what)` runs `start()` and yields `("progress",
+event)` for each event emitted in it, then `("result", value)`; closing it
+cancels the run.
+
 A failed stream ends in one `{"type": "error", "agent", "error_type",
-"message"}` event; when the LM answered with a 4xx the event also carries
+"message"}` event (`failure_event`); when the LM answered with a 4xx the event also carries
 `status` and the message names it (`... (LM HTTP 413) ...`).
 
 ### AgentInput / AgentOutput / AgentDeps

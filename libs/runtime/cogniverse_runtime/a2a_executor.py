@@ -15,8 +15,7 @@ it through the dispatcher so agents can reason over prior turns.
 import contextlib
 import json
 import logging
-import time
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
@@ -24,20 +23,22 @@ from a2a.types import Message, TaskState, TaskStatus, TaskStatusUpdateEvent
 from a2a.utils import get_message_text, new_agent_text_message
 
 from cogniverse_agents._coercion import coerce_bool, coerce_int
-from cogniverse_core.agents.base import leaf_exceptions
+from cogniverse_core.agents.base import (
+    failure_event,
+    leaf_exceptions,
+    progress_then_result,
+)
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.events import TaskCancelled
 from cogniverse_core.registries.agent_registry import AgentRegistryUnavailableError
 from cogniverse_foundation.telemetry.context import request_trace_context
-from cogniverse_foundation.telemetry.request_degradation import (
-    collecting_degradations,
-)
 from cogniverse_runtime.agent_dispatcher import (
     AgentDispatcher,
     NothingToSearch,
     cancelled_workflow_envelope,
 )
 from cogniverse_runtime.harness_turn import _raise_if_error
+from cogniverse_runtime.reply_progress import ANSWER_CONTEXT_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -49,25 +50,29 @@ async def stream_agent_events(
     tenant_id: str,
     context: Optional[Dict[str, Any]] = None,
     request_seed: str = "",
+    top_k: int = 10,
 ):
     """Stream one agent's events; a workflow agent's run is reported as a
     workflow task (``AgentDispatcher.workflow_run``).
 
     A workflow's final or error event is delivered after its task ended, and
     a workflow that stopped at a cancellation ends with a final event carrying
-    the cancelled-workflow result. The gateway's stream is recorded as a
-    gateway request (``_gateway_request_events``).
+    the cancelled-workflow result. The gateway's stream is its whole request
+    (``_gateway_request_events``); ``top_k`` is how many hits that returns.
 
     ``context["learn"]`` binds the stream as it does ``AgentDispatcher.dispatch``.
     """
     from cogniverse_agents.memory_aware_mixin import learning_from, request_learning
 
     with request_learning(learning_from(context or {})):
-        events = _agent_events(
-            dispatcher, agent_name, query, tenant_id, context, request_seed
-        )
         if dispatcher.is_gateway_agent(agent_name):
-            events = _gateway_request_events(dispatcher, events, query, tenant_id)
+            events = _gateway_request_events(
+                dispatcher, agent_name, query, tenant_id, context, request_seed, top_k
+            )
+        else:
+            events = _agent_events(
+                dispatcher, agent_name, query, tenant_id, context, request_seed
+            )
         if not dispatcher.is_workflow_agent(agent_name):
             async with contextlib.aclosing(events):
                 async for event in events:
@@ -105,27 +110,34 @@ async def stream_agent_events(
 
 async def _gateway_request_events(
     dispatcher: AgentDispatcher,
-    events: AsyncIterator[Dict[str, Any]],
+    agent_name: str,
     query: str,
     tenant_id: str,
+    context: Optional[Dict[str, Any]],
+    request_seed: str,
+    top_k: int,
 ):
-    """The gateway's stream, recorded as a dispatched gateway request is
-    (``AgentDispatcher.record_gateway_request_span``): the fallbacks taken
-    while it ran are collected, and the request is recorded as its final
-    event is delivered. A stream that ends in an error records none."""
-    started_ns = time.time_ns()
-    with collecting_degradations() as degradations:
-        async with contextlib.aclosing(events):
-            async for event in events:
-                if event.get("type") == "final":
-                    dispatcher.record_gateway_request_span(
-                        tenant_id,
-                        query,
-                        (event.get("data") or {}).get("routed_to"),
-                        degradations,
-                        started_ns,
-                    )
-                yield event
+    """A gateway request, dispatched as a non-streamed one is, as events: the
+    progress it reports, among it its hits and answer as they are ready
+    (``reply_progress``), then a ``final`` event with the reply ``dispatch``
+    returned, or an ``error`` event when it failed. Closing the stream cancels
+    the dispatch."""
+    context = {**(context or {}), "tenant_id": tenant_id}
+    if request_seed:
+        context.setdefault("request_id", request_seed)
+    async with contextlib.aclosing(
+        progress_then_result(
+            lambda: dispatcher.dispatch(
+                agent_name=agent_name, query=query, context=context, top_k=top_k
+            ),
+            f"Streamed gateway request for tenant {tenant_id}",
+        )
+    ) as events:
+        try:
+            async for kind, value in events:
+                yield value if kind == "progress" else {"type": "final", "data": value}
+        except Exception as exc:
+            yield failure_event(agent_name, exc)
 
 
 async def _agent_events(
@@ -295,6 +307,9 @@ class CogniverseAgentExecutor(AgentExecutor):
         # As sent: a value that is not a boolean fails the task.
         if "learn" in metadata:
             task_context["learn"] = metadata["learn"]
+        # Likewise a value that is none of the settings.
+        if ANSWER_CONTEXT_KEY in metadata:
+            task_context[ANSWER_CONTEXT_KEY] = metadata[ANSWER_CONTEXT_KEY]
 
         task_id = context.task_id or ""
         context_id = context.context_id or ""
@@ -326,6 +341,7 @@ class CogniverseAgentExecutor(AgentExecutor):
                     context_id,
                     event_queue,
                     task_context,
+                    top_k,
                 )
             else:
                 await self._execute_non_streaming(
@@ -395,6 +411,7 @@ class CogniverseAgentExecutor(AgentExecutor):
         context_id: str,
         event_queue: EventQueue,
         task_context: Optional[Dict[str, Any]] = None,
+        top_k: int = 10,
     ) -> None:
         """Stream agent results as intermediate A2A events.
 
@@ -410,6 +427,7 @@ class CogniverseAgentExecutor(AgentExecutor):
                     tenant_id,
                     task_context,
                     context_id or task_id,
+                    top_k,
                 )
             ) as events:
                 async for event in events:
