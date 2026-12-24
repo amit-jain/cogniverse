@@ -20,6 +20,10 @@ back, so a client restores a conversation from the runtime. A run streams:
   ``themes`` / ``summary`` a partial result reports): first the
   ``starting`` step, sent before the agent runs, then every phase the agent
   reports as it reaches it, whichever path serves the turn;
+- for a gateway search that is followed by more work, its hits as soon as it
+  has them, as a ``STATE_SNAPSHOT`` the later ones replace, and its answer
+  sentence by sentence, each step of it a ``CUSTOM`` ``cogniverse.reply``
+  event whose ``phase`` is one of ``reply_progress.REPLY_PHASES``;
 - the reply as one ``TEXT_MESSAGE_START`` / ``_CONTENT`` / ``_END`` sequence,
   streamed token by token for an agent that declares
   ``streams_answer_tokens`` and sent when the turn completes otherwise;
@@ -33,9 +37,11 @@ While a run sends no event for ``KEEPALIVE_INTERVAL_S`` it sends a
 ``: keep-alive`` SSE comment, until its last event.
 
 Per-run parameters travel in ``forwardedProps.cogniverse``: ``top_k`` (how
-many hits a searching agent returns, 1-100) and ``search_results`` (hits the
-client already shows, which an answer agent such as the summarizer is grounded
-in instead of searching again). Any other key there is refused with 400.
+many hits a searching agent returns, 1-100), ``answer`` (whether the gateway
+writes an answer: ``auto``, ``always`` or ``never``) and ``search_results``
+(hits the client already shows, which an answer agent such as the summarizer
+is grounded in instead of searching again). Any other key there is refused
+with 400.
 
 A search payload carries the ``span_id`` of the search; ``POST
 /ag-ui/results/relevance`` stores a reviewer's relevance label for one of its
@@ -92,7 +98,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
-from cogniverse_core.agents.base import collect_progress
+from cogniverse_core.agents.base import progress_then_result
 from cogniverse_core.registries.agent_registry import AgentRegistryUnavailableError
 from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 from cogniverse_foundation.telemetry.span_contract import (
@@ -103,6 +109,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     persist_session_evaluation,
     span_readable_within_s,
 )
+from cogniverse_runtime.reply_progress import REPLY_PHASES, AnswerSetting
 from cogniverse_runtime.routers.openai_compat import (
     UNAUTHORIZED,
     DispatcherNotReady,
@@ -129,6 +136,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 STATUS_EVENT = "cogniverse.status"
+REPLY_EVENT = "cogniverse.reply"
 # The step every run opens with, before the agent reports a phase.
 START_PHASE = "starting"
 
@@ -157,6 +165,7 @@ class RunParameters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     top_k: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_TOP_K)
+    answer: Optional[AnswerSetting] = None
     search_results: Optional[List[Dict[str, Any]]] = Field(
         default=None, min_length=1, max_length=MAX_THREADED_RESULTS
     )
@@ -335,6 +344,37 @@ class _RunWriter:
         )
         return frames
 
+    def reply_progress(self, event: Dict[str, Any]) -> List[str]:
+        """One step of a gateway reply that is still being made: the hits of
+        a round as the run's state, and the event itself without them."""
+        data = {key: value for key, value in event["data"].items() if key != "reply"}
+        frames = [
+            self._encode(
+                CustomEvent(
+                    name=REPLY_EVENT,
+                    value={
+                        "phase": event["phase"],
+                        "message": event["message"],
+                        **data,
+                    },
+                )
+            )
+        ]
+        if "reply" in event["data"]:
+            frames.append(self._snapshot(event["data"]["reply"]))
+        return frames
+
+    def _snapshot(self, payload: Dict[str, Any]) -> str:
+        return self._encode(
+            StateSnapshotEvent(
+                snapshot={
+                    "agent": self._agent_name,
+                    "tenant_id": self._tenant_id,
+                    "result": jsonable_encoder(payload),
+                }
+            )
+        )
+
     def _close_step(self) -> List[str]:
         if self._step is None:
             return []
@@ -395,17 +435,7 @@ class _RunWriter:
     ) -> List[str]:
         frames = self._close_message()
         if payload is not None:
-            frames.append(
-                self._encode(
-                    StateSnapshotEvent(
-                        snapshot={
-                            "agent": self._agent_name,
-                            "tenant_id": self._tenant_id,
-                            "result": jsonable_encoder(payload),
-                        }
-                    )
-                )
-            )
+            frames.append(self._snapshot(payload))
         frames.extend(self._close_step())
         frames.append(
             self._encode(
@@ -433,6 +463,14 @@ def _failure_message(exc: BaseException, agent_name: str) -> tuple[str, str]:
     if isinstance(exc, ToolsForbiddenError):
         return str(exc), "tool_choice_violation"
     return failure_body(exc, agent_name)["message"], "internal_error"
+
+
+def _shown_progress(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """An agent progress event as a turn event: a step of the reply being
+    made, else a status."""
+    if event.get("phase") in REPLY_PHASES:
+        return {"kind": "reply", "event": event}
+    return _progress_status(event)
 
 
 def _progress_status(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -464,13 +502,15 @@ async def _dispatch_events(
     """The dispatch path of one turn as events.
 
     Yields ``{"kind": "status", "phase", "message"}`` for each phase the agent
-    reports while the turn runs, then ``{"kind": "outcome", "outcome"}`` with
-    what ``run_turn`` returned; a failed turn raises its exception after the
-    phases reported before it. Closing the iterator cancels the turn.
+    reports while the turn runs and ``{"kind": "reply", "event"}`` for each
+    step of a gateway reply being made, then ``{"kind": "outcome",
+    "outcome"}`` with what ``run_turn`` returned; a failed turn raises its
+    exception after the phases reported before it. Closing the iterator
+    cancels the turn.
     """
-    with collect_progress() as progress:
-        turn = asyncio.create_task(
-            run_turn(
+    async with aclosing(
+        progress_then_result(
+            lambda: run_turn(
                 dispatcher,
                 agent_name,
                 dispatch_args,
@@ -478,34 +518,17 @@ async def _dispatch_events(
                 external_tools,
                 sampling=parameters.context(),
                 top_k=parameters.top_k,
-            )
+            ),
+            f"ag-ui turn for {agent_name}",
         )
-    next_event: Optional[asyncio.Future] = None
-    try:
-        while True:
-            next_event = asyncio.ensure_future(progress.get())
-            await asyncio.wait({next_event, turn}, return_when=asyncio.FIRST_COMPLETED)
-            if not next_event.done():
-                break
-            status = _progress_status(next_event.result())
-            if status is not None:
-                yield status
-        while not progress.empty():
-            status = _progress_status(progress.get_nowait())
-            if status is not None:
-                yield status
-        yield {"kind": "outcome", "outcome": turn.result()}
-    finally:
-        if next_event is not None and not next_event.done():
-            next_event.cancel()
-        if not turn.done():
-            turn.cancel()
-            try:
-                await turn
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("ag-ui turn for %s failed while cancelled", agent_name)
+    ) as events:
+        async for kind, value in events:
+            if kind == "result":
+                yield {"kind": "outcome", "outcome": value}
+                continue
+            shown = _shown_progress(value)
+            if shown is not None:
+                yield shown
 
 
 async def _stream_run(
@@ -666,6 +689,9 @@ async def _run_frames(
                     for frame in writer.status(
                         event["phase"], event["message"], _shown_details(event)
                     ):
+                        yield frame
+                elif event["kind"] == "reply":
+                    for frame in writer.reply_progress(event["event"]):
                         yield frame
                 else:
                     outcome = event["outcome"]

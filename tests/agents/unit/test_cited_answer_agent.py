@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 
 import dspy
@@ -424,3 +425,230 @@ async def test_concurrent_answers_each_cite_their_own_items():
         )
         for n in range(count)
     ]
+
+
+DAY = _sentence("Day clip.", 1)
+NIGHT = _sentence("Night clip, a blizzard.", 2)
+
+
+class TestSentencesAreHandedOverWhileTheRestIsWritten:
+    async def test_each_sentence_arrives_before_the_writer_goes_on(self):
+        """The writer goes on only when the sentence before it was handed
+        over; it says what had arrived each time it did."""
+        handed: list = []
+        arrived = [threading.Event(), threading.Event()]
+        seen_by_writer: list = []
+
+        def answer(_request):
+            yield '{"sentences": [{"text": "Day clip.", "cites": [1]}'
+            assert arrived[0].wait(10)
+            seen_by_writer.append(list(handed))
+            yield ', {"text": "Night clip, a bliz'
+            yield 'zard.", "cites": [2, 2]}'
+            assert arrived[1].wait(10)
+            seen_by_writer.append(list(handed))
+            yield '], "missing": "who filmed them"}'
+
+        def on_sentence(sentence):
+            handed.append(sentence)
+            arrived[len(handed) - 1].set()
+
+        requests: list = []
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await _agent().process(_input(on_sentence=on_sentence))
+
+        assert seen_by_writer == [[DAY], [DAY, NIGHT]]
+        assert handed == [DAY, NIGHT]
+        assert out == CitedAnswerOutput(
+            sentences=[DAY, NIGHT],
+            text="Day clip. [1] Night clip, a blizzard. [2]",
+            missing="who filmed them",
+        )
+        assert [request.get("stream") for request in requests] == [True]
+
+    async def test_the_reply_is_the_one_an_unwatched_writer_gives(self):
+        requests: list = []
+        answer = _answer(
+            ('She said "snow [1], {2}" —\nthen left.', (3, 1)),
+            ("  ", (1,)),
+            ("Night \\ clip.", (2,)),
+            missing="who",
+        )
+        handed: list = []
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            unwatched = await _agent().process(_input())
+            watched = await _agent().process(_input(on_sentence=handed.append))
+
+        assert watched == unwatched
+        assert handed == [
+            _sentence('She said "snow [1], {2}" — then left.', 1, 3),
+            _sentence("Night \\ clip.", 2),
+        ]
+        assert handed == unwatched.sentences
+        streamed = [request.pop("stream", None) for request in requests]
+        assert streamed == [None, True]
+        assert requests[0]["messages"] == requests[1]["messages"]
+        assert requests[0]["response_format"] == requests[1]["response_format"]
+
+    async def test_a_reply_that_arrives_whole_still_hands_over_every_sentence(self):
+        handed: list = []
+        whole = _answer(("Day clip.", (1,)), ("Night clip, a blizzard.", (2,)))
+        with recorded_completion_lm(lambda _: [whole]) as lm, dspy.context(lm=lm):
+            await _agent().process(_input(on_sentence=handed.append))
+
+        assert handed == [DAY, NIGHT]
+
+    @pytest.mark.parametrize(
+        "second, check",
+        [
+            (
+                ("Snow is cold.", ()),
+                "a sentence cites no item: 'Snow is cold.'",
+            ),
+            (
+                ("Rain falls.", (4,)),
+                "a sentence cites [4] outside the 3 items given: 'Rain falls.'",
+            ),
+        ],
+    )
+    async def test_a_sentence_that_fails_the_check_and_those_after_it_are_kept_back(
+        self, second, check
+    ):
+        handed: list = []
+        answer = _answer(("Day clip.", (1,)), second, ("Night clip, a blizzard.", (2,)))
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            with pytest.raises(UncitedAnswerError) as raised:
+                await _agent().process(_input(on_sentence=handed.append))
+
+        assert str(raised.value) == check
+        assert handed == [DAY]
+
+    async def test_a_reply_outside_the_schema_hands_over_nothing(self):
+        handed: list = []
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            with pytest.raises(AdapterParseError) as raised:
+                await _agent().process(_input(on_sentence=handed.append))
+
+        assert raised.value.lm_response == RECORDED_REFUSAL
+        assert handed == []
+
+    async def test_an_lm_that_is_down_raises_what_an_unwatched_writer_does(self):
+        lm = dspy.LM(
+            model="openai/dead",
+            api_base="http://127.0.0.1:9/v1",
+            api_key="not-required",
+            cache=False,
+            num_retries=0,
+            timeout=3,
+        )
+        handed: list = []
+        with dspy.context(lm=lm):
+            with pytest.raises(LMTransportError) as raised:
+                await _agent().process(_input(on_sentence=handed.append))
+
+        assert str(raised.value) == (
+            "[openai/dead] failed to connect to 127.0.0.1:9: "
+            "[Errno 111] Connection refused"
+        )
+        assert handed == []
+
+    @pytest.mark.parametrize("stopped_by", ["budget", "caller"])
+    async def test_a_stopped_writer_call_hangs_up_on_the_lm(self, stopped_by):
+        """Once nobody waits for the answer the LM's connection is closed, so
+        the engine stops writing it."""
+        first = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        stopped = threading.Event()
+
+        def answer(_request):
+            yield '{"sentences": [{"text": "Day clip.", "cites": [1]}'
+            assert stopped.wait(10)
+            for _ in range(200):
+                time.sleep(0.02)
+                yield ", "
+
+        handed: list = []
+
+        def on_sentence(sentence):
+            handed.append(sentence)
+            loop.call_soon(first.set)
+
+        hung_up: list = []
+        budget_s = 1.0 if stopped_by == "budget" else 10.0
+        with recorded_completion_lm(answer, hung_up=hung_up) as lm:
+            with dspy.context(lm=lm):
+                writing = asyncio.create_task(
+                    _agent().process(_input(budget_s=budget_s, on_sentence=on_sentence))
+                )
+                await asyncio.wait_for(first.wait(), 10)
+                if stopped_by == "caller":
+                    writing.cancel()
+                [outcome] = await asyncio.gather(writing, return_exceptions=True)
+                stopped.set()
+                async with asyncio.timeout(10):
+                    while not hung_up:
+                        await asyncio.sleep(0.01)
+
+        assert type(outcome) is (
+            asyncio.CancelledError if stopped_by == "caller" else TimeoutError
+        )
+        assert handed == [DAY]
+        assert [request["stream"] for request in hung_up] == [True]
+
+    async def test_concurrent_answers_hand_over_only_their_own_sentences(self):
+        """Eight requests on one agent, every writer half way through its
+        answer before any goes on."""
+        count = 8
+        half_way = threading.Barrier(count)
+
+        def answer(request):
+            user = request["messages"][1]["content"]
+            number = user.split("[1] video: clip ")[1].split(" ")[0]
+            first = {"text": f"Clip {number} by day.", "cites": [1]}
+            second = {"text": f"Clip {number} by night.", "cites": [2]}
+            yield '{"sentences": [' + json.dumps(first)
+            half_way.wait(timeout=20)
+            yield ", " + json.dumps(second)
+            yield '], "missing": ""}'
+
+        agent = _agent()
+        handed: dict = {n: [] for n in range(count)}
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            await asyncio.gather(
+                *(
+                    agent.process(
+                        _input(
+                            query=f"request {n}",
+                            items=[
+                                FoundItem(source="video", title=f"clip {n} x"),
+                                FoundItem(source="video", title=f"clip {n} y"),
+                            ],
+                            budget_s=30.0,
+                            on_sentence=handed[n].append,
+                        )
+                    )
+                    for n in range(count)
+                )
+            )
+
+        assert handed == {
+            n: [
+                _sentence(f"Clip {n} by day.", 1),
+                _sentence(f"Clip {n} by night.", 2),
+            ]
+            for n in range(count)
+        }
+
+    def test_the_listener_is_no_part_of_the_input_s_schema_or_record(self):
+        assert sorted(CitedAnswerInput.model_json_schema()["properties"]) == [
+            "budget_s",
+            "items",
+            "query",
+            "tenant_id",
+        ]
+        assert sorted(_input(on_sentence=print).model_dump()) == [
+            "budget_s",
+            "items",
+            "query",
+            "tenant_id",
+        ]

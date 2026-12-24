@@ -62,6 +62,7 @@ cogniverse_runtime/
 ├── provision_tenant.py              # Tenant schemas, memory, telemetry, tier
 ├── config_loader.py                 # Dynamic backend/agent loading
 ├── agent_dispatcher.py              # Dispatch agent invocations + egress allow-list
+├── reply_progress.py                # Hits and answer sentences shown while a gateway reply is made
 ├── harness_turn.py                  # Answer text, request seed, tool-call shape for a turn
 ├── harness_keys.py                  # Hashed harness credentials and revocations
 ├── llm_dependency.py                # HTTP answer for a request that failed on the chat LLM
@@ -1148,10 +1149,48 @@ warning and the reply is returned unchanged
 
 A streamed gateway request (`a2a_executor.stream_agent_events` for an agent
 with the `gateway` capability, reached by `dispatch_stream` and the A2A
-`message/stream`) is recorded the same way: the collection is open from the
-stream's first step, the artefact overlay's resolution included, and the span
-is recorded as the stream's `final` event is delivered. A stream that ends in
+`message/stream`) is that same dispatch, so it is recorded the same way. Its
+`final` event's `data` is the reply `dispatch` returns. A stream that ends in
 an `error` event or is abandoned records none.
+
+#### Reply progress and the answer setting
+
+While a gateway request is made, `reply_progress.ReplyProgress` emits `partial`
+progress events, each with a `phase`, a `message` and this `data`:
+
+| `phase` | `data` | Meaning |
+|---|---|---|
+| `results` | `{round, replaces, reply}` | The merged hits of a round, before the planner or the writer is called. `reply` is the reply so far, without `downstream_result`. `replaces` is `null` for the first round, else the round whose hits and answer these replace |
+| `answer_sentence` | `{round, index, sentence: {text, cites}, sources: [{n, source, id, title}]}` | One more sentence of the round's answer, complete and past the citation check; it is appended |
+| `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results` |
+| `answer_withdrawn` | `{round, reason, restores}` | The round's answer does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
+
+A reply with nothing left to do after its search (a list of items, `answer:
+never`), a summary, a detailed report and an orchestrated run emit none: their
+reply is the first event with hits. A writer that fails before its first
+sentence withdraws nothing; the hits stand and the reply says `unavailable`.
+
+A tenant with an output rail gets none of these events: the rails check the
+finished reply, so its hits and answer leave only in the reply that passed.
+
+The events reach the callers of `dispatch_stream`, A2A `message/stream` (as
+`working` updates) and the AG-UI surface. `/v1` and ACP cannot take shown text
+back and send the finished reply. Closing the stream cancels the dispatch and
+hangs up on the writer's LM call.
+
+A gateway request's `answer` setting says whether an answer is written:
+
+| Value | Effect |
+|---|---|
+| `auto` (default) | The router decides |
+| `always` | Every search is answered, a list of items included; when no plan can be made the answer comes from the first search |
+| `never` | The hits alone, with no planner or writer call. A query for several sources, a summary or a report returns the hits of each source it was routed to |
+
+It is `answer` in the body of `POST /agents/{agent_name}/process` (another value
+is 422), in `forwardedProps.cogniverse` on AG-UI (400), in A2A metadata (the
+task fails) and in the dispatch context (`ValueError`). `always` does not
+change a summary, a report or an orchestrated run; `never` replaces each with
+its searches.
 
 A dispatch that is a step of an orchestrator's run (its context carries
 `orchestration_step`) collects its fallbacks apart from any enclosing request
@@ -1809,8 +1848,10 @@ tools. Per-run parameters travel in `forwardedProps.cogniverse` (the rest of
 integer 1-100, is how many hits a searching agent returns (the dispatch's
 `top_k`); `search_results`, 1-50 hit objects, grounds an answer agent such as
 the summarizer in hits the client already shows instead of a new search
-(`context["search_results"]`). Both are also placed on the dispatch context,
-where an agent input field of the same name reads them. Any other key, or a
+(`context["search_results"]`); `answer` is the gateway's
+[answer setting](#reply-progress-and-the-answer-setting). They are also placed
+on the dispatch context, where an agent input field of the same name reads
+them. Any other key, or a
 value of the wrong type or range, is 400 `forwardedProps.cogniverse is
 invalid: <field>: <problem>`. The run's `state` and `context` are not read.
 The response is SSE, one AG-UI event per `data:` line:
@@ -1820,9 +1861,10 @@ The response is SSE, one AG-UI event per `data:` line:
 | `RUN_STARTED` | first, with the client's `threadId` and `runId` |
 | `STEP_STARTED` / `STEP_FINISHED` | around each phase: first `starting`, sent before the agent runs, then each phase the agent reports |
 | `CUSTOM` `cogniverse.status` | each phase's message, `value: {phase, message}`, plus `themes` (strings) and `summary` when the agent reported them as a partial result (`openai_compat.progress_details`); `starting` carries `Running <agent_name>` |
+| `CUSTOM` `cogniverse.reply` | each [reply progress](#reply-progress-and-the-answer-setting) event of the gateway, `value: {phase, message, ...data}` without `reply` |
 | `TEXT_MESSAGE_START` / `_CONTENT` / `_END` | the reply, one message per run |
 | `TOOL_CALL_START` / `_ARGS` / `_END` | one sequence per frontend tool the agent suspends on |
-| `STATE_SNAPSHOT` | the final payload, `snapshot: {agent, tenant_id, result}`; `tenant_id` is the tenant the key resolved to |
+| `STATE_SNAPSHOT` | the final payload, `snapshot: {agent, tenant_id, result}`; `tenant_id` is the tenant the key resolved to. After a `cogniverse.reply` event with phase `results`, the same shape with the reply so far; each snapshot replaces the one before |
 | `RUN_FINISHED` | last; `outcome.pendingToolCallIds` lists a suspended run's calls |
 | `RUN_ERROR` | last, in place of `RUN_FINISHED`, when the turn failed or its reply could not be saved to the thread |
 
@@ -1833,7 +1875,7 @@ runtime and a client cuts a run on a slow step; none follows the last event.
 Token streaming, the answer-field filter and the reconciliation with the final
 payload are the `/v1` live-token path (`openai_compat.answer_token_events`); an
 agent without `streams_answer_tokens`, or a run resuming a tool exchange, runs
-on the dispatch path. There the turn runs inside `collect_progress()`
+on the dispatch path. There the turn runs inside `progress_then_result()`
 (`cogniverse_core.agents.base`), so every `emit_progress` / `report_phase` the
 agent makes, from the loop or a worker thread, streams as a step while the
 turn runs; its reply arrives when the turn completes, in 256-character content

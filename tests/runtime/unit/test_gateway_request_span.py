@@ -777,16 +777,35 @@ def _gateway_endpoint(url="http://runtime.test"):
 
 def _steps(events):
     return [
-        (event["type"], event.get("phase"), (event.get("data") or {}).get("routed_to"))
+        (
+            event["type"],
+            event.get("phase"),
+            ((event.get("data") or {}).get("gateway") or {}).get("routed_to"),
+        )
         for event in events
     ]
 
 
+async def _downstream_orchestration(query, context, tenant_id, gateway_context=None):
+    return {"status": "success", "agent": "orchestrator_agent", "message": "done"}
+
+
+def _with_downstream(dispatcher):
+    """``dispatcher`` with its downstream agents answered in process and
+    nothing filed after the reply."""
+    dispatcher._execute_downstream_agent = _downstream_search
+    dispatcher._execute_orchestration_task = _downstream_orchestration
+    dispatcher._spawn_background = lambda coro: coro.close()
+    return dispatcher
+
+
 async def test_a_streamed_gateway_request_records_the_fallback_it_ran_on(recorded):
     manager, exporter = recorded
-    dispatcher = _serving(
-        _dispatcher(manager, failure=RuntimeError("GLiNER sidecar unreachable")),
-        _gateway_endpoint(),
+    dispatcher = _with_downstream(
+        _serving(
+            _dispatcher(manager, failure=RuntimeError("GLiNER sidecar unreachable")),
+            _gateway_endpoint(),
+        )
     )
 
     events = [
@@ -824,8 +843,8 @@ async def test_a_streamed_gateway_request_with_no_fallback_is_recorded_undegrade
     recorded,
 ):
     manager, exporter = recorded
-    dispatcher = _serving(
-        _dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint()
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint())
     )
 
     events = [
@@ -867,8 +886,8 @@ async def test_a_streamed_a2a_gateway_request_records_the_overlay_it_fell_back_o
     )
 
     manager, exporter = recorded
-    dispatcher = _serving(
-        _dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint()
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint())
     )
 
     def _store_down(tenant_id):
@@ -926,7 +945,9 @@ async def test_concurrent_streams_each_record_only_their_own_fallbacks(recorded)
         failing: _gateway(manager, config_manager, failure=_fails),
         healthy: _gateway(manager, config_manager, failure=_answers),
     }
-    dispatcher = _serving(_dispatcher(manager, gateways=gateways), _gateway_endpoint())
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, gateways=gateways), _gateway_endpoint())
+    )
     queries = {
         failing: [f"please handle request {n}" for n in range(per_tenant)],
         healthy: [f"{VIDEO_QUERY} {n}" for n in range(per_tenant)],
@@ -978,8 +999,8 @@ async def test_a_streamed_request_span_that_cannot_be_recorded_leaves_the_stream
     recorded, monkeypatch, caplog
 ):
     manager, _ = recorded
-    dispatcher = _serving(
-        _dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint()
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint())
     )
 
     class _ExporterDown:
@@ -1025,8 +1046,8 @@ async def test_a_gateway_stream_that_fails_records_no_request(recorded, monkeypa
         raise RuntimeError("no route")
 
     monkeypatch.setattr(gateway, "_process_impl", _unroutable)
-    dispatcher = _serving(
-        _dispatcher(manager, gateways={TENANT: gateway}), _gateway_endpoint()
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, gateways={TENANT: gateway}), _gateway_endpoint())
     )
 
     events = [
@@ -1046,8 +1067,8 @@ async def test_a_stream_abandoned_midway_records_no_request_and_stops_collecting
     recorded,
 ):
     manager, exporter = recorded
-    dispatcher = _serving(
-        _dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint()
+    dispatcher = _with_downstream(
+        _serving(_dispatcher(manager, entities=VIDEO_ENTITIES), _gateway_endpoint())
     )
 
     seen = []

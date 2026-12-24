@@ -50,6 +50,7 @@ from typing import (
     Callable,
     ClassVar,
     ContextManager,
+    Coroutine,
     Dict,
     Generic,
     Iterator,
@@ -57,6 +58,7 @@ from typing import (
     Literal,
     Optional,
     Sequence,
+    Tuple,
     Type,
     TypeVar,
     Union,
@@ -327,6 +329,69 @@ def collect_progress() -> Iterator[asyncio.Queue]:
         yield queue
     finally:
         _PROGRESS_QUEUE.reset(token)
+
+
+def progress_collected() -> bool:
+    """Whether anything reads the progress events emitted in this context."""
+    return _PROGRESS_QUEUE.get() is not None
+
+
+def emit_progress_event(
+    phase: str, message: str, data: Optional[Dict[str, Any]] = None
+) -> None:
+    """Hand one progress event to the stream or collector of this context: a
+    ``status`` event, or a ``partial`` one carrying ``data``. Without either
+    it is dropped."""
+    queue = _PROGRESS_QUEUE.get()
+    if queue is None:
+        return
+    event: Dict[str, Any] = {
+        "type": "status" if data is None else "partial",
+        "phase": phase,
+        "message": message,
+    }
+    if data is not None:
+        event["data"] = data
+    queue.put_nowait(event)
+
+
+async def progress_then_result(
+    start: Callable[[], Coroutine[Any, Any, Any]], what: str
+) -> AsyncGenerator[Tuple[str, Any], None]:
+    """Run ``start()`` in a task of its own and yield ``("progress", event)``
+    for each progress event emitted in it as it is emitted, then ``("result",
+    value)`` with what it returned.
+
+    A failure raises after the events emitted before it. Closing the iterator
+    cancels the task and waits for it to unwind; a failure while it does is
+    logged as ``what``.
+    """
+    with collect_progress() as progress:
+        running = asyncio.create_task(start())
+    next_event: Optional[asyncio.Future] = None
+    try:
+        while True:
+            next_event = asyncio.ensure_future(progress.get())
+            await asyncio.wait(
+                {next_event, running}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not next_event.done():
+                break
+            yield "progress", next_event.result()
+        while not progress.empty():
+            yield "progress", progress.get_nowait()
+        yield "result", running.result()
+    finally:
+        if next_event is not None and not next_event.done():
+            next_event.cancel()
+        if not running.done():
+            running.cancel()
+            try:
+                await running
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("%s failed while cancelled", what)
 
 
 def leaf_exceptions(exc: BaseException) -> list[BaseException]:
@@ -714,6 +779,51 @@ def _rejected_status(leaves: list[BaseException]) -> Optional[int]:
     return None
 
 
+def failure_event(name: str, exc: BaseException) -> Dict[str, Any]:
+    """The ``error`` event a stream of ``name`` that failed with ``exc`` ends
+    on; the failure itself is logged."""
+    leaves = leaf_exceptions(exc)
+    leaf_names: list = []
+    for leaf in leaves:
+        if type(leaf).__name__ not in leaf_names:
+            leaf_names.append(type(leaf).__name__)
+    if isinstance(exc, TaskCancelled):
+        # A cancelled workflow stopped where it was told to.
+        logger.info("%s stopped at a cancellation: %s", name, exc)
+    else:
+        logger.error(
+            "%s streaming failed with %s",
+            name,
+            "; ".join(f"{type(le).__name__}: {le}" for le in leaves),
+            exc_info=exc,
+        )
+    # Exception text stays server-side: it can carry credentialed backend
+    # URLs. The client gets the leaf type(s), the agent, and the status of a
+    # request the LM rejected.
+    event = {
+        "type": "error",
+        "agent": name,
+        "error_type": type(leaves[0]).__name__,
+    }
+    rejected = _rejected_status(leaves)
+    status_note = ""
+    if rejected is not None:
+        event["status"] = rejected
+        status_note = f" (LM HTTP {rejected})"
+    event["message"] = (
+        f"{name} streaming failed with {'; '.join(leaf_names)}{status_note}. "
+        "See server logs for detail."
+    )
+    return event
+
+
+def _chunk_text(chunk: Any) -> str:
+    """The response text one chunk of an LM's stream adds; empty for a chunk
+    that carries none (its reasoning, its end, a status)."""
+    choices = getattr(chunk, "choices", None)
+    return (choices[0].delta.content or "") if choices else ""
+
+
 def _field_text(raw: str, adapter: Any) -> str:
     """The streamed field's text as ``adapter`` parses it, as far as it goes."""
     import dspy
@@ -947,17 +1057,7 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
             message: Human-readable status message
             data: Optional partial results to include in the event
         """
-        queue = _PROGRESS_QUEUE.get()
-        if queue is None:
-            return
-        event: Dict[str, Any] = {
-            "type": "status" if data is None else "partial",
-            "phase": phase,
-            "message": message,
-        }
-        if data is not None:
-            event["data"] = data
-        queue.put_nowait(event)
+        emit_progress_event(phase, message, data)
 
     async def report_phase(
         self, phase: str, message: str, *, check_cancelled: bool = True
@@ -979,6 +1079,7 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
         output_field: str = "summary",
         *,
         stream_view: Optional[Callable[[str], str]] = None,
+        on_output: Optional[Callable[[str], None]] = None,
         deadline: Optional["LMCallDeadline"] = None,
         **kwargs,
     ):
@@ -1010,6 +1111,10 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
             output_field: Name of the output field to stream tokens for
             stream_view: Maps the field text streamed so far to the part that
                 is a prefix of the agent's final value for that field
+            on_output: Called with the LM's response as far as it has written
+                it, each time more of it arrives. The call is streamed for it
+                whether or not this agent is streaming, and emits no token
+                events
             deadline: When the caller stops waiting. The LM call gets the time
                 that is left, no attempt starts after it, and past it this
                 raises ``LMCallDeadlineExceeded`` naming the endpoint
@@ -1032,7 +1137,9 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                 kwargs = await asyncio.to_thread(
                     _fitted_prompt_lines, self, call_module, kwargs
                 )
-            if _PROGRESS_QUEUE.get() is not None and _STREAM_OWNER.get() is self:
+            if on_output is not None or (
+                _PROGRESS_QUEUE.get() is not None and _STREAM_OWNER.get() is self
+            ):
                 import dspy
 
                 listener = dspy.streaming.StreamListener(output_field)
@@ -1047,9 +1154,10 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                 pieces: asyncio.Queue = asyncio.Queue()
 
                 async def stream_on_lm_loop():
+                    # Without a listener the stream is the LM's own chunks.
                     streaming_fn = dspy.streamify(
                         call_module,
-                        stream_listeners=[listener],
+                        stream_listeners=[listener] if on_output is None else [],
                         include_final_prediction_in_output_stream=True,
                     )
                     final = None
@@ -1060,6 +1168,8 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                             serving_loop.call_soon_threadsafe(
                                 pieces.put_nowait, chunk.chunk
                             )
+                        elif on_output is not None and (text := _chunk_text(chunk)):
+                            serving_loop.call_soon_threadsafe(pieces.put_nowait, text)
                     return final
 
                 raw = ""
@@ -1068,6 +1178,9 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                 def receive(piece: str) -> None:
                     nonlocal raw, accumulated
                     raw += piece
+                    if on_output is not None:
+                        on_output(raw)
+                        return
                     visible = _field_text(raw, adapter)
                     if stream_view is not None:
                         visible = stream_view(visible)
@@ -1275,41 +1388,7 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                 yield event
 
             if error_holder:
-                exc = error_holder[0]
-                leaves = leaf_exceptions(exc)
-                leaf_names: list = []
-                for leaf in leaves:
-                    if type(leaf).__name__ not in leaf_names:
-                        leaf_names.append(type(leaf).__name__)
-                agent_cls = type(self).__name__
-                if isinstance(exc, TaskCancelled):
-                    # A cancelled workflow stopped where it was told to.
-                    logger.info("%s stopped at a cancellation: %s", agent_cls, exc)
-                else:
-                    logger.error(
-                        "%s streaming failed with %s",
-                        agent_cls,
-                        "; ".join(f"{type(le).__name__}: {le}" for le in leaves),
-                        exc_info=exc,
-                    )
-                # Exception text stays server-side: it can carry credentialed
-                # backend URLs. The client gets the leaf type(s), the agent,
-                # and the status of a request the LM rejected.
-                event = {
-                    "type": "error",
-                    "agent": agent_cls,
-                    "error_type": type(leaves[0]).__name__,
-                }
-                rejected = _rejected_status(leaves)
-                status_note = ""
-                if rejected is not None:
-                    event["status"] = rejected
-                    status_note = f" (LM HTTP {rejected})"
-                event["message"] = (
-                    f"{agent_cls} streaming failed with "
-                    f"{'; '.join(leaf_names)}{status_note}. See server logs for detail."
-                )
-                yield event
+                yield failure_event(type(self).__name__, error_holder[0])
             elif result_holder:
                 payload = result_holder[0].model_dump()
                 rail_error = None

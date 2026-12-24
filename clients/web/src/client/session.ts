@@ -24,14 +24,20 @@ export interface AnnotationRecord {
   at: string;
 }
 
+/** Whether the gateway writes an answer: as its router decides, for every
+ * search, or never. */
+export const ANSWER_SETTINGS = ['auto', 'always', 'never'] as const;
+export type AnswerSetting = (typeof ANSWER_SETTINGS)[number];
+
 export interface SearchSettings {
   /** How many hits a search returns. */
   topK: number;
   /** Hits scoring below this are hidden. */
   minScore: number;
+  answer: AnswerSetting;
 }
 
-export const DEFAULT_SETTINGS: SearchSettings = { topK: 10, minScore: 0 };
+export const DEFAULT_SETTINGS: SearchSettings = { topK: 10, minScore: 0, answer: 'auto' };
 export const MAX_TOP_K = 20;
 
 const TURNS_KEY = 'cogniverse.turns.';
@@ -76,6 +82,7 @@ export function loadSettings(): SearchSettings {
       typeof stored.minScore === 'number' && Number.isFinite(stored.minScore) && stored.minScore >= 0
         ? stored.minScore
         : DEFAULT_SETTINGS.minScore,
+    answer: ANSWER_SETTINGS.find((setting) => setting === stored.answer) ?? DEFAULT_SETTINGS.answer,
   };
 }
 

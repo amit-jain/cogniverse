@@ -22,7 +22,10 @@ for the new tenant, and a run's results show only while the tenant they were
 produced for is active. Runs stream over the runtime's AG-UI
 surface (`POST /ag-ui/{agent}`): the reply streams token by token and status
 phases show above the chat, with the themes and draft summary an agent reports
-while it works. A run that fails says why in the conversation (a run whose
+while it works. A search through the gateway shows its result cards as soon as
+they are found and, above the chat, its answer growing sentence by sentence;
+another round of searches replaces both, and an answer that does not stand is
+taken off with its reason. A run that fails says why in the conversation (a run whose
 runtime stream drops or goes silent past the body timeout ends with "The
 Cogniverse runtime stream ended before the run finished (<reason>).", and the
 server keeps serving), and one that is stopped says it was cancelled; the runtime saves a cancelled run's message with
@@ -34,8 +37,9 @@ is one sentence, with its full result in a panel beside the chat.
 
 The session bar shows the conversation's ID and turn count and the search
 settings every run sends: results per search (`top_k`, 1-20, sent as
-`forwardedProps.cogniverse.top_k`) and a minimum score below which hits are
-hidden. Settings are remembered in the browser.
+`forwardedProps.cogniverse.top_k`), whether the gateway writes an answer
+(`answer`: when asked for, always, or never) and a minimum score below which
+hits are hidden. Settings are remembered in the browser.
 
 Each conversation is a thread named in the address (`#/agents/{agent}/{thread}`).
 The runtime saves every run's turn under its thread, and opening a thread
@@ -197,7 +201,8 @@ configuration, agent listing and status, per-tenant keys, thread restore
 `RUN_ERROR`), and the runtime proxy against local HTTP sockets. The workspace
 itself renders in jsdom against the server and a local runtime socket: the
 header and input while a thread is restored, failed or timed out, and while
-switching threads.
+switching threads; and a gateway run's hits, growing answer, second round and
+withdrawn answer.
 `tests/runtime/integration/test_web_client_ag_ui.py` installs this lockfile,
 runs the server from source against the runtime's routers and drives it with
 the published `@ag-ui/client`. `tests/runtime/integration/test_web_agent_workspace.py`

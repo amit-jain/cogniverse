@@ -929,6 +929,8 @@ The dispatches the orchestrator makes for its steps carry `orchestration_step` i
 
 A request with `"learn": false` in its context (its metadata over A2A) is answered as any other and keeps nothing it teaches: no wiki page, no agent memory of how it went, no workflow record. What the tenant already learned is still read. A run passes it on to its steps. Use it for test questions and measurements, so that one run does not change the next.
 
+The `answer` setting of a gateway request says whether an answer is written: `auto` (the default, the router decides), `always`, or `never`, which returns the hits alone without calling a chat model. Send it as `answer` in the body of `POST /agents/gateway_agent/process`, in the A2A metadata, or in the web app's session bar. A streamed request shows its hits as soon as they are found and the answer sentence by sentence; the events are listed in [Runtime](./modules/runtime.md#reply-progress-and-the-answer-setting).
+
 Auto-filing is fire-and-forget (non-blocking). Failures are logged but never surfaced to the user; when the router service cannot be reached nothing is filed.
 
 #### Auto-Filing Flow
