@@ -33,6 +33,7 @@ class _CapturingBackend:
 
     def update_document(self, doc_id, doc, schema_name):
         self.update_document_calls.append(doc_id)
+        return True
 
     def search(self, query_dict):
         self.search_calls.append(query_dict)

@@ -187,6 +187,7 @@ async def test_audit_walks_real_provenance_chain(real_mm: Mem0MemoryManager):
 # ----- KnowledgeSummarizationAgent against real Mem0+Vespa --------------
 
 
+@pytest.mark.requires_lm
 @pytest.mark.asyncio
 async def test_knowledge_summarises_real_subject_slice(
     real_mm: Mem0MemoryManager, dspy_lm
