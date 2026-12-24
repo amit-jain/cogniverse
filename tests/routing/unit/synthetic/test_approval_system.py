@@ -3232,7 +3232,10 @@ class TestApprovalStorageEventLoop:
         storage.provider = SimpleNamespace(
             traces=SimpleNamespace(
                 get_all_spans=AsyncMock(side_effect=[pd.DataFrame(), spans])
-            )
+            ),
+            annotations=SimpleNamespace(
+                get_annotations=AsyncMock(return_value=pd.DataFrame())
+            ),
         )
         storage._replacement_records = _ReplacementRecords()
 
@@ -3242,11 +3245,13 @@ class TestApprovalStorageEventLoop:
             await asyncio.sleep(0)
             loop_advanced.set()
 
-        await asyncio.gather(
+        persisted, _ = await asyncio.gather(
             storage.replace_item("flush_batch", original, replacement),
             ticker(),
         )
 
+        assert persisted == replacement
+        assert persisted is not replacement
         assert loop_advanced.is_set()
         assert manager.export_thread != threading.get_ident()
 

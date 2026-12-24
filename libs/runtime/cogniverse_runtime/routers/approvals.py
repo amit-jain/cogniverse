@@ -217,17 +217,32 @@ def _feedback_handler(tenant_id: str) -> SyntheticDataFeedbackHandler:
         ) from exc
 
 
+def _pending_unreadable(exc: Exception, tenant_id: str) -> HTTPException:
+    return failure_response(
+        502,
+        "approval_store_unavailable",
+        f"Could not read the items awaiting review for tenant {tenant_id}.",
+        exc,
+        tenant_id=tenant_id,
+    )
+
+
 async def _pending(agent: HumanApprovalAgent, tenant_id: str) -> List[ReviewItem]:
     try:
         return await agent.get_pending_items()
     except Exception as exc:
-        raise failure_response(
-            502,
-            "approval_store_unavailable",
-            f"Could not read the items awaiting review for tenant {tenant_id}.",
-            exc,
-            tenant_id=tenant_id,
-        ) from exc
+        raise _pending_unreadable(exc, tenant_id) from exc
+
+
+async def _pending_batch(
+    agent: HumanApprovalAgent, tenant_id: str, batch_id: str
+) -> Optional[ApprovalBatch]:
+    """The batch if any of its items await review."""
+    try:
+        batches = await agent.storage.get_pending_batches()
+    except Exception as exc:
+        raise _pending_unreadable(exc, tenant_id) from exc
+    return next((batch for batch in batches if batch.batch_id == batch_id), None)
 
 
 async def _batches(agent: HumanApprovalAgent, tenant_id: str) -> List[ApprovalBatch]:
@@ -369,15 +384,17 @@ async def list_pending(tenant_id: str):
 async def _apply(
     agent: HumanApprovalAgent,
     tenant_id: str,
-    batch_id: str,
+    batch: ApprovalBatch,
     decision: ReviewDecision,
     expected: ApprovalStatus,
 ) -> ReviewItem:
-    """Apply ``decision`` and return the item it left ``expected``."""
+    """Apply ``decision`` to ``batch`` as the request read it, and return the
+    item it left ``expected``."""
     item_id = decision.item_id
     try:
         result = await asyncio.wait_for(
-            agent.apply_decision(batch_id, decision), timeout=DECISION_TIMEOUT_S
+            agent.apply_decision(batch.batch_id, decision, batch=batch),
+            timeout=DECISION_TIMEOUT_S,
         )
     except TimeoutError as exc:
         raise failure_response(
@@ -428,12 +445,12 @@ async def decide(tenant_id: str, batch_id: str, item_id: str, request: DecisionR
     """
     tenant_id = canonical_tenant_or_400(tenant_id)
     agent = await asyncio.to_thread(_agent, tenant_id)
+    batch = await _pending_batch(agent, tenant_id, batch_id)
     item = next(
         (
             candidate
-            for candidate in await _pending(agent, tenant_id)
+            for candidate in (batch.pending_review if batch else [])
             if candidate.item_id == item_id
-            and candidate.metadata.get("approval_batch_id") == batch_id
         ),
         None,
     )
@@ -484,7 +501,7 @@ async def decide(tenant_id: str, batch_id: str, item_id: str, request: DecisionR
         if regenerable
         else ApprovalStatus.REJECTED
     )
-    result = await _apply(agent, tenant_id, batch_id, decision, expected)
+    result = await _apply(agent, tenant_id, batch, decision, expected)
     logger.info(
         "Review of %s/%s for tenant %s: %s by %s",
         batch_id,
@@ -574,9 +591,7 @@ async def regenerate(tenant_id: str, batch_id: str, item_id: str):
         corrections=dict(recorded.get("corrections") or {}),
         reviewer=recorded.get("reviewer"),
     )
-    result = await _apply(
-        agent, tenant_id, batch_id, decision, ApprovalStatus.REGENERATED
-    )
+    result = await _apply(agent, tenant_id, batch, decision, ApprovalStatus.REGENERATED)
     logger.info(
         "Regenerated %s/%s for tenant %s as %s",
         batch_id,

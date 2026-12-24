@@ -56,6 +56,9 @@ class ReviewItem:
     status: ApprovalStatus = ApprovalStatus.PENDING_REVIEW
     created_at: Optional[datetime] = None
     reviewed_at: Optional[datetime] = None
+    # The telemetry span the store read this item from; None for an item the
+    # caller built.
+    span_id: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.created_at is None:
@@ -241,13 +244,17 @@ class ApprovalStorage(ABC):
         batch_id: str,
         original: ReviewItem,
         replacement: ReviewItem,
-    ) -> None:
+    ) -> ReviewItem:
         """Persist one rejected item and its regenerated replacement atomically.
 
         Args:
             batch_id: Batch containing the original item.
             original: Existing item being rejected.
             replacement: Regenerated item that supersedes the original.
+
+        Returns:
+            The original's one persisted replacement in its current state: the
+            first one persisted, whichever caller persisted it.
         """
         pass
 

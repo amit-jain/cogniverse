@@ -274,7 +274,12 @@ def synthetic_service(shared_vespa):
     """Synthetic service grounded in one isolated real Vespa document."""
     tenant_id = f"syn{uuid.uuid4().hex[:8]}:review"
     base_schema = "video_embeddinggemma2_sv_chunk_30s"
-    config_manager = make_config_manager(shared_vespa)
+    # Generation samples only a profile whose embedding service resolves; nothing
+    # here encodes.
+    config_manager = make_config_manager(
+        shared_vespa,
+        inference_service_urls={"vllm_omni_embed": "http://inference.invalid"},
+    )
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     backend_config = BackendConfig(
         backend_type="vespa",
@@ -1262,9 +1267,8 @@ class TestSyntheticApprovalIntegration:
             f"tenant={tenant_id} dataset={dataset_name} "
             f"batch={batch_id} item={item.item_id}"
         )
-        assert str(error.value.__cause__) == (
-            "Failed to query every span from Phoenix project "
-            f"{storage.full_project_name}"
+        assert repr(error.value.__cause__) == (
+            "ConnectError('All connection attempts failed')"
         )
         assert boundary_events == ["human_approval_visible", "phoenix_stopped"]
 

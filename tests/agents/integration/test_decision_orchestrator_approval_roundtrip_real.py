@@ -7,14 +7,16 @@ import os
 import socket
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl
 from cogniverse_agents.approval.human_approval_agent import HumanApprovalAgent
 from cogniverse_agents.approval.orchestrator import DecisionOrchestrator
+from cogniverse_agents.approval.replacement_store import ReviewDecisionConflictError
 from cogniverse_agents.workflow.state_machine import WorkflowState
 from cogniverse_core.approval.interfaces import (
     ApprovalBatch,
@@ -25,6 +27,11 @@ from cogniverse_core.approval.interfaces import (
     approved_synthetic_dataset_name,
 )
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
+from tests.utils.approval_review import (
+    BATCH_READ,
+    REPLACEMENT_READ,
+    phoenix_reads,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -1008,3 +1015,511 @@ async def test_rejection_and_regeneration_use_redis_selected_timestamps(
         "reviewer": "reviewer@example.com",
         "feedback": "Use the exact product-launch wording.",
     }
+
+
+_DECIDED_AT = datetime(2026, 8, 5, 9, 0, 0, tzinfo=timezone.utc)
+
+
+class _RegeneratingHandler:
+    async def process_rejection(self, item, decision):
+        return ReviewItem(
+            item_id=f"{item.item_id}-regenerated",
+            data={**item.data, "query": f"{item.data['query']} recording"},
+            confidence=0.4,
+        )
+
+
+async def _pending_batch(phoenix, telemetry_manager, redis_url, size, handler=None):
+    """A saved batch of ``size`` items awaiting review, and an agent over it."""
+    tenant_alias = f"batchreads{uuid4().hex[:8]}"
+    storage = ApprovalStorageImpl(
+        grpc_endpoint=phoenix["grpc_endpoint"],
+        http_endpoint=phoenix["http_endpoint"],
+        tenant_id=tenant_alias,
+        telemetry_manager=telemetry_manager,
+        redis_url=redis_url,
+    )
+    batch_id = f"batch-{uuid4().hex}"
+    batch = ApprovalBatch(
+        batch_id=batch_id,
+        items=[
+            ReviewItem(
+                item_id=f"{batch_id}-{index}",
+                data={
+                    "query": f"find launch {index}",
+                    "chosen_agent": "video_search_agent",
+                },
+                confidence=0.25,
+                metadata={"agent_type": "routing"},
+            )
+            for index in range(size)
+        ],
+        context={"tenant_id": storage.tenant_id, "agent_type": "routing"},
+    )
+    await storage.save_batch(batch)
+    saved = await _batch_with(
+        storage, batch_id, [ApprovalStatus.PENDING_REVIEW.value] * size
+    )
+    agent = HumanApprovalAgent(
+        confidence_extractor=_ConfidenceFieldExtractor(),
+        feedback_handler=handler,
+        storage=storage,
+    )
+    return storage, agent, batch_id, [item.item_id for item in saved.items]
+
+
+async def _batch_with(storage, batch_id, statuses):
+    """The batch once Phoenix serves its items with ``statuses``; Phoenix
+    queues annotations, so a write is readable shortly after it is accepted."""
+    deadline = time.monotonic() + 30
+    while True:
+        batch = await storage.get_batch(batch_id)
+        seen = [item.status.value for item in batch.items]
+        if seen == statuses:
+            return batch
+        assert time.monotonic() < deadline, f"{seen} never became {statuses}"
+        await asyncio.sleep(0.25)
+
+
+async def _dataset_rows(storage):
+    dataset = await storage.provider.datasets.get_dataset(
+        name=approved_synthetic_dataset_name(storage.tenant_id)
+    )
+    return [
+        (row["item_id"], row["query"], row["metadata.decision"]["reviewer"])
+        for row in dataset["input"]
+    ]
+
+
+def _decision(item_id, index, *, approved=True, reviewer="reviewer@example.com"):
+    return ReviewDecision(
+        item_id=item_id,
+        approved=approved,
+        feedback=f"decision {index}",
+        reviewer=reviewer,
+        timestamp=_DECIDED_AT + timedelta(minutes=index),
+    )
+
+
+async def test_ten_decisions_read_their_batch_once_to_apply_and_once_to_return(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, agent, batch_id, item_ids = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 10
+    )
+    rejected = {2, 7}
+    decisions = [
+        _decision(item_id, index, approved=index not in rejected)
+        for index, item_id in enumerate(item_ids)
+    ]
+
+    with phoenix_reads(storage) as reads:
+        returned = await agent.apply_batch_decisions(batch_id, decisions)
+
+    assert reads == [BATCH_READ, ("annotations", 10)] * 2
+
+    expected = [
+        (
+            item_id,
+            "rejected" if index in rejected else "approved",
+            _DECIDED_AT + timedelta(minutes=index),
+            {
+                "reviewer": "reviewer@example.com",
+                "feedback": f"decision {index}",
+                "corrections": {},
+                "timestamp": (_DECIDED_AT + timedelta(minutes=index)).isoformat(),
+            },
+        )
+        for index, item_id in enumerate(item_ids)
+    ]
+    persisted = await _batch_with(storage, batch_id, [row[1] for row in expected])
+    for batch in (returned, persisted):
+        assert [
+            (
+                item.item_id,
+                item.status.value,
+                item.reviewed_at,
+                item.metadata["decision"],
+            )
+            for item in batch.items
+        ] == expected
+    assert await _dataset_rows(storage) == [
+        (item_id, f"find launch {index}", "reviewer@example.com")
+        for index, item_id in enumerate(item_ids)
+        if index not in rejected
+    ]
+
+
+async def test_workflow_approvals_read_their_batch_once_to_apply_and_once_to_resume(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, agent, _, _ = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 1
+    )
+    workflow_id = f"wf-{uuid4().hex}"
+    orchestrator = DecisionOrchestrator(
+        approval_agent=agent,
+        workflow_id=workflow_id,
+        initial_context={"tenant_id": storage.tenant_id, "agent_type": "routing"},
+    )
+    orchestrator.register_step(
+        "generate",
+        lambda _context: [
+            {
+                "query": f"find launch {index}",
+                "chosen_agent": "video_search_agent",
+                "confidence": 0.25,
+            }
+            for index in range(4)
+        ],
+        requires_approval=True,
+    )
+    await orchestrator.execute()
+    batch_id = f"{workflow_id}_step_0"
+    item_ids = [f"{batch_id}_{index}" for index in range(4)]
+    await _batch_with(storage, batch_id, ["pending_review"] * 4)
+
+    with phoenix_reads(storage) as reads:
+        await orchestrator.apply_approvals(
+            [_decision(item_id, index) for index, item_id in enumerate(item_ids)]
+        )
+
+    assert reads == [BATCH_READ, ("annotations", 4)] * 2
+    assert orchestrator.state_machine.current_state is WorkflowState.APPROVED
+    assert [
+        (item.item_id, item.status.value)
+        for item in orchestrator.state_machine.context["current_batch"].items
+    ] == [(item_id, "approved") for item_id in item_ids]
+    await _batch_with(storage, batch_id, ["approved"] * 4)
+
+
+async def test_a_replacement_is_decided_in_the_same_call_without_rereading_the_batch(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, agent, batch_id, item_ids = await _pending_batch(
+        phoenix_container,
+        telemetry_manager_with_phoenix,
+        approval_redis_url,
+        2,
+        handler=_RegeneratingHandler(),
+    )
+    replacement_ids = [f"{item_id}-regenerated" for item_id in item_ids]
+
+    with phoenix_reads(storage) as reads:
+        returned = await agent.apply_batch_decisions(
+            batch_id,
+            [
+                _decision(item_ids[0], 0, approved=False),
+                _decision(item_ids[1], 1, approved=False),
+                _decision(replacement_ids[0], 2),
+            ],
+        )
+
+    # Phoenix is asked for a replacement event until it serves it, so how often
+    # that narrower read repeats is not fixed.
+    assert [read for read in reads if read != REPLACEMENT_READ] == [
+        BATCH_READ,
+        ("annotations", 2),
+        ("annotations", 1),
+        ("annotations", 1),
+        BATCH_READ,
+        ("annotations", 4),
+    ]
+    expected = [
+        (item_ids[0], "rejected", "find launch 0", None),
+        (item_ids[1], "rejected", "find launch 1", None),
+        (replacement_ids[0], "approved", "find launch 0 recording", item_ids[0]),
+        (replacement_ids[1], "regenerated", "find launch 1 recording", item_ids[1]),
+    ]
+    persisted = await _batch_with(storage, batch_id, [row[1] for row in expected])
+    for batch in (returned, persisted):
+        assert [
+            (
+                item.item_id,
+                item.status.value,
+                item.data["query"],
+                item.metadata.get("original_item_id"),
+            )
+            for item in batch.items
+        ] == expected
+    assert await _dataset_rows(storage) == [
+        (replacement_ids[0], "find launch 0 recording", "reviewer@example.com")
+    ]
+
+
+async def test_rejecting_again_after_the_replacement_was_approved_is_refused(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, agent, batch_id, item_ids = await _pending_batch(
+        phoenix_container,
+        telemetry_manager_with_phoenix,
+        approval_redis_url,
+        1,
+        handler=_RegeneratingHandler(),
+    )
+    replacement_id = f"{item_ids[0]}-regenerated"
+    rejection = _decision(item_ids[0], 0, approved=False)
+    await agent.apply_batch_decisions(
+        batch_id, [rejection, _decision(replacement_id, 1)]
+    )
+    await _batch_with(storage, batch_id, ["rejected", "approved"])
+
+    with phoenix_reads(storage) as reads:
+        with pytest.raises(RuntimeError) as refused:
+            await agent.apply_decision(
+                batch_id, _decision(item_ids[0], 0, approved=False)
+            )
+
+    assert str(refused.value) == (
+        f"Replacement {replacement_id} of item {item_ids[0]} in batch {batch_id} "
+        "is already approved"
+    )
+    assert reads == [
+        BATCH_READ,
+        ("annotations", 2),
+        REPLACEMENT_READ,
+        ("annotations", 1),
+    ]
+    await _batch_with(storage, batch_id, ["rejected", "approved"])
+
+
+async def test_a_reviewed_batch_is_approved_without_reading_a_span_per_item(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, agent, source_id, _ = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 1
+    )
+    batch_id = f"upload-{uuid4().hex}"
+    batch = ApprovalBatch(
+        batch_id=batch_id,
+        items=[
+            ReviewItem(
+                item_id=f"{batch_id}-{index}",
+                data={
+                    "query": f"find launch {index}",
+                    "chosen_agent": "video_search_agent",
+                },
+                confidence=1.0,
+                metadata={"agent_type": "routing"},
+            )
+            for index in range(3)
+        ],
+        context={"tenant_id": storage.tenant_id, "agent_type": "routing"},
+    )
+
+    with phoenix_reads(storage) as reads:
+        await agent.submit_reviewed_batch(
+            batch, reviewer="operator@example.com", feedback="Uploaded"
+        )
+
+    # The batch is asked for until Phoenix serves it.
+    assert reads == [BATCH_READ] * (len(reads) - 1) + [("annotations", 3)]
+    persisted = await _batch_with(storage, batch_id, ["approved"] * 3)
+    assert [
+        (item.item_id, item.metadata["decision"]["reviewer"])
+        for item in persisted.items
+    ] == [(item.item_id, "operator@example.com") for item in batch.items]
+    await _batch_with(storage, source_id, ["pending_review"])
+
+
+async def test_an_item_saved_again_in_another_batch_is_updated_only_there(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url
+):
+    storage, _, source_id, _ = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 1
+    )
+    source = await storage.get_batch(source_id)
+    item = source.items[0]
+    del item.metadata["approval_batch_id"]
+    copy_id = f"copy-{uuid4().hex}"
+    await storage.save_batch(
+        ApprovalBatch(batch_id=copy_id, items=[item], context=source.context)
+    )
+    await _batch_with(storage, copy_id, ["pending_review"])
+
+    item.status = ApprovalStatus.REJECTED
+    await storage.update_item(item, batch_id=copy_id)
+
+    await _batch_with(storage, copy_id, ["rejected"])
+    await _batch_with(storage, source_id, ["pending_review"])
+
+
+async def test_an_item_added_after_the_read_is_found_and_an_unknown_one_is_refused(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, monkeypatch
+):
+    storage, agent, batch_id, item_ids = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 2
+    )
+    other = HumanApprovalAgent(
+        confidence_extractor=_ConfidenceFieldExtractor(),
+        feedback_handler=_RegeneratingHandler(),
+        storage=storage,
+    )
+    replacement_id = f"{item_ids[0]}-regenerated"
+    persist = storage.persist_approved_item
+    regenerated = []
+
+    async def regenerate_elsewhere_first(**kwargs):
+        if not regenerated:
+            regenerated.append(
+                await other.apply_decision(
+                    batch_id, _decision(item_ids[0], 0, approved=False)
+                )
+            )
+            reads.clear()
+        return await persist(**kwargs)
+
+    monkeypatch.setattr(storage, "persist_approved_item", regenerate_elsewhere_first)
+
+    with phoenix_reads(storage) as reads:
+        with pytest.raises(ValueError) as unknown:
+            await agent.apply_batch_decisions(
+                batch_id,
+                [
+                    _decision(item_ids[1], 1),
+                    _decision(replacement_id, 2),
+                    _decision("no-such-item", 3),
+                ],
+            )
+
+    # One read finds the replacement, one confirms the unknown item.
+    assert reads == [BATCH_READ, ("annotations", 3)] * 2
+    assert str(unknown.value) == f"Item no-such-item not found in batch {batch_id}"
+    assert unknown.value.__notes__ == [
+        f"Applied 2 of 3 decisions to batch {batch_id}: {item_ids[1]}, {replacement_id}"
+    ]
+    persisted = await _batch_with(
+        storage, batch_id, ["rejected", "approved", "approved"]
+    )
+    assert [item.item_id for item in persisted.items] == [*item_ids, replacement_id]
+    assert await _dataset_rows(storage) == [
+        (item_ids[1], "find launch 1", "reviewer@example.com"),
+        (replacement_id, "find launch 0 recording", "reviewer@example.com"),
+    ]
+
+
+async def test_two_reviewers_deciding_one_batch_from_the_same_read_settle_each_item_once(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, monkeypatch
+):
+    """Both reviewers hold a read of the batch with every item pending, then
+    decide it from opposite ends, so they meet at an item the other decided
+    after that read."""
+    storage, first, batch_id, item_ids = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 6
+    )
+    second = HumanApprovalAgent(
+        confidence_extractor=_ConfidenceFieldExtractor(), storage=storage
+    )
+    get_batch = storage.get_batch
+    both_read = asyncio.Barrier(2)
+
+    async def read_together(batch_id, **kwargs):
+        batch = await get_batch(batch_id, **kwargs)
+        await both_read.wait()
+        return batch
+
+    monkeypatch.setattr(storage, "get_batch", read_together)
+
+    def decisions(reviewer, ordered_ids):
+        return [
+            _decision(item_id, item_ids.index(item_id), reviewer=reviewer)
+            for item_id in ordered_ids
+        ]
+
+    with phoenix_reads(storage) as reads:
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(
+                first.apply_batch_decisions(batch_id, decisions("first", item_ids)),
+                second.apply_batch_decisions(
+                    batch_id, decisions("second", item_ids[::-1])
+                ),
+                return_exceptions=True,
+            ),
+            timeout=120,
+        )
+    monkeypatch.setattr(storage, "get_batch", get_batch)
+
+    assert sorted(reads) == [("annotations", 6)] * 2 + [BATCH_READ] * 2
+    persisted = await _batch_with(storage, batch_id, ["approved"] * 6)
+    reviewers = [item.metadata["decision"]["reviewer"] for item in persisted.items]
+    met_at = reviewers.count("first")
+    assert reviewers == ["first"] * met_at + ["second"] * (6 - met_at)
+    assert sorted(await _dataset_rows(storage)) == [
+        (item_id, f"find launch {index}", reviewers[index])
+        for index, item_id in enumerate(item_ids)
+    ]
+    assert [type(outcome) for outcome in outcomes] == [ReviewDecisionConflictError] * 2
+    assert [outcome.__notes__ for outcome in outcomes] == [
+        [
+            f"Applied {len(applied)} of 6 decisions to batch {batch_id}: "
+            + ", ".join(applied)
+        ]
+        for applied in (item_ids[:met_at], item_ids[met_at:][::-1])
+    ]
+
+
+async def test_phoenix_stopping_midway_raises_with_the_decisions_already_applied(
+    phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, monkeypatch
+):
+    storage, agent, batch_id, item_ids = await _pending_batch(
+        phoenix_container, telemetry_manager_with_phoenix, approval_redis_url, 4
+    )
+    persist = storage.persist_approved_item
+
+    async def docker(command):
+        await asyncio.to_thread(
+            subprocess.run,
+            ["docker", command, phoenix_container["container_name"]],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    async def stop_phoenix_at_the_third(**kwargs):
+        if kwargs["item"].item_id == item_ids[2]:
+            await _batch_with(
+                storage, batch_id, ["approved"] * 2 + ["pending_review"] * 2
+            )
+            await docker("stop")
+        return await persist(**kwargs)
+
+    monkeypatch.setattr(storage, "persist_approved_item", stop_phoenix_at_the_third)
+    decisions = [_decision(item_id, index) for index, item_id in enumerate(item_ids)]
+    try:
+        with pytest.raises(RuntimeError) as outage:
+            await agent.apply_batch_decisions(batch_id, decisions)
+    finally:
+        await docker("start")
+        deadline = time.monotonic() + 60
+        async with httpx.AsyncClient() as client:
+            while True:
+                try:
+                    response = await client.get(phoenix_container["http_endpoint"])
+                    if response.status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                assert time.monotonic() < deadline, "Phoenix did not come back"
+                await asyncio.sleep(0.5)
+
+    assert str(outage.value) == (
+        f"Failed to persist approved item: tenant={storage.tenant_id} "
+        f"dataset={approved_synthetic_dataset_name(storage.tenant_id)} "
+        f"batch={batch_id} item={item_ids[2]}"
+    )
+    assert outage.value.__notes__ == [
+        f"Applied 2 of 4 decisions to batch {batch_id}: {item_ids[0]}, {item_ids[1]}"
+    ]
+    await _batch_with(storage, batch_id, ["approved"] * 2 + ["pending_review"] * 2)
+    rows = [
+        (item_id, f"find launch {index}", "reviewer@example.com")
+        for index, item_id in enumerate(item_ids)
+    ]
+    assert await _dataset_rows(storage) == rows[:2]
+
+    monkeypatch.setattr(storage, "persist_approved_item", persist)
+    retried = await agent.apply_batch_decisions(batch_id, decisions)
+
+    assert [item.status.value for item in retried.items] == ["approved"] * 4
+    await _batch_with(storage, batch_id, ["approved"] * 4)
+    assert await _dataset_rows(storage) == rows
