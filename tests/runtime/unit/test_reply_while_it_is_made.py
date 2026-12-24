@@ -374,6 +374,7 @@ async def test_a_request_nobody_watches_is_not_streamed_from_the_writer(served):
     requests: list = []
     with recorded_completion_lm(_answer(PORT), requests) as lm, dspy.context(lm=lm):
         await _dispatched(served())
+    with recorded_completion_lm(_answer(PORT), requests) as lm, dspy.context(lm=lm):
         await _streamed(served())
 
     assert [request.get("stream") for request in requests] == [None, True]
@@ -577,6 +578,7 @@ async def test_output_rails_check_the_reply_before_any_of_it_is_shown(
     requests: list = []
     with recorded_completion_lm(_answer(PORT), requests) as lm, dspy.context(lm=lm):
         events = await _streamed(served(output_rails=[rail]))
+    with recorded_completion_lm(_answer(PORT), requests) as lm, dspy.context(lm=lm):
         dispatched = await _dispatched(served(output_rails=[rail]))
 
     assert events == [{"type": "final", "data": dispatched}]

@@ -2799,7 +2799,8 @@ transport or HTTP failure raises as itself. Texts go in requests of at most
 `GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
 order; a longer text goes alone and the service refuses it. A failed request
 raises rather than returning part of the list.
-`GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
+`GLICLASS_REQUEST_TIMEOUT_S` bounds each request. A request whose connection
+closes without a reply is sent once more; a timed-out one is not.
 
 ### RemoteClapClient (model_loaders.py)
 
