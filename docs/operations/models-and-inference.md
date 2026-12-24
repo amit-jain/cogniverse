@@ -771,7 +771,8 @@ their teacher (`llm_config.teacher.api_base`) and renders no teacher pod. With
 `COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
 endpoint can be `cogniverse teacher-bridge serve` (see
 [CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
-that key and `model` set to the id the bridge serves.
+that key and `model` set to the id the bridge serves. A systemd user service
+[starts it automatically](../modules/cli.md#start-it-automatically).
 
 ### Selected default profiles (`config.defaultProfiles`)
 

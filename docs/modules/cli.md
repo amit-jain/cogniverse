@@ -328,6 +328,53 @@ and a call still running after `--call-timeout` (180 s) is killed and answered
 `ANTHROPIC_API_KEY` is set, since print mode would bill that key instead of
 the sign-in.
 
+#### Start it automatically
+
+`deploy/teacher_bridge/cv-teacher-bridge.service` is a systemd user service
+that runs the bridge from this checkout's `.venv`. It starts at login and is
+started again 10 s after any exit. From the repository root, with `claude`
+signed in and `uv sync` done:
+
+```bash
+# The token is the cluster's COGNIVERSE_INFERENCE_API_KEY.
+install -d -m 700 ~/.cogniverse
+(umask 077; printf '%s\n' "$COGNIVERSE_INFERENCE_API_KEY" > ~/.cogniverse/teacher-bridge.token)
+
+systemctl --user enable --now "$PWD/deploy/teacher_bridge/cv-teacher-bridge.service"
+curl http://172.21.0.1:28450/health
+```
+
+The service is linked, not copied, so the checkout has to stay where it is.
+To have the bridge run from boot, before anyone logs in, also run
+`loginctl enable-linger`.
+
+| Task | Command |
+|---|---|
+| State | `systemctl --user status cv-teacher-bridge` |
+| Logs | `journalctl --user -u cv-teacher-bridge` |
+| Load new bridge code | `systemctl --user restart cv-teacher-bridge` |
+| Stop and no longer start it | `systemctl --user disable --now cv-teacher-bridge` |
+
+`BRIDGE_HOST`, `BRIDGE_PORT`, `BRIDGE_MODEL`, `BRIDGE_EFFORT` and
+`BRIDGE_DAILY_CALLS` are set in the service file; `BRIDGE_HOST` is the gateway
+address of the k3d network, which pods can reach. Change them for one host with
+`systemctl --user edit cv-teacher-bridge`:
+
+```ini
+[Service]
+Environment=BRIDGE_MODEL=sonnet
+```
+
+The cluster's `inference.vllm_llm_teacher` values name the same bridge:
+
+```yaml
+inference:
+  vllm_llm_teacher:
+    externalUrl: "http://172.21.0.1:28450"
+    trainingOnly: true
+    model: claude-opus-5-6
+```
+
 ---
 
 ## Configuration
