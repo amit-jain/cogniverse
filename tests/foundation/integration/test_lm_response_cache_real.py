@@ -8,12 +8,18 @@ import http.server
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
+import dspy
 import pytest
 from litellm.exceptions import ServiceUnavailableError
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from cogniverse_agents.orchestrator_agent import OrchestrationModule
 from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.lm_response_cache import TenantScopedLMCache
@@ -22,6 +28,8 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     SemanticRouterConfig,
 )
+from cogniverse_foundation.dspy import LenientJSONAdapter
+from cogniverse_foundation.telemetry.span_contract import LLM_REASKED_ATTRIBUTE
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 MESSAGES = [{"role": "user", "content": "people exercising"}]
@@ -36,6 +44,9 @@ class Upstream:
         self.release = threading.Event()
         self.release.set()
         self.failures = 0
+        self.fail_from = None
+        self.cut_off = 0
+        self.contents = {}
         upstream = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -47,7 +58,9 @@ class Upstream:
                 with upstream.lock:
                     upstream.requests.append((self.path, body, dict(self.headers)))
                     count = len(upstream.requests)
-                    failed = count <= upstream.failures
+                    failed = count <= upstream.failures or (
+                        upstream.fail_from is not None and count >= upstream.fail_from
+                    )
                 upstream.entered.set()
                 if not upstream.release.wait(20):
                     self.send_error(504, "response release timed out")
@@ -72,9 +85,13 @@ class Upstream:
                                 "index": 0,
                                 "message": {
                                     "role": "assistant",
-                                    "content": f"answer-{count}",
+                                    "content": upstream.contents.get(
+                                        count, f"answer-{count}"
+                                    ),
                                 },
-                                "finish_reason": "stop",
+                                "finish_reason": (
+                                    "length" if count <= upstream.cut_off else "stop"
+                                ),
                             }
                         ],
                         "usage": {
@@ -347,6 +364,192 @@ def test_upstream_failure_is_not_cached(upstream, cache, async_call):
     assert ask() == "answer-2"
     assert ask() == "answer-2"
     assert upstream.count == 2
+
+
+@pytest.mark.parametrize("async_call", [False, True])
+def test_a_reply_cut_off_at_its_length_limit_is_asked_for_again(
+    upstream, cache, async_call
+):
+    """The cut-off reply goes to its caller and is not kept; the whole one is."""
+    upstream.cut_off = 1
+    bound = lm(upstream, cache)
+
+    def ask():
+        if async_call:
+            return asyncio.run(bound.acall(messages=MESSAGES))
+        return bound(messages=MESSAGES)
+
+    assert ask() == ["answer-1"]
+    assert cache.entry_count() == 0
+    assert ask() == ["answer-2"]
+    assert ask() == ["answer-2"]
+    assert upstream.count == 2
+    assert cache.stats() == {"hits": 1, "misses": 2, "entries": 1}
+
+
+# How the planner's reply was lost: the explanation closed mid-sentence, then
+# blank lines up to the output limit.
+LOST_PLAN = '{\n    "reasoning": "Given the complexity ("\n    ,' + "\n    " * 380
+WHOLE_PLAN = json.dumps(
+    {
+        "reasoning": "Search, then report.",
+        "agent_sequence": "search_agent,detailed_report_agent",
+        "parallel_steps": "",
+    }
+)
+
+
+def _stamps(exporter):
+    return [span.attributes.get(LLM_REASKED_ATTRIBUTE) for span in exporter]
+
+
+@pytest.fixture
+def spans():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider.get_tracer(__name__), exporter.get_finished_spans
+
+
+@pytest.mark.parametrize("async_call", [False, True])
+def test_a_reply_lost_to_blank_lines_is_asked_for_once_more(
+    upstream, cache, spans, async_call
+):
+    """The second reply is the one returned, kept and shared; the call says on
+    its span that it asked twice."""
+    upstream.cut_off = 1
+    upstream.contents = {1: LOST_PLAN, 2: WHOLE_PLAN}
+    bound = lm(upstream, cache)
+    tracer, finished = spans
+
+    def ask():
+        with tracer.start_as_current_span("call"):
+            if async_call:
+                return asyncio.run(bound.acall(messages=MESSAGES))
+            return bound(messages=MESSAGES)
+
+    assert ask() == [WHOLE_PLAN]
+    assert ask() == [WHOLE_PLAN]
+    assert upstream.count == 2
+    assert upstream.requests[0][1] == upstream.requests[1][1]
+    assert _stamps(finished()) == [True, None]
+    assert cache.stats() == {"hits": 1, "misses": 1, "entries": 1}
+
+
+def test_a_second_blank_reply_is_returned_as_it_came(upstream, cache):
+    upstream.cut_off = 3
+    upstream.contents = {n: LOST_PLAN for n in (1, 2, 3)}
+    assert text(lm(upstream, cache).forward(messages=MESSAGES)) == LOST_PLAN
+    assert upstream.count == 2
+    assert cache.entry_count() == 0
+
+
+@pytest.mark.parametrize(
+    ("content", "cut_off"),
+    [
+        ("a long answer that simply ran out of room", 1),
+        ("a long answer cut off at a paragraph break\n\n", 1),
+        ("a finished answer" + "\n" * 400, 0),
+    ],
+    ids=["ran-out-of-room", "short-blank-tail", "finished"],
+)
+def test_other_replies_are_not_asked_for_again(upstream, cache, content, cut_off):
+    upstream.cut_off = cut_off
+    upstream.contents = {1: content}
+    assert text(lm(upstream, cache).forward(messages=MESSAGES)) == content
+    assert upstream.count == 1
+
+
+def test_a_streamed_reply_is_not_asked_for_again(upstream, cache):
+    """Its text has already reached the reader."""
+    upstream.cut_off = 2
+    upstream.contents = {1: LOST_PLAN, 2: LOST_PLAN}
+    bound = lm(upstream, cache)
+    lost = bound.forward(messages=MESSAGES)
+    assert bound._asks_again(lost) is True
+    with dspy.context(send_stream=object()):
+        assert bound._asks_again(lost) is False
+
+
+def test_the_second_request_passes_the_routers_own_cache(upstream, cache):
+    """The router keeps the lost reply too: the second request asks it for a
+    fresh one and still names its tenant and tier."""
+    upstream.cut_off = 1
+    upstream.contents = {1: LOST_PLAN, 2: WHOLE_PLAN}
+    endpoint = LLMEndpointConfig(
+        model=MODEL, api_base=upstream.url, api_key="test", num_retries=0
+    )
+    router = SemanticRouterConfig(enabled=True, semantic_router_url=upstream.url)
+    routed = create_routed_lm(endpoint, router, "acme:prod", "pro", "summarizer_agent")
+    routed.response_cache = cache
+    assert text(routed.forward(messages=MESSAGES)) == WHOLE_PLAN
+    assert [
+        (
+            headers.get("x-vsr-cache-control"),
+            headers[router.user_id_header],
+            headers[router.tier_header],
+        )
+        for _, _, headers in upstream.requests
+    ] == [(None, "acme:prod", "pro"), ("max-age=0", "acme:prod", "pro")]
+
+
+def test_a_failure_of_the_second_request_reaches_the_caller(upstream, cache):
+    upstream.cut_off = 1
+    upstream.contents = {1: LOST_PLAN}
+    upstream.fail_from = 2
+    with pytest.raises(ServiceUnavailableError):
+        lm(upstream, cache).forward(messages=MESSAGES)
+    assert upstream.count == 2
+    assert cache.entry_count() == 0
+
+
+def test_eight_callers_of_a_lost_reply_cost_two_requests(upstream, cache):
+    upstream.cut_off = 1
+    upstream.contents = {1: LOST_PLAN, 2: WHOLE_PLAN}
+    upstream.release.clear()
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        calls = [
+            pool.submit(lambda: lm(upstream, cache)(messages=MESSAGES))
+            for _ in range(8)
+        ]
+        assert upstream.entered.wait(10)
+        while cache.stats()["hits"] < 7:
+            time.sleep(0.01)
+        upstream.release.set()
+        assert [call.result(20) for call in calls] == [[WHOLE_PLAN]] * 8
+    assert upstream.count == 2
+
+
+def test_the_planner_plans_after_a_reply_lost_to_blank_lines(upstream, cache):
+    upstream.cut_off = 1
+    upstream.contents = {1: LOST_PLAN, 2: WHOLE_PLAN}
+    with dspy.context(lm=lm(upstream, cache), adapter=LenientJSONAdapter()):
+        plan = OrchestrationModule()(
+            query="find safety videos and write a report",
+            available_agents="search_agent, detailed_report_agent",
+        )
+    assert plan.toDict() == json.loads(WHOLE_PLAN)
+
+
+def test_calls_sharing_a_cut_off_reply_each_receive_it(upstream, cache):
+    """Eight callers join one request; its cut-off reply reaches all of them,
+    and the next caller asks again."""
+    upstream.cut_off = 1
+    upstream.release.clear()
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        calls = [
+            pool.submit(lambda: lm(upstream, cache)(messages=MESSAGES))
+            for _ in range(8)
+        ]
+        assert upstream.entered.wait(10)
+        while cache.stats()["hits"] < 7:
+            time.sleep(0.01)
+        upstream.release.set()
+        assert [call.result(20) for call in calls] == [["answer-1"]] * 8
+    assert upstream.count == 1
+    assert cache.entry_count() == 0
+    assert lm(upstream, cache)(messages=MESSAGES) == ["answer-2"]
+    assert cache.entry_count() == 1
 
 
 def test_a_cancelled_call_is_not_reported_as_a_failure(upstream, cache, caplog):

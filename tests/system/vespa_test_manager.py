@@ -796,7 +796,7 @@ class VespaTestManager:
 
             # Step 4: Verify search works
             if not self.verify_search_functionality():
-                print("⚠️  Some search queries failed, but continuing...")
+                raise RuntimeError("Search failed over the ingested videos")
 
             print(f"🎉 Test Vespa instance ready on port {self.http_port}")
             print(f"   Search endpoint: {self.get_base_url()}/search/")

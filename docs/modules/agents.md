@@ -2723,8 +2723,14 @@ between, so concurrent uploads naming one entity keep each other's mentions.
 It returns `{nodes_upserted, edges_upserted, failed_ids}`.
 
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
-from one source and returns the count. A failed query or delete raises and a
+from one source and returns the count. A failed query or delete raises, as does
+a query Vespa answers from part of its documents (`VespaSearchDegraded`), and a
 repeat deletes the rest.
+
+`WikiManager.delete_page(doc_id)` deletes one page and rebuilds the index from
+the pages left. When Vespa lists those from part of its documents it raises and
+leaves the index as it was; a repeat rebuilds it. The index and `lint` read
+every page of the wiki, 500 at a time in `doc_id` order.
 
 `GraphManager.delete_mentions_of(source_doc_id)` removes the source's mentions
 from every node and deletes each node left with none, returning

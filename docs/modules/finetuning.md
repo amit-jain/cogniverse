@@ -155,7 +155,7 @@ async finetune(
     epochs: int = 3,
     batch_size: int = 4,
     learning_rate: float = 0.0002,
-    gpu: str = "A10G",
+    gpu: str = "A10",
     gpu_count: int = 1,
     cpu: int = 4,
     memory: int = 16384,
@@ -171,8 +171,7 @@ async finetune(
 ) -> OrchestrationResult
 ```
 
-The exact source default for `gpu` is `A10G`. Current Modal GPU identifiers use
-`A10`, not `A10G`; remote callers must override the value as described under
+`gpu` takes a Modal GPU identifier; see
 [Remote Modal configuration](#remote-modal-configuration).
 
 `FinetuningOrchestrator` provides the complete configuration surface:
@@ -942,7 +941,7 @@ async train_embedding(
 ) -> TrainingJobResult
 ```
 
-`TrainingJobConfig` fields are `gpu="A10G"`, `gpu_count=1`, `cpu=4`,
+`TrainingJobConfig` fields are `gpu="A10"`, `gpu_count=1`, `cpu=4`,
 `memory=16384`, and `timeout=3600`. `TrainingJobResult` fields are `job_id`,
 `adapter_path`, `metrics`, and optional `logs_url`.
 
@@ -1001,27 +1000,23 @@ uv run modal deploy libs/finetuning/cogniverse_finetuning/training/modal_app.py
 
 ### Remote Modal configuration
 
-As of 2026-08-05, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
+As of 2026-12-24, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
 `A100-40GB`, `A100-80GB`, `RTX-PRO-6000`, `H100`, `H100!`, `H200`,
 `B200`, `B200+`, and `B300`. Its multi-GPU syntax is `TYPE:N`. See
 [Modal GPU acceleration](https://modal.com/docs/guide/gpu).
 
-The package currently declares `A10G` in `OrchestrationConfig`,
-`TrainingJobConfig`, `ModalJobConfig`, and the deployed function decorators.
-`A10G` is not in Modal's current accepted list. Until those source defaults are
-changed, every remote call must explicitly set a current identifier such as
-`gpu="A10"`; the deployed Modal app must also use a current identifier before it
-is deployed.
+The default is `A10` in `OrchestrationConfig`, `TrainingJobConfig`,
+`ModalJobConfig`, and the deployed function decorators.
 
-Current GPU-only rates from [Modal pricing](https://modal.com/pricing) are:
+GPU-only rates from [Modal pricing](https://modal.com/pricing) on 2026-12-24:
 
 | GPU | Per second | Approximate per hour |
 |---|---:|---:|
-| T4 | $0.000164 | $0.59 |
-| A10 | $0.000306 | $1.10 |
-| A100 40 GB | $0.000583 | $2.10 |
-| A100 80 GB | $0.000694 | $2.50 |
-| H100 | $0.001097 | $3.95 |
+| T4 | $0.000150 | $0.54 |
+| A10 | $0.000275 | $0.99 |
+| A100 40 GB | $0.000608 | $2.19 |
+| A100 80 GB | $0.000747 | $2.69 |
+| H100 | $0.001192 | $4.29 |
 
 CPU, memory, storage, region multipliers, and non-preemptible execution are
 additional. Check the linked pricing page before budgeting because service rates
@@ -1345,7 +1340,7 @@ embedding path.
 | Training | `use_lora` | `bool` | `True` |
 | Backend | `backend` | `"local" \| "remote"` | `local` |
 | Backend | `backend_provider` | `str` | `modal` |
-| Remote | `gpu` | `str` | `A10G` in source; override with current Modal value |
+| Remote | `gpu` | `str` | `A10` |
 | Remote | `gpu_count` | `int` | `1` |
 | Remote | `cpu` | `int` | `4` |
 | Remote | `memory` | `int` | `16384` MB |
@@ -1759,8 +1754,7 @@ Unsupported remote provider: <provider>
 ```
 
 Only Modal is implemented. For a Modal GPU error, verify the deployed app and
-runtime override use a current identifier such as `A10`, not the package's
-current `A10G` source default.
+runtime override use an identifier Modal lists.
 
 ### Adapter publication or telemetry export failed
 

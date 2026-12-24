@@ -24,7 +24,11 @@ import requests
 from cogniverse_agents.graph.article_node_migration import merge_article_nodes
 from cogniverse_agents.graph.graph_schema import Edge, Mention, Node
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
+from tests.utils.vespa_test_helpers import (
+    answer_partially,
+    deploy_tenant_schema,
+    schema_full_name,
+)
 
 pytestmark = [pytest.mark.integration]
 
@@ -763,6 +767,39 @@ class TestArticleNodeMigration:
         )
         monkeypatch.undo()
         assert vespa.snapshot() == before
+
+    def test_edges_a_partial_answer_leaves_out_fail_the_run_before_any_write(
+        self, vespa, resolve_backend, monkeypatch
+    ):
+        """Merged without them, the article node would be deleted from under
+        its own edges."""
+        _seed_sorbonne(vespa)
+        before = vespa.snapshot()
+        real_post = requests.Session.post
+        partial: List[str] = []
+
+        def post(session, url, *args, **kwargs):
+            response = real_post(session, url, *args, **kwargs)
+            yql = (kwargs.get("json") or {}).get("yql", "")
+            if f"from {GRAPH_A} " in yql and 'doc_type contains "edge"' in yql:
+                body = response.json()
+                answer_partially(body, lambda hit: True)
+                partial.append(yql)
+                response._content = json.dumps(body).encode()
+            return response
+
+        with monkeypatch.context() as patch:
+            patch.setattr(requests.Session, "post", post)
+            with pytest.raises(
+                VespaSearchDegraded, match="Vespa searched only part of the documents"
+            ):
+                merge_article_nodes(resolve_backend, tenant_ids=[TENANT_A], apply=True)
+
+        assert len(partial) == 1
+        assert vespa.snapshot() == before
+
+        merge_article_nodes(resolve_backend, tenant_ids=[TENANT_A], apply=True)
+        _assert_sorbonne_merged(vespa)
 
     @pytest.mark.parametrize(
         ("method", "succeed_first"),

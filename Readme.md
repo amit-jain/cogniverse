@@ -537,7 +537,9 @@ Measured 2026-10-01 on the reference host (AMD Ryzen AI Max+ 395, gfx1151, 123 G
 
 Throughput on `video_colpali_smol500_mv_frame` levels off at about 17 requests/s from 4 concurrent clients up, with no errors in 3,980 requests. The ColQwen3 query encoder (`--max-num-seqs 1`) is the limit; Vespa P50 stays under 45 ms. P95 doubles between 2 and 4 clients (159 ms to 343 ms).
 
-Not yet measured: ingestion throughput, LLM token throughput, and orchestrated multi-agent latency.
+Ingestion times are in [Scripts & Operations](docs/development/scripts-operations.md#1-performance-optimization).
+
+Not yet measured: LLM token throughput and orchestrated multi-agent latency.
 
 ## Contributing
 

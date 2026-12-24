@@ -12,6 +12,8 @@
         "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits.",
         "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "embedding_model": "google/embeddinggemma-2",
+        "default_ranking": "default",
+        "result_granularity": "source",
         "pipeline_config": {
           "extract_keyframes": false,
           "transcribe_audio": false,
@@ -65,6 +67,8 @@
         "description": "Test alias backed by the deployed video schema. Ensemble RRF tests need three distinct profile names against the same backing schema.",
         "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "embedding_model": "google/embeddinggemma-2",
+        "default_ranking": "default",
+        "result_granularity": "source",
         "embedding_type": "single_vector",
         "model_loader": "embeddinggemma2",
         "modalities": [
@@ -87,6 +91,8 @@
         "description": "Test alias backed by the deployed video schema. See note on video_first_alias_sv_chunk_30s.",
         "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "embedding_model": "google/embeddinggemma-2",
+        "default_ranking": "default",
+        "result_granularity": "source",
         "embedding_type": "single_vector",
         "model_loader": "embeddinggemma2",
         "modalities": [

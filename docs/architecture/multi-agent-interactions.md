@@ -266,30 +266,30 @@ This diagram shows the detailed execution flow for ensemble search with Reciproc
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>User Query</span>] --> Encode{<span style='color:#000'>For Each Selected Profile</span>}
+    Start["<span style='color:#000'>User Query</span>"] --> Encode{"<span style='color:#000'>For Each Selected Profile</span>"}
 
-    Encode -->|Profile 1| Enc1[<span style='color:#000'>Encode with ColQwen3</span>]
-    Encode -->|Profile 2| Enc2[<span style='color:#000'>Encode with EmbeddingGemma 2</span>]
-    Encode -->|Profile 3| Enc3[<span style='color:#000'>Encode with CLAP</span>]
+    Encode -->|Profile 1| Enc1["<span style='color:#000'>Encode with ColQwen3</span>"]
+    Encode -->|Profile 2| Enc2["<span style='color:#000'>Encode with EmbeddingGemma 2</span>"]
+    Encode -->|Profile 3| Enc3["<span style='color:#000'>Encode with CLAP</span>"]
 
-    Enc1 --> Search1[<span style='color:#000'>Backend Search<br/>Profile: video_colpali_smol500_mv_frame</span>]
-    Enc2 --> Search2[<span style='color:#000'>Backend Search<br/>Profile: video_embeddinggemma2_sv_chunk_30s</span>]
-    Enc3 --> Search3[<span style='color:#000'>Backend Search<br/>Profile: audio_clap_semantic</span>]
+    Enc1 --> Search1["<span style='color:#000'>Backend Search<br/>Profile: video_colpali_smol500_mv_frame</span>"]
+    Enc2 --> Search2["<span style='color:#000'>Backend Search<br/>Profile: video_embeddinggemma2_sv_chunk_30s</span>"]
+    Enc3 --> Search3["<span style='color:#000'>Backend Search<br/>Profile: audio_clap_semantic</span>"]
 
-    Search1 --> Results1[<span style='color:#000'>Results 1<br/>Ranked by MaxSim</span>]
-    Search2 --> Results2[<span style='color:#000'>Results 2<br/>Ranked by EmbeddingGemma 2</span>]
-    Search3 --> Results3[<span style='color:#000'>Results 3<br/>Ranked by CLAP</span>]
+    Search1 --> Results1["<span style='color:#000'>Results 1<br/>Ranked by MaxSim</span>"]
+    Search2 --> Results2["<span style='color:#000'>Results 2<br/>Ranked by EmbeddingGemma 2</span>"]
+    Search3 --> Results3["<span style='color:#000'>Results 3<br/>Ranked by CLAP</span>"]
 
-    Results1 --> RRF[<span style='color:#000'>RRF Fusion Algorithm</span>]
+    Results1 --> RRF["<span style='color:#000'>RRF Fusion Algorithm</span>"]
     Results2 --> RRF
     Results3 --> RRF
 
-    RRF --> Calc[<span style='color:#000'>For each document:<br/>score = Σ 1/(k + rank_in_profile)</span>]
-    Calc --> Sort[<span style='color:#000'>Sort by RRF Score<br/>Descending</span>]
-    Sort --> TopN[<span style='color:#000'>Select Top N Results</span>]
+    RRF --> Calc["<span style='color:#000'>For each document:<br/>score = Σ 1/(k + rank_in_profile)</span>"]
+    Calc --> Sort["<span style='color:#000'>Sort by RRF Score<br/>Descending</span>"]
+    Sort --> TopN["<span style='color:#000'>Select Top N Results</span>"]
 
-    TopN --> Metadata[<span style='color:#000'>Add Fusion Metadata</span>]
-    Metadata --> Final[<span style='color:#000'>Return Fused Results</span>]
+    TopN --> Metadata["<span style='color:#000'>Add Fusion Metadata</span>"]
+    Metadata --> Final["<span style='color:#000'>Return Fused Results</span>"]
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style Encode fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -394,23 +394,23 @@ This diagram shows the lifecycle of an agent running as its own standalone FastA
 
 ```mermaid
 flowchart TB
-    Start((<span style='color:#000'>Start</span>)) --> Initializing[<span style='color:#000'>Initializing</span>]
+    Start(("<span style='color:#000'>Start</span>")) --> Initializing["<span style='color:#000'>Initializing</span>"]
 
-    Initializing --> ConfigLoading[<span style='color:#000'>Config Loading</span>]
-    ConfigLoading --> DSPySetup[<span style='color:#000'>DSPy Setup</span>]
-    DSPySetup --> ServerStartup[<span style='color:#000'>Server Startup<br/>uvicorn.run(app)</span>]
-    ServerStartup --> Ready[<span style='color:#000'>Ready</span>]
+    Initializing --> ConfigLoading["<span style='color:#000'>Config Loading</span>"]
+    ConfigLoading --> DSPySetup["<span style='color:#000'>DSPy Setup</span>"]
+    DSPySetup --> ServerStartup["<span style='color:#000'>Server Startup<br/>uvicorn.run(app)</span>"]
+    ServerStartup --> Ready["<span style='color:#000'>Ready</span>"]
 
-    Ready --> Processing[<span style='color:#000'>Processing<br/>POST /process</span>]
-    Processing --> DSPyProcessing[<span style='color:#000'>DSPy Processing</span>]
-    DSPyProcessing --> ResponseSent[<span style='color:#000'>Response Sent</span>]
+    Ready --> Processing["<span style='color:#000'>Processing<br/>POST /process</span>"]
+    Processing --> DSPyProcessing["<span style='color:#000'>DSPy Processing</span>"]
+    DSPyProcessing --> ResponseSent["<span style='color:#000'>Response Sent</span>"]
     ResponseSent --> Ready
 
-    Ready --> HealthCheck[<span style='color:#000'>Health Check<br/>GET /health</span>]
+    Ready --> HealthCheck["<span style='color:#000'>Health Check<br/>GET /health</span>"]
     HealthCheck --> Ready
 
-    Ready --> Shutdown[<span style='color:#000'>Shutdown</span>]
-    Shutdown --> End((<span style='color:#000'>End</span>))
+    Ready --> Shutdown["<span style='color:#000'>Shutdown</span>"]
+    Shutdown --> End(("<span style='color:#000'>End</span>"))
 
     style Start fill:#b0bec5,stroke:#546e7a,color:#000
     style Initializing fill:#90caf9,stroke:#1565c0,color:#000
@@ -469,22 +469,22 @@ All agents support multi-tenant isolation using tenant_id for data and telemetry
 
 ```mermaid
 flowchart TD
-    Request[<span style='color:#000'>A2A Task with tenant_id</span>] --> Extract[<span style='color:#000'>Extract tenant_id from task</span>]
+    Request["<span style='color:#000'>A2A Task with tenant_id</span>"] --> Extract["<span style='color:#000'>Extract tenant_id from task</span>"]
 
-    Extract --> Validate{<span style='color:#000'>tenant_id valid?</span>}
-    Validate -->|No| Error[<span style='color:#000'>Return 400 Bad Request</span>]
-    Validate -->|Yes| TenantContext[<span style='color:#000'>Create tenant context</span>]
+    Extract --> Validate{"<span style='color:#000'>tenant_id valid?</span>"}
+    Validate -->|No| Error["<span style='color:#000'>Return 400 Bad Request</span>"]
+    Validate -->|Yes| TenantContext["<span style='color:#000'>Create tenant context</span>"]
 
-    TenantContext --> Telemetry[<span style='color:#000'>Telemetry<br/>Project: cogniverse-{tenant_id}</span>]
-    TenantContext --> Config[<span style='color:#000'>Load tenant configuration</span>]
-    TenantContext --> Memory[<span style='color:#000'>Memory isolation</span>]
+    TenantContext --> Telemetry["<span style='color:#000'>Telemetry<br/>Project: cogniverse-{tenant_id}</span>"]
+    TenantContext --> Config["<span style='color:#000'>Load tenant configuration</span>"]
+    TenantContext --> Memory["<span style='color:#000'>Memory isolation</span>"]
 
-    Telemetry --> Process[<span style='color:#000'>Process with DSPy</span>]
+    Telemetry --> Process["<span style='color:#000'>Process with DSPy</span>"]
     Config --> Process
     Memory --> Process
 
-    Process --> Results[<span style='color:#000'>Return results</span>]
-    Results --> Trace[<span style='color:#000'>Export telemetry trace<br/>to tenant-specific project</span>]
+    Process --> Results["<span style='color:#000'>Return results</span>"]
+    Results --> Trace["<span style='color:#000'>Export telemetry trace<br/>to tenant-specific project</span>"]
 
     style Request fill:#90caf9,stroke:#1565c0,color:#000
     style Extract fill:#ffcc80,stroke:#ef6c00,color:#000

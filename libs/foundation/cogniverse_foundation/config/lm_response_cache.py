@@ -52,6 +52,14 @@ def key_digest(key: str) -> str:
     return key.rsplit("|", 1)[-1][:16]
 
 
+def reply_cut_off(value: Any) -> bool:
+    """Whether the LM stopped at its output limit rather than at an ending."""
+    return any(
+        getattr(choice, "finish_reason", None) == "length"
+        for choice in getattr(value, "choices", None) or ()
+    )
+
+
 def request_cache_key(tenant_id: str, request: dict[str, Any]) -> str:
     """The key ``request`` is stored under for ``tenant_id``.
 
@@ -76,7 +84,8 @@ class TenantScopedLMCache:
 
     ``ttl_seconds`` and ``max_entries`` come from the shipped
     ``SemanticRouterConfig``; ``clock`` is the monotonic source the TTL is
-    measured against. Each call is counted as a hit (served from a stored
+    measured against. A reply the LM cut off at its output limit goes to the
+    callers sharing that call and is not stored. Each call is counted as a hit (served from a stored
     entry or a call already in flight) or a miss (it reached the LM), and
     stamped with ``LLM_CACHE_HIT_ATTRIBUTE`` on the span it ran under.
     """
@@ -135,7 +144,7 @@ class TenantScopedLMCache:
 
     def _store(self, key: str, value: Any) -> None:
         self._entries[key] = _Entry(
-            value=copy.deepcopy(value), expires_at=self._clock() + self.ttl_seconds
+            value=value, expires_at=self._clock() + self.ttl_seconds
         )
         self._entries.move_to_end(key)
         while len(self._entries) > self.max_entries:
@@ -197,11 +206,12 @@ class TenantScopedLMCache:
         return self._inflight.get(key)
 
     def _finish(self, key: str, pending: Future, value: Any) -> None:
+        held = copy.deepcopy(value)
         with self._lock:
-            self._store(key, value)
-            stored = self._entries[key].value
+            if not reply_cut_off(held):
+                self._store(key, held)
             self._inflight.pop(key)
-        pending.set_result(stored)
+        pending.set_result(held)
 
     def _fail(self, key: str, pending: Future, exc: BaseException) -> None:
         with self._lock:
@@ -302,5 +312,6 @@ __all__ = [
     "failure_note",
     "key_digest",
     "lm_response_cache",
+    "reply_cut_off",
     "request_cache_key",
 ]

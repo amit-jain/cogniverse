@@ -21,9 +21,8 @@ that no end-user owns directly. The convention is enforced here so that
 
 ACLs: the read path only ever reads from the caller's tenant + that
 tenant's org trunk, so leakage across orgs is prevented at query time.
-The promotion path requires a ``tenant_admin`` or ``org_admin`` actor
-(checked against schema's ``pinnable_by`` floor — admins who can pin can
-also promote). User-supplied promotions are rejected.
+The promotion path requires an actor at or above the schema's
+``pinnable_by`` floor: whoever can pin a kind can promote it.
 """
 
 from __future__ import annotations

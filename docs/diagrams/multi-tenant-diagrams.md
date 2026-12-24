@@ -224,13 +224,11 @@ sequenceDiagram
     TenantMgr->>TenantMgr: Parse tenant_id → org_id="acme", tenant_name="production"
     TenantMgr->>TenantMgr: Auto-create org if not exists
 
-    loop For each base_schema in request.base_schemas
-        TenantMgr->>Registry: deploy_schema(tenant_id="acme:production", base_schema_name)
-        Registry->>Registry: tenant_schema = "video_colpali_smol500_mv_frame_acme_production"
-        Registry->>Vespa: Deploy tenant-specific schema
-        Vespa-->>Registry: Schema deployed
-        Registry-->>TenantMgr: Success
-    end
+    TenantMgr->>Registry: deploy_schemas(tenant_id="acme:production", base_schemas)
+    Registry->>Registry: Name each schema for the tenant,<br/>e.g. "video_colpali_smol500_mv_frame_acme_production"
+    Registry->>Vespa: Deploy all of them in one application package
+    Vespa-->>Registry: Deployed
+    Registry-->>TenantMgr: Success
 
     TenantMgr->>TenantMgr: Store tenant metadata with schemas_deployed list
     TenantMgr-->>API: Tenant created with deployed schemas
@@ -268,17 +266,22 @@ sequenceDiagram
 
     Note over Runtime: At runtime startup (once, not per-tenant):<br/>upload_metadata_schemas() → organization_metadata, tenant_metadata,<br/>config_metadata, adapter_registry
 
+    InitJob->>Runtime: GET /health until it answers
     loop For each tenant in config.tenants
         InitJob->>Runtime: POST /admin/tenants {"tenant_id": tenant.id, "created_by": "helm:cogniverse"}
         Runtime-->>InitJob: 200 (created, base schemas deployed) or 409 (already registered)
         opt config.defaultProfiles.video is set
             InitJob->>Runtime: POST /admin/profiles/{profile}/deploy {"tenant_id": tenant.id, "force": false}
-            Runtime->>Registry: deploy_schema(tenant_id, base_schema_name=profile, force)
-            Registry->>Registry: Merge registry + live Vespa schemas (preserve peer tenants)
-            Registry->>Vespa: ApplicationPackage (allow_schema_removal=False)
-            Vespa-->>Registry: Deployed
-            Registry-->>Runtime: tenant-scoped schema name
-            Runtime-->>InitJob: 200 OK
+            alt the profile's schema is already deployed for the tenant
+                Runtime-->>InitJob: 200 already_deployed
+            else
+                Runtime->>Registry: deploy_schema(tenant_id, base_schema_name=profile, force)
+                Registry->>Registry: Merge registry + live Vespa schemas (preserve peer tenants)
+                Registry->>Vespa: ApplicationPackage (allow_schema_removal=False)
+                Vespa-->>Registry: Deployed
+                Registry-->>Runtime: tenant-scoped schema name
+                Runtime-->>InitJob: 200 OK
+            end
         end
     end
 ```
@@ -389,7 +392,7 @@ sequenceDiagram
     Runtime->>Service: SearchService(config, config_manager, schema_loader)
     Runtime->>Service: search(query, profile, tenant_id, ...)
     Service->>Registry: get_search_backend("vespa", config, config_manager, schema_loader)
-    Note over Registry: Search backends are shared across all tenants;<br/>isolation happens via tenant_id in query_dict at search() time
+    Note over Registry: Search backends are shared across all tenants,<br/>isolation happens via tenant_id in query_dict at search() time
     Registry-->>Service: Shared VespaBackend instance
     Service->>Service: Generate query embedding
     Service->>Backend: search(query_dict with tenant_id)
@@ -605,7 +608,8 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant Agent as Agent (acme:production)
-    participant Memory as Mem0MemoryManager
+    participant Memory as Mem0MemoryManager (acme:production)
+    participant Trunk as Mem0MemoryManager (acme:_org_trunk)
     participant Federation as FederationService
     participant KnowledgeReg as KnowledgeRegistry
     participant Contradiction as ContradictionDetector
@@ -626,19 +630,18 @@ sequenceDiagram
     Note over Agent,ProvenanceStore: Read path — federated, trust-ranked, contradiction-resolved
     Agent->>Federation: federated_get_all(tenant_id="acme:production", agent_name)
     Federation->>Memory: get_all_memories(tenant_id="acme:production", agent_name)
-    Federation->>Memory: get_all_memories(tenant_id="acme:_org_trunk", agent_name)
+    Federation->>Trunk: get_all_memories(tenant_id="acme:_org_trunk", agent_name)
     Federation->>Federation: Dedup by subject_key — tenant overlay wins
     Federation-->>Agent: Merged candidates
 
     Agent->>Contradiction: detect(candidates)
     Contradiction-->>Agent: ConflictSets (per subject_key)
-    Agent->>Contradiction: reconcile(candidates, schema.contradiction_policy)
-    Contradiction-->>Agent: Resolved memories
+    Agent->>Agent: reconcile(candidates, schema.contradiction_policy)
 
     Agent->>Trust: rank_with_trust(memories, apply_decay_now=True)
     Trust-->>Agent: Re-ranked by relevance × trust × confidence
 
-    Note over Agent,ProvenanceStore: Tenant isolation via schema suffix (agent_memories_&lt;tenant&gt;)<br/>plus user_id=tenant_id, agent_id=agent_name partitioning within the schema
+    Note over Agent,ProvenanceStore: Tenant isolation via schema suffix (agent_memories_{tenant})<br/>plus user_id=tenant_id, agent_id=agent_name partitioning within the schema
 ```
 
 ### Memory Schema Naming (Per-Tenant)
@@ -676,7 +679,7 @@ flowchart LR
     SchemaA --> DocA["<span style='color:#000'>user_id: acme:production, agent_id: &lt;agent_name&gt;<br/>metadata: kind, subject_key, trust, provenance</span>"]
     SchemaB --> DocB["<span style='color:#000'>user_id: globex:production, agent_id: &lt;agent_name&gt;<br/>metadata: kind, subject_key, trust, provenance</span>"]
     ProvSchemaA --> ProvDocA["<span style='color:#000'>memory_id, derived_from_memory_ids<br/>written_by, derivation_kind, confidence</span>"]
-    OrgTrunk --> OrgDoc["<span style='color:#000'>org_shared memories promoted from tenants<br/>sensitivity=org_shared, promoted_from_tenant</span>"]
+    OrgTrunk --> OrgDoc["<span style='color:#000'>org_shared memories promoted from tenants<br/>metadata: kind, promoted_from_tenant, promoted_by</span>"]
 
     style BaseMemSchema fill:#90caf9,stroke:#1565c0,color:#000
     style BaseProvSchema fill:#90caf9,stroke:#1565c0,color:#000
@@ -767,6 +770,7 @@ sequenceDiagram
     participant Backend as Backend (Vespa)
     participant Registry as SchemaRegistry
     participant LifecycleSched as LifecycleScheduler
+    participant Memory as Mem0MemoryManager
     participant PinService as PinService
 
     Note over Admin: Create new tenant: "acme:trial"
@@ -779,11 +783,10 @@ sequenceDiagram
         TenantMgr->>Backend: create_metadata_document(schema="organization_metadata", doc_id="acme")
     end
 
-    loop For each base_schema in request.base_schemas (default: the default video profile's schema, agent_memories, provenance)
-        TenantMgr->>Registry: deploy_schema(tenant_id="acme:trial", base_schema_name)
-        Registry->>Registry: get_tenant_schema_name → "..._acme_trial"
-        Registry-->>TenantMgr: schema deployed
-    end
+    TenantMgr->>Registry: deploy_schemas(tenant_id="acme:trial", request.base_schemas)<br/>(default: the default video profile's schema, agent_memories, provenance)
+    Registry->>Registry: get_tenant_schema_name → "..._acme_trial" for each
+    Registry->>Backend: deploy them in one application package
+    Registry-->>TenantMgr: schemas deployed
 
     TenantMgr->>Backend: create_metadata_document(schema="tenant_metadata",<br/>doc_id="acme:trial", fields={schemas_deployed, ...})
     TenantMgr-->>API: Tenant(tenant_full_id="acme:trial", schemas_deployed=[...])
@@ -795,23 +798,31 @@ sequenceDiagram
 
     LifecycleSched->>LifecycleSched: get_warm_managers() — active tenant Mem0MemoryManager instances
     loop For each warm tenant manager
-        LifecycleSched->>PinService: pin_lookup(manager) → pinned_memory_ids (via list_pins)
-        LifecycleSched->>Backend: manager.cleanup_with_schema(registry, pinned_memory_ids)
-        loop For each memory
-            Backend->>Backend: registry.get(kind) → KnowledgeSchema
-            Note over Backend: Retention.PERMANENT → skip (never expire)
-            Note over Backend: Retention.EPHEMERAL_DAYS(N) → soft-delete at N days, hard-delete at 2N
-            Note over Backend: Retention.SCHEMA_DRIVEN → delegate to schema.cleanup_hook
-            Note over Backend: memory_id in pinned_memory_ids → always skipped
+        LifecycleSched->>Memory: tenant_partition_schema_exists()
+        alt no memory schema deployed
+            Note over LifecycleSched: record "schema absent", skip the tenant
+        else
+            LifecycleSched->>PinService: pin_lookup(manager) → pinned_target_ids
+            LifecycleSched->>Memory: cleanup_with_schema(registry, pinned_memory_ids)
+            loop For each memory
+                Memory->>Memory: registry.get(kind) → KnowledgeSchema
+                Note over Memory: memory_id in pinned_memory_ids → always skipped
+                Note over Memory: Retention.PERMANENT → skip (never expires)
+                Note over Memory: Retention.EPHEMERAL_SESSION → skip (cleared by drop_session)
+                Note over Memory: Retention.EPHEMERAL_DAYS(N) → archive at N days, delete at 2N
+                Note over Memory: Retention.SCHEMA_DRIVEN → delegate to schema.cleanup_hook
+            end
+            Memory->>Backend: archive or delete expired memories
+            Memory-->>LifecycleSched: deleted_by_kind
         end
-        Backend-->>LifecycleSched: deleted_by_kind
     end
 
     Note over Admin,PinService: Admin pins a memory (org_admin override)
     Admin->>PinService: pin(target_memory_id, target_kind, pinned_by=ORG_ADMIN, actor_id, tenant_id)
     PinService->>PinService: registry.get(target_kind).validate_pin_authority(ORG_ADMIN)
-    PinService->>PinService: Check quota (PinQuotas; org_admin overrides existing lower-role pins)
-    PinService->>Backend: memory_manager.add_memory(pin record, agent_name=PIN_AGENT_NAME, infer=False)
+    PinService->>PinService: Look up an existing pin (org_admin overrides a lower-role pin)
+    PinService->>PinService: Check quota (PinQuotas)
+    PinService->>Memory: add_memory(pin record, agent_name=PIN_AGENT_NAME, infer=False)
     PinService-->>Admin: PinRecord — memory immune to lifecycle cleanup
 ```
 
@@ -830,17 +841,19 @@ sequenceDiagram
     participant Vespa as Vespa
     participant Phoenix as Phoenix
     participant Argo as Argo
+    participant Redis as Redis
     participant ObjectStore as MinIO
 
     Admin->>API: DELETE /admin/tenants/acme:staging
     API->>TenantMgr: delete_tenant_internal("acme:staging")
-    TenantMgr->>TenantMgr: mark tenant deleted, cancel its tasks
+    TenantMgr->>TenantMgr: mark tenant deleted
+    TenantMgr->>TenantMgr: wait until every runtime worker releases it, cancel its tasks
     TenantMgr->>Vespa: delete_tenant_schemas("acme:staging")
     TenantMgr->>Vespa: delete the tenant's stored state
     TenantMgr->>Phoenix: delete the tenant's projects
     TenantMgr->>Argo: delete the tenant's cron workflows and workflows
-    TenantMgr->>Phoenix: delete the tenant's annotations
-    TenantMgr->>TenantMgr: delete ingest state
+    TenantMgr->>Redis: delete the tenant's queued annotation requests
+    TenantMgr->>Redis: delete ingest state
     TenantMgr->>ObjectStore: delete the tenant's objects
     TenantMgr->>TenantMgr: revoke harness keys
     TenantMgr->>Vespa: delete tenant_metadata record (and the org if it has no tenants left)
@@ -853,7 +866,7 @@ sequenceDiagram
 ```mermaid
 flowchart TB
     subgraph OrgKnowledge["<span style='color:#000'>Org Trunk (acme:_org_trunk)</span>"]
-        OrgTrunkMem["<span style='color:#000'>org_shared memories<br/>sensitivity=org_shared<br/>promoted_from_tenant recorded</span>"]
+        OrgTrunkMem["<span style='color:#000'>org_shared memories<br/>(sensitivity comes from the kind)<br/>promoted_from_tenant recorded</span>"]
         OrgTrunkVespa["<span style='color:#000'>agent_memories_acme__org_trunk<br/>Vespa schema</span>"]
     end
 
@@ -870,7 +883,7 @@ flowchart TB
     end
 
     subgraph PromotePath["<span style='color:#000'>FederationService.promote_to_org_trunk(source_tenant_id, source_memory, actor_role, actor_id)</span>"]
-        PromoteCheck["<span style='color:#000'>schema.sensitivity != tenant_private<br/>schema.validate_pin_authority(actor_role)</span>"]
+        PromoteCheck["<span style='color:#000'>schema.sensitivity != tenant_private<br/>schema.validate_pin_authority(actor_role)<br/>(role at or above the kind's pinnable_by)</span>"]
         PromoteWrite["<span style='color:#000'>target_mm.add_memory() → acme:_org_trunk<br/>metadata: promoted_from_tenant, promoted_by, promoted_by_role</span>"]
     end
 
@@ -881,10 +894,11 @@ flowchart TB
     DedupSubjectKey --> MergedResult
     TenantOverlay -.->|shadows trunk on same subject_key| DedupSubjectKey
 
-    TenantMem -->|org_shared memory| PromoteCheck
+    OrgTrunkMem -->|stored in| OrgTrunkVespa
+    TenantMem -->|memory with a kind| PromoteCheck
     PromoteCheck -->|approved| PromoteWrite
     PromoteWrite --> OrgTrunkMem
-    PromoteCheck -->|tenant_private| BlockedPromotion["<span style='color:#000'>FederationDeniedError</span>"]
+    PromoteCheck -->|tenant_private, no kind,<br/>or role too low| BlockedPromotion["<span style='color:#000'>FederationDeniedError</span>"]
 
     style OrgTrunkMem fill:#a5d6a7,stroke:#388e3c,color:#000
     style OrgTrunkVespa fill:#a5d6a7,stroke:#388e3c,color:#000
@@ -911,13 +925,13 @@ triggers automatically.
 sequenceDiagram
     participant OrgAdmin as Org Admin
     participant Runtime as cogniverse_runtime
-    participant Route as POST /tenants/{tenant_id}/knowledge/cross_tenant/compare
+    participant Route as POST /admin/tenants/{tenant_id}/knowledge/cross_tenant/compare
     participant CrossTenant as CrossTenantComparisonAgent
     participant Federation as FederationService
     participant OrgTrunk as Org Trunk (acme:_org_trunk)
     participant Tenants as Tenant Managers (acme:production, acme:staging)
 
-    OrgAdmin->>Runtime: POST /tenants/acme:production/knowledge/cross_tenant/compare<br/>{"subject_key": "...", "tenant_ids": ["acme:production","acme:staging"], "actor_role": "org_admin"}
+    OrgAdmin->>Runtime: POST /admin/tenants/acme:production/knowledge/cross_tenant/compare<br/>{"subject_key": "...", "tenant_ids": ["acme:production","acme:staging"], "actor_role": "org_admin"}
 
     Runtime->>Route: cross_tenant_compare(tenant_id, body)
     Route->>CrossTenant: CrossTenantComparisonAgent(deps, memory_manager_factory, registry)

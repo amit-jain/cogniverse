@@ -185,12 +185,14 @@ flowchart TB
     OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>24 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving, serving-pause-check,<br/>hold-quality-triggers, release-quality-triggers, router-adapter</span>"]
 
     OptCLI --> GatewayOpt["<span style='color:#000'>Gateway Threshold Optimizer<br/>_compute_gateway_thresholds(spans_df)</span>"]
-    OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / workflow / triggered<br/>all use BootstrapFewShot</span>"]
-    OptCLI --> Meta["<span style='color:#000'>XGBoost meta-models<br/>TrainingDecisionModel / TrainingStrategyModel / FusionBenefitModel</span>"]
+    OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / triggered<br/>BootstrapFewShot; triggered can recompile with GEPA</span>"]
+    OptCLI --> Workflow["<span style='color:#000'>Workflow mode<br/>OrchestrationEvaluator → workflow templates</span>"]
+    QM --> Meta["<span style='color:#000'>XGBoost meta-model<br/>TrainingDecisionModel</span>"]
     OptCLI --> Strategy["<span style='color:#000'>StrategyLearner<br/>(triggered mode only)</span>"]
 
     GatewayOpt --> AM["<span style='color:#000'>ArtifactManager<br/>Phoenix DatasetStore blobs</span>"]
     DSPyModes --> AM
+    Workflow --> AM
     Meta --> AM
     Strategy --> Mem0["<span style='color:#000'>Mem0MemoryManager<br/>Vespa memory</span>"]
 
@@ -200,6 +202,7 @@ flowchart TB
     style OptCLI fill:#ffcc80,stroke:#ef6c00,color:#000
     style GatewayOpt fill:#ce93d8,stroke:#7b1fa2,color:#000
     style DSPyModes fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Workflow fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Meta fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Strategy fill:#ce93d8,stroke:#7b1fa2,color:#000
     style AM fill:#a5d6a7,stroke:#388e3c,color:#000

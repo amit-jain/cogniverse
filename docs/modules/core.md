@@ -1366,7 +1366,7 @@ batch.approval_rate     # (auto_approved + approved) / total
 | Type | Role |
 |---|---|
 | `ApprovalStatus` | `auto_approved` / `pending_review` / `approved` / `rejected` / `regenerated`; a regenerated replacement remains in `ApprovalBatch.pending_review` until a reviewer resolves it |
-| `ReviewItem` / `ReviewDecision` / `ApprovalBatch` | Dataclasses carrying domain-specific `data` + review outcome |
+| `ReviewItem` / `ReviewDecision` / `ApprovalBatch` | Dataclasses carrying domain-specific `data` + review outcome; `ReviewItem.span_id` is the telemetry span the store read the item from |
 | `ConfidenceExtractor` (ABC) | `extract(data) -> float` — domain-specific confidence scoring |
 | `FeedbackHandler` (ABC) | `process_rejection(item, decision) -> Optional[ReviewItem]` — regenerate on rejection |
 | `ApprovalStorage` (ABC) | `save_batch` / `get_batch` / `update_item` / `replace_item` / `get_pending_batches` — persistence backend |
@@ -1422,6 +1422,7 @@ memory = Mem0MemoryManager(tenant_id="acme")
 # BackendRegistry per operation, leased for the operation's duration. The same
 # resolver goes into Mem0's vector_store config as `backend_resolver`, so
 # BackendVectorStore resolves and leases per insert/search/get/update/list.
+# An update the backend did not store raises.
 
 # Initialize with required parameters
 from cogniverse_core.memory.schema import build_default_registry

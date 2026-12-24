@@ -28,6 +28,7 @@ from cogniverse_foundation.config.lm_output_budget import budgeted_call_kwargs
 from cogniverse_foundation.config.lm_response_cache import (
     TenantScopedLMCache,
     lm_response_cache,
+    reply_cut_off,
     request_cache_key,
 )
 from cogniverse_foundation.config.request_body import (
@@ -45,8 +46,22 @@ from cogniverse_foundation.config.token_budget import (
     resolve_context_window,
     shared_served_message_counter,
 )
+from cogniverse_foundation.telemetry.span_contract import LLM_REASKED_ATTRIBUTE
 
 logger = logging.getLogger(__name__)
+
+# A reply constrained to JSON may hold any number of blanks between its parts,
+# and a small model can write nothing else until its output limit. A reply that
+# runs out of room mid-text ends in a few at most.
+BLANK_TAIL_CHARS = 100
+
+
+def lost_to_blanks(response: Any) -> bool:
+    """Whether the LM filled the rest of its output limit with blanks."""
+    if not reply_cut_off(response):
+        return False
+    content = response.choices[0].message.content or ""
+    return len(content) - len(content.rstrip()) >= BLANK_TAIL_CHARS
 
 
 def provider_exception(exc: BaseException) -> BaseException:
@@ -332,17 +347,46 @@ class BodyBoundedLM(dspy.LM):
         lm_endpoint_availability().answered(endpoint)
         return response
 
+    def _fresh_reply_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """``kwargs`` for a request no cache upstream may answer."""
+        return kwargs
+
+    def _asks_again(self, response: Any) -> bool:
+        """Whether to send the request once more, recorded on the call's span.
+
+        A streamed reply has already reached its reader, so it stands."""
+        if dspy.settings.send_stream is not None or not lost_to_blanks(response):
+            return False
+        logger.warning(
+            "%s filled its reply with blanks up to its output limit; asking once more",
+            self.model,
+        )
+        trace.get_current_span().set_attribute(LLM_REASKED_ATTRIBUTE, True)
+        return True
+
+    def _reply(self, messages: list[dict[str, Any]], **kwargs):
+        response = self._upstream(messages, **kwargs)
+        if self._asks_again(response):
+            return self._upstream(messages, **self._fresh_reply_kwargs(kwargs))
+        return response
+
+    async def _areply(self, messages: list[dict[str, Any]], **kwargs):
+        response = await self._aupstream(messages, **kwargs)
+        if self._asks_again(response):
+            return await self._aupstream(messages, **self._fresh_reply_kwargs(kwargs))
+        return response
+
     def forward(self, prompt=None, messages=None, **kwargs):
         assembled = messages_from(prompt, messages)
         use_response_cache = kwargs.pop("cache", self.response_cache_enabled)
         kwargs = budgeted_call_kwargs(self.kwargs, kwargs)
         if self.cache_tenant_id is None or not use_response_cache:
-            return self._upstream(assembled, **kwargs)
+            return self._reply(assembled, **kwargs)
         deadline = current_lm_call_deadline()
         try:
             return self.response_cache.get_or_call(
                 self.cache_key(assembled, kwargs),
-                lambda: self._upstream(assembled, **kwargs),
+                lambda: self._reply(assembled, **kwargs),
                 tenant_id=self.cache_tenant_id,
                 model=self.model,
                 wait_s=None if deadline is None else deadline.remaining_s(),
@@ -357,12 +401,12 @@ class BodyBoundedLM(dspy.LM):
         use_response_cache = kwargs.pop("cache", self.response_cache_enabled)
         kwargs = budgeted_call_kwargs(self.kwargs, kwargs)
         if self.cache_tenant_id is None or not use_response_cache:
-            return await self._aupstream(assembled, **kwargs)
+            return await self._areply(assembled, **kwargs)
         deadline = current_lm_call_deadline()
         try:
             return await self.response_cache.aget_or_call(
                 self.cache_key(assembled, kwargs),
-                lambda: self._aupstream(assembled, **kwargs),
+                lambda: self._areply(assembled, **kwargs),
                 tenant_id=self.cache_tenant_id,
                 model=self.model,
                 wait_s=None if deadline is None else deadline.remaining_s(),

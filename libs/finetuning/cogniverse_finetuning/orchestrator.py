@@ -508,7 +508,7 @@ class OrchestrationConfig:
     )
 
     # Remote backend config (GPU, timeouts, etc.)
-    gpu: str = "A10G"
+    gpu: str = "A10"
     gpu_count: int = 1
     cpu: int = 4
     memory: int = 16384
@@ -2046,7 +2046,7 @@ async def finetune(
     batch_size: int = 4,
     learning_rate: float = 2e-4,
     # Remote backend configuration (GPU, timeouts, etc.)
-    gpu: str = "A10G",  # T4, A10G, A100-40GB, A100-80GB, H100
+    gpu: str = "A10",  # T4, A10, A100-40GB, A100-80GB, H100
     gpu_count: int = 1,
     cpu: int = 4,
     memory: int = 16384,
@@ -2087,7 +2087,7 @@ async def finetune(
         base_model: Base model name
         backend: "local" (local GPU/CPU) or "remote" (cloud GPU)
         backend_provider: Remote provider when backend="remote" (modal, sagemaker, azure_ml, etc.)
-        gpu: GPU type for remote backend (T4, A10G, A100-40GB, etc.)
+        gpu: GPU type for remote backend (T4, A10, A100-40GB, etc.)
         multi_turn: Enable multi-turn conversation fine-tuning (bypasses method selection)
         min_turns_per_session: Minimum conversation turns to include a trajectory
         system_prompt: System prompt prepended to each ChatML conversation

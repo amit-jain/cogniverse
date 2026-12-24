@@ -52,7 +52,7 @@ volume = modal.Volume.from_name("finetuning-models", create_if_missing=True)
 
 @app.function(
     image=image,
-    gpu="A10G",  # Can be overridden: T4, A10G, A100-40GB, A100-80GB, H100
+    gpu="A10",  # Can be overridden: T4, A10, A100-40GB, A100-80GB, H100
     cpu=4,
     memory=16384,
     timeout=3600,  # 1 hour
@@ -176,7 +176,7 @@ def train_sft_remote(
 
 @app.function(
     image=image,
-    gpu="A10G",
+    gpu="A10",
     cpu=4,
     memory=16384,
     timeout=3600,
@@ -306,7 +306,7 @@ def train_dpo_remote(
 
 @app.function(
     image=image,
-    gpu="A10G",
+    gpu="A10",
     cpu=4,
     memory=16384,
     timeout=3600,

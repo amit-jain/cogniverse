@@ -377,7 +377,7 @@ async def test_stale_reload_overlay_rejects_original_when_replacement_is_returne
             "original_item_id": original.item_id,
         },
     )
-    orch.approval_agent.apply_decision = AsyncMock(return_value=replacement)
+    orch.approval_agent.apply_decisions = AsyncMock(return_value=[replacement])
     orch.approval_agent.storage = SimpleNamespace(
         tenant_id="acme:acme",
         get_batch=AsyncMock(return_value=stale_batch),
@@ -418,7 +418,7 @@ async def test_decision_storage_failure_leaves_workflow_awaiting_same_batch():
     await _run(orch)
     batch = orch.state_machine.context["current_batch"]
     item = batch.pending_review[0]
-    orch.approval_agent.apply_decision = AsyncMock(
+    orch.approval_agent.apply_decisions = AsyncMock(
         side_effect=ConnectionError("Phoenix decision write interrupted")
     )
 

@@ -371,7 +371,7 @@ cluster. `modal token new` writes `~/.modal.toml`; `MODAL_TOKEN_ID` /
 
 - [Kubernetes Deployment Guide](kubernetes-deployment.md) - K8s/K3s/Helm deployment
 
-- [Istio Service Mesh Guide](istio-service-mesh.md) - Service mesh with mTLS, Phoenix tracing, DNS-based multi-cluster
+- [Istio Service Mesh Guide](istio-service-mesh.md) - Service mesh with mTLS, Phoenix tracing, multi-cluster routing by tenant
 
 - [Argo Workflows Guide](argo-workflows.md) - Batch processing workflows
 

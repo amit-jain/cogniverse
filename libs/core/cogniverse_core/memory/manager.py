@@ -1780,11 +1780,13 @@ class Mem0MemoryManager:
         # before this optimization too.
         deleted_by_kind: Dict[str, int] = {}
         result = self.memory.get_all(
-            user_id=self._storage_tenant_id, filters={"session_id": session_id}
+            user_id=self._storage_tenant_id,
+            filters={"session_id": session_id},
+            limit=None,
         )
         memories = result.get("results", []) if isinstance(result, dict) else result
         if not memories:
-            result = self.memory.get_all(user_id=self._storage_tenant_id)
+            result = self.memory.get_all(user_id=self._storage_tenant_id, limit=None)
             memories = result.get("results", []) if isinstance(result, dict) else result
             if any(
                 self._read_metadata(m).get("session_id") == session_id
@@ -1934,10 +1936,10 @@ class Mem0MemoryManager:
         """admin restore: clear the archived flag on a soft-deleted memory.
 
         Returns True when the flag was cleared; False when the memory
-        wasn't found or wasn't archived. Callers (the admin endpoint)
-        translate False into a 404/409 as appropriate. Reads and rewrites
-        the primary inside the write lease, so it cannot revert a leased
-        update or archive with a stale copy.
+        wasn't found or wasn't archived. Raises RuntimeError when the store
+        cannot be read or written. Reads and rewrites the primary inside the
+        write lease, so it cannot revert a leased update or archive with a
+        stale copy.
         """
         if not self.memory:
             return False
@@ -1948,10 +1950,12 @@ class Mem0MemoryManager:
 
     def _restore_archived_memory(self, memory_id: str) -> bool:
         try:
-            blob = self.memory.get_all(user_id=self._storage_tenant_id)
+            blob = self.memory.get_all(user_id=self._storage_tenant_id, limit=None)
         except Exception as exc:
-            logger.warning("restore: get_all failed: %s", exc)
-            return False
+            raise RuntimeError(
+                f"Failed to restore memory {memory_id} for tenant "
+                f"{self._storage_tenant_id}: the read failed: {exc}"
+            ) from exc
         rows = blob.get("results", []) if isinstance(blob, dict) else (blob or [])
         target = next((r for r in rows if str(r.get("id")) == memory_id), None)
         if target is None:
@@ -1967,8 +1971,10 @@ class Mem0MemoryManager:
         try:
             self._flip_metadata_no_reembed(memory_id, existing_data, meta)
         except Exception as exc:
-            logger.warning("restore: update failed for %s: %s", memory_id, exc)
-            return False
+            raise RuntimeError(
+                f"Failed to restore memory {memory_id} for tenant "
+                f"{self._storage_tenant_id}: the write failed: {exc}"
+            ) from exc
         logger.info(
             "Restored archived memory %s for tenant %s",
             memory_id,

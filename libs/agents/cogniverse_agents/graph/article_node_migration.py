@@ -652,8 +652,9 @@ class _TenantMigration:
         return {fields["doc_id"]: fields for fields in rows}
 
     def _query_all(self, yql: str) -> List[Dict[str, Any]]:
-        """Every hit of ``yql``, paged; raises unless the pages add up to
-        the query's total, so a partial read never passes for a whole one."""
+        """Every hit of ``yql``, paged; raises unless Vespa searched every
+        document and the pages add up to the query's total, so a partial read
+        never passes for a whole one."""
         hits: Dict[str, Dict[str, Any]] = {}
         offset = 0
         while True:
@@ -675,7 +676,7 @@ class _TenantMigration:
                     f"{resp.text[:300]}"
                 )
             body = resp.json()
-            page = vespa_search_children(body)
+            page = vespa_search_children(body, whole=True)
             for hit in page:
                 hits[hit["id"]] = hit
             total = body.get("root", {}).get("fields", {}).get("totalCount", 0)
