@@ -607,6 +607,7 @@ schema_name = schema_manager.get_tenant_schema_name(
 
 **Usage**:
 ```python
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend  # Implementation layer
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -620,6 +621,7 @@ backend = VespaSearchBackend(
     config=backend_config,        # carries url/port/profiles
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # tenant_id and type are REQUIRED in query_dict; search() raises if either is missing.

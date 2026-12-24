@@ -19,11 +19,11 @@ This guide covers verified, implemented deployment patterns:
 
 ### Runtime and Agents
 The deployed system runs a single **Runtime** process (port 8000) that
-exposes REST + an in-process A2A JSON-RPC server (`/a2a`). All **23**
-agent classes registered in `configs/config.json` `agents.*` (14
-enabled by default, 9 knowledge/federation agents shipped disabled —
-see the full roster table below) are DSPy-based classes registered
-with an in-process `AgentRegistry` and dispatched directly by the
+exposes REST + an in-process A2A JSON-RPC server (`/a2a`). All **25**
+agents registered in `configs/config.json` `agents.*` (17 enabled by
+default, 8 knowledge/federation agents shipped disabled — see the full
+roster table below) are registered with an in-process `AgentRegistry`
+and dispatched directly by the
 Runtime — they are not separate deployments or A2A services on their
 own ports. `gateway_agent` and `orchestrator_agent` together form the
 routing entry point that plans and hands off to the specialized agents.
@@ -126,8 +126,8 @@ federation agents.
 | `search_agent` | yes | Multi-modal retrieval agent that searches Vespa across video/image/text/audio/document modalities with DSPy query rewriting and RRF ensemble fusion. |
 | `code_search_agent` | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance. |
 | `wiki_search_agent` | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance. |
-| `image_search_agent` | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes and image-to-image lookup. |
-| `document_agent` | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection. |
+| `image_search_agent` | yes | Image search on the tenant's photo profile (`image_embeddinggemma2_sv` under the GPU overlays, or multi-vector `image_colpali_mv`), with `semantic` and `hybrid` modes and image-to-image lookup. |
+| `document_agent` | yes | Dual-strategy document search over the tenant's page profile (pages as images) and text profile, with a `visual`, `text`, `hybrid` or keyword-based `auto` strategy. |
 | `text_analysis_agent` | yes | Runtime-configurable DSPy text analysis agent (sentiment/summary/entities) with per-tenant persisted config and its own FastAPI `/analyze` endpoint. |
 | `audio_analysis_agent` | yes | Whisper transcription + Vespa audio search agent supporting transcript (BM25), acoustic (CLAP nearest-neighbor), and hybrid modes. |
 
@@ -415,7 +415,7 @@ curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   -d '{"tenant_id": "acme:production"}'
 
 # Deploy a profile's content schema for that tenant
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -sfX POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "force": false}'
 ```
@@ -492,32 +492,28 @@ for tenant_id in tenants:
 ```bash
 # Production: loop tenant × profile against the runtime admin API
 # (same pattern as the Helm init job):
-RUNTIME_URL="http://localhost:8080"
+RUNTIME_URL="http://localhost:28000"
 for tenant in acme:production globex:staging; do
   curl -sfX POST "$RUNTIME_URL/admin/tenants" \
     -H 'Content-Type: application/json' \
     -d "{\"tenant_id\": \"$tenant\"}"
   # Add every content profile the tenant needs, e.g.:
-  #   video_colpali_smol500_mv_frame image_colpali_mv document_text_embeddinggemma2_sv
-  for profile in video_colpali_smol500_mv_frame; do
+  #   video_embeddinggemma2_sv_chunk_30s image_embeddinggemma2_sv document_text_embeddinggemma2_sv
+  for profile in video_embeddinggemma2_sv_chunk_30s; do
     curl -sfX POST "$RUNTIME_URL/admin/profiles/$profile/deploy" \
       -H 'Content-Type: application/json' \
       -d "{\"tenant_id\": \"$tenant\"}"
   done
 done
-
-# Dev: single-schema JSON deploy from the filesystem
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
 ```
 
-**Note:** The runtime admin API is the production path and the only
-route that preserves peer-tenant schemas through redeploys.
-`deploy_json_schema.py` is kept for single-schema dev iteration.
+**Note:** Deploy through the runtime admin API, which preserves peer-tenant
+schemas through redeploys. A failed profile deploy answers 200 with
+`"deployment_status": "failed"`, so check that field.
 
 ### Available Schemas
 
-The `configs/schemas/` directory (19 files) breaks down into three
+The `configs/schemas/` directory (26 files) breaks down into three
 categories:
 
 - **Content/profile schemas** — one per `configs/config.json`
@@ -532,10 +528,6 @@ categories:
   `tenant_metadata_schema.json`, `config_metadata_schema.json`,
   `adapter_registry_schema.json`. Never tenant-suffixed; one instance
   serves the whole cluster.
-
-`ranking_strategies.json` is not a Vespa schema — it is a
-schema-name-keyed map of ranking-profile definitions consumed by the
-backend at query time.
 
 The schema names inside the schema JSON files do not include the
 `_schema.json` suffix.
@@ -552,6 +544,8 @@ The schema names inside the schema JSON files do not include the
 | `audio_clap_embeddinggemma2_schema.json` | `audio_clap_embeddinggemma2` | `audio_clap_embeddinggemma2` | laion/clap-htsat-unfused, google/embeddinggemma-2 | 512 dense + 768 dense | `_<tenant_id>` |
 | `audio_embeddinggemma2_schema.json` | `audio_embeddinggemma2` | `audio_embeddinggemma2` | google/embeddinggemma-2 | 768 dense | `_<tenant_id>` |
 | `document_text_embeddinggemma2_sv_schema.json` | `document_text_embeddinggemma2_sv` | `document_text_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
+| `document_pplx_page_mv_schema.json` | `document_pplx_page_mv` | `document_pplx_page_mv` | perplexity-ai/pplx-embed-v2-context-0.6b | 1024 sign bits (128 bytes) per band | `_<tenant_id>` |
+| `document_embeddinggemma2_sv_schema.json` | `document_embeddinggemma2_sv` | `document_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
 | `document_text_schema.json` | `document_text` | `document_text_semantic` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
 | `document_text_pplx_schema.json` | `document_text_pplx` | `document_text_pplx` | perplexity-ai/pplx-embed-v1-0.6b | 1024 8-bit values | `_<tenant_id>` |
 | `document_visual_schema.json` | `document_visual` | `document_visual_colpali` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
@@ -570,11 +564,11 @@ Knowledge/memory schemas (tenant-suffixed, bootstrap-deployed — no
 | `wiki_pages_schema.json` | `wiki_pages` | `main.py` tenant bootstrap |
 
 **Example:** For tenant `acme_corp`, content-schema deployment produces
-`video_colpali_smol500_mv_frame_acme_corp`,
-`image_colpali_mv_acme_corp`, `document_text_acme_corp`, and so on for
+`video_embeddinggemma2_sv_chunk_30s_acme_corp_acme_corp`,
+`image_embeddinggemma2_sv_acme_corp_acme_corp`, `document_pplx_page_mv_acme_corp_acme_corp`, and so on for
 every profile deployed for that tenant; bootstrap deployment produces
-`agent_memories_acme_corp`, `knowledge_graph_acme_corp`,
-`provenance_acme_corp`, and `wiki_pages_acme_corp`.
+`agent_memories_acme_corp_acme_corp`, `knowledge_graph_acme_corp_acme_corp`,
+`provenance_acme_corp_acme_corp`, and `wiki_pages_acme_corp_acme_corp`.
 
 Each tenant gets completely isolated schemas with their own documents and indexes.
 
@@ -591,8 +585,8 @@ open http://localhost:6006
 # View tenant-specific traces (each tenant has isolated project)
 # Project names follow "cogniverse-{tenant_id}" (TelemetryConfig
 # .get_project_name; there is no "default" tenant/project):
-#   - cogniverse-acme_corp
-#   - cogniverse-globex_inc
+#   - cogniverse-acme_corp:acme_corp
+#   - cogniverse-globex_inc:globex_inc
 ```
 
 ### Phoenix Telemetry Integration
@@ -624,9 +618,9 @@ Phoenix telemetry is automatically enabled with **per-tenant project isolation**
 **Example Span Attributes:**
 ```json
 {
-  "tenant_id": "acme_corp",
-  "schema_name": "video_colpali_smol500_mv_frame_acme_corp",
-  "phoenix_project": "cogniverse-acme_corp",
+  "tenant_id": "acme_corp:acme_corp",
+  "schema_name": "video_embeddinggemma2_sv_chunk_30s_acme_corp_acme_corp",
+  "phoenix_project": "cogniverse-acme_corp:acme_corp",
   "query": "machine learning tutorial",
   "agent_type": "search"
 }
@@ -731,4 +725,4 @@ done
 - [Istio Service Mesh](istio-service-mesh.md) - Production service mesh with mTLS and Phoenix tracing
 - [SDK Architecture](../architecture/sdk-architecture.md) - SDK package structure
 - [Performance & Monitoring](performance-monitoring.md) - Performance targets and monitoring
-- [Modal Deployment](../modal/deployment_guide.md) - Serverless GPU deployment
+- [Modal-hosted services](models-and-inference.md#modal-hosted-services-inferencesvcexternalurl) - Serverless GPU serving

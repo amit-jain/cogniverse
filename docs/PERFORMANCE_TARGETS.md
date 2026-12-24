@@ -71,7 +71,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 |-------|--------------|------------|-------------|
 | **Frame Extraction** | < 5s | < 30s | < 4 min |
 | **Transcription** | < 10s | < 60s | < 8 min |
-| **ColPali Embedding** | < 3s | < 20s | < 3 min |
+| **Embedding** | < 3s | < 20s | < 3 min |
 | **Backend Ingestion** | < 2s | < 10s | < 90s |
 
 ### Embedding Model Performance
@@ -79,7 +79,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 |-------|------------|----------------|--------|
 | **ColPali** (frame-based, `TomoroAI/tomoro-colqwen3-embed-4b`) | Patch-based (1024 patches × 320D) | < 100ms/frame | 2GB |
 | **ColQwen2** (chunk-based, 30s chunks, `TomoroAI/tomoro-colqwen3-embed-4b` weights) | Patch-based (1024 patches × 320D) | < 150ms/frame | 4GB |
-| **EmbeddingGemma 2** (single-vector, 6s chunks of 1 fps frames plus audio, `google/embeddinggemma-2`) | 768 | — | — |
+| **EmbeddingGemma 2** (single-vector, 6s or 30s chunks of 1 fps frames plus audio, `google/embeddinggemma-2`) | 768 | — | — |
 
 > **Source**: `configs/config.json` → `video_colpali_smol500_mv_frame`,
 > `video_colqwen_omni_mv_chunk_30s`, `video_embeddinggemma2_sv_chunk_6s`
@@ -119,7 +119,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 | **GEPA** | < 45 min | 12GB | 50-150 iterations |
 | **SIMBA** | < 30 min | 8GB | 30-80 iterations |
 
-> **Note**: Available optimizers include: BootstrapFewShot, LabeledFewShot, BootstrapFewShotWithRandomSearch, COPRO, MIPROv2 (via `libs/core/cogniverse_core/common/dspy_module_registry.py`), plus GEPA and SIMBA (configured via `libs/foundation/cogniverse_foundation/config/agent_config.py`).
+> **Note**: Agent configs can select BootstrapFewShot, LabeledFewShot, BootstrapFewShotWithRandomSearch, COPRO or MIPROv2 (`DSPyOptimizerRegistry` in `libs/foundation/cogniverse_foundation/common/dspy_module_registry.py`). GEPA runs inside the optimization CLI.
 
 ### Query Enhancement Performance
 | Component | Training Time | Memory | Description |
@@ -213,11 +213,13 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 | **Network I/O** | < 50MB/s | < 200MB/s | < 500MB/s |
 
 ### Container Resources
+`charts/cogniverse/values.yaml` defaults:
+
 | Service | CPU Request / Limit | Memory Request / Limit | Replicas |
 |---------|---------------------|-------------------------|----------|
-| **runtime** (all 25 agents, unified deployment) | 2 / 4 cores | 4Gi / 8Gi | 2 (autoscales 2–10) |
-| **vespa** | 4 / 8 cores | 8Gi / 20Gi | 1 |
-| **phoenix** | 1 / 2 cores | 2Gi / 4Gi | 1 |
+| **runtime** (all 25 agents, unified deployment) | 2 / 4 cores | 3Gi / 3Gi | 2 (autoscales 2–10) |
+| **vespa** | 4 / 8 cores | 13.5Gi / 13.5Gi | 1 |
+| **phoenix** | 1 / 2 cores | 3Gi / 3Gi | 1 |
 
 > **Source**: `charts/cogniverse/values.yaml` → `runtime.resources`,
 > `runtime.replicaCount`/`runtime.autoscaling`, `vespa.resources`/`vespa.replicaCount`,

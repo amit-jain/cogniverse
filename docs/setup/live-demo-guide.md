@@ -13,10 +13,6 @@ A hands-on companion to [Intelligent Query Routing](../architecture/intelligent-
 git clone <repo-url> && cd cogniverse
 uv sync
 
-# Environment variables
-export ROUTER_OPTIMIZER_TEACHER_KEY=...   # for DSPy teacher model (any LiteLLM-supported provider)
-export ANNOTATION_API_KEY=...             # for LLM auto-annotator (optional)
-
 # Every `cogniverse index` / `cogniverse code` / `cogniverse graph` command needs a
 # tenant — pass `--tenant <id>` per-command, or export it once here:
 export COGNIVERSE_TENANT_ID=acme:production
@@ -129,8 +125,8 @@ curl -X POST "$RUNTIME_URL/admin/tenants" \
     "tenant_id": "acme:production",
     "created_by": "admin",
     "base_schemas": [
-      "video_colpali_smol500_mv_frame",
-      "video_embeddinggemma2_sv_chunk_6s"
+      "video_embeddinggemma2_sv_chunk_6s",
+      "video_embeddinggemma2_sv_chunk_30s"
     ]
   }'
 ```
@@ -143,8 +139,8 @@ the live Vespa schema is each of these suffixed with `_{org_id}_{tenant_name}`):
   "org_id": "acme",
   "tenant_name": "production",
   "schemas_deployed": [
-    "video_colpali_smol500_mv_frame",
-    "video_embeddinggemma2_sv_chunk_6s"
+    "video_embeddinggemma2_sv_chunk_6s",
+    "video_embeddinggemma2_sv_chunk_30s"
   ],
   "status": "active",
   "created_at": 1736938200000
@@ -152,7 +148,7 @@ the live Vespa schema is each of these suffixed with `_{org_id}_{tenant_name}`):
 ```
 
 **Schema naming convention**: `{base_schema}_{org_id}_{tenant_name}` (e.g.
-`video_colpali_smol500_mv_frame_acme_production` — the actual Vespa schema
+`video_embeddinggemma2_sv_chunk_6s_acme_production` — the actual Vespa schema
 name; `GET /admin/profiles/{profile}?tenant_id=...` or the
 `/admin/profiles/{profile}/deploy` response's `tenant_schema_name` field
 returns it directly).
@@ -175,19 +171,16 @@ path:
 RUNTIME_URL=http://localhost:28000
 
 # Deploy a profile's content schema for a tenant
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -sfX POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_6s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "force": false}'
 
 # Multiple profiles for the same tenant
-for profile in video_colpali_smol500_mv_frame video_embeddinggemma2_sv_chunk_6s; do
+for profile in video_embeddinggemma2_sv_chunk_6s video_embeddinggemma2_sv_chunk_30s; do
   curl -sfX POST "$RUNTIME_URL/admin/profiles/$profile/deploy" \
     -H 'Content-Type: application/json' \
     -d '{"tenant_id": "acme:production"}'
 done
-
-# Single-schema dev deploy from a JSON file
-uv run python scripts/deploy_json_schema.py configs/schemas/video_colpali_smol500_mv_frame_schema.json
 ```
 
 **Alternative: standalone tenant-manager (no Runtime image needed).**
@@ -208,7 +201,7 @@ curl -X POST http://localhost:9000/admin/tenants \
 
 | Profile | Model | Embedding Dims | Strategy | Chunk Size |
 |---------|-------|---------------|----------|------------|
-| `video_colpali_smol500_mv_frame` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Frame-based | per-frame |
+| `video_colpali_smol500_mv_frame` | Tomoro ColQwen3 (off by default) | 320d (multi-vector, 1024 patches) | Frame-based | per-frame |
 | `video_colqwen_omni_mv_chunk_30s` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Chunk-based | 30s |
 | `video_embeddinggemma2_sv_chunk_6s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768d (single-vector) | Chunk-based, 1 fps frames plus audio | 6s |
 | `video_embeddinggemma2_sv_chunk_30s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768 sign bits (single-vector, 96 bytes) | Chunk-based, 1 fps frames | 30s |
@@ -252,6 +245,7 @@ Each profile defines its own keyframe extraction strategy, embedding model, and 
 ### Ingestion Commands
 
 `--tenant-id` is required — there is no default tenant; register one first via [Bootstrap](#3-bootstrap-tenant-schema-setup).
+The 6s profile needs `vllm_omni_embed`, `vllm_asr` and `clap_embed`; the 30s profile also needs the pro model, which the ROCm and CUDA overlays serve.
 
 ```bash
 # Single profile — quick test
@@ -259,23 +253,22 @@ uv run python scripts/run_ingestion.py \
   --tenant-id acme:production \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame
+  --profile video_embeddinggemma2_sv_chunk_6s
 
 # Multi-profile — compare retrieval approaches
 uv run python scripts/run_ingestion.py \
   --tenant-id acme:production \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
-           video_colqwen_omni_mv_chunk_30s \
-           video_embeddinggemma2_sv_chunk_6s
+  --profile video_embeddinggemma2_sv_chunk_6s \
+           video_embeddinggemma2_sv_chunk_30s
 
 # Test mode — limited frames for faster iteration
 uv run python scripts/run_ingestion.py \
   --tenant-id acme:production \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
+  --profile video_embeddinggemma2_sv_chunk_6s \
   --test-mode --max-frames 1
 ```
 
@@ -333,11 +326,11 @@ The golden dataset (`sample_videos_retrieval_queries.json`) contains queries mat
 ```bash
 # Single profile, default strategy
 uv run python tests/comprehensive_video_query_test_v2.py \
-  --profiles video_colpali_smol500_mv_frame
+  --profiles video_embeddinggemma2_sv_chunk_6s
 
 # Multi-profile comparison across strategies
 uv run python tests/comprehensive_video_query_test_v2.py \
-  --profiles video_embeddinggemma2_sv_chunk_6s video_colpali_smol500_mv_frame \
+  --profiles video_embeddinggemma2_sv_chunk_6s video_embeddinggemma2_sv_chunk_30s \
   --test-multiple-strategies
 ```
 
@@ -437,8 +430,8 @@ in-process inside the unified Runtime and share port 8000 internally
 | `search_agent` | 8002 | Multi-modal Vespa retrieval with DSPy query rewriting and RRF ensemble fusion |
 | `code_search_agent` | 8002 | Code search over the tenant's code files (`SearchAgent`) |
 | `wiki_search_agent` | 8002 | Wiki search over the tenant's wiki pages (`SearchAgent`) |
-| `image_search_agent` | 8006 | ColPali multi-vector image similarity search, semantic/hybrid modes |
-| `document_agent` | 8008 | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
+| `image_search_agent` | 8006 | Image search on the tenant's photo profile, `semantic` or `hybrid`, with image-to-image lookup |
+| `document_agent` | 8008 | Document search over page and text profiles: `visual`, `text`, `hybrid` or `auto` |
 | `text_analysis_agent` | 8003 | Runtime-configurable DSPy sentiment/summary/entity analysis |
 | `audio_analysis_agent` | 8007 | Whisper transcription plus transcript/acoustic/hybrid Vespa audio search |
 
@@ -506,28 +499,30 @@ After running queries, open Phoenix at `http://localhost:26006`:
 
 ### Run Experiments
 
+`--dataset-path` takes a CSV with `query`, `expected_videos` and `category` columns.
+
 ```bash
 # Basic evaluation with quality metrics
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:production \
-  --dataset-path data/testset/evaluation/sample_videos_retrieval_queries.json \
+  --dataset-path <queries.csv> \
   --dataset-name golden_eval_v1 \
-  --profiles video_colpali_smol500_mv_frame
+  --profiles video_embeddinggemma2_sv_chunk_6s
 
 # All strategies for a profile
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:production \
-  --dataset-path data/testset/evaluation/sample_videos_retrieval_queries.json \
+  --dataset-path <queries.csv> \
   --dataset-name golden_eval_v1 \
-  --profiles video_colpali_smol500_mv_frame \
+  --profiles video_embeddinggemma2_sv_chunk_6s \
   --all-strategies
 
 # With LLM-based evaluators
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:production \
-  --dataset-path data/testset/evaluation/sample_videos_retrieval_queries.json \
+  --dataset-path <queries.csv> \
   --dataset-name golden_eval_v1 \
-  --profiles video_colpali_smol500_mv_frame \
+  --profiles video_embeddinggemma2_sv_chunk_6s \
   --llm-evaluators \
   --evaluator visual_judge
 ```
@@ -537,8 +532,8 @@ uv run python scripts/run_experiments_with_visualization.py \
 | Evaluator | What It Does | Requires |
 |-----------|-------------|----------|
 | **Quality evaluators** (default) | IR metrics: MRR, NDCG, Recall, Precision | Ground truth labels |
-| **`visual_judge`** | LLM scores visual relevance of results | `ROUTER_OPTIMIZER_TEACHER_KEY` |
-| **`llm_judge`** | LLM evaluates text answer quality | `ROUTER_OPTIMIZER_TEACHER_KEY` |
+| **`visual_judge`** | LLM scores visual relevance of results | An LLM endpoint (`--llm-base-url`, `--llm-model`) |
+| **`llm_judge`** | LLM evaluates text answer quality | An LLM endpoint (`--llm-base-url`, `--llm-model`) |
 | **`modal_visual_judge`** | GPU-accelerated visual evaluation on Modal | Modal token |
 
 ### View Results in Phoenix
@@ -617,7 +612,7 @@ The optimization CLI closes the feedback loop: evaluation reveals quality gaps �
 flowchart LR
     SPANS["<span style='color:#000'>Phoenix Spans<br/>(production traffic)</span>"]
     BUILD["<span style='color:#000'>Build DSPy<br/>Training Examples</span>"]
-    COMPILE["<span style='color:#000'>Compile Optimized<br/>Modules (SIMBA/MIPROv2)</span>"]
+    COMPILE["<span style='color:#000'>Compile Optimized<br/>Modules (BootstrapFewShot)</span>"]
     ARTIFACT["<span style='color:#000'>Save Artifact<br/>(ArtifactManager)</span>"]
     LOAD["<span style='color:#000'>Agent loads artifact<br/>at next startup</span>"]
 
@@ -639,21 +634,24 @@ flowchart LR
 | `gateway-thresholds` | GLiNER confidence thresholds | When fast-path misroutes queries |
 | `entity-extraction` | Entity extraction accuracy | When entities are missed or wrong |
 | `profile` | Profile performance ranking | After multi-profile experiments |
-| `workflow` | Full end-to-end pipeline (all modes) | Scheduled nightly optimization |
+| `workflow` | Multi-agent workflow orchestration | After the per-agent optimizers, weekly |
 | `triggered` | On-demand for specific agents | When quality monitor fires |
-| `simba` | SIMBA optimizer for routing | Alternative to MIPROv2 |
+| `simba` | Query enhancement | When rewritten queries underperform |
 | `online-routing-eval` | Scores `cogniverse.routing` spans (routing outcome + confidence calibration) | Continuous drift detection between full optimization runs |
-| `synthetic` | Generates synthetic training examples via `SyntheticDataService` for `simba`/`profile`/`workflow` | Bootstrapping training data before the first real optimization pass |
+| `synthetic` | Generates synthetic training examples via `SyntheticDataService` for review (query enhancement, profile, routing, entity extraction, router queries) | Bootstrapping training data before the first real optimization pass |
 | `rollback` | Restores an agent's active prompts/demos to a previously-snapshotted version | Undoing a bad optimization run |
 | `ab-compare` | Runs `RLMABRunner` over a Phoenix queries dataset, emits `rlm.ab_compare` spans | Comparing RLM configurations head-to-head |
 | `egress-netpol` | Generates k8s NetworkPolicy CRDs from `configs/agent_policies/` | Regenerating egress policies after an agent policy change |
 | `monthly-reports` | Usage + performance report (per-org/tenant schema counts, per-tenant span latency/error rate) | Scheduled monthly reporting |
-| `cleanup` | Purge old optimization logs | Periodic maintenance |
+| `routing` / `unified` | Routing and unified optimization | On demand |
+| `online-eval` / `llm-annotate` | Score and annotate recorded spans | Continuous |
+| `router-adapter` | Trains the router adapter on the GPU | Weekly GPU run |
+| `cleanup` | Expired memories, old logs, temp files, config versions | Periodic maintenance |
 
 ### Run Optimization
 
 ```bash
-# Full workflow — all modes in sequence
+# Workflow orchestration optimization
 python -m cogniverse_runtime.optimization_cli \
   --mode workflow --tenant-id acme:production
 
@@ -713,6 +711,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
+  --llm-base-url http://localhost:29010/v1 \
   --llm-model google/gemma-4-e4b-it \
   --once
 
@@ -722,6 +721,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
+  --llm-base-url http://localhost:29010/v1 \
   --llm-model google/gemma-4-e4b-it \
   --golden-interval 7200 \
   --live-interval 14400 \
@@ -733,6 +733,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
+  --llm-base-url http://localhost:29010/v1 \
   --llm-model google/gemma-4-e4b-it \
   --argo-url http://argo-server:2746 \
   --argo-namespace cogniverse
@@ -747,7 +748,8 @@ python -m cogniverse_runtime.quality_monitor_cli \
 | `--golden-interval` | 7200 (2h) | Seconds between golden set evaluations |
 | `--live-interval` | 14400 (4h) | Seconds between live traffic evaluations |
 | `--live-sample-count` | 20 | Spans to sample per agent for live eval |
-| `--golden-dataset-path` | `data/testset/evaluation/sample_videos_retrieval_queries.json` | Path to golden dataset |
+| `--golden-dataset-path` | *(none)* | Seeds the tenant's golden set once at startup when it has none |
+| `--llm-base-url` | *(required, no default)* | OpenAI-compatible base URL of the judge endpoint |
 | `--llm-model` | *(required, no default)* | LLM model id for judge evaluations, e.g. `google/gemma-4-e4b-it` |
 | `--once` | false | Single cycle and exit (for Argo CronWorkflows) |
 
@@ -884,10 +886,10 @@ cogniverse index ./libs --type code
 cogniverse index ./libs --type code --tenant acme:production
 
 # Index with a specific Vespa profile
-cogniverse index ./libs --type code --profile video_colpali_smol500_mv_frame
+cogniverse index ./libs --type code --profile video_embeddinggemma2_sv_chunk_6s
 ```
 
-> **Note:** Only `--type code` is currently supported. `docs` and `video` types are planned.
+> **Note:** `--type code` and `--type docs` are supported; `video` is not implemented.
 
 ### Query the Graph (CLI)
 
@@ -1142,14 +1144,14 @@ cogniverse up --messaging
 curl -X POST http://localhost:28000/admin/tenants \
   -H "Content-Type: application/json" \
   -d '{"tenant_id": "acme:production", "created_by": "admin",
-       "base_schemas": ["video_colpali_smol500_mv_frame"]}'
+       "base_schemas": ["video_embeddinggemma2_sv_chunk_6s"]}'
 
 # 3. Ingest videos
 uv run python scripts/run_ingestion.py \
   --tenant-id acme:production \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame
+  --profile video_embeddinggemma2_sv_chunk_6s
 
 # 4. Search via API
 curl -X POST http://localhost:28000/search/ \
@@ -1159,9 +1161,9 @@ curl -X POST http://localhost:28000/search/ \
 # 5. Evaluate retrieval quality
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:production \
-  --dataset-path data/testset/evaluation/sample_videos_retrieval_queries.json \
+  --dataset-path <queries.csv> \
   --dataset-name golden_eval_v1 \
-  --profiles video_colpali_smol500_mv_frame --all-strategies
+  --profiles video_embeddinggemma2_sv_chunk_6s --all-strategies
 
 # 6. Run optimization
 python -m cogniverse_runtime.optimization_cli \
@@ -1172,7 +1174,9 @@ TELEMETRY_OTLP_ENDPOINT=localhost:4317 \
 python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
-  --phoenix-url http://localhost:26006
+  --phoenix-url http://localhost:26006 \
+  --llm-base-url http://localhost:29010/v1 \
+  --llm-model google/gemma-4-e4b-it
 
 # 8. Build knowledge graph
 cogniverse index ./libs --type code --tenant acme:production

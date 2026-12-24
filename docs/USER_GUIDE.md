@@ -54,7 +54,7 @@ See the full [Platform Overview](index.md#platform-overview) for the architectur
 
 Before using Cogniverse, ensure you have:
 
-- **Python 3.12+** installed
+- **Python 3.12 or 3.13** installed
 - **16GB+ RAM** (32GB recommended for large video libraries)
 - **Docker** for the k3d cluster that runs Vespa, Phoenix and the vLLM chat model
 - **GPU** (optional but recommended for video processing)
@@ -260,7 +260,7 @@ asyncio.run(main())
 - **Entity Extraction**: Identifies people, places, concepts using GLiNER
 - **Relationship Detection**: Finds relationships between entities
 - **Query Enhancement**: Enriches queries with context
-- **Modality Detection**: Classifies query type (factual, conceptual, visual, etc.)
+- **Modality Detection**: Classifies the content the query is after (video, image, audio, document, text)
 - **Confidence Scoring**: Provides routing confidence for transparency
 
 ### 3. Multiple Embedding Models
@@ -453,6 +453,7 @@ curl -X POST http://localhost:28000/search/ \
   -d '{
     "query": "machine learning tutorial",
     "top_k": 10,
+    "profile": "video_colpali_smol500_mv_frame",
     "strategy": "hybrid_float_bm25",
     "tenant_id": "default"
   }'
@@ -679,9 +680,9 @@ Create custom profiles for specific use cases:
 ```
 
 ```bash
-# Deploy custom profile schema
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_custom_highres_frame.json
+# Deploy the custom profile's schema for the tenant
+curl -sfX POST http://localhost:28000/admin/profiles/video_custom_highres_frame/deploy \
+  -H 'Content-Type: application/json' -d '{"tenant_id": "default"}'
 
 # Ingest with custom profile
 uv run python scripts/run_ingestion.py \
@@ -704,12 +705,12 @@ python -m cogniverse_runtime.optimization_cli --mode entity-extraction --tenant-
 # Optimize profile performance
 python -m cogniverse_runtime.optimization_cli --mode profile --tenant-id default
 
-# Full optimization workflow (all modes)
+# Workflow templates and agent performance from orchestration spans
 python -m cogniverse_runtime.optimization_cli --mode workflow --tenant-id default
 
 # Triggered optimization (run when quality degrades)
 python -m cogniverse_runtime.optimization_cli --mode triggered \
-  --tenant-id default --agents search_agent,summarizer_agent \
+  --tenant-id default --agents search,summary \
   --trigger-dataset optimization-trigger-default-20260403_040000
 
 # Cleanup old logs
@@ -723,7 +724,7 @@ Available optimization modes:
 | `gateway-thresholds` | GLiNER confidence thresholds |
 | `entity-extraction` | Entity extraction accuracy |
 | `profile` | Profile performance ranking |
-| `workflow` | Full end-to-end optimization pipeline |
+| `workflow` | Workflow templates and agent performance profiles from orchestration spans |
 | `triggered` | On-demand when quality monitor fires |
 | `simba` | Query enhancement (SIMBA), from `cogniverse.query_enhancement` spans |
 | `online-routing-eval` | Scores `cogniverse.routing` spans (routing_outcome + confidence) without retraining |
@@ -733,6 +734,13 @@ Available optimization modes:
 | `egress-netpol` | Emits Kubernetes `NetworkPolicy` CRDs from per-agent policy YAMLs (no `--tenant-id`) |
 | `monthly-reports` | Generates the monthly usage + performance report (no `--tenant-id`) |
 | `cleanup` | Purge old optimization logs and expired memories (no `--tenant-id`) |
+| `routing` / `unified` | Optimizes the routing module, or the routing and workflow modules, as labelled runs |
+| `router-adapter` | Trains the tenant's router adapter |
+| `llm-annotate` | LLM labels for routing decisions that need review |
+| `online-eval` | Scores every agent type's spans with its structural evaluators |
+| `profile-ground-truth-check` | Checks the profile-selection ground truth (no `--tenant-id` needed) |
+| `pause-serving` / `resume-serving` / `serving-pause-check` | Pauses serving for a teacher run, resumes it, checks the pause (no `--tenant-id`) |
+| `hold-quality-triggers` / `release-quality-triggers` | Holds and releases the quality monitor's training triggers (no `--tenant-id`) |
 
 ### Batch Processing
 
@@ -759,9 +767,9 @@ curl -X POST http://localhost:28000/ingestion/start \
 curl http://localhost:28000/ingestion/status/{job_id}
 ```
 
-### API Authentication
+### Tenant Scoping
 
-Authentication is handled via tenant isolation. Each request includes a `tenant_id`:
+Each request includes a `tenant_id`:
 
 ```bash
 # Search with tenant ID
@@ -774,7 +782,7 @@ curl -X POST http://localhost:28000/search/ \
   }'
 ```
 
-**Note:** Tenant isolation provides logical separation of data. API key authentication is planned for future releases.
+**Note:** Tenant isolation provides logical separation of data.
 
 ### Telegram Messaging Gateway
 
@@ -827,32 +835,26 @@ flowchart TD
     BOT["<span style='color:#000'>Telegram Bot API<br/>(webhook / polling)</span>"]
     GW["<span style='color:#000'>MessagingGateway</span>"]
     CR["<span style='color:#000'>command_router<br/>parse_message()</span>"]
-    AUTH["<span style='color:#000'>InviteTokenManager<br/>claim_token()</span>"]
-    UM["<span style='color:#000'>UserTenantMapper<br/>get_tenant_id()</span>"]
-    CM["<span style='color:#000'>ConversationManager<br/>get_history() / store_turn()</span>"]
-    RC["<span style='color:#000'>RuntimeClient<br/>POST /agents/{name}/process</span>"]
+    RC["<span style='color:#000'>RuntimeClient</span>"]
+    RT["<span style='color:#000'>Runtime API<br/>invites, user-tenant mappings, conversation history</span>"]
     FMT["<span style='color:#000'>format_agent_response()<br/>chunk at 4096 chars</span>"]
 
     TG -->|"sends message"| BOT
     BOT -->|"Update"| GW
     GW --> CR
     CR -->|"ParsedCommand<br/>(agent_name, query)"| GW
-    GW --> AUTH
-    AUTH -->|"tenant_id"| UM
-    UM -->|"tenant confirmed"| GW
-    GW --> CM
-    CM -->|"conversation history"| RC
-    RC -->|"agent response"| FMT
+    GW --> RC
+    RC -->|"register / resolve / dispatch"| RT
+    RT -->|"agent response"| RC
+    RC --> FMT
     FMT -->|"chunked messages"| TG
 
     style TG fill:#81d4fa,stroke:#0288d1,color:#000
     style BOT fill:#90caf9,stroke:#1565c0,color:#000
     style GW fill:#ce93d8,stroke:#7b1fa2,color:#000
     style CR fill:#a5d6a7,stroke:#388e3c,color:#000
-    style AUTH fill:#ffcc80,stroke:#ef6c00,color:#000
-    style UM fill:#ffcc80,stroke:#ef6c00,color:#000
-    style CM fill:#b0bec5,stroke:#546e7a,color:#000
     style RC fill:#64b5f6,stroke:#1565c0,color:#000
+    style RT fill:#ce93d8,stroke:#7b1fa2,color:#000
     style FMT fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -883,23 +885,23 @@ sequenceDiagram
     USR->>BOT: /search machine learning tutorial
     BOT->>GW: Update (search command)
     GW->>GW: parse_message() → search_agent
-    GW->>MEM: ConversationManager.get_history(chat_id)
-    MEM-->>GW: prior turns
-    GW->>RT: POST /agents/search_agent/process
+    GW->>RT: POST /agents/search_agent/process<br/>(context_id = chat id)
+    RT->>MEM: ConversationStore.get_history()
+    MEM-->>RT: prior turns
+    RT->>MEM: ConversationStore.store_turn()
     RT-->>GW: {results: [...], message: "..."}
     GW->>GW: format_agent_response() → chunk at 4096 chars
     GW-->>USR: search results
-    GW->>MEM: ConversationManager.store_turn(user + assistant)
 
     USR->>BOT: what else do you have on this topic?
     BOT->>GW: Update (plain text)
     GW->>GW: parse_message() → gateway_agent
-    GW->>MEM: ConversationManager.get_history(chat_id)
-    MEM-->>GW: prior turns (multi-turn context)
-    GW->>RT: POST /agents/gateway_agent/process<br/>(with conversation_history)
+    GW->>RT: POST /agents/gateway_agent/process<br/>(context_id = chat id)
+    RT->>MEM: ConversationStore.get_history()
+    MEM-->>RT: prior turns
+    RT->>MEM: ConversationStore.store_turn()
     RT-->>GW: {message: "..."}
     GW-->>USR: routed response
-    GW->>MEM: ConversationManager.store_turn()
 ```
 
 ### Wiki Knowledge Base
@@ -1108,7 +1110,7 @@ Nine specialized agents operate on the knowledge layer:
 | `TemporalReasoningAgent` | Answers questions about knowledge change over time |
 | `CrossTenantComparisonAgent` | Compares knowledge views across tenants (org-admin scoped) |
 
-For full API details see [Core Module — Memory Management](../modules/core.md#memory-management) and [Agents Module — Knowledge Agents](../modules/agents.md#knowledge-agents).
+For full API details see [Core Module — Memory Management](modules/core.md#memory-management) and [Agents Module — Knowledge Agents](modules/agents.md#knowledge-agents).
 
 ---
 

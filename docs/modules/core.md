@@ -137,9 +137,7 @@ cogniverse_core/
 └── backends/                    # Backend abstractions (re-exports, no local classes)
 ```
 
-`config/` and `telemetry/` backward-compatibility shims (which re-exported
-`cogniverse_foundation.config` / telemetry symbols under the `cogniverse_core`
-namespace) have been removed; import directly from `cogniverse_foundation`.
+Import configuration and telemetry from `cogniverse_foundation`.
 
 ---
 
@@ -317,7 +315,7 @@ agent = MyAgent(deps=deps, config=config)
 |----------|--------|-------------|
 | `/a2a/` | POST | JSON-RPC 2.0 endpoint — methods `message/send`, `message/stream` (SSE), `tasks/get`, `tasks/cancel`, `tasks/pushNotificationConfig/*` |
 | `/a2a/.well-known/agent-card.json` | GET | Agent card per A2A spec |
-| `/a2a/.well-known/agent.json` | GET | Deprecated agent-card alias, kept for backward compatibility |
+| `/a2a/.well-known/agent.json` | GET | Deprecated agent-card alias |
 
 A2A requests are executed by `CogniverseAgentExecutor`, which dispatches through
 the runtime's `AgentDispatcher`. Separately, each agent is also reachable
@@ -753,7 +751,8 @@ load an empty registry.
 `deploy_schemas(tenant_id, base_schema_names, config=None, force=False)` writes
 all new schema intents, deploys one application package, waits once for backend
 convergence, and registers every schema. It returns full names in request order;
-already registered schemas require no activation unless `force=True`. A
+already registered schemas require no activation unless `force=True`, and
+`require_registered=True` skips a schema with no registry row. A
 registered schema whose stored definition differs from the definition the
 schema loader supplies is redeployed with the loaded one in the same package
 and its registry row replaced, keeping the row's `config` unless one is
@@ -1152,6 +1151,7 @@ QueryEncoderFactory.get_supported_profiles(config=system_config)
 | `ColPaliQueryEncoder(...)` / `ColQwenQueryEncoder(...)` | — | Thin factory functions over `ColPaliFamilyQueryEncoder` with `model_loader="colpali"`/`"colqwen"` |
 | `ClapTextQueryEncoder` | CLAP | Single-vector 512-d; remote via the `clap_embed` sidecar's `/embed/text`; text in the space of the stored acoustic embeddings |
 | `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds; `encode_image(image)` embeds a query photo (sent as PNG) for photo-to-photo search |
+| `PplxEmbedQueryEncoder` | pplx-embed | Single-vector 1024-d; remote via `pplx_embed`; built for `model_loader: pplx_embed` profiles |
 | `PplxPageQueryEncoder` | pplx-embed-v2-context | The query's 8-bit vector as a one-row matrix (`multi_vector`), so MaxSim over a page's band vectors is its best band; remote via `pplx_page_embed`; built for `model_loader: pplx_page` profiles |
 
 `QueryEncoderFactory.create_for_profile(profile, profile_config, config)` is
@@ -1367,7 +1367,7 @@ batch.approval_rate     # (auto_approved + approved) / total
 | `ReviewItem` / `ReviewDecision` / `ApprovalBatch` | Dataclasses carrying domain-specific `data` + review outcome |
 | `ConfidenceExtractor` (ABC) | `extract(data) -> float` — domain-specific confidence scoring |
 | `FeedbackHandler` (ABC) | `process_rejection(item, decision) -> Optional[ReviewItem]` — regenerate on rejection |
-| `ApprovalStorage` (ABC) | `save_batch` / `get_batch` / `update_item` / `get_pending_batches` — persistence backend |
+| `ApprovalStorage` (ABC) | `save_batch` / `get_batch` / `update_item` / `replace_item` / `get_pending_batches` — persistence backend |
 
 ---
 
@@ -1569,8 +1569,7 @@ Memories without a `subject_key` pass through unchanged — the detector
 has no way to know what they are claims *about*. Conflict sets persist
 under sentinel `agent_name="_conflict_store"` (matching the pinning
 service's sentinel-agent pattern) so they don't pollute normal-agent search
-results; a future
-`ContradictionReconciliationAgent` will consume them.
+results.
 
 ### Trust / source ranking
 
@@ -1873,7 +1872,8 @@ from cogniverse_core.memory.schema import (
 
 registry = build_default_registry()  # seeded with conversation_turn,
                                      # learned_strategy, tenant_instruction,
-                                     # external_doc, entity_fact, kg_node, kg_edge
+                                     # external_doc, entity_fact, kg_node, kg_edge,
+                                     # session_scratch, pin_record, conflict_set
 
 schema = registry.get("entity_fact")
 # Defaults are conservative when the kind is unregistered:
@@ -1983,12 +1983,6 @@ system_config = config_manager.get_system_config()
 # Tenant utility functions
 org_id, tenant_name = parse_tenant_id("acme:production")  # Returns (org_id, tenant_name)
 storage_path = get_tenant_storage_path(base_dir="data", tenant_id="acme")
-
-# Apply overrides
-tenant_config.update({
-    "max_concurrent_requests": 100,
-    "embedding_model": "colpali-v2"
-})
 ```
 
 ---
@@ -2057,34 +2051,24 @@ if __name__ == "__main__":
 
 ### Calling Between Agents
 
-Inter-agent calls are made via `httpx.AsyncClient` (not via `self.call_agent()`). The
-orchestrator dispatches to agents through `AgentDispatcher` and `CogniverseAgentExecutor`
-wired in the runtime:
+Inter-agent calls are HTTP calls made with `httpx.AsyncClient` to the endpoint
+the `AgentRegistry` holds for the agent:
 
 ```python
 import httpx
 
-class OrchestratorAgent(A2AAgent[OrchestratorInput, OrchestratorOutput, OrchestratorDeps]):
-    async def _process_impl(self, input: OrchestratorInput) -> OrchestratorOutput:
-        async with httpx.AsyncClient() as client:
-            # Call search agent /process endpoint
-            search_resp = await client.post(
-                "http://localhost:8001/process",
-                json={"query": input.query, "top_k": 10}
-            )
-            search_result = search_resp.json()
-
-            # Call summarizer agent /process endpoint
-            summary_resp = await client.post(
-                "http://localhost:8002/process",
-                json={"text": str(search_result["results"]), "max_length": 200}
-            )
-            summary_result = summary_resp.json()
-
-        return OrchestratorOutput(
-            search_results=search_result["results"],
-            summary=summary_result["summary"]
-        )
+endpoint = registry.get_agent("search_agent")
+async with httpx.AsyncClient() as client:
+    response = await client.post(
+        f"{endpoint.url}{endpoint.process_endpoint}",
+        json={
+            "agent_name": "search_agent",
+            "query": "man lifting a barbell",
+            "context": {"tenant_id": "acme"},
+        },
+        timeout=endpoint.timeout,
+    )
+    response.raise_for_status()
 ```
 
 ---
@@ -2104,7 +2088,7 @@ flowchart TB
     end
 
     subgraph CoreLayer["<span style='color:#000'>Core Layer</span>"]
-        Core["<span style='color:#000'>cogniverse-core ◄─ YOU ARE HERE<br/>AgentBase, A2AAgent, Registries, Memory, Config</span>"]
+        Core["<span style='color:#000'>cogniverse-core (this package)<br/>AgentBase, A2AAgent, Registries, Memory</span>"]
         Evaluation["<span style='color:#000'>cogniverse-evaluation</span>"]
         Telemetry["<span style='color:#000'>cogniverse-telemetry-phoenix</span>"]
     end
@@ -2209,7 +2193,7 @@ from cogniverse_core.common.cache import PipelineArtifactCache
 cache = PipelineArtifactCache(
     cache_manager,
     ttl=604800,  # 7 days
-    profile="video_colpali_mv_frame"
+    profile="video_embeddinggemma2_sv_chunk_30s"
 )
 
 # Cache keyframes
@@ -2225,6 +2209,7 @@ await cache.set_keyframes(
 metadata = await cache.get_keyframes(
     video_path="video.mp4",
     strategy="similarity",
+    threshold=0.999,
     load_images=True
 )
 ```
@@ -2314,7 +2299,8 @@ wait_for_retry_backoff(
 |--------|---------|
 | `output_manager.py` | Manage output directories and artifacts |
 | `async_bridge.py` | Run a coroutine to completion from sync code |
-| `async_polling.py` | Async polling with backoff for polled waits |
+| `async_polling.py` | Blocking backoff delay between retries |
+| `circuit_breaker.py` | Circuit breaker for calls to a failing service |
 
 ---
 
@@ -2865,7 +2851,7 @@ backend = BackendFactory.create_backend_with_dependencies(
     backend_config=backend_config,
     config_manager=config_manager,
     schema_loader=schema_loader,
-    backend_init_config={"profile": "video_colpali_mv_frame"},
+    backend_init_config={"profile": "video_embeddinggemma2_sv_chunk_30s"},
 )
 ```
 

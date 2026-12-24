@@ -5,8 +5,8 @@
 Some tenants have unusual data shapes — a legal-knowledge tenant whose
 queries always carry `jurisdiction`, an audio tenant that needs an extra
 `channel_count` field — and benefit from a variant of an agent's DSPy
-signature that exposes those fields. This change ships **Option B** from the
-plan: a small named-variant registry per agent. Tenants pick a variant
+signature that exposes those fields. A small named-variant registry per agent
+holds them. Tenants pick a variant
 via config; the artefact manager keys per `(tenant, agent, variant)`.
 
 ```python
@@ -29,7 +29,7 @@ variant_id = registry.selected_for_tenant(tenant_config, "search_agent")
 
 # Key the artefact manager dataset:
 agent_key = variant_qualified_agent_key("search_agent", variant_id)
-# default → "search_agent" (back-compat with existing datasets)
+# default → "search_agent"
 # non-default → "search_agent::variant=with_jurisdiction"
 ```
 
@@ -44,10 +44,6 @@ catch typos without breaking serving.
 | Re-register different definition (no `replace=True`) | `ValueError`. |
 | Variant id contains `:` or `/` | Sanitised in dataset key (replaced with `_`). |
 | Tenant requests an unknown variant | Falls back to `default`, logs a warning. |
-
-The dataset-key shape (`agent::variant=<id>`) is intentionally a
-suffix on the bare agent type so existing artefacts (saved before this change)
-map naturally onto the default variant — no migration needed.
 
 ## Per-tenant canary promotion
 
@@ -185,47 +181,17 @@ promotions on stable eval sets.
 The rejected runs are queryable via `load_experiments(agent_type)` so the
 QualityMonitor → Argo recompile loop has full history to reason over.
 
-## Architectural decision — the optimizer is a batch CLI, not a daemon
+## Optimizer execution model
 
-The optimizer (`optimization_cli`, compiling with `BootstrapFewShot` — scaled by
-trainset size — for query analysis / summary / detailed report / entity
-extraction / query enhancement) is **deliberately a stateless batch tool**. It
-is invoked from Argo CronWorkflows and from `QualityMonitor` trigger events; it
-is not a long-lived service. (`MIPROv2` is wired in `DSPyOptimizerRegistry` for
-any agent whose `OptimizerConfig.optimizer_type` selects it, but no batch CLI
-mode currently defaults to it — see "Optimizer Selection" below.)
+`optimization_cli` is a stateless batch program. Argo workflows run it, on a
+CronWorkflow schedule or on submission by the quality monitor, the annotation
+feedback cycle or `POST /admin/tenant/{id}/optimize`. Each run is one pod with
+its own logs and lifecycle, and Argo's UI lists the runs for a tenant.
 
-**Why this is correct (do not change without strong reason):**
-
-- **Idempotency.** A failed run leaves no half-written state. Retrying a CronWorkflow re-runs the whole compile cleanly.
-- **Observability.** Each Argo run has its own telemetry, logs, and lifecycle.
-  Argo's UI is the source of truth for "what optimization runs have happened
-  for this tenant." A daemon would have to reproduce all of that.
-- **Resource shape.** Compiles are bursty (heavy LLM use for ~minutes, then
-  idle for hours/days). Bursty workloads belong in batch schedulers, not in
-  always-on pods.
-- **Debuggability.** Each compile is a single, isolated process — no shared
-  state across runs, no race conditions between concurrent recompiles for
-  different tenants.
-- **Existing trigger paths already work.** `QualityMonitor` runs continuously
-  in the runtime sidecar, detects degradation, and submits Argo workflows.
-  This is the right shape: detect in the long-lived service, recompile in a
-  batch job.
-
-**Therefore:**
-
-- Do not replace `optimization_cli` with a daemon.
-- Do not add long-lived background recompile loops to the runtime pod.
-- New optimization triggers belong in `QualityMonitor` (live signal) or in a
-  CronWorkflow (schedule). Both submit Argo workflows that invoke the CLI.
-- Hot reload of compiled artefacts belongs in the **runtime**, not in the
-  optimizer — the dispatcher reloads artefacts on dispatch, TTL-gated for
-  the cached gateway and generic agents (see the Hot reload note above); the
-  optimizer's job ends when it has written the artefact.
-
-If you find yourself wanting a daemon, the actual gap is more likely
-*observability* (Phoenix tile, web client view) or *trigger latency* (poll
-interval, threshold tuning) — fix those, not the execution model.
+Detection is long-lived and compilation is batch: the quality monitor runs in its
+own Deployment (`<release>-quality-monitor`) and submits workflows when quality
+drops. The runtime reloads the artefacts a run writes (see the hot-reload note
+above).
 
 ### `optimization_cli` modes
 
@@ -234,15 +200,21 @@ Every `--mode` value `python -m cogniverse_runtime.optimization_cli` accepts:
 | Mode | What it does |
 |---|---|
 | `cleanup` | Daily cleanup workflow: memory + logs + temp files + config vacuum |
+| `routing` / `unified` | Run the gateway-thresholds, entity-extraction and profile steps in one pod; `unified` adds `workflow` |
+| `router-adapter` | Trains a GLiClass router adapter |
+| `llm-annotate` | Labels the tenant's unlabelled routing decisions that need review |
+| `profile-ground-truth-check` | Prints whether the tenant uploaded profile-selection ground truth |
+| `pause-serving` / `resume-serving` / `serving-pause-check` | Record, clear and read the inference services a run stops |
+| `hold-quality-triggers` / `release-quality-triggers` | Hold or release the quality monitor's triggers |
 | `monthly-reports` | Generates the monthly usage + performance report |
 | `triggered` | Compiles DSPy modules for `--agents` from a scored `--trigger-dataset`, and gives the answer writer worked examples from its recorded answers; runs `StrategyLearner` afterward |
-| `simba` | Compiles `QueryEnhancementAgent`'s module from a scored trigger dataset (name is historical — still uses `BootstrapFewShot`) |
+| `simba` | Compiles `QueryEnhancementAgent`'s module from `cogniverse.query_enhancement` spans with `BootstrapFewShot` |
 | `workflow` | Compiles orchestration workflow strategies via `WorkflowIntelligence` |
 | `gateway-thresholds` | Recalibrates `fast_path_confidence_threshold` / `gliner_threshold` from `cogniverse.gateway` spans |
 | `online-routing-eval` | Scores recent `cogniverse.routing` spans (routing outcome + confidence calibration) without compiling anything |
 | `online-eval` | Per-agent-type online span scoring: every domain-span agent (routing, query_enhancement, entity_extraction, profile_selection) scored by its evaluator-registry structural evaluators, persisted as `online_eval.*` annotations |
-| `profile` | Compiles the search-profile-selection module from spans |
-| `entity-extraction` | Compiles `EntityExtractionModule` from `cogniverse.entity_extraction` spans |
+| `profile` | Derives profile labels from ground truth (`--stage labels`), then compiles the search-profile-selection module from them |
+| `entity-extraction` | Compiles `EntityExtractionModule` from the tenant's ground truth and approved synthetic rows |
 | `rollback` | Restores a previously-snapshotted `--prompts-version`/`--demos-version` via `ArtifactManager.rollback_to_version` |
 | `egress-netpol` | Generates Kubernetes NetworkPolicy CRDs from agent policy YAMLs' declared egress |
 | `ab-compare` | Runs `RLMABRunner` over a Phoenix queries dataset, comparing two arms per query and emitting an `rlm.ab_compare` span per row |
@@ -448,11 +420,10 @@ individual agent's `OptimizerConfig.optimizer_type` select a different DSPy opti
 | `GEPA` | — | Enum value exists, no class registered — `get_optimizer_class` raises `ValueError` |
 | `SIMBA` | — | Enum value exists, no class registered — `get_optimizer_class` raises `ValueError` |
 
-`--mode simba` in `optimization_cli.py` is a *data-source* mode name (it compiles the
-`QueryEnhancementAgent`'s module from a scored trigger dataset) — it still compiles with
-the same `BootstrapFewShot`-based `_create_teleprompter()`, not a `dspy.SIMBA` optimizer.
-`GEPA`/`SIMBA` are reserved `OptimizerType` values for future work; selecting either through
-this registry today fails fast with a `ValueError` rather than silently falling back. (GEPA is
+`--mode simba` in `optimization_cli.py` compiles the
+`QueryEnhancementAgent`'s module with the same `BootstrapFewShot`-based
+`_create_teleprompter()`, not a `dspy.SIMBA` optimizer.
+Selecting `GEPA` or `SIMBA` through this registry fails with a `ValueError` rather than silently falling back. (GEPA is
 nonetheless invoked directly — bypassing this registry — by `--mode triggered`'s reflective
 recompile for all-failure agents; see the reflective-recompile note under Stage 3.)
 
@@ -461,7 +432,7 @@ recompile for all-failure agents; see the reflective-recompile note under Stage 
 Two independent mechanisms feed a teacher LM into `BootstrapFewShot`:
 
 - **Batch CLI, via `LLMConfig.teacher`.** `simba`, `profile`, and `entity-extraction` pass
-  `teacher_settings={"lm": create_dspy_lm(llm_config.resolve_teacher())}` into
+  `teacher_settings={"lm": teacher_lm_or_raise(llm_config)}` (the probed `teacher` endpoint) into
   `_create_teleprompter()`; `--mode triggered` resolves the same `llm_config.resolve_teacher()`
   once per run and threads it through `_optimize_agent(teacher_endpoint=...)` →
   `DSPyAgentPromptOptimizer.initialize_language_model(teacher_endpoint_config=...)`, which
@@ -636,8 +607,8 @@ Standard information retrieval metrics evaluated at multiple K values (1, 5, 10)
 The annotation pipeline turns low-confidence or failed agent decisions — for **every
 agent type** (search, summary, report, gateway, routing, query_enhancement,
 entity_extraction, profile_selection) — into human- and LLM-reviewed labels, persisted
-as per-agent Phoenix span annotations (`{agent_type}_annotation`; routing keeps the
-historical `routing_annotation`). It is implemented as cooperating classes in
+as per-agent Phoenix span annotations (`{agent_type}_annotation`, so routing's is
+`routing_annotation`). It is implemented as cooperating classes in
 `cogniverse_agents.routing` — `AnnotationAgent`, `LLMAutoAnnotator`, `AnnotationQueue`,
 and `AnnotationStorage` — plus two scheduled cycles in
 `cogniverse_runtime.quality_monitor_cli`:
@@ -663,7 +634,7 @@ and `AnnotationStorage` — plus two scheduled cycles in
   completed, so a telemetry outage leaves the item open for retry instead of losing the
   label, and of concurrent completions exactly one writes a label.
 
-This stays consistent with the "batch CLI, not a daemon" principle above; the worklist
+The worklist
 lives in Redis, shared by every runtime process, and is re-derivable; the labels are
 durable.
 
@@ -671,35 +642,49 @@ durable.
 
 ```mermaid
 sequenceDiagram
+    participant CYC as run_annotation_cycle
     participant PHX as Phoenix Telemetry
     participant AA as AnnotationAgent
-    participant LLM as LLMAutoAnnotator
     participant Q as AnnotationQueue
     participant HUM as Human Reviewer
-    participant ST as RoutingAnnotationStorage
+    participant ST as AnnotationStorage
 
-    AA->>PHX: get_spans(cogniverse.routing, lookback_hours)
-    PHX-->>AA: routing spans
-
-    AA->>AA: _classify_routing_outcome + _needs_annotation<br/>(confidence_threshold=0.6, very_low_confidence=0.3,<br/>boundary 0.6-0.75)
-    Note over AA: Priority: HIGH (very low confidence /<br/>failure), MEDIUM (ambiguous),<br/>LOW (edge cases)
-
-    AA->>Q: for_tenant(tenant).enqueue_batch(requests)
-    Note over Q: SLA deadline by priority:<br/>HIGH=4h, MEDIUM=24h, LOW=72h
-
-    AA->>LLM: annotate(request)  [temperature=0.3]
-    LLM-->>AA: label + confidence + reasoning +<br/>suggested_correct_agent + requires_human_review
-    Note over LLM: Labels: CORRECT_ROUTING,<br/>WRONG_ROUTING, AMBIGUOUS,<br/>INSUFFICIENT_INFO
-
-    AA->>ST: store_llm_annotation(span_id, annotation)
-
-    opt requires_human_review or low LLM confidence
-        Q->>HUM: assign(span_id, reviewer)
-        HUM-->>Q: complete(span_id)
-        Q->>ST: store_human_annotation(span_id, label, reasoning)
-        ST->>ST: approve_llm_annotation(span_id)
-    end
+    CYC->>AA: identify_spans_needing_annotation(agent_type)
+    AA->>PHX: get_spans(span name, lookback window)
+    PHX-->>AA: agent spans
+    AA-->>CYC: requests with priority
+    CYC->>ST: query_annotated_spans(window)
+    ST-->>CYC: already-annotated spans
+    CYC->>Q: POST /agents/annotations/queue/enqueue
+    HUM->>Q: assign(span_id, reviewer)
+    Note over Q: SLA deadline set on assign:<br/>HIGH=4h, MEDIUM=24h, LOW=72h
+    HUM->>Q: complete(span_id, label)
+    Q->>ST: store_human_annotation(span_id, label, reasoning)
+    ST->>PHX: add_annotation({agent_type}_annotation)
 ```
+
+Routing decisions can also be pre-labelled by an LLM and then approved or
+relabelled by a reviewer:
+
+```mermaid
+sequenceDiagram
+    participant CLI as optimization_cli (llm-annotate)
+    participant AA as AnnotationAgent
+    participant LLM as LLMAutoAnnotator
+    participant ST as AnnotationStorage
+    participant HUM as Human Reviewer
+
+    CLI->>AA: identify_spans_needing_annotation("routing")
+    AA-->>CLI: requests not yet labelled
+    CLI->>LLM: batch_annotate(max_annotations_per_batch)
+    LLM-->>CLI: label, confidence, reasoning, requires_human_review
+    CLI->>ST: store_llm_annotation(span_id, annotation)
+    HUM->>ST: approve_llm_annotation(span_id) or store_human_annotation(...)
+```
+
+The reviewer acts through
+`/admin/tenant/{tenant_id}/routing-decisions/{span_id}/approve` and `.../label`.
+A label the LLM flagged for review cannot be approved, only replaced.
 
 ### Phoenix Telemetry Span Polling
 
@@ -707,7 +692,16 @@ sequenceDiagram
 the agent type's spans (the evaluator registry supplies the span name) over
 `failure_lookback_hours` (default 24h), reads the canonical `input.value`/`output.value`
 slots (legacy `attributes.routing` as fallback), caps output at `max_annotations_per_run`
-(default 50), and prioritizes by confidence and outcome. `IntervalConfig` declares the
+(default 50). Thresholds come from `automation_rules.annotation_thresholds`:
+
+| Priority | Spans selected |
+|---|---|
+| HIGH | failure with confidence below `confidence_threshold` (0.6); any confidence below `very_low_confidence` (0.3) |
+| MEDIUM | other failures; ambiguous outcome; success with confidence below `confidence_threshold` |
+| LOW | success with confidence from `boundary_low` (0.6) to `boundary_high` (0.75) |
+
+Routing and gateway spans take their outcome from `RoutingEvaluator`; other agents'
+from the span status. `IntervalConfig` declares the
 cadences and the chart mirrors them (identity-tested in
 `tests/charts/test_annotation_cronworkflows.py`): `annotation_interval_minutes`=30 → the
 `annotation-cycle` CronWorkflow (and the sidecar's annotation loop), and
@@ -717,7 +711,9 @@ config-store state, so scheduling it densely is safe.
 
 ### LLM Auto-Annotation
 
-`LLMAutoAnnotator` pre-screens routing spans via LiteLLM before human review:
+`--mode llm-annotate` labels up to `max_annotations_per_batch` (10) unlabelled
+routing decisions per run with `LLMAutoAnnotator`, on the `llm_auto_annotator`
+endpoint through LiteLLM:
 - Examines: query content, routing decision, execution outcome
 - Produces: `label`, `confidence`, `reasoning`, `suggested_correct_agent`, `requires_human_review`
 - Uses low temperature (0.3) for consistency
@@ -725,7 +721,7 @@ config-store state, so scheduling it densely is safe.
 
 ### Annotation Storage
 
-`AnnotationStorage` (per-agent-type; `RoutingAnnotationStorage` is a back-compat alias)
+`AnnotationStorage` (per-agent-type; `RoutingAnnotationStorage` is its alias)
 persists labels into Phoenix's annotation store under `{agent_type}_annotation` and joins
 them back to spans in `query_annotated_spans`, reading span fields from the canonical
 `input.value`/`output.value` slots. `FeedbackConfig.quality_map` maps labels to the
@@ -842,6 +838,10 @@ JSON object in `output.value` on every `cogniverse.routing` span, via `record_sp
 | `output.value.generation_type` | string | Generation type (search, qa, synthesis, etc.) |
 | `output.value.fast_path_confidence_threshold` | float | Active gateway threshold this decision ran under (serving-state proof for the calibration loop) |
 | `output.value.gliner_threshold` | float | Active GLiNER gate this decision ran under |
+| `output.value.entity_extraction_failed` | bool | GLiNER did not answer for this decision |
+| `output.value.router_decision` / `router_adapter_id` / `router_probabilities` | string / string / dict | The router's source decision |
+| `output.value.steps_decision` / `steps_adapter_id` / `steps_several_probability` | string / string / float | Whether the request needs several steps |
+| `output.value.wants_decision` / `wants_adapter_id` / `wants_answer_probability` | string / string / float | Whether it asks for a written answer |
 
 `RoutingEvaluator` and `AnnotationAgent` additionally read `processing_time` and `context`
 from the same `output.value` dict defensively (`.get(..., default)`) for forward
@@ -849,20 +849,21 @@ compatibility, but no current writer populates them — outcome (`SUCCESS`/`FAIL
 is *derived* by `RoutingEvaluator._classify_routing_outcome` from downstream agent spans, not
 stored in `output.value` at write time.
 
-`RoutingAnnotationStorage` writes these onto the same span (`libs/agents/cogniverse_agents/routing/annotation_storage.py`):
+`AnnotationStorage` attaches a `{agent_type}_annotation` annotation to the same span
+(`libs/agents/cogniverse_agents/routing/annotation_storage.py`):
 
-| Span Attribute | Type | Purpose |
+| Annotation field | Type | Purpose |
 |---|---|---|
-| `annotation.label` | enum | `correct_routing` / `wrong_routing` / `ambiguous` / `insufficient_info` |
-| `annotation.confidence` | float | Annotator's confidence (1.0 for human annotations) |
-| `annotation.reasoning` | string | Why this label was chosen |
-| `annotation.annotator` | string | `"llm"`, or the human annotator id |
-| `annotation.timestamp` | string (ISO, UTC offset) | When the annotation was written |
-| `annotation.human_reviewed` | bool | Whether a human (not just the LLM) produced this annotation |
-| `annotation.requires_review` | bool | Whether the LLM flagged this for human verification |
-| `annotation.suggested_agent` | string | If `wrong_routing`: which agent should have been used |
-| `annotation.approved_by` | string | Set by `approve_llm_annotation` when a human approves an LLM label |
-| `annotation.approval_timestamp` | string (ISO, UTC offset) | When the LLM label was approved |
+| `label` | enum | `correct_routing` / `wrong_routing` / `ambiguous` / `insufficient_info` |
+| `score` | float | Annotator's confidence (1.0 for human annotations) |
+| `metadata.reasoning` | string | Why this label was chosen |
+| `metadata.annotator` | string | `"llm"`, or the human annotator id |
+| `metadata.timestamp` | string (ISO, UTC offset) | When the annotation was written |
+| `metadata.human_reviewed` | bool | Whether a human (not just the LLM) produced this annotation |
+| `metadata.requires_review` | bool | Whether the LLM flagged this for human verification |
+| `metadata.suggested_agent` | string | If `wrong_routing`: which agent should have been used |
+| `metadata.approved_by` | string | Set by `approve_llm_annotation` when a human approves an LLM label |
+| `metadata.approval_timestamp` | string (ISO, UTC offset) | When the LLM label was approved |
 
 ---
 
@@ -913,6 +914,8 @@ flowchart TD
 - **XGBoost `TrainingDecisionModel`**, once trained, then runs on every verdict (not only `OPTIMIZE` ones) and can move it either direction: override a naive `OPTIMIZE` down to `SKIP` when expected improvement is too low, or upgrade a naive `SKIP` up to `OPTIMIZE` when data volume/staleness signals warrant it. While it is untrained the threshold verdicts stand: whether there is enough data to train is each optimizer's population floor (lookback spans plus approved synthetic data), not a live-sample count.
 
 The monitor also **grows the golden set** by promoting high-scoring live queries (score ≥ 0.8) into the curated evaluation dataset.
+
+Once per `degraded_search.window_minutes` it also counts the gateway requests that ran on a fallback; a window at or above `share_threshold` with at least `min_requests` requests is logged and appended to the tenant's `quality-degraded-search-<tenant>` dataset.
 
 CLI: `python -m cogniverse_runtime.quality_monitor_cli`
 Helm: `runtime.qualityMonitor.enabled: true`
@@ -966,7 +969,7 @@ Agents retrieve strategies at inference time via `MemoryAwareMixin.get_strategie
 | **Observed confidence contract** | Data quality | Strict schema validation plus native routing/workflow confidence; unobserved generated records use the `0.0` review sentinel |
 | **HITL Approval** | Data curation | Confidence-based auto-approval with rejection/regeneration cycle |
 | **BootstrapFewShot** | Few-shot learning | Batch CLI's default optimizer for all agent types; `simba`/`profile`/`entity-extraction` scale by trainset size (<50 vs >=50 examples), `triggered` uses fixed settings |
-| **DSPyOptimizerRegistry** | Optimizer selection | Per-agent `OptimizerConfig.optimizer_type`: BootstrapFewShot, LabeledFewShot, BootstrapFewShotWithRandomSearch, COPRO, MIPROv2 wired; GEPA/SIMBA reserved (unmapped) |
+| **DSPyOptimizerRegistry** | Optimizer selection | Per-agent `OptimizerConfig.optimizer_type`: BootstrapFewShot, LabeledFewShot, BootstrapFewShotWithRandomSearch, COPRO, MIPROv2 wired; GEPA/SIMBA unmapped |
 | **Regression-Reject Gate** | Promotion safety | `ArtifactManager.promote_if_better` only writes artefacts when candidate ≥ baseline + min_improvement − tolerance; `--mode triggered` gates every compile through it with the tenant's `PromotionGate` (`optimization_improvement_threshold` capped by `optimization_gap_share` of the gap to the maximum) |
 | **Canary Promotion** | Rollout safety | Stable per-request-seed routing between active/canary versions at a configurable traffic % |
 | **Reference-Free Evaluation** | Quality assessment | Relevance, diversity, temporal coverage without ground truth |

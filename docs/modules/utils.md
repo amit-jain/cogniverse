@@ -22,6 +22,7 @@ The Utils Module provides production-ready utilities that support the entire Cog
 
 ### Key Capabilities
 - **Retry Logic**: Exponential backoff with jitter for transient failure handling
+- **Circuit Breaking**: Per-dependency fail-fast while a dependency is down
 - **Output Management**: Centralized directory structure for all output files
 - **Async Utilities**: Helpers for bridging async code from sync contexts and polled waits
 
@@ -43,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 libs/core/cogniverse_core/common/utils/
 ├── async_bridge.py                    # Run a coroutine to completion from sync code
 ├── async_polling.py                   # Production async polling utilities
+├── circuit_breaker.py                 # Per-dependency circuit breaker (see common.md)
 ├── output_manager.py                  # Output directory management
 └── retry.py                           # Retry utilities with exponential backoff
 ```
@@ -90,15 +92,20 @@ flowchart LR
     MODELS["<span style='color:#000'>Model loaders<br/>(ColPali, EmbeddingGemma 2)</span>"]
     VESPA["<span style='color:#000'>Vespa search &amp; ingestion<br/>clients</span>"]
     INGEST["<span style='color:#000'>Ingestion pipeline &amp;<br/>processors</span>"]
-    AGENTS["<span style='color:#000'>Agents<br/>(gateway, orchestrator,<br/>entity extraction, ...)</span>"]
+    AGENTS["<span style='color:#000'>Agents<br/>(gateway, orchestrator,<br/>claim extraction, ...)</span>"]
     EVAL["<span style='color:#000'>Evaluation data storage</span>"]
 
     RETRY --> MODELS
     RETRY --> VESPA
     OUT --> INGEST
-    OUT --> VESPA
+    OUT --> MODELS
     BRIDGE --> AGENTS
     POLL --> EVAL
+    BREAK["<span style='color:#000'><b>circuit_breaker.py</b><br/>CircuitBreaker, BreakerConfig</span>"]
+    BREAK --> VESPA
+    BREAK --> MODELS
+    BREAK --> PHOENIX["<span style='color:#000'>Phoenix telemetry provider</span>"]
+    BREAK --> SANDBOX["<span style='color:#000'>Runtime sandbox manager</span>"]
 
     style RETRY fill:#ffcc80,stroke:#ef6c00,color:#000
     style OUT fill:#90caf9,stroke:#1565c0,color:#000
@@ -109,6 +116,9 @@ flowchart LR
     style INGEST fill:#b0bec5,stroke:#546e7a,color:#000
     style AGENTS fill:#b0bec5,stroke:#546e7a,color:#000
     style EVAL fill:#b0bec5,stroke:#546e7a,color:#000
+    style BREAK fill:#ffcc80,stroke:#ef6c00,color:#000
+    style PHOENIX fill:#b0bec5,stroke:#546e7a,color:#000
+    style SANDBOX fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
 ---
@@ -358,7 +368,7 @@ def run_coro_blocking(coro: Any) -> Any:
 
 - Running loop on the current thread: submits `asyncio.run(coro)` to a single-worker `ThreadPoolExecutor` and blocks on `.result()`, avoiding Python's "asyncio.run() cannot be called from a running event loop" error
 
-- Used by agent sync call sites that need to invoke async ArtifactManager / telemetry APIs, e.g. `gateway_agent.py`, `orchestrator_agent.py`, `query_enhancement_agent.py`, `profile_selection_agent.py`, `entity_extraction_agent.py`, `graph/claim_extractor.py`
+- Used by sync call sites that need async APIs: `gateway_agent.py`, `orchestrator_agent.py`, `graph/claim_extractor.py`, `optimizer/artifact_manager.py`, and the single-vector ingestion processor
 
 **Source:** `libs/core/cogniverse_core/common/utils/async_bridge.py:8-26`
 
@@ -403,12 +413,21 @@ def wait_for_retry_backoff(
 
 ---
 
+### 5. Circuit Breaker (`circuit_breaker.py`)
+
+`CircuitBreaker.get(config)` returns the process-wide breaker for `config.name`. `BreakerConfig(name, failure_threshold=5, window_s=60.0, reset_timeout_s=30.0, half_open_max_calls=1, counted_exceptions=(Exception,))`: `failure_threshold` failures within `window_s` open the breaker for `reset_timeout_s`, then a trial call closes or reopens it; a threshold of 0 disables it.
+
+Run calls through `call(fn, ...)`, `await acall(fn, ...)` or the `circuit_breaker(config)` decorator. While open, a call raises `CircuitOpenError` (with `retry_after_s`) without being attempted. See [common.md](common.md) for details.
+
+---
+
 ## Usage Examples
 
 ### Example 1: Retry Logic for API Calls
 
 ```python
 from cogniverse_core.common.utils.retry import retry_with_backoff, RetryConfig
+import numpy as np
 import requests
 
 # Configure retry for HTTP errors
@@ -446,7 +465,7 @@ except requests.RequestException as e:
 
 - Attempt 5: ~8.0s delay (1.0 * 2^3 = 8.0)
 
-Total time: ~15 seconds with jitter
+Total delay: at most 15 seconds (jitter scales each delay by 0.5-1.0)
 
 ---
 
@@ -662,9 +681,9 @@ The Utils Module provides production-ready utilities that support the entire Cog
 ### Integration Points
 
 - **Model loaders** (`libs/core/cogniverse_core/common/models/model_loaders.py`): use `retry_with_backoff`/`RetryConfig` around model download and load
-- **Vespa backend** (`libs/vespa/cogniverse_vespa/search_backend.py`, `ingestion_client.py`): use `retry_with_backoff`/`RetryConfig` for query/feed retries, and `OutputManager` for artifact paths
+- **Vespa backend** (`libs/vespa/cogniverse_vespa/search_backend.py`, `ingestion_client.py`): use `retry_with_backoff`/`RetryConfig` for query/feed retries
 - **Ingestion pipeline and processors** (`libs/runtime/cogniverse_runtime/ingestion/`): use `OutputManager` for logs, processing, and export directories
-- **Agents** (`gateway_agent`, `orchestrator_agent`, `query_enhancement_agent`, `profile_selection_agent`, `entity_extraction_agent`, `graph/claim_extractor`): use `run_coro_blocking` to call async ArtifactManager/telemetry APIs from sync code
+- **Agents** (`gateway_agent`, `orchestrator_agent`, `graph/claim_extractor`, `optimizer/artifact_manager`): use `run_coro_blocking` to call async APIs from sync code
 - **Evaluation** (`libs/evaluation/cogniverse_evaluation/data/storage.py`): uses `wait_for_retry_backoff` for polled waits
 
 ---

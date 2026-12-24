@@ -11,8 +11,7 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 
 - **StatefulSets** (persistent storage): Vespa, Phoenix
 
-- **Deployments**: Runtime (with an optional in-pod `quality-monitor`
-  sidecar container), Web client, Ingestor workers (dequeue ingestion
+- **Deployments**: Runtime, an optional `quality-monitor`, Web client, Ingestor workers (dequeue ingestion
   jobs from Redis), MinIO, Redis, Semantic Router (`Envoy` +
   `vllm-sr` router), Messaging Gateway (Telegram/Slack, disabled by
   default), and one Deployment per
@@ -22,7 +21,8 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
   embeddings), `pplx_page_embed` (page-band embeddings), `gliner` (zero-shot NER), `clap_embed`
   (audio embeddings), `face_embed`, `vllm_asr` (transcription),
   `vllm_omni_embed` (EmbeddingGemma 2 text/video/audio embeddings),
-  `vllm_llm_student`, and `vllm_llm_teacher`
+  `vllm_llm_student`, `vllm_llm_pro`, `vllm_llm_teacher` and `gliclass`
+  (source router)
 
 - **LLM serving**: the chat model is served by the `vllm_llm_student`
   Deployment (enabled by default). To serve it off-cluster, set
@@ -274,7 +274,7 @@ See [Orphan reconciliation](multi-tenant-ops.md#orphan-reconciliation).
 The FastAPI lifespan waits for Vespa, bootstraps the metadata schemas,
 and blocks on deploy convergence before binding port 8000 — worst case
 ~810s on a loaded cluster. The startupProbe budget (30s initial delay +
-80 × 15s = 1230s) covers this, and the liveness probe only begins once
+300 × 15s = 4530s) covers this, and the liveness probe only begins once
 startup succeeds. `Running` + `0/1 Ready` inside that window is normal;
 deleting the pod to "unstick" it restarts convergence from zero.
 Investigate the pod logs only once the budget is exhausted and the
@@ -361,9 +361,9 @@ Argo Workflows works perfectly on K3s for local testing of batch processing work
 # Deploy with Argo Workflows
 cogniverse up
 
-# Access Argo UI locally
-kubectl port-forward -n cogniverse svc/cogniverse-argo-workflows-server 2746:2746
-open http://localhost:2746
+# Argo UI: `cogniverse up` installs Argo in the `argo` namespace and
+# port-forwards argo-server
+open https://localhost:2746
 
 # Submit a workflow (e.g., video ingestion)
 argo submit workflows/video-ingestion.yaml \
@@ -512,15 +512,15 @@ kubectl create namespace cogniverse
 # Deploy with K3s values (CPU host)
 helm install cogniverse ./charts/cogniverse \
   --namespace cogniverse \
-  --values values.k3s.yaml \
+  --values ./charts/cogniverse/values.k3s.yaml \
   --wait \
   --timeout 10m
 
 # Deploy with K3s + ROCm overlay (AMD GPU host)
 helm install cogniverse ./charts/cogniverse \
   --namespace cogniverse \
-  --values values.k3s.yaml \
-  --values values.rocm.yaml \
+  --values ./charts/cogniverse/values.k3s.yaml \
+  --values ./charts/cogniverse/values.rocm.yaml \
   --wait \
   --timeout 10m
 
@@ -603,13 +603,11 @@ services (31.5 GiB of memory limits), desktop and daemons, the e2e suite's
 own containers, the page embedder and the opt-in pylate pods that allocate from the pool without
 declaring a fraction (11.25 GiB), GLiNER (6 GiB), GLiClass (4.1 GiB), and
 page-cache slack — leaves 40.6 GiB; the enabled fractions are capped at **0.42**
-(40.32 GiB). The encoders and the pro model sum to 0.29 as shipped, 0.34 with
-DenseOn on. The teacher is on demand: a teacher run stops the pro model,
-transcription and the page embedder, and DenseOn and LateOn-Code when they are
-on. The student, the teacher and the EmbeddingGemma 2 encoder it leaves
-resident fit beside the other reservations: 119.6 GiB of the 123.46 GiB host
-as shipped, 122.9 GiB with the opt-in text models on
-(`test_a_teacher_run_fits_beside_every_service_it_does_not_pause`).
+(40.32 GiB). With Modal serving the chat models, the encoders and the pro model
+sum to 0.29 as shipped, 0.34 with DenseOn on; serving the chat models locally
+adds 0.22 for the student and 0.22 for a running teacher. The teacher is on
+demand: a teacher run stops the pro model, transcription, the page embedder and
+the ingestors, and DenseOn and LateOn-Code when they are on.
 
 Size each fraction from need, not from habit: the weights at their served
 precision plus a KV allowance for the configured `--max-model-len` x
@@ -625,13 +623,14 @@ service's rendered form escapes its parser, so a service cannot drop out of
 the budget silently.
 
 Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
-110.1 GiB with the teacher idle, sized from measured cgroup peaks (Vespa
-5.85 GiB under 12Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25
-under 2Gi, the code encoder 1.70 under 2Gi, the quality monitor 0.59 under
-1Gi). With the e2e cluster's face service and one 0.75 GiB workflow step
-that is 113.0 GiB of the 123.46 GiB node; a teacher run stops 36 GiB and
-starts 20 GiB, and a GPU run stops the same 36 GiB and runs a 5.7 GiB trainer
-in place of the workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`). Of the
+110.1 GiB with the teacher idle, sized from measured cgroup peaks (Vespa under
+13.5Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25 under 2Gi, the
+code encoder 1.70 under 2Gi, the quality monitor 0.59 under 1Gi). Serving plus
+the e2e cluster's face service and one 0.75 GiB workflow step is 113.0 GiB of
+the 123.46 GiB node. A teacher run stops 36 GiB and starts 24 GiB (101.0 GiB);
+a GPU run stops the same 36 GiB and runs a 5.7 GiB trainer in place of the
+teacher and the workflow step (81.9 GiB)
+(`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`). Of the
 opt-in text models DenseOn adds 6 GiB, LateOn 3.25 GiB and LateOn-Code 2 GiB:
 any one of them fits, all three with both chat models local do not.
 
@@ -662,8 +661,8 @@ size, before the model loads or encodes. They are never truncated to fit: a
 truncated encode would return embeddings for a subset under a success status,
 which the caller cannot distinguish from a complete result.
 
-The declared memory bound remains the pod memory limit (4Gi each), reserved
-in the budget above. Note that a Kubernetes memory limit constrains the
+The declared memory bound remains the pod memory limit (3.25Gi for LateOn and
+2Gi for LateOn-Code under `values.rocm.yaml`), reserved in the budget above. Note that a Kubernetes memory limit constrains the
 container's cgroup; pool allocations made through the amdgpu driver are not
 necessarily charged there, so treat that limit as a budgeting declaration
 rather than an enforced ceiling.
@@ -679,21 +678,17 @@ without those mounts and is CPU-only.
 Nothing above is confirmed by rendering alone. On the first deploy of these
 values, check in this order and stop at the first failure:
 
-1. **`vllm_colpali` boots at 0.18.** Highest risk: the prior 0.45 was chosen
-   because vLLM's startup free-memory guard rejects this multimodal model
-   when the fraction is too low for its transient startup profile. Failure
-   signal: the pod never reaches ready and its log carries a vLLM
-   memory-profiling error rather than a served-model line. Remedy is to
-   raise this one fraction until it boots, then re-check the budget total.
+1. **`vllm_llm_pro` loads at 0.17.** Failure signal: the pod never reaches
+   ready and its log carries a vLLM memory or KV-cache startup error.
 2. **`vllm_llm_student` loads at 0.22.** Its ~16 GiB weight figure is
    inferred, not measured. Failure signal: an out-of-memory abort during
    weight load, or a KV-cache-too-small startup error.
 3. **`vllm_asr` loads at 0.04** and serves a transcription.
-4. **Residency stays under the ceiling.** Read
+4. **Residency matches the fractions.** Read
    `/sys/class/drm/card1/device/mem_info_gtt_used` with all models ready and
-   again under sweep traffic. Expect it below the 51.84 GiB cap; sustained
-   readings above it mean a fraction is under-declared relative to what the
-   model actually takes.
+   again under sweep traffic. Sustained readings above the enabled fractions
+   of 96 GiB mean a fraction is under-declared relative to what the model
+   actually takes.
 5. **The startup chain completes inside its deadlines.** Each gated pod
    should leave Init when its predecessor turns ready, not when its pacing
    deadline elapses. Failure signal: a pod's `startup-gate` log ends with
@@ -701,16 +696,10 @@ values, check in this order and stop at the first failure:
    pacing on timeouts instead of on readiness.
 6. **The host stays responsive** during a full sweep — no
    `svm_range_restore` workers saturating CPU.
-7. **The pylate request bounds hold in practice.** Rendering proves the pods
-   carry the limits; only a run shows what they peak at. With ingest running,
-   watch each pylate pod against its 4Gi limit and watch `mem_info_gtt_used`
-   while it encodes. Failure signal: pool usage climbing with ingest batch
-   size, which means the request bounds are not translating into a memory
-   ceiling and the per-process fraction below is needed.
-8. **Whether `set_per_process_memory_fraction` is warranted.** Read
-   `torch.cuda.get_device_properties(0).total_memory` from inside a pylate
-   pod. That value is the denominator any fraction would use, and it decides
-   whether the knob can express a 4Gi ceiling at all.
+7. **The pylate request bounds hold in practice**, where a pylate service is
+   enabled. With ingest running, watch each pylate pod against its memory limit
+   and watch `mem_info_gtt_used` while it encodes. Failure signal: pool usage
+   climbing with ingest batch size.
 
 ### Model startup pacing
 

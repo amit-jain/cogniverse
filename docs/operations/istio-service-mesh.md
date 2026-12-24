@@ -78,7 +78,7 @@ kubectl get nodes
 
 - **Disk**: 40GB
 
-- **Services**: Istiod, Ingress Gateway, Egress Gateway, Prometheus, Grafana
+- **Services**: Istiod, Ingress Gateway; Egress Gateway, Prometheus and Grafana are added as shown under [Production Profile](#production-profile)
 
 **Production Profile** (enterprise scale):
 
@@ -367,7 +367,6 @@ kubectl get pods -n default
 # cogniverse-web-xxxxx-xxxxx              2/2     Running   0          1m
 # cogniverse-vespa-0                      2/2     Running   0          1m
 # cogniverse-phoenix-0                    2/2     Running   0          1m
-# cogniverse-llm-0                        2/2     Running   0          1m
 ```
 
 **Explanation of 2/2 READY:**
@@ -504,7 +503,7 @@ kubectl exec -it $(kubectl get pod -l app.kubernetes.io/component=runtime -o jso
 
 Use Istio for **zero-code multi-cluster routing** based on tenant headers.
 
-This is a pattern operators configure themselves on top of the base deployment — it is not part of the `charts/cogniverse/` Helm chart, which has no Istio `VirtualService`/`Gateway`/`DestinationRule`/`EnvoyFilter` resources. The `X-Tenant-ID` decision happens at the external load balancer (NGINX/HAProxy/Cloud LB), before traffic reaches Istio; the Istio `VirtualService` below then routes within a cluster by URI path, not by `X-Tenant-ID`. Cogniverse's own in-cluster Envoy proxy (`charts/cogniverse/files/semantic-router/envoy.yaml`) is unrelated to this pattern — it forwards every request to a single LLM upstream and uses `ext_proc` keyed on the `x-authz-user-id` header for per-user request classification, not tenant-based routing.
+This is a pattern operators configure themselves on top of the base deployment — it is not part of the `charts/cogniverse/` Helm chart, which has no Istio `VirtualService`/`Gateway`/`DestinationRule`/`EnvoyFilter` resources. The `X-Tenant-ID` decision happens at the external load balancer (NGINX/HAProxy/Cloud LB), before traffic reaches Istio; the Istio `VirtualService` below then routes within a cluster by URI path, not by `X-Tenant-ID`. Cogniverse's own in-cluster Envoy proxy (`charts/cogniverse/files/semantic-router/envoy.yaml`) is unrelated to this pattern — its `ext_proc` router picks the model each request goes to (the pro or the student upstream), identifying the caller by the `x-authz-user-id` header, not `X-Tenant-ID`.
 
 ### Architecture
 
@@ -664,10 +663,12 @@ spec:
 
 ```bash
 # Test US cluster routing (tenant_a)
-curl -H "X-Tenant-ID: tenant_a" https://api.cogniverse.com/search?q=test
+curl -X POST -H "X-Tenant-ID: tenant_a" -H "Content-Type: application/json" \
+  -d '{"query": "test", "tenant_id": "tenant_a"}' https://api.cogniverse.com/search/
 
 # Test EU cluster routing (tenant_b)
-curl -H "X-Tenant-ID: tenant_b" https://api.cogniverse.com/search?q=test
+curl -X POST -H "X-Tenant-ID: tenant_b" -H "Content-Type: application/json" \
+  -d '{"query": "test", "tenant_id": "tenant_b"}' https://api.cogniverse.com/search/
 
 # Verify in Kiali - should see traffic routing correctly
 ```

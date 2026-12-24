@@ -30,7 +30,7 @@ Key responsibilities:
 - **Telegram integration** — polling (dev) or webhook (production) mode via `python-telegram-bot`
 - **Command routing** — maps `/search`, `/summarize`, `/report`, `/research`, `/code`, `/wiki`, `/instructions`, `/memories`, `/jobs` to runtime agent names and endpoints
 - **User registration** — invite-token based onboarding, mapping a Telegram user ID to a tenant ID
-- **Conversation history** — stores and retrieves per-chat turns via Mem0 so agents get context across messages
+- **Conversation history** — sends the chat id as `context_id`; the runtime stores and loads the turns
 - **Runtime protocol adapter** — a thin async HTTP client (`RuntimeClient`) wrapping the runtime's `/agents/*/process`, `/wiki/*`, and `/admin/tenant/*` endpoints
 
 ---
@@ -81,7 +81,7 @@ MessagingGateway(
 )
 ```
 
-Registration and tenant resolution go through the runtime's HTTP API: `/start <token>` calls `POST /admin/messaging/register` and each message resolves the sender via `GET /admin/messaging/resolve` (cached positively per user for 60s). The gateway therefore registers users out of the box in the deployed chart — it needs only `RUNTIME_URL`. A runtime/backend outage during either call replies "temporarily unavailable" (a failed registration keeps the token claimed for that user, who can retry; no other user can redeem it); `tenant_id: null` from resolve is the only thing that reads as "please register". Conversation history remains optional: without `memory_manager` the gateway skips history lookup/storage.
+Registration and tenant resolution go through the runtime's HTTP API: `/start <token>` calls `POST /admin/messaging/register` and each message resolves the sender via `GET /admin/messaging/resolve` (cached positively per user for 60s). The gateway therefore registers users out of the box in the deployed chart — it needs only `RUNTIME_URL`. A runtime/backend outage during either call replies "temporarily unavailable" (a failed registration keeps the token claimed for that user, who can retry; no other user can redeem it); `tenant_id: null` from resolve is the only thing that reads as "please register".
 
 `build_app()` registers a `CommandHandler` for every slash command (`start`, `help`, and all nine command families) — the plain-text `MessageHandler` filters with `~filters.COMMAND`, so a command without its own handler would be silently dropped by Telegram dispatch. Updates process concurrently (up to 32 in parallel) so one slow agent dispatch cannot stall other chats, and a registered error handler replies "Something went wrong handling that — please try again." when a handler raises (runtime unreachable, malformed response) instead of leaving the user in silence.
 

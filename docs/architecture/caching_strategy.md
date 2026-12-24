@@ -139,6 +139,7 @@ stats = await manager.get_stats()
 - Priority-based backend selection (lower number = higher priority)
 - Automatic tier promotion on cache hits
 - Aggregated statistics across all backends
+- A tier read failure raises `CacheBackendError`, never read as a miss
 
 `CacheConfig.enable_stats` gates statistics collection: when `False`, `CacheManager`
 stops incrementing its hit/miss/set/delete counters and `get_stats()` returns
@@ -464,11 +465,11 @@ cache.clear()                               # evicts everything, invoking on_evi
 
 `capacity` must be `>= 1` (raises `ValueError` otherwise). When `set`/`get_or_set` pushes the cache over capacity, the least-recently-used entry is evicted and `on_evict(key, value)` is invoked (exceptions from `on_evict` are logged and swallowed, not propagated).
 
-**Live usages** (all class-level `TenantLRUCache` instances, one per tenant-scoped singleton):
+**Live usages** (`TenantLRUCache` instances, one per tenant-scoped singleton):
 
 | Class | Location | Caches |
 |---|---|---|
-| `TextAnalysisAgent._agent_instances` | `libs/agents/cogniverse_agents/text_analysis_agent.py` | Per-tenant agent instance (compiled DSPy module + LM config) |
+| `text_analysis_agent._agent_instances` | `libs/agents/cogniverse_agents/text_analysis_agent.py` | Per-tenant agent instance (compiled DSPy module + LM config) |
 | `Mem0MemoryManager._instances` | `libs/core/cogniverse_core/memory/manager.py` | Per-tenant memory manager singleton |
 | `BackendRegistry._backend_instances` | `libs/core/cogniverse_core/registries/backend_registry.py` | Per-(backend_name, tenant) search/ingestion backend client |
 | `EntryPointRegistry._instances` | `libs/foundation/cogniverse_foundation/registry/entry_point_registry.py` | Per-tenant instance for each entry-point-registry subclass (e.g. telemetry providers) |

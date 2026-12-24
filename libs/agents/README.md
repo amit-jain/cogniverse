@@ -1,6 +1,5 @@
 # Cogniverse Agents
 
-**Last Updated:** 2026-07-26
 **Layer:** Implementation
 **Dependencies:** cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
@@ -8,14 +7,14 @@ Agent implementations for routing, multi-modal search, and orchestration.
 
 ## Overview
 
-The Agents package sits in the **Implementation Layer**, providing concrete agent implementations that power the Cogniverse platform. It includes routing agents with DSPy optimization, multi-modal search agents (video, image, document), OrchestratorAgent for A2A orchestration, and A2A (Agent-to-Agent) protocol tools.
+The Agents package sits in the **Implementation Layer**, providing concrete agent implementations that power the Cogniverse platform. It includes routing agents with DSPy optimization, multi-modal search agents (video, image, document), and OrchestratorAgent for A2A orchestration. Every agent is described in [docs/modules/agents.md](../../docs/modules/agents.md).
 
 Agents build on the base classes from `cogniverse-core`. Search agents use
 the configured Vespa backends and query encoders from `cogniverse-vespa`.
 
 ## Package Structure
 
-```
+```text
 cogniverse_agents/
 ├── __init__.py
 ├── gateway_agent.py         # A2A gateway entry point
@@ -27,6 +26,20 @@ cogniverse_agents/
 ├── text_analysis_agent.py   # Text analysis agent
 ├── detailed_report_agent.py # Report generation
 ├── search_agent.py          # General search agent
+├── search_plan_agent.py     # Plans a several-step request's further searches
+├── cited_answer_agent.py    # Writes a cited answer from search hits
+├── answer_support.py        # Checks answer sentences against cited items
+├── query_enhancement_agent.py
+├── entity_extraction_agent.py
+├── profile_selection_agent.py
+├── coding_agent.py          # Code generation with sandboxed execution
+├── deep_research_agent.py
+├── deep_synthesis_workflow.py
+├── audit_explanation_agent.py
+├── multimodal.py            # Keyframe injection for answering agents
+├── background_memory_writes.py # Memory writes after the response
+├── workflow_types.py
+├── mixins/                  # RLMAwareMixin
 ├── memory_aware_mixin.py    # Memory integration (MemoryAwareMixin)
 ├── graph_bindable.py        # Shared knowledge-graph binding
 ├── adapter_loader.py        # Adapter (LoRA/fine-tune) loading utilities
@@ -49,17 +62,28 @@ cogniverse_agents/
 │   ├── annotation_queue.py         # UTC-aware review queue
 │   ├── annotation_storage.py       # Phoenix annotation persistence
 │   ├── llm_auto_annotator.py       # Auto-annotation
+│   ├── config.py                   # Automation-rule thresholds
+│   ├── orchestration_annotation_storage.py, orchestration_evaluator.py
+│   ├── relationship_extraction_tools.py
 │   ├── profile_performance_optimizer.py  # Profile optimization
 │   └── xgboost_meta_models.py      # XGBoost meta-models
 ├── search/                 # Search and reranking utilities
+│   ├── service.py, vespa_query.py # Search execution and Vespa query building
+│   ├── second_pass.py      # ColBERT second pass over text hits
+│   ├── temporal_query.py   # Temporal query parsing
+│   ├── rerank_service.py   # Reranking entry point
 │   ├── hybrid_reranker.py  # Hybrid reranking
 │   ├── multi_modal_reranker.py  # Multi-modal reranking
 │   ├── learned_reranker.py      # Learned reranking
-│   └── rerankers/          # Reranker implementations
+│   └── rerankers/          # Empty package
 ├── optimizer/              # DSPy optimization
 │   ├── artifact_manager.py       # Versioned telemetry artifacts
 │   ├── dspy_agent_optimizer.py  # DSPyAgentPromptOptimizer, DSPyAgentOptimizerPipeline
 │   ├── signature_variants.py    # Served signature variants
+│   ├── cited_answer_examples.py # Cited-answer training examples
+│   ├── question_bank.py         # Recorded questions for optimization
+│   ├── *_ground_truth.py        # Ground-truth builders
+│   ├── ground_truth_blob.py, entity_self_consistency.py, example_selection.py
 │   └── strategy_learner.py      # Learned strategy persistence
 ├── orchestrator/           # Orchestration utilities
 │   └── sufficient_context_signature.py
@@ -70,58 +94,36 @@ cogniverse_agents/
 
 ### Gateway Agent (`cogniverse_agents.gateway_agent`)
 
-A2A entry point that classifies incoming queries and dispatches to `orchestrator_agent`:
+A2A entry point that classifies queries without an LM call (GLiNER, plus the router service when the tenant has it on) and routes a simple query to its execution agent, a several-step one to `search_plan_agent`, and the rest to `orchestrator_agent`:
 
 **Key Classes:**
-- `GatewayAgent`: Lightweight A2A gateway; parses messages and delegates
-
-### Orchestrator Agent (`cogniverse_agents.orchestrator_agent`)
-
-Central A2A orchestration entry point with DSPy-based multi-agent planning:
-
-**Key Classes:**
-- `OrchestratorAgent`: DSPy planning + multi-agent execution coordination
+- `GatewayAgent`: query classification and route choice
 
 ### Video Search (see `cogniverse-vespa`)
 
-Multi-modal video search with ColPali and EmbeddingGemma 2 is implemented in the `cogniverse-vespa` package. From `cogniverse-agents` the following applies:
-
-**Embedding Models:**
-- **ColPali**: Document and video frame embeddings
-- **EmbeddingGemma 2**: 6-second chunk embeddings of frames and audio
-- **Smolv500-MV**: Lightweight multi-view embeddings
-
-**Features:**
-- Frame-level video search
-- Temporal understanding
-- Cross-modal text-to-video search
-- Video summarization
-- Thumbnail generation
+Video search profiles and query encoders come from `cogniverse-vespa` and `cogniverse-core`; `search_agent.py` searches them.
 
 **Profiles:**
-- `video_colpali_smol500_mv_frame`: Frame-level search
-- `video_embeddinggemma2_sv_chunk_6s`: 6-second chunk search over frames and audio
+- `video_embeddinggemma2_sv_chunk_30s` (default): described 30-second chunks over frames and audio (EmbeddingGemma 2)
+- `video_embeddinggemma2_sv_chunk_6s`: 6-second chunks over frames and audio
+- `video_colpali_smol500_mv_frame`: frame-level ColPali search, when the ColPali model is served
 
 ### Image Search Agent (`cogniverse_agents.image_search_agent`)
 
-Visual search with configured ColPali-compatible query encoders:
+Searches the tenant's photo profile (default `image_embeddinggemma2_sv`; a multi-vector ColPali profile is ranked by MaxSim):
 
 **Features:**
-- ColPali query embeddings
-- Visual similarity search
 - Text-to-image search
-- Visual reranking
+- Hybrid search (BM25 + visual similarity)
+- Image-to-image similarity search
 
 ### Document Agent (`cogniverse_agents.document_agent`)
 
-Traditional document retrieval:
+Document search over the tenant's text profile and page-image profile:
 
 **Features:**
-- BM25 text search
-- Dense vector search
-- Hybrid search (BM25 + vector)
-- Document reranking
-- Snippet extraction
+- `visual`, `text`, `hybrid` and `auto` strategies
+- ColBERT second pass over text hits, when configured
 
 ### OrchestratorAgent (`cogniverse_agents.orchestrator_agent`)
 
@@ -134,43 +136,33 @@ Central A2A entry point with DSPy-based multi-agent orchestration:
 - A2A calls to downstream agents
 - Graceful error handling and result aggregation
 
-**Use Cases:**
-- Complex multi-step workflows
-- Parallel agent execution
-- Sequential agent pipelines
-- Conditional agent routing
-
 ### Summarizer Agent (`cogniverse_agents.summarizer_agent`)
 
-Content summarization:
+Summarizes search results:
 
 **Features:**
-- Extractive summarization
-- Abstractive summarization (LLM-based)
-- Multi-document summarization
-- Key point extraction
-- Configurable summary length
+- `brief`, `comprehensive` and `bullet_points` summary types
+- Key points and a maximum summary length
+- Visual analysis of result keyframes
 
 ### Audio Analysis Agent (`cogniverse_agents.audio_analysis_agent`)
 
-Audio content analysis:
+Search over the tenant's audio profile:
 
 **Features:**
 - Speech-to-text transcription
-- Audio classification
-- Speaker diarization
-- Sentiment analysis from audio
-- Music and sound detection
+- `transcript`, `semantic`, `acoustic` and `hybrid` search modes
+- Similar-audio search from a reference file
 
 ### Detailed Report Agent (`cogniverse_agents.detailed_report_agent`)
 
 Report generation from search results:
 
 **Features:**
-- Structured report generation
-- Citation management
-- Multi-source synthesis
-- Format customization (Markdown, HTML, PDF)
+- Executive summary, detailed findings, technical details and recommendations
+- Visual analysis of result keyframes
+- Confidence assessment
+- Optional RLM synthesis
 
 ### Routing Module (`cogniverse_agents.routing`)
 
@@ -179,9 +171,9 @@ Comprehensive routing infrastructure:
 **Components:**
 - DSPy-based routing signatures (`dspy_routing_signatures.py`)
 - Relationship-based routing (`dspy_relationship_router.py`)
-- `AnnotationAgent`: Generate training annotations
+- `AnnotationAgent`: finds agent decisions that need review
 - `LLMAutoAnnotator`: Automatic annotation via LLM
-- `XGBoostMetaModels`: XGBoost-based routing models
+- `TrainingDecisionModel`, `TrainingStrategyModel`, `FusionBenefitModel`: XGBoost models
 - Profile performance optimization (`profile_performance_optimizer.py`)
 
 ### Search Module (`cogniverse_agents.search`)
@@ -247,10 +239,6 @@ In the workspace and the runtime images it comes from the root
 
 ## Usage Examples
 
-### Video Search Agent
-
-Video search is implemented in the `cogniverse-vespa` package (the backend-specific implementation layer), not in `cogniverse-agents`. Refer to `libs/vespa/README.md` for the concrete `VideoSearchAgent` and its Vespa-backed search API.
-
 ### OrchestratorAgent (Direct Use)
 
 ```python
@@ -262,7 +250,9 @@ config_manager = create_default_config_manager()
 
 # Create orchestrator with agent registry
 registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry)
+orchestrator = OrchestratorAgent(
+    deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
+)
 
 # Execute multi-agent workflow — DSPy plans the pipeline automatically
 result = await orchestrator.process(
@@ -276,15 +266,37 @@ result = await orchestrator.process(
 ### Image Search
 
 ```python
-from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDeps, ImageSearchInput
+from pathlib import Path
 
-# Initialize image search agent
-deps = ImageSearchDeps(vespa_endpoint="http://localhost:8080")
+from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDeps, ImageSearchInput
+from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager, get_config
+
+config_manager = create_default_config_manager()
+config = get_config(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
+
+deps = ImageSearchDeps(
+    tenant_id="acme:production",
+    vespa_endpoint="http://localhost:8080",
+    image_profile="image_embeddinggemma2_sv",
+    image_schema="image_embeddinggemma2_sv",
+    encoder_config=config,
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    config_manager=config_manager,
+    backend_config={
+        "url": "http://localhost",
+        "port": 8080,
+        "schema_name": "image_embeddinggemma2_sv",
+        "backend": config.get("backend"),
+    },
+)
 image_agent = ImageSearchAgent(deps=deps)
 
 # Text-to-image search via the typed process() interface
 result = await image_agent.process(ImageSearchInput(
     query="red sports car on mountain road",
+    tenant_id="acme:production",
     limit=20,
 ))
 for r in result.results:
@@ -302,7 +314,9 @@ config_manager = create_default_config_manager()
 
 # Create orchestrator with agent registry
 registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry)
+orchestrator = OrchestratorAgent(
+    deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
+)
 
 # Execute multi-agent workflow — DSPy plans the pipeline automatically
 result = await orchestrator.process(
@@ -327,7 +341,9 @@ registry = AgentRegistry(tenant_id="acme:production", config_manager=config_mana
 # Initialize orchestrator with A2A registry. Its LM resolves from config.json
 # llm_config (the orchestrator_agent override, else primary).
 deps = OrchestratorDeps(telemetry_config=TelemetryConfig())
-orchestrator = OrchestratorAgent(deps=deps, registry=registry)
+orchestrator = OrchestratorAgent(
+    deps=deps, registry=registry, config_manager=config_manager
+)
 
 # Orchestrator routes and delegates via A2A protocol
 result = await orchestrator.process(OrchestratorInput(
@@ -354,59 +370,42 @@ pipeline = DSPyAgentOptimizerPipeline()
 
 ## Multi-Modal Support
 
-The Agents package provides first-class multi-modal capabilities:
-
-### Video Search
-- **Frame-Level Search**: Search within video frames
-- **Temporal Understanding**: Time-aware retrieval
-- **Multi-View Embeddings**: Multiple embedding models
-- **Cross-Modal**: Text-to-video search
-
-### Image Search
-- **Visual Embeddings**: ColPali-compatible configured encoders
-- **Text-to-Image**: Natural language image search
-- **Image-to-Image**: Visual similarity search
-
-### Audio Analysis
-- **Speech-to-Text**: Transcription
-- **Audio Classification**: Sound detection
-- **Speaker Diarization**: Multi-speaker detection
-
-### Cross-Modal Routing
-- Automatic modality detection
-- Cross-modal query understanding
-- Modality-aware agent selection
+- **Video**: text-to-video search over chunk or frame profiles, with temporal ranges from the query
+- **Image**: text-to-image and image-to-image search
+- **Audio**: transcript, semantic and acoustic search
+- **Document**: text and page-image search
+- **Routing**: the gateway detects the modality and picks the agent
 
 ## Agent Architecture
 
 ### Hierarchy
 
-```
+```text
 AgentBase (cogniverse_core.agents.base)
     └── A2AAgent (cogniverse_core.agents.a2a_agent)
         ├── GatewayAgent
         ├── OrchestratorAgent (+ MemoryAwareMixin)
         ├── ImageSearchAgent
-        ├── DocumentAgent
+        ├── DocumentAgent (+ MemoryAwareMixin)
         ├── AudioAnalysisAgent
         ├── SummarizerAgent (+ MemoryAwareMixin)
         └── DetailedReportAgent (+ RLMAwareMixin, MemoryAwareMixin)
 
-# TextAnalysisAgent extends A2AEndpointsMixin / DynamicDSPyMixin (not A2AAgent)
+# TextAnalysisAgent is not an A2AAgent: A2AEndpointsMixin, DynamicDSPyMixin,
+# TenantAwareAgentMixin, MemoryAwareMixin and others
 ```
 
 ### A2A Protocol
 
 Agents communicate using the A2A (Agent-to-Agent) protocol:
 - **Structured Messaging**: Type-safe message passing
-- **Tool Invocation**: Agents as tools for other agents
 - **Result Aggregation**: Combine results from multiple agents
 - **Error Handling**: Graceful error propagation
 - **Context Sharing**: Shared context across agents
 
 ## Architecture Position
 
-```
+```text
 Foundation Layer:
   cogniverse-sdk → cogniverse-foundation
     ↓
@@ -461,10 +460,8 @@ evaluation and telemetry workflows in `docs/modules/evaluation.md` and
 ## Optimization
 
 ### Caching
-- Query modality caching
-- Embedding caching
-- Result caching
-- Profile selection caching
+- Keyframe images (LRU)
+- Optimization artefacts (TTL)
 
 ### Parallelization
 - Concurrent agent execution
@@ -473,8 +470,7 @@ evaluation and telemetry workflows in `docs/modules/evaluation.md` and
 
 ### Model Optimization
 - DSPy prompt optimization
-- XGBoost meta-models for routing
-- Cross-modal optimization
+- XGBoost training-decision models
 
 ## License
 

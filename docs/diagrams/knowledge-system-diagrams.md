@@ -385,7 +385,7 @@ using credentials from the `{fullname}-minio` Secret.
 flowchart TD
     Cron["<span style='color:#000'>CronWorkflow {fullname}-daily-cleanup<br/>schedule (UTC), Forbid concurrency<br/>image=runtime, args=[--mode cleanup,<br/>--log-retention-days, --memory-retention-days]</span>"]
 
-    Mem["<span style='color:#000'>1) Memory cleanup (per tenant)<br/>list_organizations_internal +<br/>list_tenants_for_org_internal<br/>for each tid:<br/>  Mem0MemoryManager(tid)<br/>  lazy_init_memory(mm, tid, cfg)<br/>  mm.cleanup_with_schema(build_default_registry())</span>"]
+    Mem["<span style='color:#000'>1) Memory cleanup (per tenant)<br/>list_organizations_internal +<br/>list_tenants_for_org_internal<br/>for each tid:<br/>  Mem0MemoryManager(tid)<br/>  lazy_init_memory(mm, tid, cfg)<br/>  mm.cleanup_with_schema(registry, pinned_ids)</span>"]
 
     Logs["<span style='color:#000'>2) Log rotation<br/>LOG_DIR (env, default /logs)<br/>_prune_aged_files(older_than_days=<br/>--log-retention-days)</span>"]
 

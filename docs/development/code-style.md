@@ -425,10 +425,8 @@ tests/
 │   ├── unit/
 │   │   ├── test_orchestrator_agent.py
 │   │   └── test_search_agent.py
-│   ├── integration/
-│   │   └── test_autonomous_agents_integration.py
-│   └── e2e/
-│       └── test_config.py
+│   └── integration/
+│       └── test_autonomous_agents_integration.py
 ├── ingestion/
 │   ├── unit/
 │   │   └── test_pipeline.py
@@ -442,8 +440,7 @@ tests/
 ├── evaluation/
 │   ├── unit/
 │   │   └── test_metrics.py
-│   ├── integration/
-│   └── fixtures/
+│   └── integration/
 ├── backends/
 │   ├── unit/
 │   │   └── test_backend_config.py
@@ -634,7 +631,6 @@ ignore = [
     "B904",  # raise without 'from' chains
     "UP006", # dict/Dict and list/List
     "UP035", # typing.Dict vs dict
-    "UP038", # isinstance((int, float)) vs int | float
     "UP045", # Optional[T] vs T | None
     "C401",  # set comprehensions vs generator
     "C408",  # dict() vs {}

@@ -126,7 +126,6 @@ cogniverse/
 │   │       ├── __init__.py
 │   │       ├── dataset/        # Dataset preparation
 │   │       ├── evaluation/     # Fine-tuned model evaluation
-│   │       ├── registry/       # Model/adapter registry
 │   │       └── training/       # LoRA/DPO trainers
 │   │
 │   ├── APPLICATION LAYER (user-facing applications)
@@ -148,7 +147,7 @@ cogniverse/
 │   │       ├── cluster.py      # Cluster management commands
 │   │       └── modal_inference/ # Installed Modal app definitions
 │   │           └── servers/    # CLAP, face, GLiNER, PyLate HTTP servers
-│   └── messaging/         # cogniverse_messaging (standalone, no cogniverse deps)
+│   └── messaging/         # cogniverse_messaging (depends on foundation)
 │       ├── pyproject.toml
 │       └── cogniverse_messaging/
 │           ├── gateway.py      # Telegram gateway (MessagingGateway)
@@ -205,8 +204,8 @@ flowchart TB
 
     subgraph Application["<span style='color:#000'>APPLICATION LAYER</span>"]
         Runtime["<span style='color:#000'>cogniverse_runtime<br/>FastAPI server</span>"]
-        CLI["<span style='color:#000'>cogniverse_cli<br/>Click CLI (no cogniverse deps)</span>"]
-        Messaging["<span style='color:#000'>cogniverse_messaging<br/>Telegram gateway (no cogniverse deps)</span>"]
+        CLI["<span style='color:#000'>cogniverse_cli<br/>Click CLI</span>"]
+        Messaging["<span style='color:#000'>cogniverse_messaging<br/>Telegram gateway</span>"]
     end
 
     FoundationPkg --> SDK
@@ -214,29 +213,40 @@ flowchart TB
     Evaluation --> SDK
     CorePkg --> FoundationPkg
     CorePkg --> SDK
-    CorePkg --> Evaluation
+    Evaluation --> CorePkg
 
+    TelemetryPhoenix --> FoundationPkg
     TelemetryPhoenix --> CorePkg
     TelemetryPhoenix --> Evaluation
     Agents --> SDK
     Agents --> CorePkg
     Agents --> Synthetic
+    Agents --> FoundationPkg
+    Agents --> Vespa
+    Agents --> Evaluation
+    Vespa --> FoundationPkg
     Vespa --> SDK
     Vespa --> CorePkg
     Synthetic --> SDK
     Synthetic --> FoundationPkg
     Synthetic --> CorePkg
-    Finetuning --> SDK
+    Synthetic --> Vespa
     Finetuning --> CorePkg
     Finetuning --> Agents
     Finetuning --> Synthetic
     Finetuning --> FoundationPkg
 
     Runtime --> SDK
+    Runtime --> FoundationPkg
     Runtime --> CorePkg
     Runtime --> Synthetic
-    Runtime -.-> Agents
-    Runtime -.-> Vespa
+    Runtime --> Agents
+    Runtime --> Vespa
+    Runtime --> Evaluation
+    Runtime --> TelemetryPhoenix
+    CLI --> FoundationPkg
+    CLI --> Agents
+    Messaging --> FoundationPkg
 
     style SDK fill:#a5d6a7,stroke:#388e3c,color:#000
     style FoundationPkg fill:#a5d6a7,stroke:#388e3c,color:#000
@@ -260,23 +270,23 @@ flowchart TB
 
 - `cogniverse_foundation`: Core telemetry, configuration, cache, utilities (depends on `sdk`)
 
-**Core Layer** (depends only on foundation):
+**Core Layer** (depends on foundation):
 
-- `cogniverse_evaluation`: Depends on `foundation`, `sdk`
+- `cogniverse_evaluation`: Depends on `foundation`, `sdk`, `core`
 
-- `cogniverse_core`: Depends on `foundation`, `sdk`, `evaluation`
+- `cogniverse_core`: Depends on `foundation`, `sdk`
 
 **Implementation Layer** (depends on core and foundation):
 
-- `cogniverse_telemetry_phoenix`: Depends on `core`, `evaluation`
+- `cogniverse_telemetry_phoenix`: Depends on `foundation`, `core`, `evaluation`
 
-- `cogniverse_agents`: Depends on `sdk`, `core`, `synthetic`
+- `cogniverse_agents`: Depends on `sdk`, `foundation`, `core`, `synthetic`, `vespa`, `evaluation`
 
-- `cogniverse_vespa`: Depends on `sdk`, `core`
+- `cogniverse_vespa`: Depends on `sdk`, `foundation`, `core`
 
 - `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`, `vespa`
 
-- `cogniverse_finetuning`: Depends on `sdk`, `core`, `agents`, `synthetic`, `foundation`
+- `cogniverse_finetuning`: Depends on `core`, `agents`, `synthetic`, `foundation`
 
 **Application Layer** (depends on lower layers as needed):
 
@@ -284,7 +294,7 @@ flowchart TB
 
 - `cogniverse_cli`: Click CLI — depends on `foundation` and `agents` (graph extraction in `cogniverse index`); talks to the runtime over HTTP
 
-- `cogniverse_messaging`: Standalone Telegram gateway — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
+- `cogniverse_messaging`: Telegram gateway — depends on `foundation`; talks to the runtime over HTTP
 
 ---
 
@@ -306,19 +316,19 @@ uv sync
 
 # Verify installation
 uv pip list | grep cogniverse
-# Expected (12 packages in dependency order):
-# cogniverse-sdk                   0.1.0
-# cogniverse-foundation            0.1.0
-# cogniverse-evaluation            0.1.0
-# cogniverse-core                  0.1.0
-# cogniverse-telemetry-phoenix     0.1.0
-# cogniverse-agents                0.1.0
-# cogniverse-vespa                 0.1.0
-# cogniverse-synthetic             0.1.0
-# cogniverse-finetuning            0.1.0
-# cogniverse-runtime               0.1.0
-# cogniverse-cli                   0.1.0
-# cogniverse-messaging             0.1.0
+# Expected (12 packages, one shared version):
+# cogniverse-sdk
+# cogniverse-foundation
+# cogniverse-evaluation
+# cogniverse-core
+# cogniverse-telemetry-phoenix
+# cogniverse-agents
+# cogniverse-vespa
+# cogniverse-synthetic
+# cogniverse-finetuning
+# cogniverse-runtime
+# cogniverse-cli
+# cogniverse-messaging
 ```
 
 **2. Activate Virtual Environment:**
@@ -382,7 +392,7 @@ cd libs/synthetic
 # Add dependencies
 uv add faker  # For synthetic data generation
 
-# synthetic depends on sdk, foundation, and core — keep dependencies
+# synthetic depends on sdk, foundation, core, and vespa — keep dependencies
 # beyond those minimal
 from pydantic import BaseModel, Field
 
@@ -531,64 +541,25 @@ uv add --dev pytest pytest-cov
 
 ### Managing Inter-Package Dependencies
 
-**Example: Adding New Foundation Feature Used by Upper Layers**
+Internal requirements carry no version specifier and resolve from the workspace:
 
-**Step 1: Update foundation package (base layer):**
-```toml
-# libs/foundation/pyproject.toml
-[project]
-name = "cogniverse-foundation"
-version = "0.2.0"  # Increment version
-dependencies = [
-    "cogniverse-sdk>=0.2.0",  # SDK dependency
-    "pydantic>=2.0",
-    "httpx>=0.25.0",
-]
-```
-
-**Step 2: Update evaluation package (core layer) to use new foundation:**
-```toml
-# libs/evaluation/pyproject.toml
-[project]
-name = "cogniverse-evaluation"
-version = "0.2.0"
-dependencies = [
-    "cogniverse-foundation>=0.2.0",  # Update minimum version
-    "arize-phoenix-client>=3.5.0",
-]
-```
-
-**Step 3: Update core package (core layer):**
 ```toml
 # libs/core/pyproject.toml
 [project]
 name = "cogniverse-core"
-version = "0.2.0"
+dynamic = ["version"]
 dependencies = [
-    "cogniverse-foundation>=0.2.0",  # Foundation dependency
-    "cogniverse-sdk>=0.2.0",         # SDK dependency
-    "mem0ai>=0.1.0",
+    "cogniverse-sdk",
+    "cogniverse-foundation",
+    "mem0ai==1.0.11",
 ]
+
+[tool.uv.sources]
+cogniverse-sdk = { workspace = true }
+cogniverse-foundation = { workspace = true }
 ```
 
-**Step 4: Update agents (implementation layer) to use new core:**
-```toml
-# libs/agents/pyproject.toml
-[project]
-name = "cogniverse-agents"
-version = "0.2.0"
-dependencies = [
-    "cogniverse-core>=0.2.0",       # Core dependency
-    "cogniverse-evaluation>=0.2.0",  # Evaluation dependency
-    "litellm>=1.0.0",
-]
-```
-
-**Step 5: Sync workspace (propagates changes through all layers):**
-```bash
-cd /path/to/cogniverse
-uv sync
-```
+Run `uv sync` after editing a `pyproject.toml`.
 
 ### Dependency Resolution
 
@@ -632,118 +603,41 @@ uv add --upgrade pydantic
 
 ### Building Distribution Packages
 
-**Build All Packages (in dependency order):**
+**Build all release packages (in dependency order):**
 ```bash
-# Build all 12 SDK packages for distribution (order matters!)
-# Foundation layer first
-for dir in libs/sdk libs/foundation; do
-  echo "Building $(basename $dir)..."
-  (cd "$dir" && uv build)
-done
-
-# Core layer
-for dir in libs/evaluation libs/core; do
-  echo "Building $(basename $dir)..."
-  (cd "$dir" && uv build)
-done
-
-# Implementation layer
-for dir in libs/telemetry-phoenix libs/agents libs/vespa libs/synthetic libs/finetuning; do
-  echo "Building $(basename $dir)..."
-  (cd "$dir" && uv build)
-done
-
-# Application layer (cli and messaging have no cogniverse deps, build anytime)
-for dir in libs/runtime libs/cli libs/messaging; do
-  echo "Building $(basename $dir)..."
-  (cd "$dir" && uv build)
-done
-
-# Output (in each libs/*/dist/):
-# cogniverse_sdk-0.1.0-py3-none-any.whl
-# cogniverse_sdk-0.1.0.tar.gz
-# cogniverse_foundation-0.1.0-py3-none-any.whl
-# cogniverse_foundation-0.1.0.tar.gz
-# ... (all 12 packages)
+./scripts/build_packages.sh
+# Output in dist/: one wheel and sdist per release package, plus BUILD_MANIFEST.json
 ```
 
-**Build Individual Package:**
+**Build one package:**
 ```bash
-# Build core package only
-cd libs/core
-uv build
-
-# Verify build artifacts
-ls -lh dist/
-# cogniverse_core-0.1.0-py3-none-any.whl
-# cogniverse_core-0.1.0.tar.gz
+uv build --package cogniverse-core
+# dist/cogniverse_core-<version>-py3-none-any.whl
+# dist/cogniverse_core-<version>.tar.gz
 
 # Inspect wheel contents
-unzip -l dist/cogniverse_core-0.1.0-py3-none-any.whl
+unzip -l dist/cogniverse_core-*.whl
 ```
 
 ### Installing from Built Wheels
 
-**Local Installation:**
 ```bash
 # Create test environment
-python -m venv test_env
+uv venv test_env
 source test_env/bin/activate
 
-# Install core package from wheel
-pip install libs/core/dist/cogniverse_core-0.1.0-py3-none-any.whl
-
-# Install agents (will automatically install core dependency)
-pip install libs/agents/dist/cogniverse_agents-0.1.0-py3-none-any.whl
+# --find-links resolves the internal requirements from dist/
+uv pip install --find-links dist cogniverse-agents
 
 # Verify imports
 python -c "from cogniverse_foundation.config.unified_config import SystemConfig; print('Success!')"
-```
-
-**Installation Order Matters (Layer-Aware):**
-```bash
-# CORRECT: Install in layer dependency order
-
-# Foundation layer
-pip install dist/cogniverse_sdk-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_foundation-0.1.0-py3-none-any.whl
-
-# Core layer
-pip install dist/cogniverse_evaluation-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_core-0.1.0-py3-none-any.whl
-
-# Implementation layer
-pip install dist/cogniverse_telemetry_phoenix-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_agents-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_vespa-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_synthetic-0.1.0-py3-none-any.whl
-pip install dist/cogniverse_finetuning-0.1.0-py3-none-any.whl
-
-# Application layer
-pip install dist/cogniverse_runtime-0.1.0-py3-none-any.whl
-
-# INCORRECT: May fail due to missing dependencies
-pip install dist/cogniverse_runtime-0.1.0-py3-none-any.whl  # Needs all lower layers
 ```
 
 ### Build Verification
 
 **Verify Package Metadata:**
 ```bash
-# Check package metadata
-cd libs/core
-uv build
-pip show cogniverse-core
-
-# Output:
-# Name: cogniverse-core
-# Version: 0.1.0
-# Summary: Core utilities for Cogniverse multi-agent system
-# Home-page: https://github.com/yourorg/cogniverse
-# Author: Your Name
-# License: MIT
-# Requires: pydantic, httpx, arize-phoenix-otel
-# Required-by: cogniverse-agents, cogniverse-vespa
+uv pip show cogniverse-core
 ```
 
 **Test Installed Packages (Layer-by-Layer):**
@@ -778,10 +672,8 @@ import cogniverse_messaging
 # Verify installed versions via package metadata (most packages don't
 # define a module-level __version__ attribute — use importlib.metadata)
 from importlib.metadata import version
-assert version("cogniverse-sdk") == "0.1.0"
-assert version("cogniverse-foundation") == "0.1.0"
-assert version("cogniverse-core") == "0.1.0"
-# ... verify all 12 packages
+# Every package built from one commit reports the same version
+assert version("cogniverse-sdk") == version("cogniverse-core")
 
 # Test basic functionality
 config = SystemConfig()
@@ -1008,126 +900,14 @@ async def test_video_ingestion_to_vespa(vespa_backend, sample_video, config_mana
 
 ### Release Process
 
-**Step 1: Update Version Numbers**
+The git tag is the only version source (`dynamic = ["version"]`, `hatch-vcs`).
+
 ```bash
-# Update core package version
-# libs/core/pyproject.toml
-[project]
-name = "cogniverse-core"
-version = "0.2.0"  # Increment version
-
-# Update agents package (depends on core)
-# libs/agents/pyproject.toml
-[project]
-name = "cogniverse-agents"
-version = "0.2.0"
-dependencies = [
-    "cogniverse-core>=0.2.0",  # Update dependency
-]
+make release VERSION=0.2.0   # bumps the chart, commits, tags v0.2.0
+git push origin main --follow-tags
 ```
 
-**Step 2: Update Changelog**
-```markdown
-# CHANGELOG.md
-
-## [0.2.0] - 2025-10-15
-
-### Added
-- Multi-tenant memory isolation with Mem0
-- Per-tenant Phoenix project support
-- Tenant-aware schema deployment
-
-### Changed
-- Refactored TelemetryManager for multi-tenant support
-
-### Fixed
-- Fixed memory leak in embedding cache
-- Resolved race condition in concurrent video processing
-
-### Breaking Changes
-- Removed deprecated `use_default_config()` method
-```
-
-**Step 3: Build Packages**
-```bash
-# Build all packages
-for dir in libs/*/; do
-  echo "Building $(basename $dir) v0.2.0..."
-  (cd "$dir" && uv build)
-done
-```
-
-**Step 4: Test Built Packages**
-```bash
-# Create clean test environment
-python -m venv release_test_env
-source release_test_env/bin/activate
-
-# Install in dependency order
-pip install libs/core/dist/cogniverse_core-0.2.0-py3-none-any.whl
-pip install libs/vespa/dist/cogniverse_vespa-0.2.0-py3-none-any.whl
-pip install libs/agents/dist/cogniverse_agents-0.2.0-py3-none-any.whl
-
-# Run smoke tests
-python -c "
-from cogniverse_foundation.telemetry.config import TelemetryConfig
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
-
-from cogniverse_foundation.config.unified_config import LLMEndpointConfig
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model='openai/google/gemma-4-e4b-it',
-        api_base='http://localhost:29010/v1',
-    ),
-)
-config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id='acme', config_manager=config_manager)
-agent = OrchestratorAgent(deps, registry, config_manager=config_manager)
-print('Release smoke test passed')
-"
-```
-
-**Step 5: Tag Release**
-```bash
-# Create git tag
-git tag -a v0.2.0 -m "Release version 0.2.0"
-git push origin v0.2.0
-```
-
-**Step 6: Publish to PyPI (Optional)**
-```bash
-# Publish core package
-cd libs/core
-uv publish
-
-# Publish other packages (in dependency order)
-cd ../vespa && uv publish
-cd ../agents && uv publish
-cd ../runtime && uv publish
-```
-
-### Version Compatibility Matrix (Key Packages)
-
-| Package          | Version | Requires SDK | Requires Foundation | Requires Core | Requires Evaluation | Requires Synthetic | Requires Agents | Requires Runtime |
-|-----------------|---------|--------------|---------------------|---------------|---------------------|-------------------|----------------|------------------|
-| cogniverse-sdk | 0.2.0   | -            | -                   | -             | -                   | -                 | -              | -                |
-| cogniverse-foundation | 0.2.0 | >=0.2.0    | -                   | -             | -                   | -                 | -              | -                |
-| cogniverse-evaluation | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
-| cogniverse-core | 0.2.0   | >=0.2.0      | >=0.2.0             | -             | -                   | -                 | -              | -                |
-| cogniverse-telemetry-phoenix | 0.2.0 | -  | >=0.2.0             | >=0.2.0       | >=0.2.0             | -                 | -              | -                |
-| cogniverse-agents | 0.2.0   | >=0.2.0    | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
-| cogniverse-vespa | 0.2.0   | >=0.2.0     | -                   | >=0.2.0       | -                   | -                 | -              | -                |
-| cogniverse-synthetic | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
-| cogniverse-finetuning | 0.2.0 | >=0.2.0   | >=0.2.0             | >=0.2.0       | -                   | >=0.2.0           | >=0.2.0        | -                |
-| cogniverse-runtime | 0.2.0 | >=0.2.0     | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
-
-Note: This shows required dependencies only (columns cover the packages most
-often bumped together; cli is omitted because it carries no cogniverse-*
-dependencies; messaging is omitted because it requires only foundation). Runtime has optional dependencies
-on agents and vespa.
+The pushed tag publishes the wheels, images and chart. See [publishing-guide.md](publishing-guide.md#version-management).
 
 ---
 
@@ -1335,46 +1115,7 @@ def process_video(
 
 ### 6. CI/CD Integration
 
-**GitHub Actions Workflow:**
-```yaml
-# .github/workflows/test-packages.yml
-name: Test Packages
-
-on: [push, pull_request]
-
-jobs:
-  test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v3
-
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.12'
-
-      - name: Install uv
-        run: pip install uv
-
-      - name: Sync workspace
-        run: uv sync
-
-      - name: Run linter
-        run: uv run ruff check .
-
-      - name: Run formatter
-        run: uv run ruff format --check .
-
-      - name: Run tests
-        run: |
-          timeout 7200 uv run pytest \
-            tests/ -v --tb=line --cov=libs --cov-report=xml
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@v3
-        with:
-          file: ./coverage.xml
-```
+Each package area has its own workflow in `.github/workflows/` (`<area>-tests.yml`), with a lint job (`ruff check`, `ruff format --check`) and test jobs. `test-integrity.yml` rejects changes that weaken tests.
 
 ---
 
@@ -1408,8 +1149,6 @@ This guide covers comprehensive UV workspace package development with layered ar
 
 - Document all public APIs with layer information
 
-- Optional dependencies (runtime → agents, vespa) use dashed arrows in diagrams
-
 **Layer-Aware Development:**
 
 - Start changes in lower layers (foundation) and propagate upward
@@ -1418,7 +1157,7 @@ This guide covers comprehensive UV workspace package development with layered ar
 
 - Build and publish in dependency order: foundation → core → implementation → application
 
-- Version bumps should be coordinated across dependent layers
+- All packages built from one commit share one version
 
 **Next Steps:**
 

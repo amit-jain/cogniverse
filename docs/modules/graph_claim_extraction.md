@@ -10,8 +10,10 @@ claim goes beyond it. The edge stores the level's value, 0.9, 0.5 or 0.1; a
 level written as a number is the level whose band holds it (0.7 and above
 high, 0.3 and above medium), and a missing one is high.
 
-`ClaimExtractor` raises on malformed or length-capped completions and includes
-the source document and segment ID in the error text.
+A length-capped completion keeps the claims it finished before the cut and logs
+a warning. `ClaimExtractor` raises on a malformed completion, and on a capped one
+with no finished claim, with the source document and segment ID in the error
+text.
 
 Its first extraction loads the tenant's compiled state from the artifact
 `("model", "claim_extraction")`; a tenant with none runs the base module. A

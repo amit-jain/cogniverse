@@ -23,7 +23,7 @@ flowchart TB
         TenantA["<span style='color:#000'>Tenant: acme:production</span>"]
         ConfigA["<span style='color:#000'>TenantConfig<br/>tenant_id=acme:production</span>"]
         SchemaA["<span style='color:#000'>Vespa Schemas<br/>video_*_acme_production</span>"]
-        PhoenixA["<span style='color:#000'>Phoenix Project<br/>cogniverse-acme:production-video-search</span>"]
+        PhoenixA["<span style='color:#000'>Phoenix Project<br/>cogniverse-acme:production</span>"]
         MemoryA["<span style='color:#000'>Mem0 Memory<br/>user_id=acme:production</span>"]
     end
 
@@ -31,7 +31,7 @@ flowchart TB
         TenantB["<span style='color:#000'>Tenant: globex:production</span>"]
         ConfigB["<span style='color:#000'>TenantConfig<br/>tenant_id=globex:production</span>"]
         SchemaB["<span style='color:#000'>Vespa Schemas<br/>video_*_globex_production</span>"]
-        PhoenixB["<span style='color:#000'>Phoenix Project<br/>cogniverse-globex:production-video-search</span>"]
+        PhoenixB["<span style='color:#000'>Phoenix Project<br/>cogniverse-globex:production</span>"]
         MemoryB["<span style='color:#000'>Mem0 Memory<br/>user_id=globex:production</span>"]
     end
 
@@ -39,7 +39,7 @@ flowchart TB
         TenantC["<span style='color:#000'>Tenant: acme:staging</span>"]
         ConfigC["<span style='color:#000'>TenantConfig<br/>tenant_id=acme:staging</span>"]
         SchemaC["<span style='color:#000'>Vespa Schemas<br/>video_*_acme_staging</span>"]
-        PhoenixC["<span style='color:#000'>Phoenix Project<br/>cogniverse-acme:staging-video-search</span>"]
+        PhoenixC["<span style='color:#000'>Phoenix Project<br/>cogniverse-acme:staging</span>"]
         MemoryC["<span style='color:#000'>Mem0 Memory<br/>user_id=acme:staging</span>"]
     end
 
@@ -123,7 +123,7 @@ flowchart TB
 
     subgraph "Storage Layer"
         VespaSchema["<span style='color:#000'>Vespa Schema<br/>schema_name_tenant_id</span>"]
-        PhoenixProject["<span style='color:#000'>Phoenix Project<br/>cogniverse-{tenant_id}-{service}</span>"]
+        PhoenixProject["<span style='color:#000'>Phoenix Project<br/>cogniverse-{tenant_id}</span>"]
         MemoryStore["<span style='color:#000'>Memory Store<br/>user_id=tenant_id, agent_id=agent_name</span>"]
     end
 
@@ -376,31 +376,30 @@ sequenceDiagram
     participant User as User (acme:production)
     participant Runtime as cogniverse_runtime
     participant Foundation as cogniverse_foundation
-    participant Agent as VideoSearchAgent
+    participant Service as SearchService
     participant Registry as BackendRegistry
     participant Backend as VespaBackend
     participant Telemetry as TelemetryManager
 
-    User->>Runtime: POST /search {"query": "ML tutorial", "tenant_id": "acme:production"}
+    User->>Runtime: POST /search/ {"query": "ML tutorial", "tenant_id": "acme:production"}
 
     Runtime->>Foundation: get_config(tenant_id="acme:production", config_manager)
     Foundation-->>Runtime: ConfigUtils (tenant-scoped config wrapper)
 
-    Runtime->>Agent: create_video_search_agent(config, tenant_id)
-    Agent->>Registry: get_search_backend("vespa", config, config_manager, schema_loader)
+    Runtime->>Service: SearchService(config, config_manager, schema_loader)
+    Runtime->>Service: search(query, profile, tenant_id, ...)
+    Service->>Registry: get_search_backend("vespa", config, config_manager, schema_loader)
     Note over Registry: Search backends are shared across all tenants;<br/>isolation happens via tenant_id in query_dict at search() time
-    Registry-->>Agent: Shared VespaBackend instance
-    Agent->>Agent: Generate query embedding
-    Agent->>Backend: search(query_dict with tenant_id)
+    Registry-->>Service: Shared VespaBackend instance
+    Service->>Service: Generate query embedding
+    Service->>Backend: search(query_dict with tenant_id)
     Backend->>Backend: get_tenant_schema_name(tenant_id, base) →<br/>video_colpali_smol500_mv_frame_acme_production
     Note over Backend: Query targets acme:production schema only
-    Backend-->>Agent: Search results (acme:production documents only)
+    Backend-->>Service: Search results (acme:production documents only)
 
-    Agent->>Agent: Rerank results
+    Note over Service,Telemetry: Telemetry spans recorded automatically via context manager
 
-    Note over Agent,Telemetry: Telemetry spans recorded automatically via context manager
-
-    Agent-->>Runtime: Reranked results
+    Service-->>Runtime: Results
     Runtime-->>User: Search results (acme:production data only)
 ```
 
@@ -459,50 +458,34 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph "Phoenix Instance (Port 6006)"
-        subgraph "Project: cogniverse-acme:production-video-search"
+        subgraph "Project: cogniverse-acme:production"
             SpansA["<span style='color:#000'>Spans<br/>All acme:production traces</span>"]
-            ExperimentsA["<span style='color:#000'>Experiments<br/>acme:production evaluations</span>"]
-            DatasetsA["<span style='color:#000'>Datasets<br/>acme:production queries</span>"]
         end
 
-        subgraph "Project: cogniverse-globex:production-video-search"
+        subgraph "Project: cogniverse-globex:production"
             SpansB["<span style='color:#000'>Spans<br/>All globex:production traces</span>"]
-            ExperimentsB["<span style='color:#000'>Experiments<br/>globex:production evaluations</span>"]
-            DatasetsB["<span style='color:#000'>Datasets<br/>globex:production queries</span>"]
         end
 
-        subgraph "Project: cogniverse-acme:staging-video-search"
+        subgraph "Project: cogniverse-acme:staging"
             SpansC["<span style='color:#000'>Spans<br/>All acme:staging traces</span>"]
-            ExperimentsC["<span style='color:#000'>Experiments<br/>acme:staging evaluations</span>"]
-            DatasetsC["<span style='color:#000'>Datasets<br/>acme:staging queries</span>"]
         end
     end
 
     TenantA["<span style='color:#000'>Tenant: acme:production</span>"] --> SpansA
-    TenantA --> ExperimentsA
-    TenantA --> DatasetsA
 
     TenantB["<span style='color:#000'>Tenant: globex:production</span>"] --> SpansB
-    TenantB --> ExperimentsB
-    TenantB --> DatasetsB
 
     TenantC["<span style='color:#000'>Tenant: acme:staging</span>"] --> SpansC
-    TenantC --> ExperimentsC
-    TenantC --> DatasetsC
 
     style TenantA fill:#90caf9,stroke:#1565c0,color:#000
     style TenantB fill:#ffcc80,stroke:#ef6c00,color:#000
     style TenantC fill:#ce93d8,stroke:#7b1fa2,color:#000
     style SpansA fill:#90caf9,stroke:#1565c0,color:#000
-    style ExperimentsA fill:#90caf9,stroke:#1565c0,color:#000
-    style DatasetsA fill:#90caf9,stroke:#1565c0,color:#000
     style SpansB fill:#ffcc80,stroke:#ef6c00,color:#000
-    style ExperimentsB fill:#ffcc80,stroke:#ef6c00,color:#000
-    style DatasetsB fill:#ffcc80,stroke:#ef6c00,color:#000
     style SpansC fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style ExperimentsC fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style DatasetsC fill:#ce93d8,stroke:#7b1fa2,color:#000
 ```
+
+Datasets and experiments are not scoped to a project; dataset names carry the tenant id.
 
 ### Telemetry Flow (Per-Tenant Phoenix Projects)
 
@@ -511,24 +494,24 @@ sequenceDiagram
     participant AgentA as Agent (acme:production)
     participant TelemetryA as TelemetryManager<br/>(acme:production)
     participant Phoenix as Phoenix Collector<br/>(Port 4317)
-    participant ProjectA as cogniverse-acme:production-video-search
+    participant ProjectA as cogniverse-acme:production
     participant UI as Phoenix UI<br/>(Port 6006)
     participant Operator as Operator
 
     AgentA->>TelemetryA: with span("search", tenant_id="acme:production")
-    TelemetryA->>TelemetryA: Attach attributes:<br/>tenant_id=acme:production
-    TelemetryA->>TelemetryA: tenant_service_template.format(tenant_id, service) →<br/>cogniverse-acme:production-video-search
+    TelemetryA->>TelemetryA: Attach attributes:<br/>tenant.id=acme:production
+    TelemetryA->>TelemetryA: tenant_project_template.format(tenant_id) →<br/>cogniverse-acme:production
 
     AgentA->>AgentA: Execute search operation
 
     TelemetryA->>TelemetryA: Span context ends
-    TelemetryA->>Phoenix: Export span via OTLP<br/>project=cogniverse-acme:production-video-search
-    Phoenix->>ProjectA: Store span in cogniverse-acme:production-video-search
+    TelemetryA->>Phoenix: Export span via OTLP<br/>project=cogniverse-acme:production
+    Phoenix->>ProjectA: Store span in cogniverse-acme:production
 
-    Note over ProjectA: Span visible ONLY in cogniverse-acme:production-video-search
+    Note over ProjectA: Span visible ONLY in cogniverse-acme:production
 
-    ProjectA-->>UI: Spans for cogniverse-acme:production-video-search
-    UI-->>Operator: View acme:production traces<br/>(no cross-tenant visibility)
+    ProjectA-->>UI: Spans for cogniverse-acme:production
+    UI-->>Operator: View acme:production traces
 ```
 
 ### Phoenix UI Access Pattern
@@ -536,22 +519,22 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     subgraph "Phoenix UI"
-        Dashboard["<span style='color:#000'>Phoenix Dashboard<br/>localhost:6006</span>"]
+        Dashboard["<span style='color:#000'>Phoenix Dashboard<br/>localhost:26006</span>"]
     end
 
     subgraph "Project Selection"
         DropDown["<span style='color:#000'>Project Dropdown</span>"]
-        ProjectA["<span style='color:#000'>cogniverse-acme:production-video-search</span>"]
-        ProjectB["<span style='color:#000'>cogniverse-globex:production-video-search</span>"]
-        ProjectC["<span style='color:#000'>cogniverse-acme:staging-video-search</span>"]
+        ProjectA["<span style='color:#000'>cogniverse-acme:production</span>"]
+        ProjectB["<span style='color:#000'>cogniverse-globex:production</span>"]
+        ProjectC["<span style='color:#000'>cogniverse-acme:staging</span>"]
     end
 
     subgraph "Tenant A View"
-        ViewA["<span style='color:#000'>Spans: acme:production only<br/>Experiments: acme:production only<br/>Datasets: acme:production only</span>"]
+        ViewA["<span style='color:#000'>Spans: acme:production only</span>"]
     end
 
     subgraph "Tenant B View"
-        ViewB["<span style='color:#000'>Spans: globex:production only<br/>Experiments: globex:production only<br/>Datasets: globex:production only</span>"]
+        ViewB["<span style='color:#000'>Spans: globex:production only</span>"]
     end
 
     Dashboard --> DropDown
@@ -561,9 +544,6 @@ flowchart LR
 
     ProjectA --> ViewA
     ProjectB --> ViewB
-
-    ProjectA -.->|❌ Cannot see| ViewB
-    ProjectB -.->|❌ Cannot see| ViewA
 
     style Dashboard fill:#90caf9,stroke:#1565c0,color:#000
     style DropDown fill:#b0bec5,stroke:#546e7a,color:#000
@@ -733,7 +713,7 @@ flowchart TB
         AppA["<span style='color:#000'>Application: acme:production</span>"]
         ConfigA["<span style='color:#000'>Config: acme:production</span>"]
         SchemasA["<span style='color:#000'>Schemas: *_acme_production</span>"]
-        ProjectA["<span style='color:#000'>Phoenix: cogniverse-acme:production-video-search</span>"]
+        ProjectA["<span style='color:#000'>Phoenix: cogniverse-acme:production</span>"]
         MemoryA["<span style='color:#000'>Memory: user_id=acme:production</span>"]
     end
 
@@ -741,7 +721,7 @@ flowchart TB
         AppB["<span style='color:#000'>Application: globex:production</span>"]
         ConfigB["<span style='color:#000'>Config: globex:production</span>"]
         SchemasB["<span style='color:#000'>Schemas: *_globex_production</span>"]
-        ProjectB["<span style='color:#000'>Phoenix: cogniverse-globex:production-video-search</span>"]
+        ProjectB["<span style='color:#000'>Phoenix: cogniverse-globex:production</span>"]
         MemoryB["<span style='color:#000'>Memory: user_id=globex:production</span>"]
     end
 
@@ -809,7 +789,7 @@ sequenceDiagram
     TenantMgr-->>API: Tenant(tenant_full_id="acme:trial", schemas_deployed=[...])
     API-->>Admin: 200 OK
 
-    Note over Admin,PinService: Phoenix project is NOT created here — it is created<br/>lazily on first span export via tenant_service_template
+    Note over Admin,PinService: Phoenix project is NOT created here — it is created<br/>lazily on first span export via tenant_project_template
 
     Note over Admin,PinService: Schema-driven lifecycle cleanup tick (hourly via LifecycleScheduler.tick_once)
 
@@ -820,7 +800,7 @@ sequenceDiagram
         loop For each memory
             Backend->>Backend: registry.get(kind) → KnowledgeSchema
             Note over Backend: Retention.PERMANENT → skip (never expire)
-            Note over Backend: Retention.EPHEMERAL_DAYS(N) → delete if age > N days
+            Note over Backend: Retention.EPHEMERAL_DAYS(N) → soft-delete at N days, hard-delete at 2N
             Note over Backend: Retention.SCHEMA_DRIVEN → delegate to schema.cleanup_hook
             Note over Backend: memory_id in pinned_memory_ids → always skipped
         end
@@ -837,39 +817,34 @@ sequenceDiagram
 
 ### Tenant Deletion/Cleanup Flow
 
-`delete_tenant_internal` (`libs/runtime/cogniverse_runtime/admin/tenant_manager.py`) does not back
-up data and does not delete a Phoenix project (there is no Phoenix API call anywhere in
-`tenant_manager.py`) — it only removes the tenant's Vespa schemas and its `tenant_metadata` doc.
-Take a backup out-of-band beforehand if the data must be recoverable.
+`delete_tenant_internal` (`libs/runtime/cogniverse_runtime/admin/tenant_manager.py`) removes the
+tenant's Vespa schemas, stored state, Phoenix projects, scheduled and running workflows,
+annotations, ingest state, uploaded objects, harness keys and `tenant_metadata` record. It does
+not back up data; take a backup beforehand if the data must be recoverable.
 
 ```mermaid
 sequenceDiagram
     participant Admin as Admin
     participant API as DELETE /admin/tenants/{tenant_full_id}
     participant TenantMgr as tenant_manager.py
-    participant Registry as SchemaRegistry
-    participant SchemaManager as VespaSchemaManager
-    participant Backend as Backend (Vespa)
-
-    Note over Admin: Delete tenant: "acme:staging"
+    participant Vespa as Vespa
+    participant Phoenix as Phoenix
+    participant Argo as Argo
+    participant ObjectStore as MinIO
 
     Admin->>API: DELETE /admin/tenants/acme:staging
     API->>TenantMgr: delete_tenant_internal("acme:staging")
-    TenantMgr->>TenantMgr: canonical_tenant_id("acme:staging") → "acme:staging"
-    TenantMgr->>Registry: get_tenant_schemas(tid) for both bare and canonical id forms
-    Registry-->>TenantMgr: (tenant_id, base_schema_name) targets
-    TenantMgr->>SchemaManager: list_deployed_document_types() — discover orphan schema targets too
-
-    loop For each (tenant_id, base_schema_name) target
-        TenantMgr->>SchemaManager: delete_schema(tenant_id, base_schema_name)
-        SchemaManager->>Backend: Delete video_*_acme_staging / agent_memories_acme_staging / provenance_acme_staging
-        SchemaManager-->>TenantMgr: full_schema_name deleted
-    end
-
-    TenantMgr->>Backend: delete_metadata_document(schema="tenant_metadata", doc_id="acme:staging")
-    TenantMgr->>TenantMgr: invalidate_tenant_exists("acme:staging")
-
-    TenantMgr-->>API: {"status": "deleted", "schemas_deleted": N, "deleted_schemas": [...]}
+    TenantMgr->>TenantMgr: mark tenant deleted, cancel its tasks
+    TenantMgr->>Vespa: delete_tenant_schemas("acme:staging")
+    TenantMgr->>Vespa: delete the tenant's stored state
+    TenantMgr->>Phoenix: delete the tenant's projects
+    TenantMgr->>Argo: delete the tenant's cron workflows and workflows
+    TenantMgr->>Phoenix: delete the tenant's annotations
+    TenantMgr->>TenantMgr: delete ingest state
+    TenantMgr->>ObjectStore: delete the tenant's objects
+    TenantMgr->>TenantMgr: revoke harness keys
+    TenantMgr->>Vespa: delete tenant_metadata record (and the org if it has no tenants left)
+    TenantMgr-->>API: result naming what was deleted
     API-->>Admin: 200 OK
 ```
 
@@ -926,7 +901,7 @@ flowchart TB
 
 ### Cross-Tenant Comparison Flow
 
-CrossTenantComparisonAgent does not call an LLM in V1 and never writes to the org trunk itself —
+CrossTenantComparisonAgent does not call an LLM and never writes to the org trunk itself —
 `_process_impl` only reads via `FederationService.federated_get_all` and returns a
 `CrossTenantComparisonOutput`. Promotion to the org trunk is a separate, explicit admin action
 (`FederationService.promote_to_org_trunk`, shown in the diagram above), not something this agent
@@ -966,57 +941,6 @@ sequenceDiagram
     Runtime-->>OrgAdmin: Cross-tenant comparison report
 ```
 
-### Multi-Region Deployment (Future)
-
-```mermaid
-flowchart TB
-    subgraph "US Region"
-        VespaUS["<span style='color:#000'>Vespa US</span>"]
-        PhoenixUS["<span style='color:#000'>Phoenix US</span>"]
-
-        subgraph "US Tenants"
-            TenantUS1["<span style='color:#000'>acme_corp_us</span>"]
-            TenantUS2["<span style='color:#000'>globex_us</span>"]
-        end
-
-        TenantUS1 --> VespaUS
-        TenantUS1 --> PhoenixUS
-        TenantUS2 --> VespaUS
-        TenantUS2 --> PhoenixUS
-    end
-
-    subgraph "EU Region"
-        VespaEU["<span style='color:#000'>Vespa EU</span>"]
-        PhoenixEU["<span style='color:#000'>Phoenix EU</span>"]
-
-        subgraph "EU Tenants"
-            TenantEU1["<span style='color:#000'>acme_corp_eu</span>"]
-            TenantEU2["<span style='color:#000'>globex_eu</span>"]
-        end
-
-        TenantEU1 --> VespaEU
-        TenantEU1 --> PhoenixEU
-        TenantEU2 --> VespaEU
-        TenantEU2 --> PhoenixEU
-    end
-
-    LoadBalancer["<span style='color:#000'>Global Load Balancer<br/>Route by tenant region</span>"]
-    LoadBalancer --> VespaUS
-    LoadBalancer --> VespaEU
-
-    style VespaUS fill:#90caf9,stroke:#1565c0,color:#000
-    style VespaEU fill:#90caf9,stroke:#1565c0,color:#000
-    style PhoenixUS fill:#a5d6a7,stroke:#388e3c,color:#000
-    style PhoenixEU fill:#a5d6a7,stroke:#388e3c,color:#000
-    style TenantUS1 fill:#ffcc80,stroke:#ef6c00,color:#000
-    style TenantUS2 fill:#ffcc80,stroke:#ef6c00,color:#000
-    style TenantEU1 fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style TenantEU2 fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style LoadBalancer fill:#b0bec5,stroke:#546e7a,color:#000
-```
-
----
-
 ## Summary
 
 This diagram collection provides comprehensive visual documentation of multi-tenant architecture across the **layered structure**:
@@ -1028,7 +952,7 @@ This diagram collection provides comprehensive visual documentation of multi-ten
 5. **Memory Isolation**: Tenant-specific `agent_memories_<tenant>` schemas plus `user_id=tenant_id`/`agent_id=agent_name` partitioning via cogniverse_core; full Knowledge Subsystem (provenance, contradiction, trust, federation, pinning, lifecycle)
 6. **Lifecycle Management**: Schema-driven lifecycle (KnowledgeSchema.retention → cleanup_hook); pinned memories skipped by LifecycleScheduler; org_admin pins survive
 7. **Federation**: Org trunk (`<org>:_org_trunk`) + tenant overlays; tenant overlay wins on subject_key collision; admin-gated promotion to trunk
-8. **Cross-Tenant Comparison**: CrossTenantComparisonAgent fans out across org tenants with sensitivity=org_shared ACL enforcement; result writes to org trunk admin-gated
+8. **Cross-Tenant Comparison**: CrossTenantComparisonAgent reads across one org's tenants behind a tenant_admin/org_admin role check and writes nothing
 
 **Key Principles:**
 
@@ -1052,7 +976,7 @@ This diagram collection provides comprehensive visual documentation of multi-ten
 
 - Org trunk tenant id: `{org_id}:_org_trunk` (federation.py)
 
-- Phoenix projects: `cogniverse-{tenant_id}-{service}` (cogniverse_telemetry_phoenix)
+- Phoenix projects: `cogniverse-{tenant_id}` (cogniverse_foundation)
 
 - Memory partitioning: `user_id={tenant_id}`, `agent_id={agent_name}` (cogniverse_core) — no per-end-user id in `Mem0MemoryManager` today
 

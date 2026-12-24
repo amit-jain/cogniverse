@@ -17,21 +17,29 @@ This package is designed to be lightweight and dependency-minimal, focusing on b
 ```
 cogniverse_foundation/
 ├── __init__.py
+├── caching/                 # Tenant LRU and refreshing caches
+├── common/                  # Tenant identity, DSPy module registry, Argo client, entity types
 ├── config/
 │   ├── agent_config.py      # Agent configuration base classes
 │   ├── api_mixin.py         # API configuration mixins
 │   ├── bootstrap.py         # Bootstrap configuration helpers
-│   ├── config.py            # Configuration base classes
 │   ├── llm_factory.py       # LLM endpoint factory
 │   ├── manager.py           # Configuration manager
 │   ├── unified_config.py    # Unified config interface
-│   └── utils.py             # Config utilities
-└── telemetry/
-    ├── config.py            # Telemetry configuration
-    ├── context.py           # Span-helper functions (search_span, etc.)
-    ├── manager.py           # Telemetry manager
-    ├── registry.py          # Telemetry provider registry
-    └── providers/           # Provider implementations
+│   ├── utils.py             # Config utilities
+│   └── ...                  # LM limits, routing, caching and endpoint availability; tenant tiers
+├── dspy/                    # DSPy adapters and model-name formatting
+├── registry/                # Entry-point plugin registry
+├── telemetry/
+│   ├── config.py            # Telemetry configuration
+│   ├── context.py           # Span-helper functions (search_span, etc.)
+│   ├── manager.py           # Telemetry manager
+│   ├── registry.py          # Telemetry provider registry
+│   ├── span_contract.py     # Span attribute contract
+│   └── providers/           # Provider interfaces
+├── confidence.py
+├── dspy_preload.py
+└── inference_specs.py
 ```
 
 ## Key Modules
@@ -47,7 +55,7 @@ Base classes and utilities for configuration management across the platform:
 - `APIMixin` (`cogniverse_foundation.config.api_mixin`): API configuration integration mixin
 
 **Key Features:**
-- **Type-Safe**: Full Pydantic validation
+- **Type-Safe**: Typed configuration classes
 - **Multi-Tenant**: Tenant-aware configuration isolation
 - **Extensible**: Easy to extend for custom config types
 
@@ -67,7 +75,7 @@ Provider-agnostic telemetry and observability infrastructure:
 - **Provider Registry**: Dynamic provider discovery and registration
 
 **Key Features:**
-- **Provider-Agnostic**: Works with Phoenix, Jaeger, Zipkin, etc.
+- **Provider-Agnostic**: Spans export over OTLP; providers are plugins (e.g., Phoenix)
 - **OpenTelemetry-First**: Native OpenTelemetry support
 - **Distributed Tracing**: Trace propagation across services
 - **Metrics & Spans**: Comprehensive observability primitives
@@ -89,6 +97,8 @@ pip install cogniverse-foundation
 - `cogniverse-sdk`: Pure backend interfaces
 
 **External:**
+- `dspy-ai==3.4.0`: DSPy modules and LM clients
+- `httpx==0.28.1`: HTTP client
 - `fastapi==0.141.1`: Dynamic configuration REST endpoints
 - `opentelemetry-api==1.41.0`: OpenTelemetry interfaces
 - `opentelemetry-sdk==1.41.0`: OpenTelemetry SDK
@@ -188,21 +198,24 @@ system_config = SystemConfig(
 
 ## Architecture Position
 
-```
-Foundation Layer:
-  cogniverse-sdk (zero dependencies)
-    ↓
-  cogniverse-foundation ← YOU ARE HERE
-    ↓
-Core Layer:
-  cogniverse-core (agents, registries, memory)
-  cogniverse-evaluation (metrics, experiments)
-    ↓
-Implementation Layer:
-  cogniverse-agents, cogniverse-vespa, cogniverse-synthetic
-    ↓
-Application Layer:
-  cogniverse-runtime
+```mermaid
+flowchart TD
+    SDK["<span style='color:#000'>cogniverse-sdk</span>"]
+    FOUND["<span style='color:#000'>cogniverse-foundation</span>"]
+    CORE["<span style='color:#000'>cogniverse-core, cogniverse-evaluation</span>"]
+    IMPL["<span style='color:#000'>cogniverse-agents, cogniverse-vespa, cogniverse-synthetic</span>"]
+    APP["<span style='color:#000'>cogniverse-runtime</span>"]
+
+    FOUND --> SDK
+    CORE --> FOUND
+    IMPL --> CORE
+    APP --> IMPL
+
+    style SDK fill:#a5d6a7,stroke:#388e3c,color:#000
+    style FOUND fill:#a5d6a7,stroke:#388e3c,color:#000
+    style CORE fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style IMPL fill:#ffcc80,stroke:#ef6c00,color:#000
+    style APP fill:#90caf9,stroke:#1565c0,color:#000
 ```
 
 ## Design Principles
@@ -226,7 +239,7 @@ Application Layer:
 - Performance monitoring
 - Error tracking and debugging
 - Custom metrics collection
-- Integration with Phoenix, Jaeger, Zipkin
+- Integration with Phoenix
 
 ## Development
 
@@ -236,7 +249,7 @@ cd libs/foundation
 uv pip install -e .
 
 # Run tests
-pytest tests/foundation/
+uv run pytest tests/foundation/
 ```
 
 ## Testing

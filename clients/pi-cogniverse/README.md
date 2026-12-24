@@ -2,8 +2,9 @@
 
 Pi 0.80.6 extension for the Cogniverse runtime's OpenAI-compatible `/v1` API.
 The provider discovers its model catalog from `GET /v1/models` at load time.
-The response is `{ "data": [{ "id": "cogniverse" }] }`; ids must be unique,
-non-empty strings. Discovery failures stop loading with an error. Requests
+The response lists the runtime's configured models as
+`{ "data": [{ "id": "cogniverse" }, ...] }`; ids must be unique, non-empty
+strings. Discovery failures stop loading with an error. Requests
 have a ten-second timeout.
 
 ## Setup

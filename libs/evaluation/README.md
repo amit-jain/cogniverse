@@ -23,6 +23,8 @@ cogniverse_evaluation/
 ├── __init__.py
 ├── cli.py                   # Command-line interface for evaluations
 ├── span_evaluator.py        # Span-level evaluation
+├── recorded_searches.py     # Score recorded searches against a golden set
+├── data/                    # Dataset, trace and storage access
 ├── analysis/                # Evaluation analysis tools
 ├── core/                    # Core evaluation primitives
 │   ├── task.py              # Inspect AI Task construction
@@ -31,10 +33,13 @@ cogniverse_evaluation/
 │   ├── experiment_tracker.py
 │   ├── ground_truth.py
 │   ├── schema_analyzer.py
+│   ├── inspect_model.py     # Inspect AI model provider over litellm
+│   ├── integrated_report.py # Integrated HTML report
 │   └── solver_output.py
 ├── evaluators/              # Built-in evaluators
-│   ├── base.py              # BaseEvaluator abstract class
+│   ├── base.py              # Evaluator base class, EvaluationResult
 │   ├── golden_dataset.py    # GoldenDatasetEvaluator
+│   ├── agent_evaluators.py  # Per-agent-type span evaluators
 │   ├── llm_judge.py         # LLMJudgeCore (live-traffic relevance scoring)
 │   ├── configurable_visual_judge.py # ConfigurableVisualJudge
 │   ├── _media_helpers.py    # Shared source_url resolution + frame extraction
@@ -63,7 +68,7 @@ Built-in evaluators for different evaluation scenarios:
 
 **LLM-Based Evaluators** (in `cogniverse_evaluation.evaluators.llm_judge`):
 - `LLMJudgeCore`: LLM judge for live-traffic relevance scoring (OAI-compatible endpoint), used by the quality monitor
-- `ConfigurableVisualJudge`: Visual evaluation; provider, model, and endpoint
+- `ConfigurableVisualJudge` (in `evaluators.configurable_visual_judge`): Visual evaluation; provider, model, and endpoint
   come from the evaluator config. Resolves frames from each result's
   ``source_url`` via :class:`MediaLocator`.
 
@@ -268,21 +273,24 @@ entry-point group.
 
 ## Architecture Position
 
-```
-Foundation Layer:
-  cogniverse-sdk → cogniverse-foundation
-    ↓
-Core Layer:
-  cogniverse-evaluation ← YOU ARE HERE
-  cogniverse-core
-  cogniverse-telemetry-phoenix (plugin)
-    ↓
-Implementation Layer:
-  cogniverse-agents (uses evaluation for optimization)
-  cogniverse-synthetic (uses evaluation for quality)
-    ↓
-Application Layer:
-  cogniverse-runtime (evaluation endpoints)
+```mermaid
+flowchart TD
+    FOUND["<span style='color:#000'>cogniverse-sdk, cogniverse-foundation, cogniverse-core</span>"]
+    EVAL["<span style='color:#000'>cogniverse-evaluation</span>"]
+    PHX["<span style='color:#000'>cogniverse-telemetry-phoenix (provider plugin)</span>"]
+    AGENTS["<span style='color:#000'>cogniverse-agents</span>"]
+    RUNTIME["<span style='color:#000'>cogniverse-runtime</span>"]
+
+    EVAL --> FOUND
+    PHX --> EVAL
+    AGENTS --> EVAL
+    RUNTIME --> EVAL
+
+    style FOUND fill:#a5d6a7,stroke:#388e3c,color:#000
+    style EVAL fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style PHX fill:#ffcc80,stroke:#ef6c00,color:#000
+    style AGENTS fill:#ffcc80,stroke:#ef6c00,color:#000
+    style RUNTIME fill:#90caf9,stroke:#1565c0,color:#000
 ```
 
 ## Development

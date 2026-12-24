@@ -1100,7 +1100,7 @@ Fetch traces from Phoenix with filters.
 tenant_id = "your_org:production"
 project_name = f"cogniverse-{tenant_id}"
 
-analytics = PhoenixAnalytics()
+analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
 
 # Get search operations from last hour
 traces = analytics.get_traces(
@@ -1144,7 +1144,7 @@ Calculate comprehensive statistics from traces.
 tenant_id = "your_org:production"
 project_name = f"cogniverse-{tenant_id}"
 
-analytics = PhoenixAnalytics()
+analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
 traces = analytics.get_traces(project_name=project_name)
 
 # Overall stats
@@ -1173,7 +1173,7 @@ Create interactive Plotly visualizations.
 tenant_id = "your_org:production"
 project_name = f"cogniverse-{tenant_id}"
 
-analytics = PhoenixAnalytics()
+analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
 traces = analytics.get_traces(project_name=project_name)
 
 # Time series with P50/P95 bands
@@ -1216,7 +1216,7 @@ Generate comprehensive analytics report.
 tenant_id = "your_org:production"
 project_name = f"cogniverse-{tenant_id}"
 
-analytics = PhoenixAnalytics()
+analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
 
 # Generate last 24h report
 report = analytics.generate_report(
@@ -2756,7 +2756,7 @@ async def production_monitoring_pipeline():
     print("\n[2/3] Analyzing Search Performance...")
     tenant_id = "your_org:production"
     project_name = f"cogniverse-{tenant_id}"
-    analytics = PhoenixAnalytics()
+    analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
     traces = analytics.get_traces(
         start_time=start_time,
         end_time=end_time,
@@ -3012,20 +3012,6 @@ async def evaluate_spans_in_batches(span_ids: list[str], batch_size: int = 100):
 # Sample spans for quick evaluation
 sampled_spans = spans_df.sample(n=min(1000, len(spans_df)))
 eval_results = await evaluator.evaluate_spans(sampled_spans)
-```
-
-**Caching Evaluation Results:**
-```python
-# Cache evaluations to avoid re-evaluation
-evaluation_cache = {}
-
-def get_or_evaluate_span(span_id, evaluator):
-    if span_id in evaluation_cache:
-        return evaluation_cache[span_id]
-
-    result = evaluator.evaluate(span_id)
-    evaluation_cache[span_id] = result
-    return result
 ```
 
 ---
@@ -3403,7 +3389,7 @@ def test_routing_metrics_calculation():
 ```python
 def test_outlier_detection():
     """Verify outlier detection logic."""
-    analytics = PhoenixAnalytics()
+    analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
 
     # Create data with known outliers
     data = np.array([100, 110, 105, 95, 1000, 102])  # 1000 is outlier

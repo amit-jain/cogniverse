@@ -309,12 +309,12 @@ agent dispatcher — there is no per-agent container or replica count.
 
 | Service | CPU Request | Memory Request | CPU Limit | Memory Limit | Replicas |
 |---------|-------------|-----------------|-----------|---------------|----------|
-| **runtime** (all agents, unified dispatcher) | 2 cores | 4GB | 4 cores | 8GB | 2 (autoscales 2-10) |
-| **vespa** | 4 cores | 8GB | 8 cores | 20GB | 1 (static, no HPA) |
-| **ingestor** | 1 core | 2GB | 4 cores | 8GB | 2 (static) |
-| **phoenix** | 1 core | 2GB | 2 cores | 4GB | 1 (static) |
+| **runtime** (all agents, unified dispatcher) | 2 cores | 3Gi | 4 cores | 3Gi | 2 (autoscales 2-10) |
+| **vespa** | 4 cores | 13.5Gi | 8 cores | 13.5Gi | 1 (static, no HPA) |
+| **ingestor** | 1 core | 2Gi | 4 cores | 2Gi | 2 (static) |
+| **phoenix** | 1 core | 3Gi | 2 cores | 3Gi | 1 (static) |
 
-> **Note**: Mem0 uses the same Vespa backend, so no separate deployment is needed. Model-inference sidecars (ColPali/ColQwen/EmbeddingGemma 2/LLM) are configured separately under the `inference` and `llm` chart values and are not shown here.
+> **Note**: Mem0 uses the same Vespa backend, so no separate deployment is needed. Model-inference sidecars (ColPali/ColQwen/EmbeddingGemma 2/LLM) are configured separately under the `inference` chart values and are not shown here.
 
 ---
 
@@ -499,15 +499,4 @@ open http://localhost:6006
 
 - [Instrumentation](../development/instrumentation.md) - Observability patterns
 
-- [Deployment Guide](../modal/deployment_guide.md) - Deployment
-
----
-
-**Version History:**
-
-| Version | Date | Changes |
-|---------|------|---------|
-| 3.0 | 2026-02-04 | Updated component names, clarified aspirational vs actual metrics |
-| 2.0 | 2025-10-08 | Complete rewrite for multi-agent architecture |
-| 1.5 | 2025-09-15 | Added DSPy optimization targets |
-| 1.0 | 2025-08-01 | Initial performance targets |
+- [Deployment Guide](deployment.md) - Deployment

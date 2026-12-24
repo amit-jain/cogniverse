@@ -136,7 +136,7 @@ primary = LLMEndpointConfig(
 
 # Teacher LLM — used only during DSPy optimization (BootstrapFewShot's teacher_settings)
 teacher = LLMEndpointConfig(
-    model="openai/cyankiwi/Qwen3.6-27B-AWQ-INT4",
+    model="openai/RedHatAI/Qwen3.8-27B-INT4",
     api_base="http://localhost:29011/v1",
     request_timeout=120.0,
     num_retries=1,
@@ -402,7 +402,7 @@ curl http://localhost:8080/ApplicationStatus | jq '.schemas'
 
 ### Custom Backend Implementation
 
-Create custom storage backends by implementing the ConfigStore interface from the sdk layer. `ConfigStore` is an ABC with 11 abstract methods (`initialize`, `set_config`, `get_config`, `get_config_history`, `list_configs`, `list_all_configs`, `delete_config`, `export_configs`, `import_configs`, `get_stats`, `health_check`) — the sketch below shows the pattern for two of them; a real implementation must provide all of them before it can be instantiated:
+Create custom storage backends by implementing the ConfigStore interface from the sdk layer. `ConfigStore` is an ABC with 13 abstract methods (`initialize`, `set_config`, `compare_and_set_config`, `get_config`, `get_config_history`, `list_configs`, `list_all_configs`, `delete_config`, `export_configs`, `import_configs`, `get_stats`, `health_check`, `source`) — the sketch below shows the pattern for two of them; a real implementation must provide all of them before it can be instantiated:
 
 ```python
 from cogniverse_sdk.interfaces.config_store import ConfigStore, ConfigScope, ConfigEntry
@@ -524,8 +524,8 @@ config_b = get_config(tenant_id="globex_inc", config_manager=manager)
 assert config_a["cache_ttl_seconds"] != config_b["cache_ttl_seconds"]
 
 # Each tenant gets isolated Vespa schemas
-# acme_corp → video_colpali_mv_frame_acme_corp
-# globex_inc → video_colpali_mv_frame_globex_inc
+# acme_corp → video_embeddinggemma2_sv_chunk_30s_acme_corp_acme_corp
+# globex_inc → video_embeddinggemma2_sv_chunk_30s_globex_inc_globex_inc
 ```
 
 ### Tenant Configuration Management

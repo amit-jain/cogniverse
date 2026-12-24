@@ -86,6 +86,7 @@ exercises indirectly by omitting `strategy` from the query dict.
 ## Manual usage from a Python REPL
 
 ```python
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -111,6 +112,7 @@ backend = VespaSearchBackend(
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # Text-only — strategy is a rank-profile-name string. "schema_name" above

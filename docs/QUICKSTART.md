@@ -70,7 +70,7 @@ curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   }'
 
 # Deploy the profile's content schema for that tenant
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -sfX POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_6s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "quickstart", "force": false}'
 ```
@@ -95,7 +95,7 @@ config_manager = create_default_config_manager()
 schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 
 # Create agent with dependencies
-deps = SearchAgentDeps(profile="video_colpali_smol500_mv_frame")
+deps = SearchAgentDeps(profile="video_embeddinggemma2_sv_chunk_6s")
 agent = SearchAgent(deps=deps, config_manager=config_manager, schema_loader=schema_loader)
 
 # Search by text — tenant_id is required per-request
@@ -125,22 +125,23 @@ uv run python scripts/run_ingestion.py \
   --tenant-id quickstart \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame
+  --profile video_embeddinggemma2_sv_chunk_6s
 
-# Ingest with multiple profiles for richer retrieval
+# Ingest with multiple profiles for richer retrieval (the 30s profile needs
+# the pro model, which the ROCm and CUDA overlays serve)
 uv run python scripts/run_ingestion.py \
   --tenant-id quickstart \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
-           video_embeddinggemma2_sv_chunk_6s
+  --profile video_embeddinggemma2_sv_chunk_6s \
+           video_embeddinggemma2_sv_chunk_30s
 
 # Test mode — limited frames for faster iteration
 uv run python scripts/run_ingestion.py \
   --tenant-id quickstart \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
+  --profile video_embeddinggemma2_sv_chunk_6s \
   --test-mode --max-frames 1
 ```
 
@@ -160,7 +161,7 @@ curl -X POST http://localhost:28000/search/ \
   -H "Content-Type: application/json" \
   -d '{
     "query": "machine learning tutorial",
-    "profile": "video_colpali_smol500_mv_frame",
+    "profile": "video_embeddinggemma2_sv_chunk_6s",
     "top_k": 10,
     "tenant_id": "quickstart"
   }'
@@ -326,7 +327,7 @@ make lint-all
 uv run ruff format .
 
 # Run ingestion
-uv run python scripts/run_ingestion.py --tenant-id quickstart --video_dir data/videos --backend vespa --profile video_colpali_smol500_mv_frame
+uv run python scripts/run_ingestion.py --tenant-id quickstart --video_dir data/videos --backend vespa --profile video_embeddinggemma2_sv_chunk_6s
 
 # View Phoenix traces
 open http://localhost:26006

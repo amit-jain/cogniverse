@@ -1,8 +1,7 @@
 # Cogniverse Core
 
-**Last Updated:** 2025-11-13
 **Layer:** Core
-**Dependencies:** cogniverse-sdk, cogniverse-foundation, cogniverse-evaluation
+**Dependencies:** cogniverse-sdk, cogniverse-foundation
 
 Core functionality, base classes, and registries for the Cogniverse platform.
 
@@ -10,41 +9,48 @@ Core functionality, base classes, and registries for the Cogniverse platform.
 
 The Core package sits at the **Core Layer** of the Cogniverse architecture, providing fundamental building blocks for the entire platform. It includes base agent classes, component registries, memory management, backend abstractions, configuration management, and shared utilities.
 
-This package bridges the foundation layers (`sdk`, `foundation`, `evaluation`) and provides services to implementation layers (`agents`, `vespa`, `synthetic`). All concrete agent implementations and backend integrations build on top of Core.
+This package bridges the foundation layers (`sdk`, `foundation`) and provides services to implementation layers (`agents`, `vespa`, `synthetic`). All concrete agent implementations and backend integrations build on top of Core.
 
 ## Package Structure
 
-```
+```text
 cogniverse_core/
 ├── __init__.py
 ├── adapters/                # Trained adapter registry, storage, inference lookup
 ├── agents/                  # Agent base classes and mixins
 │   ├── a2a_agent.py         # A2A protocol agent
 │   ├── a2a_mixin.py         # A2A endpoints mixin
-│   ├── base.py              # AgentBase, AgentInput, AgentOutput, AgentDeps
+│   ├── base.py              # AgentBase, AgentInput, AgentOutput, AgentDeps, progress events
 │   ├── rails.py             # Input/output rail chains
 │   ├── rlm_options.py       # RLM configuration
 │   └── tenant_aware_mixin.py      # Multi-tenancy mixin (TenantAwareAgentMixin)
-├── backends/                # Backend abstractions
+├── approval/                # Approval interfaces and training schema
+├── backends/                # Empty package
 ├── common/                  # Shared utilities
+│   ├── cache/               # Cache manager, backends, pipeline cache
+│   ├── media/               # Media location, caching, keyframes
+│   ├── models/              # Model loaders, transcription, voice detection, text and audio embedders
+│   ├── utils/               # Async bridge and polling, circuit breaker, retry, output paths
 │   ├── agent_models.py      # Shared agent data models
 │   ├── dspy_module_registry.py    # DSPy module registry
 │   ├── dynamic_dspy_mixin.py      # Dynamic DSPy capabilities
 │   ├── health_mixin.py      # Health check mixin (HealthCheckMixin)
+│   ├── router_vocabulary.py       # Router label vocabulary
 │   ├── tenant_utils.py      # Tenant parsing and validation utilities
 │   └── vlm_interface.py     # Vision-language model interface
-├── config/                  # Backward-compat shim → cogniverse_foundation.config
-├── factories/               # Factory patterns for components
-├── interfaces/              # Core interfaces
+├── durable/                 # Pipeline checkpoints
+├── events/                  # Task event queues
+├── factories/               # BackendFactory
+├── ingestion/               # Ingestion exceptions
+├── interfaces/              # SchemaLoader interface re-export
 ├── memory/                  # Memory system (Mem0MemoryManager)
-├── registries/              # Component registries
-│   ├── agent_registry.py    # Agent registration (AgentRegistry)
-│   ├── backend_registry.py  # Backend registration (BackendRegistry)
-│   ├── schema_registry.py   # Schema registration
-│   └── registry.py          # Base registry
-├── schemas/                 # Data schemas
-├── telemetry/               # Telemetry integration
-└── validation/              # Validation utilities
+├── query/                   # Query encoders and the serving pause
+├── registries/              # Agent, backend, schema, adapter store, ingestion strategy, workflow store
+├── schemas/                 # Filesystem schema loader
+├── validation/              # Profile validator
+├── conversation.py          # Conversation history
+├── messaging.py             # Messaging queues (messaging_redis.py, messaging_auth.py)
+└── redis_client.py          # Shared Redis client
 ```
 
 ## Key Modules
@@ -108,14 +114,6 @@ Memory interfaces and integration:
 - **Semantic Search**: Vector-based memory retrieval
 - **Context Management**: Automatic context tracking
 
-### Backend Abstractions (`cogniverse_core.backends`)
-
-Backend provider abstractions and utilities:
-- Backend factory patterns
-- Connection pooling
-- Provider-specific optimizations
-- Error handling and retries
-
 ### Configuration (`cogniverse_foundation.config`)
 
 System-wide configuration management:
@@ -130,10 +128,7 @@ System-wide configuration management:
 Shared functionality across the platform:
 
 **Caching:**
-- Query cache
-- Result cache
-- Embedding cache
-- TTL-based expiration
+- `CacheManager` with pluggable backends, TTL expiry and the pipeline artifact cache (`common/cache`)
 
 **Tenant:**
 - `parse_tenant_id`: Parse `org:tenant` or simple `tenant` format (in `cogniverse_core.common.tenant_utils`)
@@ -151,11 +146,7 @@ Telemetry and observability integration:
 
 ### Validation (`cogniverse_core.validation`)
 
-Data validation utilities:
-- Schema validation
-- Input sanitization
-- Output validation
-- Type checking
+`ProfileValidator` checks a backend profile before it is created or updated.
 
 ## Installation
 
@@ -173,17 +164,8 @@ pip install cogniverse-core
 **Internal:**
 - `cogniverse-sdk`: Pure backend interfaces
 - `cogniverse-foundation`: Configuration and telemetry base
-- `cogniverse-evaluation`: Evaluation framework
 
-**External:**
-- `dspy-ai>=3.0.2`: DSPy framework for LLM programming
-- `litellm>=1.73.0`: Multi-provider LLM interface
-- `opentelemetry-api>=1.20.0`: Telemetry interfaces
-- `opentelemetry-sdk>=1.20.0`: Telemetry SDK
-- `pydantic>=2.0.0`: Data validation
-- `mem0ai>=0.1.118`: Memory management
-- `pyyaml>=6.0`: YAML configuration
-- `aiofiles>=24.1.0`: Async file I/O
+**External:** pinned in `pyproject.toml`; among them `dspy`, `litellm`, OpenTelemetry, `pydantic`, `mem0ai`, `redis`, `boto3`, `fsspec`/`s3fs` and `transformers`.
 
 ## Usage Examples
 
@@ -286,7 +268,11 @@ all_memories = memory.get_all_memories(
 )
 
 # Delete a specific memory by ID
-memory.delete_memory(memory_id="mem_xyz")
+memory.delete_memory(
+    memory_id="mem_xyz",
+    tenant_id="acme:production",
+    agent_name="search_agent",
+)
 ```
 
 ### Backend Registry
@@ -386,31 +372,9 @@ Application Layer:
 cd libs/core
 uv pip install -e .
 
-# Run tests
-pytest tests/core/ tests/common/ tests/memory/
-
-# Run specific test categories
-pytest tests/core/test_agents.py
-pytest tests/core/test_registries.py
-pytest tests/core/test_memory.py
+# Run tests (from the repository root)
+uv run pytest tests/core/ tests/common/ tests/memory/
 ```
-
-## Testing
-
-The core package includes:
-- Unit tests for all base classes
-- Registry tests with mock components
-- Memory management tests
-- Integration tests with agents
-- Multi-tenancy tests
-- DSPy integration tests
-
-## Performance
-
-- **Agent Registration**: O(1) lookup via registry
-- **Memory Operations**: <100ms P95 for search
-- **Health Checks**: <10ms P95 latency
-- **Registry Lookups**: <1ms average
 
 ## License
 

@@ -30,7 +30,7 @@ What survives what, per primary-storage configuration:
 | Pod restart | ✓ | ✓ | ✓ |
 | StatefulSet recreate | ✓ | ✓ | ✓ |
 | Laptop / node reboot | ✓ | ✓ | ✓ |
-| `helm uninstall cogniverse` | ✓ (host fs untouched) | ✗ (`reclaimPolicy: Delete`) | depends on SC |
+| `helm uninstall cogniverse` | ✓ (host fs untouched) | Vespa and Phoenix claims stay; MinIO and Redis claims are deleted (`reclaimPolicy: Delete`) | Vespa and Phoenix claims stay; MinIO and Redis depend on SC |
 | `k3d cluster delete` (or equivalent) | ✓ (data on host fs) | ✗ (Docker volume goes with cluster) | ✗ |
 | Single node loss in multi-node cluster | N/A | ✗ (node-pinned) | ✓ (replicated) |
 | Disk failure on the only node | ✗ | ✗ | ✗ (need backup tier) |
@@ -100,8 +100,7 @@ ends up at `~/.local/share/cogniverse/minio` on the laptop fs and survives
 
 ## Backup destination
 
-The vespa backup CronWorkflow (and any other backup CronWorkflow added
-later) uploads to an S3-compatible endpoint. **One config block switches
+The Vespa and Phoenix backup CronWorkflows upload to an S3-compatible endpoint. **One config block switches
 between dev and cloud — same template, same code path, same workflow.**
 
 ### Enabling backup for local dev
@@ -115,19 +114,15 @@ hostStorage:
     bucket: cogniverse-backups
     schedule: "0 3 * * *"
     retainLast: 7
-    services:
-      - name: vespa
-        dataPath: /opt/vespa/var
-        podLabel: app.kubernetes.io/component=vespa
 ```
 
 No `s3` block needed. Backup goes to in-cluster `cogniverse-minio`. Pair
 this with `minio.persistence.hostPath` (above) so the bucket data
 actually survives cluster destruction.
 
-If `services` is omitted, the chart's built-in default already backs up
-both `vespa` (via `kubectl exec` + tar) and `phoenix` nightly — only
-override `services` to change which pods are covered or add more.
+The default `services` list backs up both `vespa` (via `kubectl exec` +
+tar) and `phoenix` nightly. An override replaces the whole list, so name
+every service to be covered.
 Phoenix's mode follows `phoenix.postgres.enabled`: `postgres` while its
 rows live in the `phoenix-postgres` database, `volume-mount` while they
 live in the SQLite database in the working directory. The `postgres`
@@ -141,9 +136,8 @@ never publishes a snapshot over the retention window.
 
 To point at an in-cluster MinIO Deployment whose secret was renamed,
 set `hostStorage.backup.s3.existingSecret`. The CronWorkflow uses that
-secret when configured and otherwise uses the chart's own
-`<release>-minio` secret. The top-level
-`hostStorage.backup.existingSecret` key is invalid.
+secret when configured, then `hostStorage.backup.existingSecret`, and
+otherwise the chart's own `<release>-minio` secret.
 
 The chart's own local-dev overlay, `charts/cogniverse/values.k3s.yaml`
 (what `cogniverse up` deploys with on k3d), already sets
@@ -164,10 +158,6 @@ hostStorage:
     bucket: my-cogniverse-backups   # bucket pre-created in R2
     schedule: "0 3 * * *"
     retainLast: 30
-    services:
-      - name: vespa
-        dataPath: /opt/vespa/var
-        podLabel: app.kubernetes.io/component=vespa
     s3:
       endpoint: "https://<account>.r2.cloudflarestorage.com"
       existingSecret: "cogniverse-r2-creds"
@@ -225,11 +215,7 @@ hostStorage:
   enabled: true                # vespa + phoenix bind-mounted to host
   path: /host-data
   backup:
-    enabled: true              # backup CronWorkflow on
-    services:
-      - name: vespa
-        dataPath: /opt/vespa/var
-        podLabel: app.kubernetes.io/component=vespa
+    enabled: true              # backup CronWorkflows on
     # No s3 block → defaults to in-cluster MinIO
 
 minio:
@@ -257,8 +243,6 @@ hostStorage:
     enabled: true
     schedule: "0 */6 * * *"    # every 6h
     retainLast: 30
-    services:
-      - {name: vespa, dataPath: /opt/vespa/var, podLabel: app.kubernetes.io/component=vespa}
     s3:
       endpoint: "https://<account>.r2.cloudflarestorage.com"
       existingSecret: "cogniverse-r2-creds"
@@ -282,8 +266,6 @@ hostStorage:
     enabled: true
     schedule: "0 */4 * * *"
     retainLast: 90
-    services:
-      - {name: vespa, dataPath: /opt/vespa/var, podLabel: app.kubernetes.io/component=vespa}
     s3:
       endpoint: "https://s3.us-east-1.amazonaws.com"
       existingSecret: "cogniverse-aws-creds"
@@ -329,7 +311,7 @@ The dance to recover a stateful component from a MinIO/S3 backup.
      securityContext: {runAsUser: 0}
      containers:
      - name: restore
-       image: cogniverse/runtime-rocm:0.1.0-dev
+       image: cogniverse/runtime-rocm:0.1.0-dev   # the runtime image the cluster runs
        env:
        - {name: MINIO_ENDPOINT, value: "http://cogniverse-minio:9000"}
        - {name: MINIO_BUCKET, value: "cogniverse-backups"}
@@ -478,7 +460,7 @@ Drawing on:
   coding) is the only production-grade self-hosted MinIO. Single-node
   MinIO is staging / cache / dev — exactly how cogniverse uses it.
 
-## Out of scope (track separately)
+## Out of scope
 
 - **Velero integration** for K8s resource backup (Deployments, ConfigMaps).
   The CronWorkflow we ship only covers application data volumes; for
