@@ -1272,8 +1272,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     #   1. COGNIVERSE_SANDBOX_POLICY env var (required|optional|disabled)
     #   2. config["sandbox"]["policy"]
     #   3. COGNIVERSE_SANDBOX_ENABLED + OPENSHELL_GATEWAY_ENDPOINT
-    #      → maps to optional / disabled.
-    # Default: optional (degrade with warning if gateway is missing).
+    #      → optional: degrades with a warning if the gateway is missing
+    #      (disabled when neither is set).
     from cogniverse_runtime.sandbox_manager import SandboxManager, SandboxPolicy
 
     sandbox_policy: SandboxPolicy

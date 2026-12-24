@@ -23,7 +23,7 @@ class TrainingJobConfig:
     """Configuration for training job."""
 
     # GPU configuration (for remote backends)
-    gpu: str = "A10G"  # Options: T4, A10G, A100-40GB, A100-80GB, H100
+    gpu: str = "A10"  # Options: T4, A10, A100-40GB, A100-80GB, H100
     gpu_count: int = 1
     cpu: int = 4
     memory: int = 16384  # MB

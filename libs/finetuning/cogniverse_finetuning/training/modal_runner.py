@@ -18,7 +18,7 @@ class ModalJobConfig:
     """Configuration for Modal training job."""
 
     # GPU configuration
-    gpu: str = "A10G"  # Options: T4, A10G, A100-40GB, A100-80GB, H100
+    gpu: str = "A10"  # Options: T4, A10, A100-40GB, A100-80GB, H100
     gpu_count: int = 1
     cpu: int = 4
     memory: int = 16384  # MB
@@ -257,7 +257,7 @@ class ModalTrainingRunner:
     def _apply_options(self, modal_fn):
         """Override the deployed function's resources with the caller's config.
 
-        The deployed functions declare fixed defaults (A10G / 4 CPU / 16 GB /
+        The deployed functions declare fixed defaults (A10 / 4 CPU / 16 GB /
         1 h); without ``with_options`` a request for an A100/H100 or more
         memory silently ran on those defaults while the log claimed otherwise.
         """

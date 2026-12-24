@@ -1,6 +1,6 @@
 """Remote Modal training must apply the caller's resource config.
 
-The deployed Modal functions declare fixed defaults (A10G / 4 CPU / 16 GB /
+The deployed Modal functions declare fixed defaults (A10 / 4 CPU / 16 GB /
 1 h). The runner read self.config.gpu only into a log line and called
 .remote() without .with_options(), so a request for an A100/H100 or more
 memory silently ran on the defaults while the log claimed the requested GPU.
@@ -57,4 +57,4 @@ def test_apply_options_uses_defaults_when_unset():
     runner = ModalTrainingRunner(ModalJobConfig())
     fn = _FakeModalFn()
     runner._apply_options(fn)
-    assert fn.options == {"gpu": "A10G", "cpu": 4, "memory": 16384, "timeout": 3600}
+    assert fn.options == {"gpu": "A10", "cpu": 4, "memory": 16384, "timeout": 3600}

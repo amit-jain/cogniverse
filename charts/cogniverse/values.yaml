@@ -531,7 +531,8 @@ runtime:
   #      active gateway's own metadata.json gateway_port), with hostAliases
   #      from runtime.sandbox.hostGatewayIP
   #    - Host's ~/.config/openshell dir is synced into the pod via k8s Secret/ConfigMap
-  #    - `cogniverse up` automates the setup (install CLI, start gateway, sync certs)
+  #    - cogniverse_cli.sandbox.ensure_sandbox_ready() installs the CLI, starts
+  #      the gateway and syncs the certs
   #
   # 2. IN-CLUSTER mode (production):
   #    - Gateway deployed as a Helm subchart inside the cogniverse namespace

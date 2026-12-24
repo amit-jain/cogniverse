@@ -3,10 +3,11 @@
 # gateway and stores them as k8s Secrets. Runs before openshell starts
 # (helm pre-install,pre-upgrade hook) so the gateway can mount them.
 #
-# Three secrets are created:
+# Four secrets are created:
 #   - openshell-server-tls      (TLS type: server cert + key)
 #   - openshell-server-client-ca (Generic: CA for verifying clients)
-#   - openshell-client-tls       (TLS type: client cert + key for sandbox pods)
+#   - openshell-client-tls       (Generic: client cert + key + CA for sandbox pods)
+#   - openshell-client-ca        (Generic: CA for verifying the gateway)
 #
 # The cogniverse-runtime container reads openshell-client-tls + the CA to
 # authenticate against the gateway.
