@@ -17,8 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dspy
 
+# Characters of each chunk a recorded answer is streamed in.
+STREAMED_CHUNK_CHARS = 8
 
-def _handler(content, requests):
+
+def _handler(content, requests, hung_up):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -28,6 +31,11 @@ def _handler(content, requests):
             )
             requests.append(request)
             answer = content(request) if callable(content) else content
+            if request.get("stream"):
+                self._stream(request, answer)
+                return
+            if not isinstance(answer, str):
+                answer = "".join(answer)
             body = json.dumps(
                 {
                     "id": "chatcmpl-recorded",
@@ -54,6 +62,38 @@ def _handler(content, requests):
             self.end_headers()
             self.wfile.write(body)
 
+        def _stream(self, request, answer):
+            if isinstance(answer, str):
+                answer = [
+                    answer[start : start + STREAMED_CHUNK_CHARS]
+                    for start in range(0, len(answer), STREAMED_CHUNK_CHARS)
+                ]
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for piece in answer:
+                    self._chunk({"content": piece}, None)
+                self._chunk({}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+            except OSError:
+                hung_up.append(request)
+
+        def _chunk(self, delta, finish_reason):
+            chunk = {
+                "id": "chatcmpl-recorded",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "recorded",
+                "choices": [
+                    {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                ],
+            }
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+
         def log_message(self, *args):
             return
 
@@ -73,13 +113,25 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 
 
 @contextmanager
-def recorded_completion_lm(content, requests: list | None = None):
+def recorded_completion_lm(
+    content, requests: list | None = None, hung_up: list | None = None
+):
     """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``,
     or with ``content(request body)`` when it is callable. Each request body
-    the endpoint received is appended to ``requests``."""
+    the endpoint received is appended to ``requests``.
+
+    A streamed call gets the answer in chunks of ``STREAMED_CHUNK_CHARS``, or
+    in the pieces of an answer that is an iterable of strings, each sent as
+    the iterable yields it; the body of one whose caller hung up before the
+    end is appended to ``hung_up``."""
     port = _free_port()
     server = ThreadingHTTPServer(
-        ("127.0.0.1", port), _handler(content, [] if requests is None else requests)
+        ("127.0.0.1", port),
+        _handler(
+            content,
+            [] if requests is None else requests,
+            [] if hung_up is None else hung_up,
+        ),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

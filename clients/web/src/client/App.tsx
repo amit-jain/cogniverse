@@ -83,7 +83,10 @@ export function App() {
 
   const [settings, setSettings] = useState<SearchSettings>(loadSettings);
   // Every run carries the search settings as its per-run parameters.
-  const properties = useMemo(() => ({ cogniverse: { top_k: settings.topK } }), [settings.topK]);
+  const properties = useMemo(
+    () => ({ cogniverse: { top_k: settings.topK, answer: settings.answer } }),
+    [settings.topK, settings.answer],
+  );
   const agentName = route.kind === 'agent' && agents ? chosenAgent(route.name, agents) : undefined;
   // An address naming an agent the runtime does not serve opens another; the
   // warning stays while that substitute is open.

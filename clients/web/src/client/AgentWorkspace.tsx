@@ -22,6 +22,8 @@ import {
 
 /** The CUSTOM event the runtime emits for each agent progress update. */
 export const STATUS_EVENT = 'cogniverse.status';
+/** The CUSTOM event for each step of a gateway reply being made. */
+export const REPLY_EVENT = 'cogniverse.reply';
 
 /** The codes a run reports when it was aborted rather than failed. */
 const ABORT_CODES = new Set(['abort', 'STOPPED']);
@@ -68,14 +70,26 @@ export function turnRecord(query: string, snapshot: unknown, at: string): TurnRe
   };
 }
 
-/** What a status event shows beside its message. */
+/** What a run shows before its reply. */
 interface Progress {
   message: string;
   themes: string[];
   draft: string;
+  /** The sentences of the answer being written. */
+  answer: string[];
 }
 
-const NO_PROGRESS: Progress = { message: '', themes: [], draft: '' };
+const NO_PROGRESS: Progress = { message: '', themes: [], draft: '', answer: [] };
+
+/** The sentences on screen after one step of the reply: a sentence is added,
+ * a round's hits or a withdrawal clear them, and a further search leaves
+ * them until its hits are there. */
+export function answerAfter(answer: string[], step: unknown): string[] {
+  const { phase, sentence } = step as { phase?: unknown; sentence?: { text: string; cites: number[] } };
+  if (phase === 'answer_sentence' && sentence)
+    return [...answer, `${sentence.text} ${sentence.cites.map((cite) => `[${cite}]`).join('')}`];
+  return phase === 'results' || phase === 'answer_withdrawn' ? [] : answer;
+}
 
 /** The chat input while a conversation's history loads: it sends nothing,
  * since a message sent then is answered before the history lands. */
@@ -131,11 +145,21 @@ export function AgentWorkspace({
         startedAt.current = performance.now();
       },
       onCustomEvent: ({ event }) => {
+        if (event.name === REPLY_EVENT) {
+          const step = event.value as { phase: string; message: string };
+          setProgress((previous) => ({
+            ...previous,
+            message: step.phase === 'answer_sentence' ? 'Writing the answer' : step.message,
+            answer: answerAfter(previous.answer, step),
+          }));
+          return;
+        }
         if (event.name !== STATUS_EVENT) return;
         const value = event.value as { message?: unknown; themes?: unknown; summary?: unknown };
         if (typeof value?.message !== 'string') return;
         const message = value.message;
         setProgress((previous) => ({
+          ...previous,
           message,
           themes: Array.isArray(value.themes)
             ? value.themes.filter((theme): theme is string => typeof theme === 'string')
@@ -145,6 +169,11 @@ export function AgentWorkspace({
       },
       onStateSnapshotEvent: ({ event }) => {
         snapshot.current = event.snapshot;
+        // These hits are this run's, whose time is not known before it ends.
+        setLatencyMs(undefined);
+      },
+      onTextMessageStartEvent: () => {
+        setProgress((previous) => ({ ...previous, answer: [] }));
       },
       onRunFinishedEvent: () => {
         ended = true;
@@ -219,10 +248,15 @@ export function AgentWorkspace({
         </button>
       </header>
       <SessionBar threadId={threadId} turns={userTurns} settings={settings} onSettings={onSettings} />
-      {(progress.themes.length > 0 || progress.draft) && (
+      {(progress.themes.length > 0 || progress.draft || progress.answer.length > 0) && (
         <div className="progress-detail" aria-label="Progress">
           {progress.themes.length > 0 && <p className="status">{`Themes: ${progress.themes.slice(0, 3).join(', ')}`}</p>}
           {progress.draft && <p className="draft-summary">{progress.draft}</p>}
+          {progress.answer.length > 0 && (
+            <p className="draft-summary" aria-label="Answer being written">
+              {progress.answer.join(' ')}
+            </p>
+          )}
         </div>
       )}
       <div className="workspace-body">

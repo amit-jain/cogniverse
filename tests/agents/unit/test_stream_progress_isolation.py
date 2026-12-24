@@ -10,6 +10,7 @@ per-invocation ContextVar isolates each stream.
 
 import asyncio
 import threading
+from contextlib import aclosing
 
 import pytest
 
@@ -19,6 +20,8 @@ from cogniverse_core.agents.base import (
     AgentInput,
     AgentOutput,
     collect_progress,
+    emit_progress_event,
+    progress_then_result,
 )
 
 
@@ -545,3 +548,90 @@ async def test_chat_format_tokens_are_the_stripped_answer_over_a_real_stream():
         "data": {"answer": "Ice floats because its lattice is open."},
     }
     assert [request.get("stream") for request in server.requests] == [True]
+
+
+@pytest.mark.asyncio
+async def test_progress_is_yielded_as_it_happens_then_the_result():
+    """Each event is out before the work it reports on goes on."""
+    seen: list = []
+    held: list = []
+    gates = {"one": asyncio.Event(), "two": asyncio.Event()}
+
+    async def work():
+        for message, gate in gates.items():
+            emit_progress_event("step", message)
+            await gate.wait()
+            held.append((message, len(seen)))
+        emit_progress_event("step", "three")
+        return "done"
+
+    async for kind, value in progress_then_result(work, "work"):
+        seen.append((kind, value))
+        if kind == "progress" and value["message"] in gates:
+            gates[value["message"]].set()
+
+    assert [
+        (kind, value if kind == "result" else value["message"]) for kind, value in seen
+    ] == [
+        ("progress", "one"),
+        ("progress", "two"),
+        ("progress", "three"),
+        ("result", "done"),
+    ]
+    assert held == [("one", 1), ("two", 2)]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_raises_after_the_progress_before_it():
+    async def work():
+        emit_progress_event("step", "one")
+        raise RuntimeError("broke")
+
+    seen: list = []
+    with pytest.raises(RuntimeError) as raised:
+        async for _, value in progress_then_result(work, "work"):
+            seen.append(value["message"])
+
+    assert (seen, str(raised.value)) == (["one"], "broke")
+
+
+@pytest.mark.asyncio
+async def test_closing_the_iterator_cancels_the_work_and_waits_for_it():
+    unwound: list = []
+
+    async def work():
+        emit_progress_event("step", "one")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.01)
+            unwound.append("cancelled")
+            raise
+
+    async with aclosing(progress_then_result(work, "work")) as events:
+        async for _ in events:
+            break
+
+    assert unwound == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_work_in_flight_together_yields_only_its_own_progress():
+    count = 8
+    together = asyncio.Barrier(count)
+
+    async def one(n: int) -> list:
+        async def work():
+            emit_progress_event("step", f"{n} before")
+            await together.wait()
+            emit_progress_event("step", f"{n} after")
+            return n
+
+        return [
+            value if kind == "result" else value["message"]
+            async for kind, value in progress_then_result(work, "work")
+        ]
+
+    assert await asyncio.gather(*(one(n) for n in range(count))) == [
+        [f"{n} before", f"{n} after", n] for n in range(count)
+    ]

@@ -45,6 +45,7 @@ from cogniverse_runtime.http_errors import (
     serving_paused_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
+from cogniverse_runtime.reply_progress import ANSWER_CONTEXT_KEY, AnswerSetting
 from cogniverse_runtime.session_state import (
     ConversationLedger,
     SessionStateUnavailable,
@@ -286,6 +287,8 @@ class AgentTask(BaseModel):
     # opt-in); threaded into the dispatch context and consumed by the
     # promotable agents' typed inputs as RLMOptions.
     rlm: Optional[Dict[str, Any]] = None
+    # Whether a gateway request gets a written answer; None: ``auto``.
+    answer: Optional[AnswerSetting] = None
 
 
 class AgentRegistrationData(BaseModel):
@@ -761,6 +764,8 @@ async def process_agent_task(
         dispatch_context["session_id"] = task.session_id
     if task.rlm is not None:
         dispatch_context["rlm"] = task.rlm
+    if task.answer is not None:
+        dispatch_context[ANSWER_CONTEXT_KEY] = task.answer
 
     # Stable per-request seed for canary/variant bucketing — session-sticky
     # when a session/context id is present, else a fresh id so one-shot calls

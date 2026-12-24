@@ -391,13 +391,13 @@ describe('loadSettings', () => {
   it('keeps only valid stored settings', () => {
     const stored = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null });
-    expect(loadSettings()).toEqual({ topK: 10, minScore: 0 });
-    stored.set('cogniverse.search-settings', JSON.stringify({ topK: 4, minScore: 0.25 }));
-    expect(loadSettings()).toEqual({ topK: 4, minScore: 0.25 });
-    stored.set('cogniverse.search-settings', JSON.stringify({ topK: 21, minScore: -1 }));
-    expect(loadSettings()).toEqual({ topK: 10, minScore: 0 });
+    expect(loadSettings()).toEqual({ topK: 10, minScore: 0, answer: 'auto' });
+    stored.set('cogniverse.search-settings', JSON.stringify({ topK: 4, minScore: 0.25, answer: 'never' }));
+    expect(loadSettings()).toEqual({ topK: 4, minScore: 0.25, answer: 'never' });
+    stored.set('cogniverse.search-settings', JSON.stringify({ topK: 21, minScore: -1, answer: 'sometimes' }));
+    expect(loadSettings()).toEqual({ topK: 10, minScore: 0, answer: 'auto' });
     stored.set('cogniverse.search-settings', '{not json');
-    expect(loadSettings()).toEqual({ topK: 10, minScore: 0 });
+    expect(loadSettings()).toEqual({ topK: 10, minScore: 0, answer: 'auto' });
   });
 });
 
