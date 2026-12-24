@@ -32,7 +32,8 @@ HTTP_TIMEOUT_MARGIN_S = 5.0
 
 
 class VespaSearchDegraded(RuntimeError):
-    """A Vespa query returned soft-timeout errors (HTTP 200 + root.errors)."""
+    """A Vespa query returned soft-timeout errors (HTTP 200 + root.errors), or
+    searched only part of the documents where the caller needs them all."""
 
 
 class VespaSearchError(RuntimeError):
@@ -64,24 +65,34 @@ def vespa_error_detail(response) -> str:
     return _LONG_VECTOR.sub(shorten, text)[:1000]
 
 
-def vespa_search_children(data: dict, correlation_id: str = "") -> list:
+def vespa_search_children(
+    data: dict, correlation_id: str = "", *, whole: bool = False
+) -> list:
     """Return ``root.children``, raising when the query was degraded.
 
     A Vespa soft-timeout arrives as HTTP 200 + ``root.errors`` (code 12) +
     partial/empty ``children``. Iterating those as if complete silently
     returns degraded results. Mirror ``search_backend._process_results``:
     raise on errors, warn on degraded coverage, else return the hits.
+
+    ``whole`` raises on degraded coverage too. A caller that deletes, or
+    writes, what follows from a document not being listed needs it: the
+    documents Vespa did not search are missing from the hits and the total.
     """
     root = (data or {}).get("root", {}) or {}
     errors = root.get("errors")
+    tag = f" [{correlation_id}]" if correlation_id else ""
     if errors:
-        tag = f" [{correlation_id}]" if correlation_id else ""
         raise VespaSearchDegraded(f"Vespa query returned errors{tag}: {errors}")
     coverage = root.get("coverage", {})
     if not isinstance(coverage, dict):
         # A non-object coverage shape must not crash result parsing.
         coverage = {}
     if coverage.get("degraded"):
+        if whole:
+            raise VespaSearchDegraded(
+                f"Vespa searched only part of the documents{tag}: {coverage}"
+            )
         logger.warning("Vespa coverage degraded: %s", coverage.get("degraded"))
     return root.get("children", []) or []
 

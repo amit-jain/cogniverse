@@ -464,9 +464,12 @@ class GraphManager:
         )
 
     def _search_filtered(
-        self, conditions: List[str], top_k: int
+        self, conditions: List[str], top_k: int, whole_for: str = ""
     ) -> List[Dict[str, Any]]:
         """Run an unranked indexed query and return hit fields.
+
+        ``whole_for`` names what the caller needs every match of: an answer
+        from part of the documents then raises instead of returning the part.
 
         All filtered fields are fast-search attributes, so this is a
         dictionary lookup — the Document-v1 visit-with-selection this
@@ -492,7 +495,8 @@ class GraphManager:
             raise RuntimeError(
                 f"Graph query failed ({resp.status_code}): {resp.text[:200]}"
             )
-        return [c.get("fields", {}) for c in vespa_search_children(resp.json())]
+        hits = vespa_search_children(resp.json(), whole_for, whole=bool(whole_for))
+        return [hit.get("fields", {}) for hit in hits]
 
     def _visit(
         self,
@@ -500,9 +504,11 @@ class GraphManager:
         top_k: int = 100,
         name_contains: Optional[str] = None,
         source_doc_id: Optional[str] = None,
+        whole_for: str = "",
     ) -> List[Dict[str, Any]]:
         """Fetch documents of a given doc_type for this tenant, optionally
-        scoped server-side to a name filter or one ``source_doc_id``."""
+        scoped server-side to a name filter or one ``source_doc_id``.
+        ``whole_for`` is :meth:`_search_filtered`'s."""
         conditions = [
             f"doc_type contains {yql_quote(doc_type)}",
             f"tenant_id contains {yql_quote(self._tenant_id)}",
@@ -511,7 +517,7 @@ class GraphManager:
             conditions.append(f"name contains {yql_quote(name_contains)}")
         if source_doc_id:
             conditions.append(f"source_doc_id contains {yql_quote(source_doc_id)}")
-        return self._search_filtered(conditions, top_k)
+        return self._search_filtered(conditions, top_k, whole_for)
 
     def _visit_edges(
         self,
@@ -534,8 +540,9 @@ class GraphManager:
         many were deleted.
 
         Nodes are left to ``delete_mentions_of``. A query or delete that
-        fails raises; edges deleted before it stay deleted and a repeat
-        deletes the rest.
+        fails raises, as does a query Vespa answers from part of the
+        documents; edges deleted before it stay deleted and a repeat deletes
+        the rest.
         """
         if not source_doc_id:
             raise ValueError("delete_edges_from requires a source_doc_id")
@@ -544,7 +551,10 @@ class GraphManager:
             pending = {
                 hit["doc_id"]
                 for hit in self._visit(
-                    "edge", top_k=_EDGE_DELETE_PAGE, source_doc_id=source_doc_id
+                    "edge",
+                    top_k=_EDGE_DELETE_PAGE,
+                    source_doc_id=source_doc_id,
+                    whole_for=f"edges of {source_doc_id}",
                 )
             } - deleted
             if not pending:

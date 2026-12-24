@@ -9,6 +9,7 @@ These tests verify that WikiManager correctly writes documents to Vespa
 and that the stored content is retrievable via the Document v1 HTTP API.
 """
 
+import json
 import os
 import threading
 import time
@@ -29,7 +30,13 @@ from cogniverse_agents.wiki.wiki_schema import (
     generate_slug,
     question_key,
 )
-from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
+from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.vespa_test_helpers import (
+    answer_partially,
+    deploy_tenant_schema,
+    make_config_manager,
+    schema_full_name,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -922,3 +929,108 @@ class TestExtractionRecordRoundTrip:
             assert _get_vespa_doc(port, doc_id, retries=1) is None, (
                 f"{doc_id} was persisted despite the rejected payload"
             )
+
+
+@pytest.mark.integration
+def test_a_page_delete_never_rewrites_the_index_from_a_partial_listing(
+    shared_vespa,
+):
+    """The index is rebuilt from the pages Vespa lists: from half of them it
+    would drop pages that are still there."""
+    from pathlib import Path
+
+    from cogniverse_core.factories.backend_factory import BackendFactory
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_foundation.config.unified_config import BackendConfig
+    from cogniverse_vespa.backend import VespaBackend
+
+    tenant = f"wikipart{os.urandom(3).hex()}:main"
+    config_manager = make_config_manager(shared_vespa)
+    schema = deploy_tenant_schema(
+        shared_vespa,
+        tenant_id=tenant,
+        base_schema_name="wiki_pages",
+        config_manager=config_manager,
+    )
+    port = shared_vespa["http_port"]
+    assert _wait_for_schema_ready(port, schema, timeout=120)
+    upstream = f"http://localhost:{port}"
+    safe = tenant.replace(":", "_")
+    unseen: list = []
+
+    def url(slug: str) -> str:
+        return f"{upstream}/document/v1/wiki_content/{schema}/docid/wiki_{slug}"
+
+    def partial(method, path, body):
+        if (method, path) != ("POST", "/search/") or not unseen:
+            return None
+        answer = requests.post(
+            upstream + path, json=json.loads(body), timeout=30
+        ).json()
+        answer_partially(answer, lambda hit: hit["fields"]["slug"] in unseen)
+        return 200, answer
+
+    def topic(slug: str) -> dict:
+        return {
+            "doc_id": f"wiki_topic_{safe}_{slug}",
+            "tenant_id": tenant,
+            "page_type": "topic",
+            "title": slug.title(),
+            "slug": slug,
+            "content": f"{slug} notes",
+        }
+
+    def index() -> str:
+        return requests.get(url(f"index_{safe}"), timeout=10).json()["fields"][
+            "content"
+        ]
+
+    def listing(*slugs: str) -> set:
+        return {
+            f"# Wiki Index — {tenant}",
+            f"_{len(slugs)} pages: {len(slugs)} topics, 0 sessions._",
+            "## Topics",
+            *(f"- **{slug.title()}**: {slug} notes" for slug in slugs),
+            "## Sessions",
+            "_No sessions yet._",
+            "",
+        }
+
+    for slug in ("harbour", "lighthouse", "pilot"):
+        requests.post(
+            url(f"topic_{safe}_{slug}"), json={"fields": topic(slug)}, timeout=10
+        ).raise_for_status()
+
+    with InterceptFaultProxy(upstream, partial) as proxy:
+        backend = BackendFactory.create_backend_with_dependencies(
+            backend_class=VespaBackend,
+            backend_config=BackendConfig(
+                backend_type="vespa",
+                url="http://localhost",
+                port=proxy.port,
+                tenant_id=tenant,
+            ),
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            backend_init_config={"config_port": shared_vespa["config_port"]},
+        )
+        manager = WikiManager(
+            backend_resolver=lambda: backend, tenant_id=tenant, schema_name=schema
+        )
+        try:
+            manager._rebuild_index()
+            whole = index()
+            assert set(whole.split("\n")) == listing("harbour", "lighthouse", "pilot")
+
+            unseen.append("pilot")
+            with pytest.raises(
+                RuntimeError, match="Vespa searched only part of the documents"
+            ):
+                manager.delete_page(f"wiki_topic_{safe}_harbour")
+            assert index() == whole
+
+            unseen.clear()
+            manager.delete_page(f"wiki_topic_{safe}_harbour")
+            assert set(index().split("\n")) == listing("lighthouse", "pilot")
+        finally:
+            backend.close()

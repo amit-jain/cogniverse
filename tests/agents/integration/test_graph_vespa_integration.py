@@ -26,7 +26,8 @@ from cogniverse_agents.graph.graph_schema import (
     Node,
     normalize_name,
 )
-from tests.utils.vespa_test_helpers import schema_full_name
+from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.vespa_test_helpers import answer_partially, schema_full_name
 
 
 def _test_mention(
@@ -1213,3 +1214,106 @@ class TestGraphVespaSourceDelete:
             failure.value
         )
         assert _mention_sources(port, shared) == [gone]
+
+    @pytest.mark.parametrize("missing", [1, 3])
+    def test_edges_a_partial_answer_leaves_out_raise_and_a_repeat_deletes_them(
+        self, graph_store, shared_memory_vespa, missing
+    ):
+        """Vespa answers from half its documents; ``missing`` of the source's
+        three edges are in the other half."""
+        from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+        from cogniverse_core.factories.backend_factory import BackendFactory
+        from cogniverse_foundation.config.unified_config import BackendConfig
+        from cogniverse_vespa.backend import VespaBackend
+
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        gone, kept = f"gone{tag}", f"kept{tag}"
+        hub = f"Lock Keeper {tag}"
+
+        def edges_of(source: str, count: int) -> list:
+            return [
+                Edge(
+                    tenant_id=TENANT_ID,
+                    source=hub,
+                    target=f"Sluice {source} {index}",
+                    relation="opens",
+                    evidence_span="the keeper opens the sluice",
+                    segment_id=f"{source}_seg_{index}",
+                    ts_start=0.0,
+                    ts_end=0.0,
+                    modality="document",
+                    source_doc_id=source,
+                )
+                for index in range(count)
+            ]
+
+        gone_edges, kept_edges = edges_of(gone, 3), edges_of(kept, 2)
+        for source, edges in ((gone, gone_edges), (kept, kept_edges)):
+            assert manager.upsert(
+                ExtractionResult(source_doc_id=source, edges=edges)
+            ) == {
+                "nodes_upserted": 0,
+                "edges_upserted": len(edges),
+                "failed_ids": [],
+            }
+        unseen = {edge.doc_id for edge in gone_edges[:missing]}
+
+        def stored(edges: list) -> list:
+            return [
+                requests.get(_doc_url(port, edge.doc_id), timeout=10).status_code
+                for edge in edges
+            ]
+
+        upstream = f"http://localhost:{port}"
+
+        def partial(method, path, body):
+            if (method, path) != ("POST", "/search/"):
+                return None
+            answer = requests.post(
+                upstream + path, json=json.loads(body), timeout=30
+            ).json()
+            answer_partially(
+                answer, lambda hit: hit.get("fields", {}).get("doc_id") in unseen
+            )
+            return 200, answer
+
+        with InterceptFaultProxy(upstream, partial) as proxy:
+            half_blind = BackendFactory.create_backend_with_dependencies(
+                backend_class=VespaBackend,
+                backend_config=BackendConfig(
+                    backend_type="vespa",
+                    url="http://localhost",
+                    port=proxy.port,
+                    tenant_id=TENANT_ID,
+                ),
+                config_manager=shared_memory_vespa["config_manager"],
+                schema_loader=shared_memory_vespa["schema_loader"],
+                backend_init_config={"config_port": shared_memory_vespa["config_port"]},
+            )
+            partly = GraphManager(
+                backend_resolver=lambda: half_blind,
+                tenant_id=TENANT_ID,
+                schema_name=GRAPH_SCHEMA,
+                embedder=_unserved_embedder(),
+            )
+            try:
+                with pytest.raises(VespaSearchDegraded) as failure:
+                    partly.delete_edges_from(gone)
+                neighbors = partly.get_neighbors(hub)
+            finally:
+                half_blind.close()
+
+        assert str(failure.value).startswith(
+            f"Vespa searched only part of the documents [edges of {gone}]: "
+        )
+        assert "'non-ideal-state': True" in str(failure.value)
+        assert stored(gone_edges) == [200] * 3
+        # A reader still gets the part Vespa did answer.
+        assert sorted(edge["doc_id"] for edge in neighbors["out_edges"]) == sorted(
+            edge.doc_id for edge in gone_edges[missing:] + kept_edges
+        )
+
+        assert manager.delete_edges_from(gone) == 3
+        assert (stored(gone_edges), stored(kept_edges)) == ([404] * 3, [200] * 2)
+        assert manager.delete_edges_from(gone) == 0
