@@ -1,9 +1,8 @@
-"""Lint coverage for the Argo CronWorkflow manifests in ``workflows/``.
+"""Lint coverage for the Argo templates in ``workflows/``.
 
-Each YAML must (a) parse as valid YAML, (b) declare the expected Argo
-Kind, (c) carry a non-empty ``schedule`` that matches the documented
-cron form, and (d) contain no left-in placeholder bash markers like the
-former ``# Add actual Vespa backup command`` line.
+The directory holds exactly the on-demand templates; scheduled jobs are the
+chart's. Each file declares one ``WorkflowTemplate``, so the documented
+``kubectl apply -f`` accepts it, and carries no placeholder bash markers.
 """
 
 from __future__ import annotations
@@ -16,19 +15,24 @@ import yaml
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[3] / "workflows"
 
-CRON_FIELD_RE = re.compile(
-    # 5-field standard cron: minute hour dom month dow
-    r"^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s*$"
-)
-
 
 def _list_workflow_files() -> list[Path]:
     return sorted(WORKFLOWS_DIR.glob("*.yaml"))
 
 
-def test_workflow_dir_contains_at_least_one_manifest() -> None:
-    files = _list_workflow_files()
-    assert files, f"no YAML manifests in {WORKFLOWS_DIR}"
+def test_the_directory_holds_one_template_per_on_demand_job() -> None:
+    declared = {
+        path.name: [
+            (doc["kind"], doc["metadata"]["name"])
+            for doc in yaml.safe_load_all(path.read_text())
+        ]
+        for path in _list_workflow_files()
+    }
+
+    assert declared == {
+        "tenant-provisioning.yaml": [("WorkflowTemplate", "tenant-provisioning")],
+        "video-ingestion.yaml": [("WorkflowTemplate", "video-ingestion")],
+    }
 
 
 @pytest.mark.parametrize(
@@ -53,7 +57,7 @@ def test_manifest_parses_as_yaml(manifest_path: Path) -> None:
     ids=lambda p: p.name,
 )
 def test_manifest_declares_known_argo_kind(manifest_path: Path) -> None:
-    """Every manifest is a ``CronWorkflow`` or a ``WorkflowTemplate``. The
+    """Every manifest is a ``WorkflowTemplate``. The
     documented ``kubectl apply -f`` refuses a file holding a one-off
     ``Workflow``, whose name is generated."""
     body = manifest_path.read_text()
@@ -61,28 +65,46 @@ def test_manifest_declares_known_argo_kind(manifest_path: Path) -> None:
         if not isinstance(doc, dict):
             continue
         kind = doc.get("kind", "")
-        assert kind in {"CronWorkflow", "WorkflowTemplate"}, (
+        assert kind == "WorkflowTemplate", (
             f"{manifest_path.name} declares unexpected kind={kind!r}"
         )
 
 
-@pytest.mark.parametrize(
-    "manifest_path",
-    _list_workflow_files(),
-    ids=lambda p: p.name,
-)
-def test_cronworkflow_carries_valid_schedule(manifest_path: Path) -> None:
-    """Any ``CronWorkflow`` must have a 5-field cron expression."""
-    body = manifest_path.read_text()
-    for doc in yaml.safe_load_all(body):
-        if not isinstance(doc, dict) or doc.get("kind") != "CronWorkflow":
-            continue
-        spec = doc.get("spec", {})
-        schedule = spec.get("schedule")
-        assert schedule, f"{manifest_path.name} CronWorkflow missing spec.schedule"
-        assert CRON_FIELD_RE.match(schedule), (
-            f"{manifest_path.name} schedule={schedule!r} is not a 5-field cron"
-        )
+def _specs() -> list:
+    return [
+        pytest.param(yaml.safe_load(path.read_text())["spec"], id=path.name)
+        for path in _list_workflow_files()
+    ]
+
+
+@pytest.mark.parametrize("spec", _specs())
+def test_every_parameter_used_is_declared_and_every_one_declared_is_used(
+    spec: dict,
+) -> None:
+    """Argo refuses a run naming an undeclared parameter; an unused one is a
+    setting that changes nothing."""
+    used = set(re.findall(r"\{\{workflow\.parameters\.([\w-]+)\}\}", yaml.dump(spec)))
+
+    assert used == {p["name"] for p in spec["arguments"]["parameters"]}
+
+
+@pytest.mark.parametrize("spec", _specs())
+def test_the_entrypoint_reaches_exactly_the_templates_declared(spec: dict) -> None:
+    templates = {template["name"]: template for template in spec["templates"]}
+    reached: set[str] = set()
+    pending = [spec["entrypoint"]]
+    while pending:
+        name = pending.pop()
+        reached.add(name)
+        pending += [
+            step["template"]
+            for group in templates.get(name, {}).get("steps", [])
+            for step in group
+        ]
+    if "onExit" in spec:
+        reached.add(spec["onExit"])
+
+    assert reached == set(templates)
 
 
 @pytest.mark.parametrize(
@@ -91,8 +113,7 @@ def test_cronworkflow_carries_valid_schedule(manifest_path: Path) -> None:
     ids=lambda p: p.name,
 )
 def test_no_left_in_todo_placeholders_in_embedded_bash(manifest_path: Path) -> None:
-    """Catches the literal ``# Add actual <X> command`` placeholders that
-    used to ship in scheduled-maintenance.yaml."""
+    """Catches literal ``# Add actual <X> command`` placeholders."""
     body = manifest_path.read_text()
     forbidden_markers = (
         "# Add actual",

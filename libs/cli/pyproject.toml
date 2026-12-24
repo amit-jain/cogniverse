@@ -63,7 +63,6 @@ required-assets = [
     "charts/cogniverse/values.rocm.yaml",
     "charts/cogniverse/values.yaml",
     "configs/config.json",
-    "workflows/scheduled-maintenance.yaml",
     "workflows/tenant-provisioning.yaml",
     "workflows/video-ingestion.yaml",
 ]

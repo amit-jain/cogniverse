@@ -156,7 +156,6 @@ Standalone workflow files for ad-hoc use live in `workflows/`:
 # Apply standalone workflow templates (ad-hoc use only)
 kubectl apply -f workflows/video-ingestion.yaml
 kubectl apply -f workflows/tenant-provisioning.yaml
-kubectl apply -f workflows/scheduled-maintenance.yaml
 
 # Verify templates
 argo template list -n cogniverse
@@ -465,8 +464,6 @@ argo submit --from cronwf/cogniverse-backup-vespa -n cogniverse
 argo list -n cogniverse --selector workflows.argoproj.io/cron-workflow=cogniverse-backup-vespa
 ```
 
-A standalone `daily-backup` `CronWorkflow` (2 AM UTC, `find -mtime +30 -delete` retention) also exists in `workflows/scheduled-maintenance.yaml` for ad-hoc `kubectl apply` use outside the chart; it is not installed by `cogniverse up` / Helm and is independent of `hostStorage.backup.*`.
-
 ### Weekly Agent Optimization (`{release}-agent-optimization`, default Sunday 3 AM UTC)
 
 Chart `CronWorkflow` (`argo.optimization.agentOptimization`, schedule `0 3 * * 0`, tenant `"default"`) that runs the DSPy-based per-agent optimizers, then the workflow optimizer, then restarts the runtime deployment to pick up the new artifacts. Every optimizer step is a `templateRef` to `{release}-optimization-runner`'s `run-optimizer`:
@@ -489,8 +486,6 @@ argo submit --from cronwf/cogniverse-agent-optimization -n cogniverse
 argo cron suspend cogniverse-agent-optimization -n cogniverse
 argo cron resume cogniverse-agent-optimization -n cogniverse
 ```
-
-A standalone `weekly-dspy-optimization` `CronWorkflow` (also `workflows/scheduled-maintenance.yaml`) runs a simpler `--mode simba` loop over a hardcoded tenant list (`default`, `acme_corp`, `globex_inc`) for ad-hoc / non-Helm clusters; it is not what `cogniverse up` installs.
 
 ### Daily Gateway Threshold Tuning (`{release}-daily-gateway`, default 4 AM UTC)
 
