@@ -751,9 +751,10 @@ def test_the_wiki_lists_a_tenants_pages_on_its_own_budget(stack):
     assert body == {
         "yql": (
             f"select * from {WIKI_TENANT_SCHEMA} "
-            f'where tenant_id contains "{SLOW_TENANT}"'
+            f'where tenant_id contains "{SLOW_TENANT}" order by doc_id'
         ),
         "hits": 500,
+        "offset": 0,
         "maxHits": 500,
         "maxOffset": 500,
         "ranking": "unranked",
