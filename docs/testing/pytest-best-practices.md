@@ -965,7 +965,7 @@ Key details:
 - **Image**: `arizephoenix/phoenix:20.16.0` pinned by digest (never `:latest`)
 - **Ports**: HTTP 16006 + per-process offset (→ 6006), gRPC 14317 + per-process offset (→ 4317) —
   `port_offset = (os.getpid() % 1000) * 10` so concurrent pytest sweeps don't collide
-- **Env var**: Sets `TELEMETRY_OTLP_ENDPOINT` (not `OTLP_ENDPOINT`) and `TELEMETRY_SYNC_EXPORT`
+- **Env var**: Sets `TELEMETRY_OTLP_ENDPOINT` (not `OTLP_ENDPOINT`)
 - **Leftover cleanup**: Kills only its own process's leftover `phoenix_test_pid<pid>_*`
   containers from a prior crashed run — never touches another concurrent sweep's containers
 - **Scope**: Module-scoped — one Phoenix instance per test module

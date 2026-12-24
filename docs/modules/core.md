@@ -500,7 +500,9 @@ class MyAgent(AgentBase[...], TenantAwareAgentMixin):
     async def _process_impl(self, input: MyInput) -> MyOutput:
         # tenant_id comes from the A2A task payload
         tenant_id = input.tenant_id
-        TenantAwareAgentMixin.__init__(self, tenant_id=tenant_id)
+        TenantAwareAgentMixin.__init__(
+            self, tenant_id=tenant_id, config_manager=self.config_manager
+        )
         tenant_context = self.get_tenant_context()
 ```
 

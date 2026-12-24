@@ -669,8 +669,8 @@ import cogniverse_runtime
 import cogniverse_cli
 import cogniverse_messaging
 
-# Verify installed versions via package metadata (most packages don't
-# define a module-level __version__ attribute — use importlib.metadata)
+# Verify installed versions via package metadata (not every
+# package has a module-level __version__)
 from importlib.metadata import version
 # Every package built from one commit reports the same version
 assert version("cogniverse-sdk") == version("cogniverse-core")

@@ -53,14 +53,15 @@ def test_manifest_parses_as_yaml(manifest_path: Path) -> None:
     ids=lambda p: p.name,
 )
 def test_manifest_declares_known_argo_kind(manifest_path: Path) -> None:
-    """Every manifest must be one of ``Workflow``, ``CronWorkflow``,
-    or ``WorkflowTemplate``."""
+    """Every manifest is a ``CronWorkflow`` or a ``WorkflowTemplate``. The
+    documented ``kubectl apply -f`` refuses a file holding a one-off
+    ``Workflow``, whose name is generated."""
     body = manifest_path.read_text()
     for doc in yaml.safe_load_all(body):
         if not isinstance(doc, dict):
             continue
         kind = doc.get("kind", "")
-        assert kind in {"Workflow", "CronWorkflow", "WorkflowTemplate"}, (
+        assert kind in {"CronWorkflow", "WorkflowTemplate"}, (
             f"{manifest_path.name} declares unexpected kind={kind!r}"
         )
 

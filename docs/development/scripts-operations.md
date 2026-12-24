@@ -367,7 +367,7 @@ carries no validation override: an instance that serves other schemas refuses
 the deploy, and the app searches tenant-suffixed schemas, not this one. For a
 running app use the [runtime admin API](#3-bulk-per-tenant-schema-deployment-runtime-admin-api).
 
-**Location:** `scripts/deploy_json_schema.py` (196 lines)
+**Location:** `scripts/deploy_json_schema.py`
 
 **Command Line Arguments:**
 ```text
@@ -408,15 +408,9 @@ def deploy_json_schema(schema_file, vespa_host, config_port, data_port):
 ```
 
 **Verification:**
-```python
-def verify_deployment(schema_name, vespa_host, data_port):
-    # Check application status endpoint
-    response = requests.get(
-        f"http://{vespa_host}:{data_port}/ApplicationStatus",
-        timeout=5
-    )
-    return response.status_code == 200
-```
+`verify_deployment()` queries the schema on the data endpoint until Vespa
+answers without errors, for up to 60 seconds. The script exits 1 when it
+never does.
 
 **Example Usage** (each needs its own empty Vespa):
 ```bash
@@ -1320,14 +1314,12 @@ result = {
 # deploy_json_schema() failures (non-200 from prepareandactivate, or an
 # exception during zip/POST) DO exit non-zero:
 if deploy_json_schema(args.schema_file, args.config_host, args.config_port, args.data_port):
-    ...
+    # ...and so does a schema the data endpoint does not serve afterwards.
+    if not verify_deployment(schema_name, args.data_host, args.data_port):
+        sys.exit(1)
 else:
     print("\n❌ Deployment failed")
     sys.exit(1)
-
-# verify_deployment() is called afterward as an informational health
-# check (prints a warning on non-200) but its return value is NOT
-# checked — a failed verification does not change the exit code.
 ```
 
 **Experiment Errors:**

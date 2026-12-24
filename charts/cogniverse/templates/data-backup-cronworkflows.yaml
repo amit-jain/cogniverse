@@ -82,9 +82,10 @@ survives ``k3d cluster delete``. For cloud deployments, override these three
 values + nothing else — same template, same code path. */}}
 {{- $s3 := ($bk.s3 | default dict) }}
 {{- $s3Endpoint := ($s3.endpoint | default (printf "http://%s-minio:9000" $fullName)) }}
-{{- /* Secret precedence: backup.s3.existingSecret (new, explicit) →
-backup.existingSecret (legacy top-level) → in-cluster MinIO secret. */}}
-{{- $s3Secret := ($s3.existingSecret | default $bk.existingSecret | default (printf "%s-minio" $fullName)) }}
+{{- if hasKey $bk "existingSecret" }}
+{{- fail "hostStorage.backup.existingSecret is removed: set hostStorage.backup.s3.existingSecret" }}
+{{- end }}
+{{- $s3Secret := ($s3.existingSecret | default (printf "%s-minio" $fullName)) }}
 {{- /* Pick the runtime image (used by volume-mount mode for tar). */}}
 {{- $runtimeBackend := default "cuda" $.Values.runtime.backend }}
 {{- $runtimeImage := $.Values.runtime.image }}

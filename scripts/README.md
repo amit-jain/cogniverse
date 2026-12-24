@@ -523,7 +523,7 @@ curl -X POST "$RUNTIME_URL/admin/tenants" \
   -d '{"tenant_id": "acme:production"}'
 
 # Deploy a profile's content schema for a tenant:
-curl -X POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -X POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H "Content-Type: application/json" \
   -d '{"tenant_id": "acme:production"}'
 ```
@@ -661,7 +661,7 @@ RUNTIME_URL=http://localhost:8080
 curl -X POST "$RUNTIME_URL/admin/tenants" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "demo"}'
-curl -X POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -X POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "demo"}'
 

@@ -1415,10 +1415,8 @@ schedule_delay_millis: int = 500     # Export interval
 use_sync_export: bool = False        # Must be set explicitly on BatchExportConfig
 ```
 
-**Note:** `use_sync_export` has no environment-variable binding — despite a
-`TELEMETRY_SYNC_EXPORT` env var appearing in some test fixtures, nothing in
-`cogniverse_foundation.telemetry` reads it; only `TELEMETRY_OTLP_ENDPOINT` is
-read (by `get_telemetry_manager()`). To enable sync export, construct
+**Note:** `use_sync_export` has no environment-variable binding; only
+`TELEMETRY_OTLP_ENDPOINT` is read (by `get_telemetry_manager()`). To enable sync export, construct
 `TelemetryConfig(batch_config=BatchExportConfig(use_sync_export=True))`
 explicitly.
 

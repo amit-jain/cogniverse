@@ -198,9 +198,11 @@ class MyCustomAgent(
 ):
     """Custom agent with multi-tenancy and health checks."""
 
-    def __init__(self, tenant_id: str, deps: MyDeps):
+    def __init__(self, tenant_id: str, deps: MyDeps, config_manager):
         AgentBase.__init__(self, deps=deps)
-        TenantAwareAgentMixin.__init__(self, tenant_id=tenant_id)
+        TenantAwareAgentMixin.__init__(
+            self, tenant_id=tenant_id, config_manager=config_manager
+        )
 
     async def _process_impl(self, input: MyInput) -> MyOutput:
         """Core agent logic."""

@@ -60,6 +60,7 @@ cogniverse_runtime/
 ├── runtime_cli.py                   # Backend wait, then uvicorn and its workers
 ├── cluster_events.py                # Admin events every worker process acts on, acknowledged
 ├── provision_tenant.py              # Tenant schemas, memory, telemetry, tier
+├── upload_videos.py                 # Uploads a directory of videos to a running runtime
 ├── config_loader.py                 # Dynamic backend/agent loading
 ├── agent_dispatcher.py              # Dispatch agent invocations + egress allow-list
 ├── reply_progress.py                # Hits and answer sentences shown while a gateway reply is made

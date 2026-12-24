@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Generic script to deploy any JSON schema to Vespa
+Deploy one JSON schema to an empty Vespa.
+
+The application package holds only this schema, under its bare name: a Vespa
+that serves other schemas refuses it. The runtime admin API deploys schemas to
+a running app.
 
 Usage:
     python scripts/deploy_json_schema.py configs/schemas/agent_memories_schema.json
@@ -87,35 +91,42 @@ def deploy_json_schema(
 
 
 def verify_deployment(
-    schema_name: str, vespa_host: str = "localhost", data_port: int = 8080
+    schema_name: str,
+    vespa_host: str = "localhost",
+    data_port: int = 8080,
+    timeout: float = 60.0,
 ) -> bool:
-    """Verify a schema is deployed by checking application status"""
+    """Whether the data endpoint answers a query of the schema within
+    ``timeout`` seconds; a schema it does not serve is an error to Vespa."""
 
     print(f"\n🔍 Verifying '{schema_name}' deployment...")
 
-    try:
-        # Check application status
-        response = requests.get(
-            f"http://{vespa_host}:{data_port}/ApplicationStatus", timeout=5
-        )
-
-        if response.status_code == 200:
-            print("✅ Vespa is running and responding")
-            return True
-        else:
-            print(f"⚠️  Vespa returned status {response.status_code}")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            response = requests.get(
+                f"http://{vespa_host}:{data_port}/search/",
+                params={"yql": f"select * from {schema_name} where true", "hits": 0},
+                timeout=5,
+            )
+            errors = response.json().get("root", {}).get("errors")
+            if response.status_code == 200 and not errors:
+                print(f"✅ Vespa answers queries of '{schema_name}'")
+                return True
+            problem = f"status {response.status_code}: {errors}"
+        except (requests.RequestException, ValueError) as e:
+            problem = str(e)
+        if time.monotonic() >= deadline:
+            print(f"❌ '{schema_name}' is not served after {timeout:.0f}s: {problem}")
             return False
-
-    except Exception as e:
-        print(f"❌ Verification error: {e}")
-        return False
+        time.sleep(2)
 
 
 def main():
     """Main deployment function"""
 
     parser = argparse.ArgumentParser(
-        description="Deploy JSON schema files to Vespa",
+        description="Deploy one JSON schema file to an empty Vespa",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -172,17 +183,14 @@ Examples:
     if deploy_json_schema(
         args.schema_file, args.config_host, args.config_port, args.data_port
     ):
-        # Wait for deployment to propagate
-        print("\n⏳ Waiting for deployment to propagate...")
-        time.sleep(5)
-
         # Extract schema name for verification
         with open(args.schema_file, "r") as f:
             schema_config = json.load(f)
             schema_name = schema_config.get("name", "unknown")
 
         # Verify deployment
-        verify_deployment(schema_name, args.data_host, args.data_port)
+        if not verify_deployment(schema_name, args.data_host, args.data_port):
+            sys.exit(1)
 
         print("\n" + "=" * 60)
         print("Deployment complete!")

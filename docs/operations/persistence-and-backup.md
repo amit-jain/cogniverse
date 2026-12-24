@@ -136,8 +136,7 @@ never publishes a snapshot over the retention window.
 
 To point at an in-cluster MinIO Deployment whose secret was renamed,
 set `hostStorage.backup.s3.existingSecret`. The CronWorkflow uses that
-secret when configured, then `hostStorage.backup.existingSecret`, and
-otherwise the chart's own `<release>-minio` secret.
+secret when configured and otherwise the chart's own `<release>-minio` secret.
 
 The chart's own local-dev overlay, `charts/cogniverse/values.k3s.yaml`
 (what `cogniverse up` deploys with on k3d), already sets

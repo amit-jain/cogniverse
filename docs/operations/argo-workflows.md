@@ -162,6 +162,11 @@ kubectl apply -f workflows/scheduled-maintenance.yaml
 argo template list -n cogniverse
 ```
 
+`video-ingestion` and `tenant-provisioning` run in the deployed runtime's
+image: their `runtime-image` parameter reads the
+`cogniverse-workflow-runtime-image` ConfigMap, which the chart writes when
+`argo.enabled` is true.
+
 ### Runtime env vars wired by the chart
 
 When `argo.enabled=true` the chart writes these env vars into every runtime pod:
@@ -182,32 +187,43 @@ The runtime reads them via `get_workflow_settings()` in `libs/runtime/cogniverse
 ## Video Ingestion Workflow
 
 ### Purpose
-Bulk ingestion of videos with multi-profile support.
+Bulk ingestion of a directory of videos through the running runtime.
 
-### Workflow Steps
-1. **Validate Input**: Check tenant and video directory
-2. **Prepare Videos**: Create batch manifest
-3. **Ingest Videos**: Process videos with embeddings
-4. **Verify Ingestion**: Confirm documents in Vespa
-5. **Notify Completion**: Send status notification
+### How it works
+
+One step runs `python -m cogniverse_runtime.upload_videos` over a directory of
+an existing `PersistentVolumeClaim`. It posts each video to
+`/ingestion/upload`, once per profile, and follows every ingest to its end.
+One line per upload names the file, its profiles and, when it failed, the
+reason; the step fails when any upload did not complete. A video the tenant
+already ingested is not ingested again.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `videos-claim` | required | The claim holding the videos, in the workflow's namespace |
+| `tenant-id` | required | A registered tenant |
+| `video-dir` | `.` | Directory within the claim, searched recursively |
+| `profiles` | empty | Comma-separated video profiles; empty uses the tenant's default video profiles |
+| `max-workers` | `4` | Uploads in flight |
+| `runtime-url` | `http://cogniverse-runtime:8000` | The runtime's Service |
 
 ### Submit Workflow
 
 ```bash
-# Basic ingestion (using the standalone workflows/ template)
-argo submit workflows/video-ingestion.yaml \
-  -n cogniverse \
-  --parameter video-dir="/data/videos" \
-  --parameter tenant-id="acme_corp" \
-  --parameter profiles="video_embeddinggemma2_sv_chunk_30s"
+kubectl apply -f workflows/video-ingestion.yaml
 
-# With custom parameters
-argo submit workflows/video-ingestion.yaml \
+argo submit --from workflowtemplate/video-ingestion \
   -n cogniverse \
-  --parameter video-dir="/data/acme_corp/videos" \
+  --parameter videos-claim="acme-videos" \
+  --parameter tenant-id="acme_corp"
+
+# Named profiles, one directory of the claim, more uploads at once
+argo submit --from workflowtemplate/video-ingestion \
+  -n cogniverse \
+  --parameter videos-claim="acme-videos" \
+  --parameter video-dir="2026/launch" \
   --parameter tenant-id="acme_corp" \
   --parameter profiles="video_embeddinggemma2_sv_chunk_30s,video_embeddinggemma2_sv_chunk_6s" \
-  --parameter batch-size="20" \
   --parameter max-workers="8"
 ```
 
@@ -349,7 +365,7 @@ If a runtime is already live for the target cluster, the lighter-weight alternat
 kubectl apply -f workflows/tenant-provisioning.yaml
 
 # Run the workflow for a new tenant
-argo submit workflows/tenant-provisioning.yaml \
+argo submit --from workflowtemplate/tenant-provisioning \
   -n cogniverse \
   --parameter tenant-id="newcorp_inc"
 ```

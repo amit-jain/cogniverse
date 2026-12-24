@@ -123,8 +123,7 @@ Bind for 0.0.0.0:28000 failed: port is already allocated
 
 `cogniverse up` maps a fixed set of host ports through the k3d loadbalancer:
 `8080`/`19071` (Vespa), `28000` (runtime), `28400` (web client), `26006`
-(Phoenix), `4317` (OTLP), `2746` (Argo), plus `29001`, `29002`, `29004`,
-`29005`, `29006`, `29010` and `29011` for inference sidecars.
+(Phoenix), `4317` (OTLP), `2746` (Argo) and `29001`-`29015` (inference services).
 
 `cogniverse start` checks the stored mappings of a stopped load balancer before
 starting any cluster node. If a port is occupied, it reports the host port and

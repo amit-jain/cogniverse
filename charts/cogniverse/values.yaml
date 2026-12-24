@@ -158,9 +158,6 @@ argo:
       # tarballs.
       uploadPrefix: "reports"
   maintenance:
-    backup:
-      enabled: true
-      schedule: "0 2 * * *"  # Daily 2 AM UTC
     cleanup:
       enabled: true
       schedule: "0 4 * * *"  # Daily 4 AM UTC
@@ -242,7 +239,6 @@ hostStorage:
   backup:
     enabled: false
     bucket: cogniverse-backups
-    existingSecret: ""
     schedule: "0 3 * * *"
     retainLast: 7
     services:
@@ -635,7 +631,7 @@ openshell:
     # HMAC secret for gateway↔sandbox SSH handshake. Must be non-empty.
     # Override in values.prod.yaml with a secure per-environment value.
     sshHandshakeSecret: "change-me-in-production-a1b2c3d4e5f6"
-    grpcEndpoint: "https://openshell.cogniverse.svc.cluster.local:8080"
+    grpcEndpoint: "https://openshell.{{ .Release.Namespace }}.svc.cluster.local:8080"
     tls:
       certSecretName: openshell-server-tls
       clientCaSecretName: openshell-server-client-ca
@@ -1940,11 +1936,11 @@ config:
 
   # Profiles that backend.default_profiles selects per type when a search or
   # an upload names none; video also sets active_video_profile. Empty selects
-  # no profile. The overlays make the video, image and audio selections, whose
+  # no profile. The overlays make the video and audio selections, whose
   # profiles need the describing model or the voice detector they enable.
   defaultProfiles:
     video: ""
-    image: ""
+    image: image_embeddinggemma2_sv
     audio: ""
     document: document_text_embeddinggemma2_sv
     code: code_embeddinggemma2_sv

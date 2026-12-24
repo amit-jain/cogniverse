@@ -586,17 +586,18 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
 }
 ```
 
-**Error Response:** `200 OK` (with failed status)
+**Error Response:** `500 Internal Server Error` when the deployment fails.
+`failure` is the error's class; the runtime log names the cause.
 
 ```json
 {
-  "profile_name": "video_colpali_mv_frame",
-  "tenant_id": "acme_corp",
-  "schema_name": "video_colpali_smol500_mv_frame",
-  "tenant_schema_name": "",
-  "deployment_status": "failed",
-  "deployed_at": "2024-01-15T10:30:00.000Z",
-  "error_message": "Connection to Vespa refused"
+  "detail": {
+    "error": "schema_deploy_failed",
+    "message": "Deploying the schema of profile 'video_colpali_mv_frame' failed; the runtime log names the cause.",
+    "failure": "BackendDeploymentError",
+    "profile_name": "video_colpali_mv_frame",
+    "tenant_id": "acme_corp"
+  }
 }
 ```
 
@@ -605,7 +606,7 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
 1. Check if schema already exists (skip if exists and force=false)
 2. Call backend.schema_registry.deploy_schema() with tenant_id, base_schema_name, optional config, and optional force parameter
 3. Generate tenant-specific schema name via `backend.get_tenant_schema_name(tenant_id, base_schema_name)`: the tenant_id is first canonicalized to `org:tenant` form (a bare tenant like `acme_corp` canonicalizes to `acme_corp:acme_corp`; an explicit `org:tenant` value like `acme:prod` is used as-is), then the colon is replaced with an underscore and appended — so `tenant_id="acme_corp"` yields `{base_schema_name}_acme_corp_acme_corp`, and `tenant_id="acme:prod"` yields `{base_schema_name}_acme_prod`
-4. Return deployment status ("success", "failed", or "already_deployed")
+4. Return deployment status ("success" or "already_deployed")
 
 **Prerequisites:**
 
@@ -744,9 +745,8 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
   tenant_id: string,
   schema_name: string,
   tenant_schema_name: string,
-  deployment_status: string,      // "success" | "failed" | "already_deployed"
-  deployed_at: string,            // ISO 8601 timestamp
-  error_message?: string          // Only present if deployment_status is "failed"
+  deployment_status: "success" | "already_deployed",
+  deployed_at: string             // ISO 8601 timestamp
 }
 ```
 

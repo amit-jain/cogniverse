@@ -366,11 +366,10 @@ cogniverse up
 open https://localhost:2746
 
 # Submit a workflow (e.g., video ingestion)
-argo submit workflows/video-ingestion.yaml \
+argo submit --from workflowtemplate/video-ingestion \
   -n cogniverse \
-  --parameter video-dir="/data/videos" \
-  --parameter tenant-id="default" \
-  --parameter profiles="video_colpali_smol500_mv_frame"
+  --parameter videos-claim="my-videos" \
+  --parameter tenant-id="default"
 
 # Watch workflow progress
 argo watch <workflow-name> -n cogniverse

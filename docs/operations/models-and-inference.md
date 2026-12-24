@@ -804,13 +804,15 @@ beside a type's default (`backend.default_profiles.<type>.beside`): an upload
 naming no profile goes to the default and to each profile beside it that
 reads the file, so a PDF is indexed as page images and as text pieces and a
 Markdown file as text pieces only. The base values run neither the describing
-model nor the voice detector and select no video, image or audio profile;
-`values.k3s.yaml` runs `clap_embed` and selects `audio_clap_embeddinggemma2`.
+model nor the voice detector and select no video or audio profile: an upload
+of either that names no profile is refused. `values.k3s.yaml` runs
+`clap_embed` and selects `audio_clap_embeddinggemma2` and the 6-second video
+profile, which stores no chunk descriptions.
 
 | Values | `video` | `image` | `audio` | `document` (beside) |
 |---|---|---|---|---|
-| `values.yaml` | none | none | none | `document_text_embeddinggemma2_sv` |
-| `values.k3s.yaml` | none | none | `audio_clap_embeddinggemma2` | `document_text_embeddinggemma2_sv` |
+| `values.yaml` | none | `image_embeddinggemma2_sv` | none | `document_text_embeddinggemma2_sv` |
+| `values.k3s.yaml` | `video_embeddinggemma2_sv_chunk_6s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_text_embeddinggemma2_sv` |
 | `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
 

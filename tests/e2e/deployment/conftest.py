@@ -685,8 +685,8 @@ def dump_pod_state(namespace: str) -> None:
     print("================================================\n", file=sys.stdout)
 
 
-# Vespa blocks every external feed once its disk passes 75% (its default
-# disk resource limit), and the e2e cluster's Vespa data lives on the host
+# Vespa blocks every external feed once its disk passes
+# FEED_BLOCK_DISK_LIMIT, and the e2e cluster's Vespa data lives on the host
 # disk that image builds fill: a deploy that starts above the limit leaves
 # the new runtime unable to write its config and crash-looping.
 E2E_DEPLOY_BUILD_HEADROOM = 0.05

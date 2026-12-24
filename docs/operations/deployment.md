@@ -508,8 +508,8 @@ done
 ```
 
 **Note:** Deploy through the runtime admin API, which preserves peer-tenant
-schemas through redeploys. A failed profile deploy answers 200 with
-`"deployment_status": "failed"`, so check that field.
+schemas through redeploys. A failed profile deploy answers 500
+(`error: schema_deploy_failed`); the runtime log names the cause.
 
 ### Available Schemas
 

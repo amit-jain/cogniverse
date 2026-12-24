@@ -1052,8 +1052,58 @@ async def test_deploy_schema_success_invokes_deploy_primitive(env):
     assert body["schema_name"] == "video_prism_mv"
     assert body["tenant_schema_name"] == "acme_video_prism_mv"
     assert body["deployment_status"] == "success"
-    assert body["error_message"] is None
+    assert set(body) == {
+        "profile_name",
+        "tenant_id",
+        "schema_name",
+        "tenant_schema_name",
+        "deployment_status",
+        "deployed_at",
+    }
     assert env.backend.deploy_calls == [
+        {"tenant_id": "acme", "base_schema_name": "video_prism_mv", "force": False}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_deploy_answers_500_and_logs_its_cause(env, caplog):
+    from cogniverse_core.registries.exceptions import BackendDeploymentError
+
+    caplog.set_level(logging.ERROR, logger="cogniverse_runtime.http_errors")
+    env.cm.profiles["video_prism"] = _profile(
+        "video_prism", "video_prism_mv", "embeddinggemma-2"
+    )
+    attempts = []
+
+    def refused(**deploy):
+        attempts.append(deploy)
+        raise BackendDeploymentError("config server unreachable")
+
+    env.backend.deploy_schema = refused
+
+    resp = await _post(
+        env.app,
+        "/admin/profiles/video_prism/deploy",
+        json={"tenant_id": "acme", "force": False},
+    )
+
+    assert resp.status_code == 500
+    assert resp.json() == {
+        "detail": {
+            "error": "schema_deploy_failed",
+            "message": "Deploying the schema of profile 'video_prism' failed; the "
+            "runtime log names the cause.",
+            "failure": "BackendDeploymentError",
+            "profile_name": "video_prism",
+            "tenant_id": "acme",
+        }
+    }
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.http_errors"
+    ] == ["schema_deploy_failed: BackendDeploymentError: config server unreachable"]
+    assert attempts == [
         {"tenant_id": "acme", "base_schema_name": "video_prism_mv", "force": False}
     ]
 
