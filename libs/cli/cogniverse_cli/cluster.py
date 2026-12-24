@@ -18,7 +18,9 @@ CLUSTER_NAME = "cogniverse"
 
 # Host ports k3d's loadbalancer publishes — each must match the chart's
 # service.nodePort. 28xxx/26xxx avoid collisions with common dev ports,
-# 29xxx are inference sidecars that e2e tests probe directly.
+# 29xxx are the inference services.
+_INFERENCE_PORTS = range(29001, 29016)
+
 DEFAULT_PORTS = [
     8080,
     19071,
@@ -27,13 +29,7 @@ DEFAULT_PORTS = [
     26006,
     4317,
     2746,
-    29001,
-    29002,
-    29004,
-    29005,
-    29006,
-    29010,
-    29011,
+    *_INFERENCE_PORTS,
 ]
 
 _SERVICE_BY_NODE_PORT = {
@@ -45,13 +41,7 @@ _SERVICE_BY_NODE_PORT = {
     2746: "Argo",
     28000: "Runtime",
     28400: "Web",
-    29001: "inference sidecar",
-    29002: "inference sidecar",
-    29004: "inference sidecar",
-    29005: "inference sidecar",
-    29006: "inference sidecar",
-    29010: "inference sidecar",
-    29011: "inference sidecar",
+    **dict.fromkeys(_INFERENCE_PORTS, "inference sidecar"),
 }
 
 

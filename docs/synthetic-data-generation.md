@@ -16,7 +16,7 @@ the backend interface, and emits schema-validated examples for training.
 
 ### Supported Optimizers
 
-The `OPTIMIZER_REGISTRY` (`registry.py`) currently registers seven optimizer
+The `OPTIMIZER_REGISTRY` (`registry.py`) registers eight optimizer
 names. Two of them (`unified`, `cross_modal`) reuse the generator and schema
 of another entry rather than shipping a dedicated generator:
 
@@ -27,6 +27,7 @@ of another entry rather than shipping a dedicated generator:
 5. **workflow** (`WorkflowGenerator` / `WorkflowExecutionSchema`) - Multi-agent workflow orchestration
 6. **unified** (`WorkflowGenerator` / `WorkflowExecutionSchema`, same as `workflow`) - Combines routing decisions with workflow planning for end-to-end optimization
 7. **cross_modal** (`ProfileGenerator` / `ProfileSelectionExampleSchema`, same as `profile`) - Generates profile-selection examples from multi-modal samples
+8. **router_queries** (`RouterQueryGenerator` / `RouterQuerySchema`) - Index-router queries written from the tenant's items, labelled with the index holding each
 
 ## Architecture
 
@@ -187,7 +188,7 @@ The optional singular `strategy` override must be one of `diverse`,
 `temporal_recent`, `entity_rich`, and `multi_modal_sequences`. When it is
 omitted, the service uses the optimizer registry value: `entity_rich` for
 entity extraction and routing, `multi_modal_sequences` for workflow, unified,
-and cross-modal generation, and `diverse` for profile and query enhancement.
+and cross-modal generation, and `diverse` for profile, query enhancement and router queries.
 Explicit JSON `null` is invalid; omit the field to use the registry value.
 `RoutingExperienceSchema.timestamp` and `WorkflowExecutionSchema.timestamp`
 default to timezone-aware UTC datetimes.
@@ -262,12 +263,13 @@ backend_config = BackendConfig(
     },
 )
 
+backend = VespaBackend(
+    backend_config=backend_config,
+    schema_loader=schema_loader,
+    config_manager=config_manager,
+)
 querier = BackendQuerier(
-    backend=VespaBackend(
-        backend_config=backend_config,
-        schema_loader=schema_loader,
-        config_manager=config_manager,
-    ),
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     field_mappings=FieldMappingConfig(),
 )
@@ -307,8 +309,8 @@ asyncio.run(main())
 **Backend Abstraction**: Uses the `Backend` interface. `VespaBackend` is the
 workspace implementation available today. Keep base schema names in profile
 configuration. Before selection, `SyntheticDataService` checks those schemas for
-the request tenant and gives selection and generation the same deployed-profile
-set. `BackendQuerier` then resolves each selected tenant-specific schema and uses
+the request tenant and gives selection and generation the same set of deployed
+profiles whose model is served. `BackendQuerier` then resolves each selected tenant-specific schema and uses
 that concrete name for both the backend query and its YQL source. Schema lookup,
 resolution, and query failures propagate instead of being treated as an empty
 content set.
@@ -464,33 +466,15 @@ asyncio.run(main())
 
 #### 6. Utilities (`utils/`)
 
-**Canonical topic extraction** (`generators/base.py:extract_topic`):
+**Canonical topic extraction** (`topics.py:extract_topic`):
 
-- Extract a grounded topic from the shipped schema text roles
-- Reject content hashes and invisible markers
-- Apply an optional `max_words` budget when callers need a shorter topic
+`extract_topic(item, saliency=...)` reads the first shipped schema text role
+that carries descriptive text (identifiers such as content hashes and
+non-speech annotations are rejected) and returns its most corpus-distinctive
+span, or `None`.
 
-- Extract entities — capitalized terms, CamelCase/technical terms (`extract_entities`)
-
-- Extract temporal patterns — years, recency modifiers (`extract_temporal_patterns`)
-
-- Extract content types — tutorial, guide, overview, etc. (`extract_content_types`)
-
-- Extract relationships — entity co-occurrence (`extract_relationships`)
-
-- `extract(content_samples)` runs the topic, entity, temporal, and content-type
-  extractors and returns `{topics, entities, temporal, content_types}`.
-  `RoutingGenerator` calls `extract_relationships(entities)` separately.
-
-For `creation_timestamp`, `extract_temporal_patterns` accepts a timezone-aware
-`datetime`, an ISO-8601 string with an explicit offset (including `Z`), or a
-numeric Unix value. Numeric magnitudes are interpreted as seconds below `1e11`,
-milliseconds from `1e11`, microseconds from `1e14`, and nanoseconds from
-`1e17`. Values are normalized to UTC. Naive datetime values and strings are
-rejected instead of silently assuming UTC; any present value that cannot be
-parsed raises `ValueError`. Valid values are bucketed as `recent`/`latest`
-(under 30 days), `from this quarter` (under 90), `from this year` (under 365),
-or `from YYYY`.
+**Profile servability** (`utils/profile_servability.py`): the tenant profile
+readers; see the [synthetic module guide](modules/synthetic.md#utilities-utils).
 
 **AgentInferrer** (`utils/agent_inference.py`):
 
@@ -562,7 +546,8 @@ examples. Implements the domain-agnostic `ConfidenceExtractor` and
 Strictly validates the canonical schema, then returns the schema's native
 observed confidence. Profile-selection, query-enhancement, entity-extraction,
 and generated routing records have no observed confidence, so they return the
-explicit `0.0` review sentinel. It does not infer confidence from query length,
+explicit `0.0` review sentinel. Router queries return a fixed `1.0`, so they are
+auto-approved. It does not infer confidence from query length,
 entity presence, reasoning text, or retry count.
 
 ```python
@@ -699,7 +684,7 @@ async def main() -> None:
         )
 
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=backend_config,
         generator_config=video_generator_config(TENANT_ID),
         agents_config=agents_config,
@@ -795,7 +780,7 @@ async def label_profile(query: str, profiles: list[str], tenant_id: str):
 
 
 configure_service(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -839,7 +824,7 @@ curl http://localhost:8000/synthetic/optimizers/profile
 ```bash
 curl http://localhost:8000/synthetic/health
 # Returns: {"status": "healthy", "service": "synthetic-data-generation",
-#           "generators": <lazy-initialized count>, "optimizers": 7}
+#           "generators": <lazy-initialized count>, "optimizers": 8}
 ```
 
 **POST /synthetic/batch/generate**
@@ -902,7 +887,7 @@ generator_config = SyntheticGeneratorConfig.from_dict(
 
 async def main() -> None:
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=backend_config,
         generator_config=generator_config,
         agents_config=agents_config,
@@ -941,7 +926,7 @@ generator_config = SyntheticGeneratorConfig.from_dict(
 
 async def main() -> None:
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=backend_config,
         generator_config=generator_config,
         agents_config=agents_config,
@@ -1015,7 +1000,7 @@ generator_config = SyntheticGeneratorConfig.from_dict(
 )
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -1053,7 +1038,7 @@ class ProfileSelectionLMClient:
 
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -1066,7 +1051,7 @@ service = SyntheticDataService(
 from cogniverse_synthetic import SyntheticDataService
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -1178,17 +1163,21 @@ libs/
     │   ├── backend_querier.py      # Backend content sampling
     │   ├── dspy_signatures.py      # DSPy signature definitions
     │   ├── dspy_modules.py         # Validated query generators
+│   ├── grounding.py            # Source-grounding checks
+│   ├── topics.py               # Topic extraction
     │   ├── generators/             # Concrete generators
     │   │   ├── __init__.py
     │   │   ├── base.py
     │   │   ├── entity_extraction.py
     │   │   ├── profile.py
     │   │   ├── query_enhancement.py
-    │   │   ├── routing.py
+    │   │   ├── router_queries.py
+│   │   ├── routing.py
     │   │   └── workflow.py
-    │   ├── utils/                  # Pattern extraction and agent inference
+    │   ├── utils/                  # Agent inference and profile servability
     │   │   ├── __init__.py
-    │   │   └── agent_inference.py
+    │   │   ├── agent_inference.py
+│   │   └── profile_servability.py
     │   └── approval/               # Human-in-loop approval system
     │       ├── __init__.py
     │       ├── confidence_extractor.py
@@ -1216,13 +1205,13 @@ tests/
 | `cogniverse_synthetic` | `OPTIMIZER_REGISTRY`, `OptimizerConfig`, `ProfileSelectionExampleSchema`, `RoutingExperienceSchema`, `WorkflowExecutionSchema`, `SyntheticDataRequest`, `SyntheticDataResponse`, `SyntheticDataService`, `router`, `configure_service` |
 | `schemas` | The five optimizer schemas above, `SyntheticDataRequest`, `SyntheticDataResponse`, and `SAMPLING_STRATEGIES` |
 | `registry` | `OptimizerConfig`, `OPTIMIZER_REGISTRY`, `get_optimizer_config`, `list_optimizers`, `get_optimizer_schema`, `validate_optimizer_exists` |
-| `service` | `SyntheticDataService(backend, backend_config, generator_config, agents_config, llm_client=None, entity_extractor=None, routing_decider=None, query_enhancer=None, profile_labeler=None)`, where `query_enhancer` receives `(query, tenant_id, source_text)` and `backend` is live with a non-empty `backend_config.profiles`; exposes async `generate(request)` and synchronous `get_optimizer_info(name)` / `list_all_optimizers()` |
+| `service` | `SyntheticDataService(backend_resolver, backend_config, generator_config, agents_config, llm_client=None, entity_extractor=None, routing_decider=None, query_enhancer=None, query_writer=None, profile_labeler=None, config_manager=None)`, where `query_enhancer` receives `(query, tenant_id, source_text)`, `backend_resolver()` returns a live backend and `backend_config.profiles` is non-empty; exposes async `generate(request)` and synchronous `get_optimizer_info(name)` / `list_all_optimizers()` |
 | `api` | `router`, `get_service`, `configure_service`, and endpoint callables `generate_synthetic_data`, `list_available_optimizers`, `get_optimizer_details`, `health_check`, `generate_batch_synthetic_data` |
 | `generators` | `BaseGenerator`, `QueryEnhancementGenerator`, `EntityExtractionGenerator`, `ProfileGenerator`, `RoutingGenerator`, `WorkflowGenerator`; each exposes async `generate`, `validate_inputs`, and `get_generator_info` |
 | `profile_selector` | `ProfileSelector(llm_client=None, generator_config=None)` and async `select_profiles(optimizer_name, optimizer_task, available_profiles, max_profiles=3)` |
-| `backend_querier` | `BackendQuerier(backend, backend_config, field_mappings)`, async `query_profiles(...)`, and async `query_by_modality(...)` |
-| `utils` | `AgentInferrer(agents_config, agent_mappings)` with configuration validation and exact workflow-sequence inference; canonical topic extraction is provided by `cogniverse_synthetic.generators.base.extract_topic(...)` |
-| `dspy_signatures` / `dspy_modules` | `GenerateModalityQuery`, `GenerateEntityQuery`, `RegenerateSyntheticExample`, `InferAgentFromModality`, `ValidatedEntityQueryGenerator(max_retries).forward(topics, entities, entity_types)`, `topic_content_words(topic)`, and `ValidatedSyntheticExampleRegenerator(max_retries)` |
+| `backend_querier` | `BackendQuerier(backend_resolver, backend_config, field_mappings)`, async `query_profiles(...)`, and async `query_by_modality(...)` |
+| `utils` | `AgentInferrer(agents_config, agent_mappings)` with configuration validation and exact workflow-sequence inference; tenant profile servability readers (`profile_servability`); canonical topic extraction is `cogniverse_synthetic.topics.extract_topic(...)` |
+| `dspy_signatures` / `dspy_modules` | `GenerateModalityQuery`, `GenerateEntityQuery`, `RegenerateSyntheticExample`, `InferAgentFromModality`, `WriteRouterQueries`, `dspy_router_query_writer(medium, content)`, `ValidatedEntityQueryGenerator(max_retries).forward(topics, entities, entity_types)`, `topic_content_words(topic)`, and `ValidatedSyntheticExampleRegenerator(max_retries)` |
 | `approval` | `SyntheticDataConfidenceExtractor()` with `extract` / `get_confidence_breakdown`; `SyntheticDataFeedbackHandler(generator, generation_timeout_seconds, max_regeneration_attempts=2)` with async `process_rejection` |
 
 `QueryEnhancementExampleSchema` and `EntityExtractionExampleSchema` are public

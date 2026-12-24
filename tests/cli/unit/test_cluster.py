@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import cogniverse_cli.cluster as cluster
 import pytest
+import yaml
 from cogniverse_cli.cluster import (
     CLUSTER_NAME,
     DEFAULT_PORTS,
@@ -25,6 +26,8 @@ from cogniverse_cli.cluster import (
     start_port_forwards,
     stop_port_forwards,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _install_fake_cluster_tools(
@@ -258,6 +261,23 @@ class TestClusterDiscovery:
 
 class TestCreateCluster:
     """Tests for :func:`create_cluster`."""
+
+    def test_default_ports_publish_every_inference_service_of_the_chart(self) -> None:
+        """A NodePort the load balancer does not map is unreachable from the
+        host, and k3d cannot add one to a running cluster."""
+        values = yaml.safe_load(
+            (REPO_ROOT / "charts" / "cogniverse" / "values.yaml").read_text()
+        )
+        node_ports = {
+            name: service["service"]["nodePort"]
+            for name, service in values["inference"].items()
+            if isinstance(service, dict) and "nodePort" in service.get("service", {})
+        }
+
+        assert node_ports["vllm_omni_embed"] == 29003
+        assert sorted(node_ports.values()) == [
+            port for port in sorted(DEFAULT_PORTS) if 29000 <= port < 30000
+        ]
 
     @patch("cogniverse_cli.cluster.subprocess.run")
     def test_create_cluster_builds_correct_command(self, mock_run: object) -> None:

@@ -1,0 +1,18 @@
+{{- if .Values.argo.enabled }}
+{{- $image := .Values.runtime.image }}
+{{- if .Values.runtime.imagesByBackend }}
+{{- $image = (index .Values.runtime.imagesByBackend (default "cuda" .Values.runtime.backend)) | default .Values.runtime.image }}
+{{- end }}
+# The runtime image the workflows/ templates run their steps in. Argo
+# reads a parameter only from a ConfigMap carrying the configmap-type label.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cogniverse-workflow-runtime-image
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    workflows.argoproj.io/configmap-type: Parameter
+data:
+  runtime-image: "{{ $image.repository }}:{{ $image.tag }}"
+{{- end }}

@@ -2,7 +2,7 @@
 
 **Package**: `cogniverse-telemetry-phoenix`
 **Layer**: Core Layer - Plugin (Pink)
-**Version**: 0.1.0
+**Version**: derived from git tags (`hatch-vcs`)
 
 Phoenix telemetry provider plugin for Cogniverse, providing Phoenix-specific implementations of telemetry interfaces for querying spans, managing annotations, datasets, and experiments.
 
@@ -48,9 +48,10 @@ flowchart TB
     end
 
     Core --> Foundation
+    TelemetryPhoenix -->|declared dependency| Foundation
     TelemetryPhoenix -->|declared dependency| Core
     TelemetryPhoenix -->|declared dependency| Evaluation
-    Runtime -.->|entry-point discovery, no declared dep| TelemetryPhoenix
+    Runtime -->|declared dependency| TelemetryPhoenix
 
     style FoundationLayer fill:#a5d6a7,stroke:#388e3c,color:#000
     style CoreLayer fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -74,13 +75,15 @@ The foundation layer automatically discovers and loads the Phoenix provider with
 ### Dependencies
 
 **Workspace Dependencies** (declared in `pyproject.toml`):
-- `cogniverse-core` (required) - `CircuitBreaker`, tenant utilities; pulls in `cogniverse-foundation` transitively (base telemetry interfaces)
+- `cogniverse-foundation` (required) - base telemetry interfaces
+- `cogniverse-core` (required) - `CircuitBreaker`, tenant utilities
 - `cogniverse-evaluation` (required) - `EvaluationProvider`/`TraceMetrics` interfaces that `PhoenixEvaluationProvider`/`PhoenixAnalytics` implement
 
 **External Dependencies:**
 - `arize-phoenix-client==3.5.0` - Phoenix client (`phoenix.client`)
 - `arize-phoenix-otel==0.17.1` - Phoenix OpenTelemetry setup (`phoenix.otel`)
 - `pandas==2.3.3` - DataFrame operations for spans/annotations/datasets
+- `plotly==6.7.0` - `PhoenixAnalytics` plots
 - `httpx` - Async HTTP client used internally by `AsyncClient`'s transport (pulled in transitively by `arize-phoenix-client`, not declared directly)
 
 ---
@@ -205,10 +208,11 @@ pip install cogniverse-telemetry-phoenix
 
 # Automatically installs:
 # - cogniverse-foundation
+# - cogniverse-core
 # - cogniverse-evaluation
 # - arize-phoenix-client
 # - arize-phoenix-otel
-# - httpx, pandas, polars
+# - pandas, plotly
 ```
 
 ---
@@ -323,8 +327,8 @@ await provider.annotations.add_annotation(
 ```python
 import pandas as pd
 
-# create_dataset/get_dataset/append_to_dataset are the only DatasetStore
-# operations — build the DataFrame yourself from spans or a file first
+# DatasetStore also has list_datasets, describe_datasets and delete_dataset.
+# Build the DataFrame yourself from spans or a file first
 queries_df = pd.read_csv("/data/queries.csv")
 dataset_id = await provider.datasets.create_dataset(
     name="evaluation_queries",
@@ -459,9 +463,12 @@ In `pyproject.toml`:
 ```toml
 [project.entry-points."cogniverse.telemetry.providers"]
 phoenix = "cogniverse_telemetry_phoenix:PhoenixProvider"
+
+[project.entry-points."cogniverse.evaluation.providers"]
+phoenix = "cogniverse_telemetry_phoenix.evaluation.evaluation_provider:PhoenixEvaluationProvider"
 ```
 
-This enables automatic discovery by the foundation layer.
+This enables automatic discovery by the foundation and evaluation layers.
 
 ---
 
@@ -561,7 +568,7 @@ await provider.datasets.append_to_dataset(
 pip list | grep cogniverse-telemetry-phoenix
 
 # Check entry points
-python -c "from importlib.metadata import entry_points; print([ep for ep in entry_points()['cogniverse.telemetry.providers']])"
+python -c "from importlib.metadata import entry_points; print(list(entry_points(group='cogniverse.telemetry.providers')))"
 ```
 
 **2. Phoenix Connection Failed**
@@ -655,6 +662,7 @@ MIT License - See [LICENSE](../../LICENSE) for details.
 
 ## Related Packages
 
-- **cogniverse-foundation**: Defines `TelemetryProvider`/`TraceStore`/`AnnotationStore`/`DatasetStore` that this package implements (a transitive dependency of this package via `cogniverse-core`, not the reverse)
+- **cogniverse-foundation**: Defines `TelemetryProvider`/`TraceStore`/`AnnotationStore`/`DatasetStore` that this package implements (a direct dependency of this package)
 - **cogniverse-evaluation**: Defines `EvaluationProvider`/`TraceMetrics` that `PhoenixEvaluationProvider`/`PhoenixAnalytics` implement (a direct dependency of this package)
-- **cogniverse-core**, **cogniverse-agents**, **cogniverse-runtime**: Consume the auto-discovered Phoenix provider at runtime via the `cogniverse.telemetry.providers` entry point — none declares a direct `pyproject.toml` dependency on this package; the workspace root installs it alongside them
+- **cogniverse-runtime**: Declares this package as a dependency
+- **cogniverse-core**, **cogniverse-agents**: Consume the Phoenix provider through the `cogniverse.telemetry.providers` entry point without depending on this package

@@ -60,6 +60,7 @@ cogniverse_runtime/
 ├── runtime_cli.py                   # Backend wait, then uvicorn and its workers
 ├── cluster_events.py                # Admin events every worker process acts on, acknowledged
 ├── provision_tenant.py              # Tenant schemas, memory, telemetry, tier
+├── upload_videos.py                 # Uploads a directory of videos to a running runtime
 ├── config_loader.py                 # Dynamic backend/agent loading
 ├── agent_dispatcher.py              # Dispatch agent invocations + egress allow-list
 ├── reply_progress.py                # Hits and answer sentences shown while a gateway reply is made
@@ -80,6 +81,11 @@ cogniverse_runtime/
 ├── question_bank_cli.py             # Daily question-bank run through the gateway
 ├── quality_monitor.py               # QualityMonitor: golden-set + live-traffic evaluation, Argo triggers
 ├── online_evaluator.py              # OnlineEvaluator: per-span scoring persisted as annotations
+├── atlas_projection.py              # UMAP maps behind the embedding atlas
+├── entrypoint_env.py                # Library env defaults applied at entrypoints
+├── http_errors.py                   # HTTP error answers built from typed fields
+├── quality_trigger_hold.py          # Holds on the quality monitor's triggered runs
+├── acp/                             # ACP server and tools
 ├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
@@ -98,6 +104,12 @@ cogniverse_runtime/
 │   ├── admin.py                     # Admin / tenant management
 │   ├── ag_ui.py                     # AG-UI /ag-ui surface for web clients
 │   ├── debug.py                     # Debug + diagnostic endpoints
+│   ├── approvals.py                 # Human review of synthetic examples
+│   ├── config_entries.py            # Config read, edit, history, export and import
+│   ├── embedding_atlas.py           # 2D maps of a tenant's documents
+│   ├── optimization_report.py       # Streamed optimization report
+│   ├── orchestration_annotations.py # Human review of orchestration workflows
+│   ├── training_examples.py         # Operator-written training examples
 │   ├── graph.py                     # Graph traversal API
 │   ├── knowledge.py                 # Knowledge-graph query API
 │   ├── openai_compat.py             # OpenAI-dialect /v1 surface for harness clients
@@ -578,7 +590,7 @@ pipeline = VideoIngestionPipeline(
     app_config=None,                        # Optional application config dict
     config_manager=config_manager,          # Required if config/app_config not provided
     schema_loader=schema_loader,            # Optional for backend operations
-    schema_name="video_colpali_mv_frame",   # Processing profile
+    schema_name="video_embeddinggemma2_sv_chunk_30s",   # Processing profile
     debug_mode=True,                        # Enable detailed logging
     event_queue=None,                       # Optional EventQueue for real-time notifications
 )
@@ -746,7 +758,8 @@ manager.list_processors()
 | `ChunkProcessor` | `chunk` | Extract video chunks |
 | `AudioProcessor` | `audio` | Audio processing utilities |
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
-| `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
+| `SingleVectorVideoProcessor` | `single_vector` | Process for single-vector embeddings |
+| `ChunkDescriptionProcessor` | `chunk_description` | One description per video chunk from a vision chat endpoint |
 
 `AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings, in `cogniverse_core.common.models`) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
@@ -776,7 +789,7 @@ search_service = SearchService(
 # Execute search — profile and tenant_id are per-request
 results = search_service.search(
     query="find videos about machine learning",
-    profile="video_colpali_mv_frame",
+    profile="video_embeddinggemma2_sv_chunk_30s",
     tenant_id="acme",
     top_k=10,
     ranking_strategy="hybrid",
@@ -884,7 +897,7 @@ curl -X POST http://localhost:8000/search/ \
   -H "Content-Type: application/json" \
   -d '{
     "query": "machine learning tutorial",
-    "profile": "video_colpali_mv_frame",
+    "profile": "video_embeddinggemma2_sv_chunk_30s",
     "strategy": "hybrid",
     "result_granularity": "source",
     "top_k": 10,
@@ -1015,6 +1028,8 @@ Answers `{tenant_id, backend, default_profiles: {<type>: [<profile>, ...]}, prof
 curl http://localhost:8000/ingestion/status/job-123
 ```
 The job runs in the runtime process that accepted `POST /ingestion/start`; its status record lives in Redis (`IngestionJobStore`, `cogniverse_runtime/ingestion_jobs.py`), written before `/ingestion/start` answers, so every process and replica answers this route for it. The record is `{job_id, status, videos_processed, videos_total, errors}`; `status` moves from `started` to `processing` to a finished value (`completed`, `partial`, `cancelled`, `failed`; `partial` when some videos were not fully indexed and at least one video was indexed in whole or part), after which no write changes it. While the job runs its process renews a 30-second lease every 10 seconds; a job still `started` or `processing` whose lease lapsed reads as `failed`, with `the runtime process running this job stopped before it finished` appended to `errors`. A record expires 24 hours after its last write or lease renewal; 404 for an unknown or expired job. When the job store's Redis cannot be reached, `/ingestion/start` answers 503 without starting the job and this route answers 503, both `ingestion_job_store_unavailable` with `job_id`.
+
+**POST /ingestion/reindex** — Body `{tenant_id, content_type, profile?}`. Queues every stored upload of one content type under the tenant's default profiles for it (or `profile` alone); an upload already run or in flight for a profile is not queued again. 503 without Redis and MinIO.
 
 ### Agents Endpoints
 
@@ -1472,6 +1487,10 @@ The registry-orphan half: A schema whose activation is in flight in another proc
 
 **POST /admin/messaging/send** — Enqueue a message for delivery to a tenant's linked messaging chats. Body: `{"tenant_id": str, "message": str}`. Resolves the tenant's linked telegram chats from the SYSTEM mem0 mapping and enqueues one `OutboundMessage` per chat; response `{"enqueued": N}` (0 when the tenant has no linked chats). A backend outage while resolving surfaces as 503.
 
+**POST /admin/messaging/register** — Body `{platform, external_user_id, token}`. Claims the invite token for that user, stores the user to tenant mapping and consumes the token; response `{tenant_id}`. 404 for an invalid, expired or used token, 503 when the config store or Mem0 is out.
+
+**GET /admin/messaging/resolve?platform=&external_user_id=** — `{tenant_id}`, `null` for an unregistered user; 503 when the mapping store does not answer.
+
 **GET /admin/messaging/outbound/drain** — Return and clear the pending outbound messages for the gateway to deliver (it polls this). Response `{"messages": [{tenant_id, chat_id, text, platform, created_at}, ...]}`.
 
 The `tenant_id` on every memory, pin, endorse, promote, and restore route below is canonicalized via `canonical_tenant_id` at route entry — mem0 partitions rows by the exact tenant string, so simple form (`acme`) and colon form (`acme:acme`) address the same partition.
@@ -1565,6 +1584,14 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 **GET /admin/tenant/optimize-modes** — The modes `POST /admin/tenant/{tenant_id}/optimize` accepts and the optimizer types its `synthetic` mode generates training data for, sorted: `{modes: [...], synthetic_optimizers: [...]}`. The modes are `_MANUAL_OPTIMIZE_MODES` plus the deployment's GPU modes (`WorkflowSettings.gpu_modes`, from `OPTIMIZATION_GPU_MODES`): `router-adapter` where the chart renders the GPU trainer (`argo.optimization.gpuRun`), nowhere else.
 
 **POST /admin/tenant/{tenant_id}/optimize** — `{mode, lookback_hours, optimizers, options}` submits a one-off Workflow running `optimization_cli --mode <mode>` for the tenant. `lookback_hours` (above 0, at most 8760, default 48) is the run's `lookback-hours`. `optimizers` is required for `synthetic`, whose generated examples are submitted for review (at or above the auto-approval threshold they are approved at once), and becomes its `agents` argument; it is refused for every other mode. `options` are the run options of the `synthetic` (`SyntheticRunOptions`: `count`, `vespa_sample_size`, `strategy`, `max_profiles`, `human_review`) and the `routing`, `workflow` and `unified` modes (`ModuleRunOptions`: `max_iterations`, `use_synthetic_data`, `dataset_name`, a dataset named `<name>-<tenant>`), and the `router-adapter` mode (`RouterAdapterRunOptions`: `question`, `min_router_examples`, `router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`, `head_learning_rate`, `lora_r`, `lora_alpha`, `lora_dropout`, `seed`), all in `cogniverse_runtime.optimization_options`; validated there (422 naming the field), passed to the run as its `options` argument (the CLI's `--options`) and refused for every other mode (400). `routing` runs `gateway-thresholds`, `entity-extraction` and `profile` in one pod; `unified` runs those, then `workflow`. 400 for an unknown mode or optimizer.
+
+**PUT / GET / DELETE /admin/tenant/{tenant_id}/instructions** — The tenant's agent instructions, body `{text}`; GET answers `{text, updated_at}` or 404.
+
+**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor` and stores the job only once it is accepted.
+
+**POST /admin/tenant/{tenant_id}/optimize/runs/{workflow_name}/cancel** and **/retry** — Argo `stop` (the exit handler restores what a teacher run stopped) or `retry` of the failed nodes; both answer the run's status.
+
+**POST /admin/tenant/{tenant_id}/profile-selection/train** (`{lookback_days}`, 1-90, default 30), **GET .../profile-selection/model** and **POST .../profile-selection/predict** (`{query}`) — Train the XGBoost profile recommender on the tenant's search and evaluation spans, report whether one is stored, and predict `{profile, confidence, features}`. Too few samples is 422; predict without a model is 404.
 
 **GET /admin/tenant/{tenant_id}/optimize/runs** — List the tenant's optimization Workflows from Argo, newest first. Query param `limit` (1–100, default 20) caps the response. Response: `{runs: [{workflow_name, mode, trigger, phase, started_at, finished_at}, ...]}`. `phase` is Argo's, except `Cancelled` for a finished run that was shut down (`spec.shutdown` set), which Argo itself ends `Succeeded` or `Failed`; `GET .../optimize/runs/{workflow_name}` reports the same phase, with `steps` (each pod step's phase; a step Argo omitted reads `Skipped`) and `step_outcomes` (per pod step, the results in the outcome document its optimizer wrote: `[{name, status, reason, decision, served_score, skip_above_score, baseline_score, current_score, candidate_score, rollback_version, error}]`, `name` being the optimizer, agent or module step inside a document that carries several). A step that succeeded without compiling because its served score was already at the tenant's ceiling reads `status: "skipped"`, `reason: "served_score_at_ceiling"`; the web client's Optimization runs view shows it in the step's Outcome column. A step that wrote no document, or one that is not JSON, has no entry.
 
@@ -2017,10 +2044,13 @@ Processing profiles are defined in the backend configuration:
 
 ```yaml
 backend:
-  default_profile: video_colpali_mv_frame
+  default_profiles:
+    video:
+      profile: video_embeddinggemma2_sv_chunk_30s
   profiles:
-    video_colpali_mv_frame:
-      type: multi_vector
+    video_colpali_smol500_mv_frame:
+      type: video
+      embedding_type: multi_vector
       embedding_model: TomoroAI/tomoro-colqwen3-embed-4b
       strategies:
         segmentation:
@@ -2032,17 +2062,18 @@ backend:
         transcription:
           class: AudioTranscriptionStrategy
           params:
-            model: whisper-large-v3
+            model: openai/whisper-large-v3-turbo
         description:
-          class: NoDescriptionStrategy
-          params: {}
+          class: VLMDescriptionStrategy
+          params:
+            vlm_endpoint: ""
         embedding:
           class: MultiVectorEmbeddingStrategy
-          params:
-            model_name: TomoroAI/tomoro-colqwen3-embed-4b
+          params: {}
 
     video_embeddinggemma2_sv_chunk_6s:
-      type: single_vector
+      type: video
+      embedding_type: single_vector
       embedding_model: google/embeddinggemma-2
       strategies:
         segmentation:
@@ -2060,8 +2091,7 @@ backend:
           params: {}
         embedding:
           class: SingleVectorEmbeddingStrategy
-          params:
-            model_name: google/embeddinggemma-2
+          params: {}
 ```
 
 ### Agent Configuration
@@ -2407,7 +2437,7 @@ POST /admin/tenants
 {
     "tenant_id": "acme:production",
     "created_by": "admin",
-    "base_schemas": ["video_colpali_mv_frame"]
+    "base_schemas": ["video_embeddinggemma2_sv_chunk_30s"]
 }
 
 # List tenants for organization
@@ -2487,14 +2517,18 @@ from pydantic import BaseModel
 class ProfileCreateRequest(BaseModel):
     profile_name: str          # Unique identifier
     tenant_id: str              # Required: tenant identifier for isolation
-    type: str = "video"        # video, image, audio, document, code
+    type: str = "video"        # video, image, audio, document, code, wiki
     description: str = ""
     schema_name: str           # Base schema (must have template)
     embedding_model: str       # e.g., "TomoroAI/tomoro-colqwen3-embed-4b"
     pipeline_config: Dict      # keyframe extraction, transcription, etc.
     strategies: Dict           # segmentation, embedding strategies
-    embedding_type: str        # frame_based, video_chunks, direct_video_segment, single_vector
+    embedding_type: str        # multi_vector or single_vector
     schema_config: Dict        # dimensions, model_name, patches
+    model_specific: Optional[Dict] = None
+    model_loader: str = ""      # required for embedded types
+    process_type: Optional[str] = None
+    extra_config: Dict = {}     # further profile keys (default_ranking, inference_services, ...)
     deploy_schema: bool = False  # Deploy to Vespa immediately
 
 class ProfileDetail(BaseModel):
@@ -2509,6 +2543,9 @@ class ProfileDetail(BaseModel):
     embedding_type: str
     schema_config: Dict[str, Any]
     model_specific: Optional[Dict[str, Any]] = None
+    model_loader: str
+    process_type: Optional[str]
+    extra_config: Dict[str, Any]
     schema_deployed: bool
     tenant_schema_name: Optional[str]
     created_at: str
@@ -2593,7 +2630,7 @@ generator = EmbeddingGeneratorFactory.create(
 # Via convenience function
 generator = create_embedding_generator(
     config=config,
-    schema_name="video_colpali_mv_frame",
+    schema_name="video_embeddinggemma2_sv_chunk_30s",
     tenant_id="acme",
     config_manager=config_manager,
     schema_loader=schema_loader,

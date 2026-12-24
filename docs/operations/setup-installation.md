@@ -160,18 +160,22 @@ docker run -d --name phoenix \
 
 `AudioAnalysisAgent.transcribe_audio` can run Whisper in-process or POST
 to a vLLM-served ASR endpoint (chart key `inference.vllm_asr`, image
-`vllm/vllm-openai-cpu` with the `vllm[audio]` extra). The remote path is
+`cogniverse/vllm-audio-{cpu,cuda,rocm}`, built from
+`deploy/vllm_audio/Dockerfile`: the vLLM image plus the audio packages). The remote path is
 the production default — keeps the agent engine-agnostic and lets the
 cluster scale ASR independently of the runtime.
 
 Run locally:
 
 ```bash
+docker build -f deploy/vllm_audio/Dockerfile -t cogniverse/vllm-audio-cpu .
+
 docker run -d --name cogniverse-vllm-asr \
   -p 8000:8000 \
   -v cogniverse-hf-cache:/root/.cache/huggingface \
-  vllm/vllm-openai-cpu:latest \
-  serve openai/whisper-large-v3-turbo --task transcription --max-model-len 448
+  --entrypoint vllm \
+  cogniverse/vllm-audio-cpu \
+  serve openai/whisper-large-v3-turbo --runner generate --max-model-len 448
 
 # Smoke test the OpenAI-compatible health endpoint.
 curl -s http://localhost:8000/health
@@ -195,7 +199,7 @@ For the ingestion side, profiles pick the endpoint by setting
 with `inference_services.voice_detection: "clap_embed"`; a profile naming one
 without the other fails validation, and the chart refuses a default video
 profile whose `clap_embed` is neither enabled nor given an `externalUrl`
-(`values.rocm.yaml` and `values.cuda.yaml` enable it).
+(`values.k3s.yaml` and the GPU overlays enable it).
 `StrategyFactory` injects the service name into
 `AudioTranscriptionStrategy`'s params; the same profile-level map drives
 embedding routing via `inference_services.embedding`. `AudioProcessor`
@@ -447,11 +451,11 @@ EOF
 
 **Multi-Modal Support:** Cogniverse supports six content types:
 
-- **VIDEO**: Frame-based (ColPali) and chunk-based (ColQwen, EmbeddingGemma 2) processing
+- **VIDEO**: Chunk-based (EmbeddingGemma 2, ColQwen) and frame-based (ColPali) processing
 
 - **AUDIO**: Speech and audio analysis extracted from video
 
-- **IMAGE**: Visual similarity search with ColQwen3 or ColPali
+- **IMAGE**: Visual similarity search with EmbeddingGemma 2 or ColQwen3
 
 - **DOCUMENT**: PDF, DOCX processing with vision models
 
@@ -486,14 +490,13 @@ uv pip list | grep cogniverse
 
 ### 2. Deploy Vespa Schemas
 
-```bash
-# Deploy ColPali frame-based schema
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
+A tenant's content schema is deployed on its first ingest (step 5). To deploy
+it ahead, with the runtime running and the tenant registered (step 4):
 
-# Deploy additional schemas
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_embeddinggemma2_sv_chunk_6s_schema.json
+```bash
+curl -X POST http://localhost:8000/admin/profiles/video_embeddinggemma2_sv_chunk_6s/deploy \
+  -H "Content-Type: application/json" \
+  -d '{"tenant_id": "default"}'
 ```
 
 ### 3. Download Test Dataset
@@ -540,12 +543,15 @@ curl -X POST http://localhost:8000/admin/tenants \
 
 ### 5. Run Test Ingestion
 
+The profile's services must be served: `vllm_omni_embed`, `vllm_asr` and
+`clap_embed`, as a `cogniverse up` cluster provides.
+
 ```bash
 # Ingest sample videos into the tenant registered above
 uv run python scripts/run_ingestion.py \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
+  --profile video_embeddinggemma2_sv_chunk_6s \
   --tenant-id default
 ```
 

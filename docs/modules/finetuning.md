@@ -222,6 +222,7 @@ synthetic_approval_count: Optional[int] = None
 evaluation_result: Optional[Any] = None
 adapter_id: Optional[str] = None
 adapter_uri: Optional[str] = None
+promotion: Optional[PromotionDecision] = None  # classifier runs
 ```
 
 `SyntheticApprovalPending` carries `batch_id`, `approved_count`,
@@ -1824,13 +1825,19 @@ This inventory names every public top-level definition in the package source.
 
 | Module | Public definitions |
 |---|---|
-| `orchestrator` | `validate_sft_dataset`, `validate_dpo_dataset`, `validate_embedding_dataset`, `OrchestrationConfig`, `OrchestrationResult`, `SyntheticApprovalPending`, `FinetuningOrchestrator`, `finetune`, `analyze_dataset_status`, `list_experiments`, `get_experiment_details`, `compare_experiments` |
+| `orchestrator` | `validate_sft_dataset`, `validate_dpo_dataset`, `validate_embedding_dataset`, `OrchestrationConfig`, `OrchestrationResult`, `SyntheticApprovalPending`, `FinetuningOrchestrator`, `finetune`, `analyze_dataset_status`, `list_experiments`, `get_experiment_details`, `compare_experiments`, `router_gate_predictions`, `router_gate_right` |
+| `dataset.router_dataset` | `RouterExample`, `GateQuestion`, `StepsGateQuestion`, `WantsGateQuestion`, `routed_examples`, `group_split`, `router_training_split`, `style_mix`, `read_router_gate`, `read_steps_gate`, `read_wants_gate` |
+| `dataset.router_steps` | `text_key`, `several_steps_prompt`, `two_part_search_prompt`, `steps_check_prompt`, `write_router_steps`, `save_written_steps`, `load_written_steps`, `draw_open_queries`, `steps_examples` |
+| `dataset.router_wants` | `question_prompt`, `two_question_prompt`, `find_and_tell_prompt`, `wants_check_prompt`, `write_router_wants`, `save_written_wants`, `load_written_wants`, `wants_examples` |
+| `dataset.open_router_corpus` | `OpenRouterSource`, `query_text`, `read_open_router_manifest`, `file_sha256`, `published_fetch`, `mirror_uri`, `mirror_fetch`, `write_open_router_mirror`, `load_open_router_corpus`, `open_router_content_items`, `write_open_router_queries`, `open_router_phrase_items`, `write_open_router_phrases`, `search_phrase_prompt`, `write_open_router_search_phrases`, `save_recorded_router_queries`, `load_recorded_router_queries`, `main` |
+| `training.classifier_trainer` | `RouterLabels`, `random_label_set`, `holdout_label_sets`, `ClassifierFinetuner` |
+| `evaluation.promotion` | `PromotionDecision`, `decide_promotion`, `RouterGate`, `check_router_gate`, `LabelGate`, `check_label_gate`, `RouterThresholds`, `router_thresholds` |
 | `dataset.embedding_extractor` | `Triplet`, `TripletExtractor`, `TripletDataset` |
 | `dataset.formatters` | `InstructionFormatter`, `format_for_sft`, `format_for_dpo`, `format_trajectories_for_sft` |
 | `dataset.method_selector` | `DataAnalysis`, `TrainingMethodSelector` |
 | `dataset.output_projection` | `canonical_output`, `canonical_output_json`, `project_training_output`, `parse_canonical_output`, `training_example_identity` |
 | `dataset.preference_extractor` | `classify_preference_annotation`, `PreferencePair`, `PreferenceDataset`, `PreferencePairExtractor` |
-| `dataset.synthetic_reader` | `load_approved_synthetic_examples`, `synthetic_examples_to_instruction`, `format_synthetic_sft` |
+| `dataset.synthetic_reader` | `derive_entity_types`, `load_approved_synthetic_examples`, `synthetic_examples_to_instruction`, `format_synthetic_sft` |
 | `dataset.trace_converter` | `instruction_template`, `InstructionExample`, `InstructionDataset`, `ConversationTurn`, `ConversationTrajectory`, `TrajectoryDataset`, `TraceToInstructionConverter`, `TraceToTrajectoryConverter` |
 | `dataset.utils` | `DatasetUtils`, `prepare_dataset_splits`, `upload_splits_to_hf_hub` |
 | `evaluation.adapter_evaluator` | `EvaluationMetrics`, `ComparisonResult`, `AdapterEvaluator` |

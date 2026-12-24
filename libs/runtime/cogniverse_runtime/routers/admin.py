@@ -1001,41 +1001,24 @@ async def deploy_profile_schema(
                 deployed_at=datetime.now(timezone.utc).isoformat(),
             )
 
-        try:
-            # Blocking deploy + convergence sleeps — off the loop.
-            await asyncio.to_thread(
-                backend.schema_registry.deploy_schema,
-                tenant_id=request.tenant_id,
-                base_schema_name=profile.schema_name,
-                force=request.force,
-            )
+        # Blocking deploy + convergence sleeps — off the loop.
+        await asyncio.to_thread(
+            backend.schema_registry.deploy_schema,
+            tenant_id=request.tenant_id,
+            base_schema_name=profile.schema_name,
+            force=request.force,
+        )
 
-            tenant_schema_name = backend.get_tenant_schema_name(
+        return SchemaDeploymentResponse(
+            profile_name=profile_name,
+            tenant_id=request.tenant_id,
+            schema_name=profile.schema_name,
+            tenant_schema_name=backend.get_tenant_schema_name(
                 request.tenant_id, profile.schema_name
-            )
-
-            return SchemaDeploymentResponse(
-                profile_name=profile_name,
-                tenant_id=request.tenant_id,
-                schema_name=profile.schema_name,
-                tenant_schema_name=tenant_schema_name,
-                deployment_status="success",
-                deployed_at=datetime.now(timezone.utc).isoformat(),
-            )
-
-        except TenantDeletedError as e:
-            raise _tenant_deleted(e, profile_name) from e
-        except Exception as e:
-            logger.error(f"Schema deployment failed: {e}")
-            return SchemaDeploymentResponse(
-                profile_name=profile_name,
-                tenant_id=request.tenant_id,
-                schema_name=profile.schema_name,
-                tenant_schema_name="",
-                deployment_status="failed",
-                deployed_at=datetime.now(timezone.utc).isoformat(),
-                error_message=str(e),
-            )
+            ),
+            deployment_status="success",
+            deployed_at=datetime.now(timezone.utc).isoformat(),
+        )
 
     except HTTPException:
         raise

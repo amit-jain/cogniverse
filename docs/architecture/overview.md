@@ -31,6 +31,7 @@ cogniverse/
 │   │   ├── pyproject.toml
 │   │   └── cogniverse_foundation/
 │   │       ├── caching/          # Cache utilities
+│   │       ├── common/           # Tenant identity, DSPy module registry, Argo client
 │   │       ├── config/           # Configuration base classes
 │   │       ├── dspy/             # DSPy integration helpers
 │   │       ├── registry/         # Provider registries
@@ -42,6 +43,17 @@ cogniverse/
 │   │   └── cogniverse_core/
 │   │       ├── adapters/         # Trained adapter registry, storage, inference lookup
 │   │       ├── agents/           # Base agent classes
+│   │       ├── approval/         # Approval interfaces
+│   │       ├── backends/         # Backend management utilities
+│   │       ├── durable/          # Checkpoint and resume for long-running jobs
+│   │       ├── factories/        # Backend factory
+│   │       ├── ingestion/        # Ingestion failure contract
+│   │       ├── interfaces/       # Core abstract interfaces
+│   │       ├── query/            # Query encoders, serving pause
+│   │       ├── schemas/          # Schema loaders
+│   │       ├── validation/       # Profile validation
+│   │       ├── conversation.py   # Per-conversation turn history in Mem0
+│   │       ├── messaging*.py     # Inbound agent messaging (in-process, Redis), invite auth
 │   │       ├── common/           # Shared utilities
 │   │       ├── events/           # EventQueue for real-time notifications
 │   │       ├── registries/       # Component registries
@@ -80,7 +92,11 @@ cogniverse/
 │   │       ├── routing/          # Routing agents & DSPy optimization
 │   │       ├── search/           # Search service, base classes, rerankers
 │   │       ├── orchestrator/     # Multi-agent orchestrator
-│   │       ├── tools/            # A2A tools
+│   │       ├── approval/         # Human-in-the-loop approval
+│   │       ├── graph/            # Knowledge graph extraction and storage
+│   │       ├── inference/        # Recursive Language Model inference
+│   │       ├── mixins/           # RLMAwareMixin
+│   │       ├── workflow/         # Workflow state machine, intelligence, store
 │   │       ├── memory_aware_mixin.py  # MemoryAwareMixin with get_strategies()
 │   │       ├── optimizer/        # DSPy optimizers + strategy learner
 │   │       │   ├── artifact_manager.py   # ArtifactManager (ExperimentMetrics, promote_if_better, canary, rollback)
@@ -131,9 +147,7 @@ cogniverse/
 │   │   ├── pyproject.toml
 │   │   └── cogniverse_messaging/
 │   │       ├── gateway.py        # MessagingGateway (polling or webhook)
-│   │       ├── auth.py           # InviteTokenManager, UserTenantMapper
 │   │       ├── command_router.py # Command parsing (/search, /report, etc.)
-│   │       ├── conversation.py   # Conversation history via Mem0
 │   │       ├── runtime_client.py # Async client for runtime API
 │   │       └── telegram_handler.py # Response formatting
 │   │
@@ -146,17 +160,25 @@ cogniverse/
     ├── admin/                    # Admin functionality tests
     ├── agents/                   # Agent tests
     ├── backends/                 # Backend integration tests
+    ├── charts/                   # Helm chart tests
+    ├── cli/                      # CLI tests
     ├── common/                   # Shared utility tests
+    ├── core/                     # cogniverse_core tests
+    ├── e2e/                      # End-to-end tests
     ├── evaluation/               # Evaluation framework tests
     ├── events/                   # EventQueue tests
     ├── finetuning/               # Finetuning tests
+    ├── fixtures/                 # Shared test fixtures
+    ├── foundation/               # cogniverse_foundation tests
     ├── ingestion/                # Pipeline tests
     ├── memory/                   # Memory manager tests
+    ├── messaging/                # Messaging gateway tests
+    ├── modal_inference/          # Modal inference tests
     ├── routing/                  # Routing agent tests
+    ├── runtime/                  # Runtime tests
     ├── synthetic/                # Synthetic data tests
     ├── system/                   # System integration tests
     ├── telemetry/                # Telemetry provider tests
-    ├── ui/                       # UI component tests
     └── utils/                    # Utility tests
 ```
 
@@ -167,7 +189,7 @@ flowchart TB
     subgraph Application["<span style='color:#000'><b>Application Layer</b></span>"]
         direction LR
         runtime["<span style='color:#000'><b>runtime</b><br/>FastAPI · CORS · Quality Monitor</span>"]
-        messaging["<span style='color:#000'><b>messaging</b><br/>Telegram Gateway · Invite Auth</span>"]
+        messaging["<span style='color:#000'><b>messaging</b><br/>Telegram Gateway · Commands</span>"]
         cli["<span style='color:#000'><b>cli</b><br/>cogniverse CLI · deploy · manage</span>"]
     end
 
@@ -192,23 +214,29 @@ flowchart TB
         sdk["<span style='color:#000'><b>sdk</b><br/>Backend Interfaces · Document Model</span>"]
     end
 
-    runtime --> core
-    messaging --> core
+    runtime --> agents
+    runtime --> vespa
+    runtime --> telemetry
+    runtime --> evaluation
+    runtime --> synthetic
+    cli --> agents
+    cli --> foundation
+    messaging --> foundation
 
     agents --> core
     agents --> synthetic
+    agents --> vespa
+    agents --> evaluation
     vespa --> core
     finetuning --> agents
     finetuning --> synthetic
     telemetry --> core
     telemetry --> evaluation
     synthetic --> core
-    synthetic --> foundation
+    synthetic --> vespa
 
-    core --> evaluation
     core --> foundation
-    evaluation --> foundation
-    synthetic --> sdk
+    evaluation --> core
     foundation --> sdk
 
     style Application fill:#90caf9,stroke:#1565c0,color:#000
@@ -241,13 +269,13 @@ flowchart TB
 | **Core** | **cogniverse_core** | Core functionality, base classes, and registries | • `agents/` — Base agent classes, mixins (MemoryAwareMixin, HealthCheckMixin)<br>• `common/` — Shared utilities (tenant utils, caching, VLM interface)<br>• `registries/` — Agent, backend, and DSPy module registries<br>• `memory/` — Memory management (Mem0MemoryManager) | sdk, foundation |
 | **Core** | **cogniverse_evaluation** | Provider-agnostic evaluation framework | • `core/` — Experiment tracking, scorers, solvers<br>• `evaluators/` — LLM judges, visual evaluators<br>• `metrics/` — Provider-agnostic metrics (accuracy, relevance)<br>• `data/` — Dataset handling and storage | sdk, foundation, core |
 | **Implementation** | **cogniverse_telemetry_phoenix** | Phoenix-specific telemetry provider (plugin architecture) | • `provider.py` — Phoenix telemetry provider implementation<br>• `evaluation/` — Evaluation, analytics, and monitoring providers | foundation, core, evaluation |
-| **Implementation** | **cogniverse_agents** | Agent implementations, routing logic, and strategy learning | • `routing/` — Routing agent, strategies, evaluators<br>• `search/` — Search service, base classes, rerankers<br>• `orchestrator/` — Multi-agent orchestrator<br>• `tools/` — Agent tools and A2A protocol<br>• `memory_aware_mixin.py` — `MemoryAwareMixin` with `get_strategies()`<br>• `optimizer/strategy_learner.py` — `StrategyLearner` (pattern + LLM distillation)<br>• `wiki/` — `WikiManager` (Topic + Session pages in Vespa), `WikiPage`, `WikiIndex` | sdk, foundation, core, synthetic, vespa, evaluation |
-| **Implementation** | **cogniverse_vespa** | Backend integration and tenant management | • `config/` — Configuration store and profile mapping<br>• `registry/` — Backend registry for Vespa<br>• Core modules: `vespa_schema_manager.py`, `search_backend.py`, `ingestion_client.py` | sdk, core |
-| **Core** | **cogniverse_synthetic** | Synthetic data generation for optimizer training | • `service.py` — Main SyntheticDataService<br>• `generators/` — Optimizer-specific generators (GEPA, MIPRO, etc.)<br>• `profile_selector.py` — LLM-based profile selection<br>• `backend_querier.py` — Backend content sampling | sdk, foundation, core |
-| **Implementation** | **cogniverse_finetuning** | LLM fine-tuning infrastructure | • `training/` — SFT, DPO training loops<br>• `dataset/` — Trace-to-trajectory conversion<br>• `orchestrator.py` — End-to-end finetuning orchestrator (registers adapters through `cogniverse_core.adapters`) | sdk, core, foundation, agents, synthetic |
-| **Application** | **cogniverse_runtime** | Production runtime, APIs, and operational CLIs | • `routers/` — FastAPI route handlers (search, ingestion, admin, wiki, including `POST /admin/messaging/invite`)<br>• `ingestion/` — Video processing pipeline and processors<br>• `admin/` — Organization/tenant models and `TenantManager`<br>• `optimization_cli.py` — Argo-triggered optimization (`--mode triggered`)<br>• `quality_monitor.py`, `online_evaluator.py`, `trace_reranking.py` — Quality monitoring and online evaluation<br>• `quality_monitor_cli.py` — Continuous evaluation loop | sdk, foundation, core, synthetic, agents, telemetry-phoenix, evaluation (optional: vespa) |
-| **Application** | **cogniverse_messaging** | Telegram messaging gateway | • `gateway.py` — `MessagingGateway` (polling/webhook)<br>• `auth.py` — `InviteTokenManager`, `UserTenantMapper`<br>• `command_router.py` — Parses `/search`, `/summarize`, `/report`, `/research`, `/code`, `/wiki` (save/search/topic/index), plain text, media<br>• `conversation.py` — Conversation history via Mem0<br>• `runtime_client.py` — Async client for runtime API dispatch | foundation (HTTP-only to runtime) |
-| **Application** | **cogniverse_cli** | Cluster deploy and operational CLI | • `main.py` — Click entry point for stack, client, and inference commands<br>• `deploy.py`, `cluster.py`, `argo.py`, `images.py` — Helm/k3d/Argo deployment helpers<br>• `health.py`, `streaming.py` — Runtime health polling and log streaming | None (HTTP-only client to `cogniverse_runtime`, no workspace dependency) |
+| **Implementation** | **cogniverse_agents** | Agent implementations, routing logic, and strategy learning | • `routing/` — Routing agent, strategies, evaluators<br>• `search/` — Search service, base classes, rerankers<br>• `orchestrator/` — Multi-agent orchestrator<br>• `graph/` — Knowledge graph<br>• `approval/` — Human-in-the-loop approval<br>• `memory_aware_mixin.py` — `MemoryAwareMixin` with `get_strategies()`<br>• `optimizer/strategy_learner.py` — `StrategyLearner` (pattern + LLM distillation)<br>• `wiki/` — `WikiManager` (Topic + Session pages in Vespa), `WikiPage`, `WikiIndex` | sdk, foundation, core, synthetic, vespa, evaluation |
+| **Implementation** | **cogniverse_vespa** | Backend integration and tenant management | • `config/` — Configuration store and profile mapping<br>• `registry/` — Backend registry for Vespa<br>• Core modules: `vespa_schema_manager.py`, `search_backend.py`, `ingestion_client.py` | sdk, core, foundation |
+| **Core** | **cogniverse_synthetic** | Synthetic data generation for optimizer training | • `service.py` — Main SyntheticDataService<br>• `generators/` — Optimizer-specific generators (GEPA, MIPRO, etc.)<br>• `profile_selector.py` — LLM-based profile selection<br>• `backend_querier.py` — Backend content sampling | sdk, foundation, core, vespa |
+| **Implementation** | **cogniverse_finetuning** | LLM fine-tuning infrastructure | • `training/` — SFT, DPO training loops<br>• `dataset/` — Trace-to-trajectory conversion<br>• `orchestrator.py` — End-to-end finetuning orchestrator (registers adapters through `cogniverse_core.adapters`) | core, foundation, agents, synthetic |
+| **Application** | **cogniverse_runtime** | Production runtime, APIs, and operational CLIs | • `routers/` — FastAPI route handlers (search, ingestion, admin, wiki, including `POST /admin/messaging/invite`)<br>• `ingestion/` — Video processing pipeline and processors<br>• `admin/` — Organization/tenant models and `TenantManager`<br>• `optimization_cli.py` — Argo-triggered optimization (`--mode triggered`)<br>• `quality_monitor.py`, `online_evaluator.py`, `trace_reranking.py` — Quality monitoring and online evaluation<br>• `quality_monitor_cli.py` — Continuous evaluation loop | sdk, foundation, core, synthetic, vespa, agents, telemetry-phoenix, evaluation |
+| **Application** | **cogniverse_messaging** | Telegram messaging gateway | • `gateway.py` — `MessagingGateway` (polling/webhook)<br>• `command_router.py` — Parses `/search`, `/summarize`, `/report`, `/research`, `/code`, `/wiki` (save/search/topic/index), plain text, media<br>• `runtime_client.py` — Async client for runtime API dispatch | foundation (HTTP-only to runtime) |
+| **Application** | **cogniverse_cli** | Cluster deploy and operational CLI | • `main.py` — Click entry point for stack, client, and inference commands<br>• `deploy.py`, `cluster.py`, `argo.py`, `images.py` — Helm/k3d/Argo deployment helpers<br>• `health.py`, `streaming.py` — Runtime health polling and log streaming | foundation, agents |
 
 ---
 

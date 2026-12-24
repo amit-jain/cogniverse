@@ -913,7 +913,7 @@ async def generate_for_review(
         )
 
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=deployed_backend_config,
         generator_config=generator_config,
         agents_config=agents_config,

@@ -511,7 +511,7 @@ def phoenix_container():
     downstream fixtures and tests can wire themselves to the actual ports
     without hardcoding 16006/14317.
 
-    Sets TELEMETRY_OTLP_ENDPOINT/TELEMETRY_SYNC_EXPORT env vars for tests and
+    Sets the TELEMETRY_OTLP_ENDPOINT env var for tests and
     resets TelemetryManager. Cleans up only this process's container on
     teardown (never rm -f's other processes' containers).
     """
@@ -522,7 +522,6 @@ def phoenix_container():
     from cogniverse_foundation.telemetry.manager import TelemetryManager
 
     original_endpoint = os.environ.get("TELEMETRY_OTLP_ENDPOINT")
-    original_sync_export = os.environ.get("TELEMETRY_SYNC_EXPORT")
 
     # Per-process port allocation: keeps parallel pytest sweeps from colliding.
     port_offset = (os.getpid() % 1000) * 10
@@ -554,7 +553,6 @@ def phoenix_container():
 
     # Set environment for tests
     os.environ["TELEMETRY_OTLP_ENDPOINT"] = grpc_endpoint
-    os.environ["TELEMETRY_SYNC_EXPORT"] = "true"
 
     # Reset TelemetryManager to pick up new env vars
     TelemetryManager.reset()
@@ -654,11 +652,6 @@ def phoenix_container():
             os.environ["TELEMETRY_OTLP_ENDPOINT"] = original_endpoint
         else:
             os.environ.pop("TELEMETRY_OTLP_ENDPOINT", None)
-
-        if original_sync_export:
-            os.environ["TELEMETRY_SYNC_EXPORT"] = original_sync_export
-        else:
-            os.environ.pop("TELEMETRY_SYNC_EXPORT", None)
 
 
 @pytest.fixture

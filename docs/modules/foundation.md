@@ -212,6 +212,12 @@ flowchart TB
   propagate, and callers receive isolated profile values.
   `ConfigUtils(tenant_id, config_manager).backend_profiles()` returns that
   merged catalog, reading only the backend configs.
+- `resolve_default_profiles(config, modality)` returns the tenant's default
+  profile for a modality followed by `backend.default_profiles.<modality>.beside`;
+  `rank_profile_for` picks a search's ranking (the requested one, else
+  `default_ranking`, else the only one) and raises `RankingUnavailableError`.
+- A profile's `inference_services.transcription` and `voice_detection` are set
+  together or not at all (`transcription_services_error`).
 - Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore).
   `create_default_config_manager()` builds a new store per call: the class
   registered under the bootstrap's `backend.type` in the

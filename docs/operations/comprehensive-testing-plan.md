@@ -69,22 +69,23 @@ curl http://localhost:8080/ApplicationStatus
 curl "http://localhost:8080/search/?yql=select+*+from+sources+*+where+true+limit+0"
 
 # Check specific tenant schema exists
-curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_frame_default+where+true+limit+1"
+curl "http://localhost:8080/search/?yql=select+*+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+true+limit+1"
 ```
 
 **Test schema structure:**
 ```bash
 # Get document count per schema
-curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_frame_default+where+true+limit+0" | jq '.root.fields.totalCount'
+curl "http://localhost:8080/search/?yql=select+*+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+true+limit+0" | jq '.root.fields.totalCount'
 ```
 
 **Learning Points:**
 
-- Schemas are tenant-isolated: `{profile}_{tenant_id}`
+- Schemas are tenant-isolated: `{schema_name}_{org}_{tenant}` (tenant
+  `test_basic` is `test_basic:test_basic`)
 
 - Multiple profiles can exist per tenant
 
-- Default tenant: "default"
+- There is no default tenant; every operation names one
 
 ### 1.3 Document Ingestion Test
 
@@ -96,31 +97,32 @@ mkdir -p /tmp/test_video
 # Download or copy a sample video (MP4)
 # For testing: use any short video file
 
-# Run ingestion for single profile
+# Run ingestion for single profile (needs vllm_omni_embed, vllm_asr and
+# clap_embed to be served)
 uv run python scripts/run_ingestion.py \
     --video_dir /tmp/test_video \
     --backend vespa \
-    --profile video_colpali_smol500_mv_frame \
+    --profile video_embeddinggemma2_sv_chunk_6s \
     --tenant-id test_basic
 
 # Monitor logs
-tail -f outputs/logs/ingestion_*.log
+tail -f outputs/logs/video_processing_*.log
 ```
 
 **Verify ingestion:**
 ```bash
 # Check document count increased
-curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_frame_test_basic+where+true+limit+10" | jq '.root.fields.totalCount'
+curl "http://localhost:8080/search/?yql=select+*+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+true+limit+10" | jq '.root.fields.totalCount'
 
 # Inspect a document
-curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_frame_test_basic+where+true+limit+1" | jq '.root.children[0].fields'
+curl "http://localhost:8080/search/?yql=select+*+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+true+limit+1" | jq '.root.children[0].fields'
 ```
 
 **Learning Points:**
 
 - Ingestion creates embeddings and metadata
 
-- Documents have video_id, frame_number, embeddings, metadata
+- Documents have video_id, segment_id, embeddings, metadata
 
 - Each profile has different embedding dimensions
 
@@ -129,10 +131,10 @@ curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_f
 **Test vector search:**
 ```bash
 # Simple text query
-curl "http://localhost:8080/search/?yql=select+*+from+video_colpali_smol500_mv_frame_test_basic+where+userQuery()&query=test+video&hits=5"
+curl "http://localhost:8080/search/?yql=select+*+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+userQuery()&query=test+video&hits=5"
 
 # Check results structure
-curl "http://localhost:8080/search/?yql=select+video_id,video_title,frame_number+from+video_colpali_smol500_mv_frame_test_basic+where+userQuery()&query=test&hits=3" | jq '.root.children[] | {video_id: .fields.video_id, title: .fields.video_title}'
+curl "http://localhost:8080/search/?yql=select+video_id,video_title,segment_id+from+video_embeddinggemma2_sv_chunk_6s_test_basic_test_basic+where+userQuery()&query=test&hits=3" | jq '.root.children[] | {video_id: .fields.video_id, title: .fields.video_title}'
 ```
 
 **Learning Points:**
@@ -198,7 +200,7 @@ for project in projects:
   `test:unit`, the tenant the run below searches as)
 
 - `cogniverse-test:unit-{service}` for a management service's spans, for
-  example `cogniverse-test:unit-synthetic_data`
+  example `cogniverse-test:unit-backend`
 
 **Learning Points:**
 
@@ -213,9 +215,8 @@ for project in projects:
 ```bash
 # Run comprehensive test (generates spans)
 uv run python tests/comprehensive_video_query_test_v2.py \
-    --profiles video_colpali_smol500_mv_frame \
-    --test-multiple-strategies \
-    --max-queries 3
+    --profiles video_embeddinggemma2_sv_chunk_6s \
+    --test-multiple-strategies
 
 # Wait for execution to complete
 ```
@@ -528,6 +529,7 @@ print(component.get_info())
 **Test backend usage:**
 ```python
 from cogniverse_vespa.search_backend import VespaSearchBackend
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from pathlib import Path
@@ -539,11 +541,12 @@ backend = VespaSearchBackend(
     config={
         "url": "http://localhost",
         "port": 8080,  # Use your Vespa instance's actual port
-        "profiles": {"video_colpali_smol500_mv_frame": {}},
-        "default_profiles": {"video": "video_colpali_smol500_mv_frame"},
+        "profiles": {"video_embeddinggemma2_sv_chunk_6s": {}},
+        "default_profiles": {"video": "video_embeddinggemma2_sv_chunk_6s"},
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 print(f"Backend type: {type(backend).__name__}")
@@ -571,8 +574,8 @@ profiles = config.get("backend")["profiles"]
 print(f"Available profiles: {list(profiles.keys())}")
 
 # Get profile config
-if "video_colpali_smol500_mv_frame" in profiles:
-    profile_config = profiles["video_colpali_smol500_mv_frame"]
+if "video_embeddinggemma2_sv_chunk_6s" in profiles:
+    profile_config = profiles["video_embeddinggemma2_sv_chunk_6s"]
     print(f"\nProfile config:")
     print(f"  Model loader: {profile_config.get('model_loader')}")
     print(f"  Embedding dim: {profile_config.get('schema_config', {}).get('embedding_dim')}")
@@ -592,13 +595,14 @@ if "video_colpali_smol500_mv_frame" in profiles:
 ```python
 from cogniverse_vespa.json_schema_parser import JsonSchemaParser
 from cogniverse_vespa.search_backend import VespaSearchBackend
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from pathlib import Path
 
 # Initialize schema parser
 parser = JsonSchemaParser()
-schema = parser.load_schema_from_json_file("configs/schemas/video_colpali_smol500_mv_frame_schema.json")
+schema = parser.load_schema_from_json_file("configs/schemas/video_embeddinggemma2_sv_chunk_6s_schema.json")
 
 # Initialize the search backend
 config_manager = create_default_config_manager()
@@ -607,18 +611,19 @@ backend = VespaSearchBackend(
     config={
         "url": "http://localhost",
         "port": 8080,  # Use your Vespa instance's actual port
-        "profiles": {"video_colpali_smol500_mv_frame": {}},
-        "default_profiles": {"video": "video_colpali_smol500_mv_frame"},
+        "profiles": {"video_embeddinggemma2_sv_chunk_6s": {}},
+        "default_profiles": {"video": "video_embeddinggemma2_sv_chunk_6s"},
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # Schema deployment is handled automatically during ingestion.
 # Tenant scoping is applied per query via the query_dict tenant_id;
-# tenant-specific schemas follow the pattern {profile}_{tenant_id}.
+# tenant-specific schemas follow the pattern {schema_name}_{org}_{tenant}.
 print("Schema will be deployed for tenant: test_tenant")
-print("Schema naming: video_colpali_smol500_mv_frame_test_tenant")
+print("Schema naming: video_embeddinggemma2_sv_chunk_6s_test_tenant_test_tenant")
 ```
 
 **Learning Points:**
@@ -639,7 +644,7 @@ print("Schema naming: video_colpali_smol500_mv_frame_test_tenant")
 results = backend.search({
     "query": "test video",
     "type": "video",
-    "profile": "video_colpali_smol500_mv_frame",
+    "profile": "video_embeddinggemma2_sv_chunk_6s",
     "strategy": "bm25_only",  # or "hybrid_float_bm25", "binary_binary", etc.
     "top_k": 5,
     "tenant_id": "your_org:production",  # REQUIRED
@@ -674,17 +679,17 @@ for i, result in enumerate(results[:3], 1):
 **Test SyntheticDataService:**
 ```python
 from cogniverse_synthetic.service import SyntheticDataService
+import json
+
 from cogniverse_foundation.config.unified_config import (
-    AgentMappingRule,
     BackendConfig,
     BackendProfileConfig,
-    OptimizerGenerationConfig,
     SyntheticGeneratorConfig,
 )
 from cogniverse_vespa import VespaBackend
 
 # Initialize service with backend and config
-profile_name = "video_colpali_smol500_mv_frame"
+profile_name = "video_embeddinggemma2_sv_chunk_6s"
 backend_config = BackendConfig(
     tenant_id="your_org:production",
     url="http://localhost",
@@ -694,24 +699,14 @@ backend_config = BackendConfig(
             profile_name=profile_name,
             type="video",
             schema_name=profile_name,
-            embedding_type="multi_vector",
-            pipeline_config={"extract_keyframes": True},
+            embedding_type="single_vector",
         )
     },
 )
-generator_config = SyntheticGeneratorConfig(
-    tenant_id="your_org:production",
-    optimizer_configs={
-        "modality": OptimizerGenerationConfig(
-            optimizer_type="modality",
-            agent_mappings=[
-                AgentMappingRule(
-                    modality="VIDEO",
-                    agent_name="search_agent",
-                )
-            ],
-        )
-    },
+with open("configs/config.json") as f:
+    app_config = json.load(f)
+generator_config = SyntheticGeneratorConfig.from_dict(
+    {**app_config["synthetic"], "tenant_id": "your_org:production"}
 )
 backend = VespaBackend(
     backend_config=backend_config,
@@ -721,10 +716,10 @@ backend = VespaBackend(
 backend.initialize({"tenant_id": "your_org:production"})
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
-    agents_config=agents_config,
+    agents_config=app_config["agents"],
 )
 
 print(f"Service initialized")
@@ -745,9 +740,9 @@ print(f"Synthetic data generators available")
 ```python
 from cogniverse_synthetic.schemas import SyntheticDataRequest
 
-# Create request ("routing" is a registered optimizer name — see 6.4)
+# Create request ("workflow" is a registered optimizer name — see 6.4)
 request = SyntheticDataRequest(
-    optimizer="routing",
+    optimizer="workflow",
     count=10,
     vespa_sample_size=50,
     strategy="diverse",
@@ -775,18 +770,23 @@ print(f"Reasoning: {response.profile_selection_reasoning}")
 
 **Inspect generated data:**
 ```python
-# Check first example (RoutingExperienceSchema fields)
+# Check first example (WorkflowExecutionSchema fields)
 if response.data:
     example = response.data[0]
     print(f"\nSample example:")
     print(f"  Query: {example.get('query')}")
-    print(f"  Chosen agent: {example.get('chosen_agent')}")
-    print(f"  Routing confidence: {example.get('routing_confidence')}")
+    print(f"  Agent sequence: {example.get('agent_sequence')}")
+    print(f"  Confidence: {example.get('confidence_score')}")
 ```
 
 **Test different optimizers:**
+
+The `profile`, `routing` and `entity_extraction` generators label with the
+production agents: pass `profile_labeler`, `routing_decider` and
+`entity_extractor` to the service.
+
 ```python
-# Test profile optimizer
+# Test profile optimizer (needs profile_labeler)
 request_profile = SyntheticDataRequest(
     optimizer="profile",
     count=5,
@@ -827,7 +827,8 @@ for name in OPTIMIZER_REGISTRY.keys():
 
 - Registry maps optimizer → generator + schema
 
-- Supports: profile, routing, workflow, unified, cross_modal
+- Supports: entity_extraction, router_queries, query_enhancement, routing,
+  workflow, profile, unified, cross_modal
 
 - Extensible for new optimizers
 
@@ -854,7 +855,7 @@ schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 
 # Initialize agent (inherits from core layer base classes)
 agent = SearchAgent(
-    deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
+    deps=SearchAgentDeps(profile="video_embeddinggemma2_sv_chunk_6s"),
     config_manager=config_manager,
     schema_loader=schema_loader,
 )
@@ -868,7 +869,7 @@ result = agent.search_by_text(
 
 print(f"Agent result:")
 print(f"  Videos found: {len(result)}")
-print(f"  Profile used: video_colpali_smol500_mv_frame")
+print(f"  Profile used: video_embeddinggemma2_sv_chunk_6s")
 ```
 
 **Test the gateway router:**
@@ -964,10 +965,9 @@ from cogniverse_runtime.optimization_cli import (
 )
 import pandas as pd
 
-# Phoenix stores gateway span attributes as a dict in the
-# "attributes.gateway" column (complexity + confidence per span)
+# The calibration reads each gateway span's output (complexity + confidence)
 spans_df = pd.DataFrame({
-    "attributes.gateway": [
+    "attributes.output.value": [
         {"complexity": "simple", "confidence": 0.9},
         {"complexity": "complex", "confidence": 0.3},
         {"complexity": "simple", "confidence": 0.8},
@@ -1102,9 +1102,11 @@ curl http://localhost:8000/health
 
 # Expected: {"status": "healthy", "service": "cogniverse-runtime",
 #            "backends": {"registered": N, "backends": [...]},
-#            "agents": {"registered": N, "agents": [...]}}
+#            "agents": {"registered": N, "agents": [...]},
+#            "dependencies": {"llm": {...}}}
+# "status" is "degraded" (still 200) when the chat LLM is not serving or failing
 # Returns HTTP 503 with {"status": "unhealthy", ...} if the registries
-# can't be assembled (e.g. missing BACKEND_URL)
+# can't be assembled (e.g. missing BACKEND_URL) or the backend is unreachable
 ```
 
 **Learning Points:**
@@ -1127,8 +1129,8 @@ curl -X POST http://localhost:8000/search/ \
   -d '{
     "query": "machine learning tutorials",
     "tenant_id": "default",
-    "profile": "video_colpali_smol500_mv_frame",
-    "strategy": "hybrid",
+    "profile": "video_embeddinggemma2_sv_chunk_6s",
+    "strategy": "hybrid_float_bm25",
     "top_k": 5
   }'
 
@@ -1142,7 +1144,7 @@ curl -X POST http://localhost:8000/search/ \
   -d '{
     "query": "Python programming",
     "tenant_id": "default",
-    "profile": "video_colpali_smol500_mv_frame",
+    "profile": "video_embeddinggemma2_sv_chunk_6s",
     "top_k": 10,
     "stream": true
   }'
@@ -1192,9 +1194,9 @@ print(f"  Reasoning: {decision.reasoning}")
 # Reuse the live service initialized in Layer 6.1.
 from cogniverse_synthetic.schemas import SyntheticDataRequest
 
-# Create request ("routing" is a registered optimizer name)
+# Create request ("workflow" is a registered optimizer name)
 request = SyntheticDataRequest(
-    optimizer="routing",
+    optimizer="workflow",
     count=10,
     vespa_sample_size=50,
     strategy="diverse",
@@ -1283,14 +1285,13 @@ curl -X POST http://localhost:8000/admin/tenants \
 uv run python scripts/run_ingestion.py \
     --video_dir /tmp/test_video \
     --backend vespa \
-    --profile video_colpali_smol500_mv_frame \
+    --profile video_embeddinggemma2_sv_chunk_6s \
     --tenant-id e2e_test
 
 # 2. Run comprehensive search test
 uv run python tests/comprehensive_video_query_test_v2.py \
-    --profiles video_colpali_smol500_mv_frame \
-    --test-multiple-strategies \
-    --max-queries 5
+    --profiles video_embeddinggemma2_sv_chunk_6s \
+    --test-multiple-strategies
 
 # 3. Verify Phoenix captured spans
 ```
@@ -1301,12 +1302,13 @@ from phoenix.client import Client
 
 client = Client(base_url='http://localhost:6006')
 spans_df = client.spans.get_spans_dataframe(
-    project_name="cogniverse-e2e_test-search",
+    project_name="cogniverse-test:unit",
     timeout=60,
 )
 
 print(f"Search spans collected: {len(spans_df)}")
-print(f"Avg latency: {spans_df['latency_ms'].mean():.2f}ms")
+latency = spans_df["end_time"] - spans_df["start_time"]
+print(f"Avg latency: {latency.dt.total_seconds().mean() * 1000:.2f}ms")
 ```
 
 **Learning Points:**
@@ -1339,7 +1341,7 @@ if decision.routed_to == "search_agent":
     config_manager = create_default_config_manager()
     schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent = SearchAgent(
-        deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
+        deps=SearchAgentDeps(profile="video_embeddinggemma2_sv_chunk_6s"),
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
@@ -1399,7 +1401,7 @@ curl -X POST http://localhost:8000/admin/tenants \
 uv run python scripts/run_ingestion.py \
     --video_dir /tmp/test_video \
     --backend vespa \
-    --profile video_colpali_smol500_mv_frame \
+    --profile video_embeddinggemma2_sv_chunk_6s \
     --tenant-id test_org:dev
 
 # 4. Search with tenant (unified /search/ endpoint)
@@ -1408,7 +1410,7 @@ curl -X POST http://localhost:8000/search/ \
   -d '{
     "query": "test",
     "tenant_id": "test_org:dev",
-    "profile": "video_colpali_smol500_mv_frame"
+    "profile": "video_embeddinggemma2_sv_chunk_6s"
   }'
 
 # 5. Verify data isolation
@@ -1457,7 +1459,8 @@ argo get <workflow-name> -n cogniverse -o json | \
   `charts/cogniverse/templates/`
 
 - `agentOptimization` runs weekly by default (`"0 3 * * 0"`, Sunday 3 AM
-  UTC, per `values.yaml`); `dailyGateway` and `dailyCleanup` run daily
+  UTC, per `values.yaml`); `dailyGateway` and
+  `maintenance.cleanup` run daily
 
 - Kubernetes integration via the Argo Workflows CRDs
 
@@ -1493,7 +1496,7 @@ argo get <workflow-name> -n cogniverse -o json | \
 
 ### Agents
 - [ ] Individual agents (search, summarizer, detailed_report, and others
-      from the 23-agent roster in 7.4) working
+      from the 25-agent roster in 7.4) working
 - [ ] Gateway agent (fast-path) and orchestrator agent (complex-query
       planning) making correct routing decisions
 - [ ] Agent memory integration functional
@@ -1501,7 +1504,7 @@ argo get <workflow-name> -n cogniverse -o json | \
 
 ### Optimization
 - [ ] Synthetic data generation producing quality examples for each
-      registered optimizer (profile, routing, workflow, unified, cross_modal)
+      registered optimizer (6.4)
 - [ ] Profile optimizer improving profile-selection accuracy
 - [ ] Cross-modal optimizer learning fusion patterns
 - [ ] DSPy-based routing optimizer (SIMBA/MIPROv2/BootstrapFewShot,
@@ -1538,7 +1541,7 @@ argo get <workflow-name> -n cogniverse -o json | \
 
 - Check: Phoenix server running on port 6006
 
-- Fix: Set PHOENIX_ENDPOINT env var
+- Fix: Set `TELEMETRY_HTTP_ENDPOINT` and `TELEMETRY_OTLP_ENDPOINT`
 
 - Verify: Spans appear in Phoenix UI
 

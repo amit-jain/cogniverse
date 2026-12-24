@@ -33,7 +33,7 @@ Welcome to Cogniverse! This guide will help you:
 
 Before you begin, ensure you have:
 
-- **Python 3.12+** installed
+- **Python 3.12 or 3.13** installed
 - **Git** for version control
 - **Docker** for running services
 - **uv** package manager: `pip install uv`
@@ -135,12 +135,12 @@ flowchart TB
 | **core** | Core | Base classes, registries, memory, trained adapters | agents/, common/, registries/, adapters/ |
 | **evaluation** | Core | Experiments, metrics, datasets, evaluators | core/, metrics/, evaluators/ |
 | **synthetic** | Core | Synthetic data generation | service.py, generators/ |
-| **agents** | Implementation | Routing, search, orchestration, strategy learner, wiki knowledge base | routing/, search/, orchestrator/, tools/, optimizer/, wiki/ |
+| **agents** | Implementation | Routing, search, orchestration, strategy learner, wiki knowledge base | routing/, search/, orchestrator/, graph/, approval/, optimizer/, wiki/ |
 | **vespa** | Implementation | Vespa backend, schema management | config/, registry/ |
 | **finetuning** | Implementation | LLM fine-tuning (SFT, DPO) | training/, dataset/, evaluation/ |
 | **telemetry-phoenix** | Implementation | Phoenix telemetry provider (plugin) | provider.py, evaluation/ |
 | **runtime** | Application | FastAPI server, ingestion, optimization CLI, quality monitor CLI | routers/, ingestion/, admin/, optimization_cli.py, quality_monitor_cli.py |
-| **messaging** | Application | Telegram messaging gateway | gateway.py, auth.py, command_router.py |
+| **messaging** | Application | Telegram messaging gateway | gateway.py, command_router.py, runtime_client.py |
 | **cli** | Application | cogniverse CLI (up, down, status, code, index, graph, logs, secrets, admin, sandbox) | main.py, cluster.py, deploy.py, code.py, graph.py |
 
 ---
@@ -210,7 +210,7 @@ strategies = self.get_strategies(query="cooking tutorial", top_k=5)
 
 ### RLM (Recursive Language Model) Architecture
 
-DetailedReportAgent, CodingAgent, DeepResearchAgent, and WikiManager now support RLM (Recursive Language Model) for near-infinite context processing. Pass `rlm=RLMOptions(enabled=True)` in the agent input to activate. WikiManager uses RLM automatically when topic content exceeds 50,000 characters during merging.
+SearchAgent, DetailedReportAgent, CodingAgent, DeepResearchAgent and WikiManager support RLM (Recursive Language Model) processing of large contexts. Pass `rlm=RLMOptions(enabled=True)` in the agent input to activate. WikiManager uses RLM automatically when topic content exceeds 50,000 characters during merging.
 
 ---
 
@@ -254,7 +254,7 @@ cogniverse up
 
 # Verify services
 curl http://localhost:8080/ApplicationStatus  # Vespa
-curl http://localhost:6006/health             # Phoenix
+curl http://localhost:26006/health            # Phoenix
 curl http://localhost:29010/v1/models        # vLLM chat model
 ```
 
@@ -330,9 +330,9 @@ Create `.vscode/settings.json`:
   "python.testing.pytestArgs": [
     "tests"
   ],
-  "python.linting.enabled": true,
-  "python.linting.ruffEnabled": true,
-  "python.formatting.provider": "black",
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff"
+  },
   "editor.formatOnSave": true,
   "files.exclude": {
     "**/__pycache__": true,
@@ -656,7 +656,7 @@ git push origin feature/add-custom-processor
 **To a specific package**:
 ```bash
 cd libs/agents
-uv add scikit-learn>=1.3.0  # Adds to agents/pyproject.toml
+uv add "scikit-learn>=1.3.0"  # Adds to agents/pyproject.toml
 cd ../..
 uv sync  # Update workspace
 ```
@@ -665,7 +665,7 @@ uv sync  # Update workspace
 ```bash
 # Navigate to workspace root (if not already there)
 cd cogniverse  # Or your workspace root directory
-uv add numpy>=1.24.0  # Adds to root pyproject.toml
+uv add "numpy>=1.24.0"  # Adds to root pyproject.toml
 uv sync
 ```
 
@@ -682,13 +682,13 @@ uv run python scripts/run_ingestion.py \
 # Experiments
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:acme \
-  --dataset-path data/testset/evaluation/video_search_queries.csv \
+  --csv-path evaluation_dataset.csv \
   --dataset-name golden_eval_v1 \
   --profiles video_colpali_smol500_mv_frame
 
-# Deploy schema
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
+# Deploy a profile's schema for a registered tenant
+curl -sfX POST http://localhost:28000/admin/profiles/video_colpali_smol500_mv_frame/deploy \
+  -H 'Content-Type: application/json' -d '{"tenant_id": "acme:production"}'
 
 # Optimization CLI — per-agent batch modes
 python -m cogniverse_runtime.optimization_cli --mode simba --tenant-id default
@@ -717,10 +717,13 @@ python -m cogniverse_runtime.optimization_cli --mode profile --tenant-id default
 # Optimization CLI — remaining modes
 python -m cogniverse_runtime.optimization_cli --mode online-routing-eval --tenant-id default
 python -m cogniverse_runtime.optimization_cli --mode synthetic --tenant-id default
-python -m cogniverse_runtime.optimization_cli --mode rollback --tenant-id default
-python -m cogniverse_runtime.optimization_cli --mode ab-compare --tenant-id default
-python -m cogniverse_runtime.optimization_cli --mode egress-netpol --tenant-id default
-python -m cogniverse_runtime.optimization_cli --mode monthly-reports --tenant-id default
+python -m cogniverse_runtime.optimization_cli --mode rollback --tenant-id default \
+  --agent <agent_type> --prompts-version <n>
+python -m cogniverse_runtime.optimization_cli --mode ab-compare --tenant-id default \
+  --queries-dataset <dataset_name>
+python -m cogniverse_runtime.optimization_cli --mode egress-netpol \
+  --output-dir <dir> --service-map <name=namespace/service:port>
+python -m cogniverse_runtime.optimization_cli --mode monthly-reports
 ```
 
 Full `--mode` set: `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`.
@@ -825,22 +828,20 @@ class TestOrchestratorAgent:
     @pytest.mark.ci_fast
     def test_orchestrator_initialization(self, orchestrator):
         """Test OrchestratorAgent initializes correctly"""
-        assert orchestrator.deps is not None
-        assert hasattr(orchestrator, "logger")
+        assert orchestrator.deps == OrchestratorDeps()
 ```
 
 **Integration test example**:
 ```python
-# tests/routing/integration/test_orchestration_pipeline.py
+# Full real-service version: tests/agents/integration/test_orchestrator_with_search.py
 import pytest
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_vespa.search_backend import VespaSearchBackend
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_full_orchestration_pipeline(config_manager):
-    """Test orchestrator with real Vespa backend"""
+    """Test the orchestrator end to end"""
     registry = AgentRegistry(tenant_id="test:integration", config_manager=config_manager)
     orchestrator = OrchestratorAgent(
         deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
@@ -853,7 +854,7 @@ async def test_full_orchestration_pipeline(config_manager):
         )
     )
 
-    assert result is not None
+    assert result.query == "machine learning tutorial"
 ```
 
 ### Test Fixtures
@@ -1139,7 +1140,7 @@ uv run python scripts/run_ingestion.py --tenant-id acme:acme --video_dir data/vi
 Enable debug logging:
 ```bash
 export LOG_LEVEL=DEBUG
-export TELEMETRY_HTTP_ENDPOINT=http://localhost:6006
+export TELEMETRY_HTTP_ENDPOINT=http://localhost:26006
 export TELEMETRY_OTLP_ENDPOINT=localhost:4317
 
 uv run pytest tests/agents/ -v -s  # -s shows print statements

@@ -24,7 +24,7 @@
 The Routing Module provides intelligent query routing via A2A agents: `GatewayAgent` for fast rule-based/GLiNER classification, `OrchestratorAgent` for complex multi-agent coordination, `QueryEnhancementAgent` for query enrichment, `ProfileSelectionAgent` for backend-profile selection, and supporting infrastructure in `routing/` and `orchestrator/` for offline optimization, annotation, and relationship extraction.
 
 ### Key Features
-- **Gateway Classification**: `GatewayAgent` uses GLiNER zero-shot NER (with a deterministic keyword fallback) to classify modality, generation type, and simple-vs-complex — **no LLM call**, targeting <100ms
+- **Gateway Classification**: `GatewayAgent` uses the router service, with GLiNER zero-shot NER (and a deterministic keyword fallback), to classify modality, generation type, and simple-vs-complex — **no LLM call**, targeting <100ms
 - **Orchestrated Routing**: Complex queries hand off to `OrchestratorAgent` (DSPy planner + A2A HTTP fan-out)
 - **Query Enhancement**: `QueryEnhancementAgent` enriches queries via a DSPy `ChainOfThought` module with a heuristic fallback
 - **Entity Extraction**: `EntityExtractionAgent` uses DSPy first, with GLiNER + SpaCy fallback
@@ -36,7 +36,7 @@ The Routing Module provides intelligent query routing via A2A agents: `GatewayAg
 ```text
 libs/agents/cogniverse_agents/
 ├── gateway_agent.py                       # GLiNER + keyword-fallback classification (<100ms, no LLM)
-├── orchestrator_agent.py                  # A2A orchestrator (DSPy planner + HTTP dispatch, ~2800 LOC)
+├── orchestrator_agent.py                  # A2A orchestrator (DSPy planner + HTTP dispatch)
 ├── query_enhancement_agent.py             # Query enhancement A2A agent (DSPy ChainOfThought + fallback)
 ├── profile_selection_agent.py             # Per-query backend profile classifier (DSPy + heuristic fallback)
 ├── orchestrator/
@@ -70,14 +70,15 @@ and `DegradedSearchConfig` (`degraded_search`), the quality monitor's degraded-s
 
 ### Gateway Decision Flow
 
-`GatewayAgent` makes no LLM call. It runs GLiNER zero-shot NER (or a keyword fallback when GLiNER is
-unavailable) to detect modality and generation type, then applies a pure rule-based complexity check.
+`GatewayAgent` makes no LLM call. The router service picks the query's source when one is bound, else
+GLiNER zero-shot NER (or the keyword fallback) does; GLiNER detects the generation type, and a rule-based
+complexity check follows.
 
 ```mermaid
 flowchart TB
-    QueryInput["<span style='color:#000'>Query Input</span>"] --> GLiNER["<span style='color:#000'>GLiNER Entity Detection<br/>+ deterministic MODALITY_KEYWORDS fallback<br/>No LLM call — targets &lt;100ms</span>"]
+    QueryInput["<span style='color:#000'>Query Input</span>"] --> GLiNER["<span style='color:#000'>Router service and GLiNER, asked concurrently<br/>+ deterministic MODALITY_KEYWORDS fallback<br/>No LLM call</span>"]
 
-    GLiNER --> Classify["<span style='color:#000'>_classify_modality / _classify_generation_type<br/>modality: video/text/audio/image/document/both<br/>generation_type: raw_results/summary/detailed_report</span>"]
+    GLiNER --> Classify["<span style='color:#000'>_classify_modality / _classify_generation_type<br/>modality: video/image/audio/document/code/wiki/both<br/>generation_type: raw_results/summary/detailed_report</span>"]
 
     Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR the router judges several steps</span>"}
 
@@ -99,8 +100,8 @@ flowchart TB
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
-`fast_path_confidence_threshold` defaults to **0.4** on `GatewayDeps` (not the `RoutingConfigUnified.fast_path_confidence_threshold`
-default of 0.7 — the two are separate config objects for separate components). A query with no modality signal at
+`fast_path_confidence_threshold` defaults to **0.4** on `GatewayDeps` and on
+`RoutingConfigUnified`, which the dispatcher seeds into the deps. A query with no modality signal at
 all (confidence below the threshold) is always routed to the orchestrator, never guessed.
 
 ### Annotation-Driven Optimization Loop
@@ -194,7 +195,7 @@ only (see [Optimization Systems](#optimization-systems)).
 
 ## Core Components
 
-### 1. RoutingConfigUnified (`libs/foundation/cogniverse_foundation/config/unified_config.py:403`)
+### 1. RoutingConfigUnified (`libs/foundation/cogniverse_foundation/config/unified_config.py`)
 
 **Purpose**: Tenant-scoped routing configuration schema. Lives in the Foundation layer, not `cogniverse_agents`.
 
@@ -270,10 +271,8 @@ from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 # tenant_id is REQUIRED — a no-arg RoutingConfigUnified() raises ValueError
 config = RoutingConfigUnified(tenant_id="acme:production")
 
-# Or load from a dictionary (e.g., parsed from a JSON/YAML file)
-import json
-with open("configs/routing_config.json") as f:
-    data = json.load(f)
+# Or load from a dictionary
+data = {"tenant_id": "acme:production", "gliner_threshold": 0.4}
 config = RoutingConfigUnified.from_dict(data)  # data must include "tenant_id"
 
 # Serialize back to a dictionary
@@ -899,7 +898,7 @@ only, scaled by training-set size — there is no dataset-size-tiered auto-selec
 ### Query Enhancement Fallback
 
 `QueryEnhancementModule.forward` (in `query_enhancement_agent.py`) treats three shapes as LLM failure and falls
-through to a heuristic expander: the LLM call raising, output fields coming back empty, or the LLM echoing the
+through to a heuristic expander: the LLM call raising, `enhanced_query` coming back blank, or the LLM echoing the
 input query verbatim (which would otherwise poison the SIMBA training set with identity pairs — recorded as
 `enhanced_query == query`).
 
@@ -919,6 +918,8 @@ flowchart TB
 
     Simple{"<span style='color:#000'>complexity == simple?</span>"}
 
+    Planned["<span style='color:#000'>Several steps in one source<br/>search as typed, then SearchPlanAgent</span>"]
+
     RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>direct dispatch to execution agent</span>"]
 
     Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning (_create_plan) →<br/>A2A HTTP fan-out (_execute_plan)<br/>+ iterative retrieval loop<br/>(ComposableQueryAnalysisModule reformulation)</span>"]
@@ -933,7 +934,9 @@ flowchart TB
     Dispatcher --> Gateway
     Gateway --> Simple
     Simple -->|Yes| RouteMap
-    Simple -->|No| Orchestrator
+    Simple -->|No, several steps| Planned
+    Simple -->|No, otherwise| Orchestrator
+    Planned --> ExecAgent
     RouteMap --> ExecAgent
     Orchestrator --> ExecAgent
     ExecAgent --> Spans
@@ -946,6 +949,7 @@ flowchart TB
     style Simple fill:#ffcc80,stroke:#ef6c00,color:#000
     style RouteMap fill:#b0bec5,stroke:#546e7a,color:#000
     style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Planned fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
     style Spans fill:#81d4fa,stroke:#0288d1,color:#000
     style Response fill:#a5d6a7,stroke:#388e3c,color:#000
@@ -1012,9 +1016,9 @@ print(f"Confidence: {result.confidence}")
 
 # Output:
 # Original: AI robot learning to play games
-# Enhanced: AI robot learning to play games (machine learning OR reinforcement learning OR game AI)
+# Enhanced: AI robot learning to play games with reinforcement learning
 # Expansion: ["reinforcement learning", "game AI", "autonomous agent"]
-# Variants: ["AI robot learning to play games (machine learning OR reinforcement learning OR game AI)", "AI robot learning to play games reinforcement learning game AI autonomous agent"]
+# Variants: ["AI robot learning to play games with reinforcement learning", "AI robot learning to play games reinforcement learning game AI autonomous agent"]
 # Confidence: 0.82
 ```
 
@@ -1042,9 +1046,9 @@ print(f"Confidence: {result.confidence}")
 print(f"Alternatives: {[c.profile_name for c in result.alternatives]}")
 
 # Output:
-# Selected profile: video_colpali_smol500_mv_frame
+# Selected profile: video_embeddinggemma2_sv_chunk_30s
 # Confidence: 0.79
-# Alternatives: ['video_colqwen_omni_mv_chunk_30s', 'video_embeddinggemma2_sv_chunk_6s']
+# Alternatives: ['video_embeddinggemma2_sv_chunk_6s', 'video_colpali_smol500_mv_frame']
 ```
 
 ---
@@ -1114,6 +1118,7 @@ import time
 
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_foundation.telemetry.span_contract import record_span_io
 
 telemetry_config = TelemetryConfig()
 telemetry = TelemetryManager(config=telemetry_config)
@@ -1177,7 +1182,7 @@ config = tenant_configs[tenant_id]
 Located in: `tests/routing/unit/`
 
 - `test_annotation_queue.py` - `AnnotationQueue` state-transition tests against the test-owned Redis
-- `test_learned_reranker.py` / `test_learned_reranker_integration.py` - learned reranker tests
+- `test_learned_reranker.py` / `test_learned_reranker_integration.py` / `test_learned_reranker_auth.py` - learned reranker tests
 - `test_multi_modal_reranker.py` - multi-modal reranker tests
 - `test_relationship_router_confidence.py` - `ComposableQueryAnalysisModule` path-selection confidence tests
 - `test_routing_signatures_shape.py` - DSPy routing signature shape tests
@@ -1202,7 +1207,7 @@ For detailed information on related modules:
 
 - **Telemetry Module** (`telemetry.md`) - Multi-tenant observability (libs/foundation/cogniverse_foundation/telemetry/)
 
-- **Evaluation Module** (`evaluation.md`) - Experiment tracking and metrics (libs/core/cogniverse_core/evaluation/)
+- **Evaluation Module** (`evaluation.md`) - Experiment tracking and metrics (libs/evaluation/cogniverse_evaluation/)
 
 ---
 

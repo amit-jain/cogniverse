@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 from cogniverse_agents.inference.tolerant_interpreter import TolerantRLM
 from cogniverse_core.events.types import (
     TaskState,
+    create_error_event,
     create_progress_event,
     create_status_event,
 )
@@ -184,7 +185,8 @@ class InstrumentedRLM(TolerantRLM):
     channel against stale messages) to emit events at each iteration:
     - StatusEvent(WORKING) on start
     - ProgressEvent after each iteration (current/total)
-    - StatusEvent(COMPLETED) or ErrorEvent on finish
+    - StatusEvent(COMPLETED) on success, ErrorEvent when the run raises
+      (a cancelled run raises RLMCancelledError and emits neither)
     - Supports cancellation via CancellationToken
 
     When no event_queue is provided, behaves identically to dspy.RLM.
@@ -303,6 +305,40 @@ class InstrumentedRLM(TolerantRLM):
             RLMCancelledError: If cancelled via CancellationToken
             ValueError: If required input fields are missing
         """
+        try:
+            return self._run(interpreter_factory, input_args)
+        except RLMCancelledError:
+            raise
+        except Exception as exc:
+            self._emit_error(exc)
+            raise
+
+    def _emit_error(self, exc: Exception) -> None:
+        """Report the failure ``forward`` is about to raise. An event that
+        cannot be delivered is logged, so the caller gets the failure itself."""
+        message = str(exc)
+        try:
+            self._emit_sync(
+                lambda: create_error_event(
+                    self._task_id,
+                    self._tenant_id,
+                    error_type=type(exc).__name__,
+                    error_message=message,
+                )
+            )
+        except Exception as emit_error:
+            logger.warning(
+                "RLM failure event for task %s was not delivered: %s: %s",
+                self._task_id,
+                type(emit_error).__name__,
+                emit_error,
+            )
+
+    def _run(
+        self,
+        interpreter_factory: Callable[[], CodeInterpreter] | None,
+        input_args: dict[str, Any],
+    ) -> Prediction:
         self._validate_inputs(input_args)
         if interpreter_factory is None:
             interpreter_factory = resolve_interpreter_factory(self._interpreter_factory)

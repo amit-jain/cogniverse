@@ -28,7 +28,7 @@ Cogniverse consists of **12 independent packages** organized in a **layered arch
 |---------|-------------|--------------|
 | **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk |
 | **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation |
-| **cogniverse-vespa** | Vespa backend integration | cogniverse-sdk, cogniverse-core |
+| **cogniverse-vespa** | Vespa backend integration | cogniverse-sdk, cogniverse-foundation, cogniverse-core |
 | **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-agents, cogniverse-evaluation, cogniverse-telemetry-phoenix |
 
 ### Other Packages
@@ -125,6 +125,9 @@ requires-python = ">=3.12"
 dependencies = [
     "cogniverse-sdk",
     "dspy-ai==3.4.0",
+    "dspy[optuna]==3.4.0",
+    "fastapi==0.141.1",
+    "httpx==0.28.1",
     "opentelemetry-api==1.41.0",
     "opentelemetry-sdk==1.41.0",
     "pydantic==2.13.5",
@@ -157,8 +160,12 @@ description = "Agent implementations, routing logic, and search enhancement for 
 requires-python = ">=3.12"
 dependencies = [
     "cogniverse-sdk",
+    "cogniverse-foundation",
     "cogniverse-core",
     "cogniverse-synthetic",
+    "cogniverse-vespa",
+    "cogniverse-evaluation",
+    # ... pinned third-party packages
     # Optimization and ML (xgboost gate routing — small, no torch dep)
     "xgboost==3.2.0",
     "scikit-learn==1.8.0",
@@ -184,11 +191,14 @@ torch-local = [
 
 [tool.uv.sources]
 cogniverse-sdk = { workspace = true }
+cogniverse-foundation = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-synthetic = { workspace = true }
+cogniverse-vespa = { workspace = true }
+cogniverse-evaluation = { workspace = true }
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 ```
 
@@ -324,7 +334,7 @@ which builds and publishes everything at `0.2.0`:
 | Artifact | Versioned by | Published by |
 |---|---|---|
 | Python wheels + sdists (release set) | `hatch-vcs`, from the tag | `publish-packages.yml` → PyPI |
-| Docker images (runtime ×3, web, gliner, 3 sidecars) | the tag (`github.ref_name`) | `release-images.yml` → docker.io/cogniverse |
+| Docker images (runtime ×3, web, gliner, clap-embed, face-embed, vllm-audio ×3) | the tag (`github.ref_name`) | `release-images.yml` → docker.io/cogniverse |
 | Helm chart | `Chart.yaml` `appVersion`/`version` | `release-images.yml` (`publish-chart` job) → OCI `oci://registry-1.docker.io/cogniverse` |
 
 Each release image also gets an **SBOM + build provenance** attached and is
@@ -590,7 +600,7 @@ PYPI_TOKEN="your-production-token" ./scripts/publish_packages.sh
 # Verified 20 file(s) at https://pypi.org/simple/ against the manifest digests
 ```
 
-**Note:** The scripts publish the ten release-set packages listed in the manifest. finetuning, cli and messaging require manual publishing.
+**Note:** The scripts publish the ten release-set packages listed in the manifest. cli and messaging require manual publishing.
 
 The CLI cannot join the staged release set as is: `scripts/release_manifest.py` deletes `PKG-INFO` from each staged source, and `libs/cli/hatch_build.py` takes `PKG-INFO` as its only sign of an sdist build. A CLI published by hand (`uv build --package cogniverse-cli`) requires `cogniverse-foundation` with no version pin.
 
@@ -646,7 +656,7 @@ Run it from a `v*` tag ref ("Use workflow from" → Tags). A branch build carrie
 
 ```mermaid
 flowchart TD
-    A["<span style='color:#000'><b>Build</b><br/>Build release set<br/>(5 published packages + internal dependencies)</span>"]
+    A["<span style='color:#000'><b>Build</b><br/>Build release set<br/>(10 packages)</span>"]
     B["<span style='color:#000'><b>Test</b><br/>Install manifest wheels in a fresh venv,<br/>run test suite with Vespa</span>"]
     C["<span style='color:#000'><b>TestPyPI</b><br/>Dry run, publish, verify index digests</span>"]
     D["<span style='color:#000'><b>PyPI</b><br/>Dry run, publish, verify index digests</span>"]

@@ -412,7 +412,7 @@ class TestClaimExtractorRLMPromotion:
         repeated sentence states, between the entities it names.
         """
         long_text = (SEG_3_TEXT + " ") * 60
-        assert len(long_text) > 3000, "fixture must exceed RLM_PROMOTION_TOKENS"
+        assert len(long_text) > 3000, "fixture must exceed RLM_PROMOTION_CHARS"
 
         extractor = ClaimExtractor()
         # Snapshot whether the extractor selects the RLM module for this
@@ -649,7 +649,7 @@ class TestClaimExtractorRLMPromotion:
 # RLM run span                                                                #
 # --------------------------------------------------------------------------- #
 
-# 60 copies of the seed sentence clear RLM_PROMOTION_TOKENS.
+# 60 copies of the seed sentence clear RLM_PROMOTION_CHARS.
 LONG_SEGMENT_TEXT = (SEG_3_TEXT + " ") * 60
 LONG_SEGMENT_ID = "seg_long"
 SHORT_SEGMENT_ID = "seg_short"

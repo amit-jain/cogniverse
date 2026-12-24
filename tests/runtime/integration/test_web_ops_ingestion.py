@@ -30,6 +30,7 @@ from cogniverse_foundation.config.utils import (
     resolve_default_profile,
     resolve_default_profiles,
 )
+from cogniverse_runtime import upload_videos
 from cogniverse_runtime.ingestion_worker.worker import _media_config_from_defaults
 from tests.system.minio_test_manager import MinIOTestManager
 from tests.utils.web_client import (
@@ -817,3 +818,105 @@ class TestFaultContract:
                     page.get_by_role("region", name="Ingests").get_by_role("table")
                 ).to_have_count(0)
         assert uploads == []
+
+
+class TestUploadVideosCommand:
+    """``python -m cogniverse_runtime.upload_videos`` against the served route."""
+
+    OTHER_PROFILE = "video_embeddinggemma2_sv_chunk_6s"
+
+    def _run(self, capsys, runtime_url, tenant, video_dir, *args) -> tuple:
+        code = upload_videos.main(
+            [
+                "--video-dir",
+                str(video_dir),
+                "--tenant-id",
+                tenant,
+                "--runtime-url",
+                runtime_url,
+                *args,
+            ]
+        )
+        return code, capsys.readouterr().out.splitlines()
+
+    def test_every_video_is_ingested_under_every_profile(
+        self, runtime_url, tenant, config_manager, minio, tmp_path, capsys
+    ):
+        default = resolve_default_profile(get_config(tenant, config_manager))
+        assert default != self.OTHER_PROFILE
+        (tmp_path / "launch").mkdir()
+        first, second = tmp_path / "a.mp4", tmp_path / "launch" / "b.mov"
+        first.write_text(f"{uuid.uuid4()}\ntwo\n")
+        second.write_text(f"{uuid.uuid4()}\n")
+        (tmp_path / "notes.txt").write_text("not a video\n")
+        stored_before = set(_stored_keys(minio, tenant))
+
+        code, lines = self._run(
+            capsys,
+            runtime_url,
+            tenant,
+            tmp_path,
+            "--profiles",
+            f"{default}, {self.OTHER_PROFILE}",
+        )
+
+        assert (code, lines) == (
+            0,
+            [
+                f"ok a.mp4 ({default})",
+                f"ok a.mp4 ({self.OTHER_PROFILE})",
+                f"ok launch/b.mov ({default})",
+                f"ok launch/b.mov ({self.OTHER_PROFILE})",
+                "4 of 4 uploads ingested",
+            ],
+        )
+        client = minio.boto3_client()
+        stored = {
+            client.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+            for key in set(_stored_keys(minio, tenant)) - stored_before
+        }
+        assert stored == {first.read_bytes(), second.read_bytes()}
+
+        # Running it again follows the finished ingests.
+        assert self._run(capsys, runtime_url, tenant, tmp_path) == (
+            0,
+            [
+                f"ok a.mp4 ({default})",
+                f"ok launch/b.mov ({default})",
+                "2 of 2 uploads ingested",
+            ],
+        )
+
+    def test_a_failed_ingest_fails_the_command_and_names_the_worker_error(
+        self, runtime_url, tenant, config_manager, tmp_path, capsys
+    ):
+        default = resolve_default_profile(get_config(tenant, config_manager))
+        (tmp_path / "bad.mp4").write_text(f"fail:{default}\n{uuid.uuid4()}\n")
+        (tmp_path / "good.mp4").write_text(f"{uuid.uuid4()}\n")
+
+        code, lines = self._run(capsys, runtime_url, tenant, tmp_path)
+
+        assert code == 1
+        failure, *rest = lines
+        assert re.fullmatch(
+            r"FAILED bad\.mp4 \(default profiles\): UploadFailed: "
+            + re.escape(default)
+            + r": ingest \S+ is failed: no keyframes extracted "
+            r"\[(\S+): NoFrames: \1 has no frames\]",
+            failure,
+        ), failure
+        assert rest == [f"ok good.mp4 ({default})", "1 of 2 uploads ingested"]
+
+    def test_an_unregistered_tenant_is_refused_for_every_video(
+        self, runtime_url, tmp_path, capsys
+    ):
+        (tmp_path / "a.mp4").write_text("one\n")
+
+        assert self._run(capsys, runtime_url, "nosuchtenant", tmp_path) == (
+            1,
+            [
+                "FAILED a.mp4 (default profiles): UploadFailed: HTTP 404: "
+                '{"detail":"Tenant \'nosuchtenant:nosuchtenant\' not registered"}',
+                "0 of 1 uploads ingested",
+            ],
+        )

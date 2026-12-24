@@ -64,7 +64,7 @@ export const OPS_VIEWS: OpsView[] = [
   {
     id: 'memory',
     label: 'Memory',
-    description: 'Search, add, pin and delete the memories each agent keeps for a tenant.',
+    description: 'Search, add and delete the memories each agent keeps for a tenant.',
     component: MemoryView,
   },
   {

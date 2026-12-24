@@ -16,7 +16,7 @@ The core challenges:
 
 ## Architecture Overview
 
-The initial simple/complex decision is made by `GatewayAgent` using GLiNER entity classification plus deterministic keyword rules — **not** a DSPy `ChainOfThought` call. The `ComposableQueryAnalysisModule` (entity + relationship extraction + LLM reformulation) is a separate library component consumed later, inside `OrchestratorAgent`'s iterative retrieval loop, when a query has already been routed to orchestration.
+The initial simple/complex decision is made by `GatewayAgent` from the router service, GLiNER entity classification and deterministic keyword rules — **not** a DSPy `ChainOfThought` call. The `ComposableQueryAnalysisModule` (entity + relationship extraction + LLM reformulation) is a separate library component consumed later, inside `OrchestratorAgent`'s iterative retrieval loop, when a query has already been routed to orchestration.
 
 ```mermaid
 graph LR
@@ -25,13 +25,14 @@ graph LR
         CTX["<span style='color:#000'>Conversation Context</span>"]
     end
 
-    subgraph "Gateway Triage (GLiNER + rules, no LLM, target &lt;100ms)"
+    subgraph "Gateway Triage (router + GLiNER + keywords, no LLM)"
         GW["<span style='color:#000'>GatewayAgent<br/>modality + generation_type<br/>classification</span>"]
     end
 
     subgraph "Execution"
         OD{"<span style='color:#000'>Complex?</span>"}
         DDA["<span style='color:#000'>Downstream<br/>Agent Dispatch</span>"]
+        PS["<span style='color:#000'>Planned Search<br/>(SearchPlanAgent)</span>"]
         MAO["<span style='color:#000'>OrchestratorAgent<br/>(A2A HTTP)</span>"]
     end
 
@@ -50,7 +51,8 @@ graph LR
     CTX --> GW
     GW --> OD
     OD -- "No" --> DDA --> VS & TS & SUM & RPT
-    OD -- "Yes (any of 6 signals)" --> MAO
+    OD -- "Several steps, one source" --> PS
+    OD -- "Other complex" --> MAO
     MAO -.->|"iterative retrieval loop"| CQA
     MAO --> VS & TS & SUM & RPT
 
@@ -61,6 +63,7 @@ graph LR
     style OD fill:#ffcc80,stroke:#ef6c00,color:#000
     style DDA fill:#ce93d8,stroke:#7b1fa2,color:#000
     style MAO fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style PS fill:#ce93d8,stroke:#7b1fa2,color:#000
     style VS fill:#ffcc80,stroke:#ef6c00,color:#000
     style TS fill:#ffcc80,stroke:#ef6c00,color:#000
     style SUM fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -141,7 +144,7 @@ A separate Argo batch job (`run_simba_optimization`, named after SIMBA — Stoch
 
 ### DSPy Routing Decision
 
-`DSPyAdvancedRoutingModule` (`libs/agents/cogniverse_agents/routing/dspy_relationship_router.py`) wraps a `ComposableQueryAnalysisModule` plus a `dspy.ChainOfThought(AdvancedRoutingSignature)` to turn an enhanced query, entities, and relationships into a structured routing decision with confidence calibration. This module — along with `MetaRoutingSignature` and `AdaptiveThresholdSignature` — is part of the routing library and is exercised by its unit tests and by the offline DSPy-optimizer compilation flow described below; it is **not** currently called from `GatewayAgent`, `AgentDispatcher`, or `OrchestratorAgent`'s live request path, which instead use the GLiNER + deterministic-rule gateway described above. It is documented here as the routing library's most capable signature and the target of future/optimizer-driven routing work.
+`DSPyAdvancedRoutingModule` (`libs/agents/cogniverse_agents/routing/dspy_relationship_router.py`) wraps a `ComposableQueryAnalysisModule` plus a `dspy.ChainOfThought(AdvancedRoutingSignature)` to turn an enhanced query, entities, and relationships into a structured routing decision with confidence calibration. This module — along with `MetaRoutingSignature` and `AdaptiveThresholdSignature` — is part of the routing library and is exercised by its unit tests and by the offline DSPy-optimizer compilation flow described below; it is **not** currently called from `GatewayAgent`, `AgentDispatcher`, or `OrchestratorAgent`'s live request path, which instead use the GLiNER + deterministic-rule gateway described above.
 
 ```mermaid
 flowchart LR
@@ -195,10 +198,10 @@ Routing and orchestration quality is improved offline, not inline with the per-q
 | `run_simba_optimization` | `cogniverse.query_enhancement` | `QueryEnhancementAgent`'s own `QueryEnhancementModule` via `dspy.teleprompt.BootstrapFewShot` (despite the function's name, it does not call `dspy.SIMBA`) |
 | `run_profile_labels`, then `run_profile_optimization` | Labels from `derive_profile_labels`, saved under the run by the label stage: every query of the shipped label source is run through the tenant's `SearchService` per usable profile, and the label is the single profile whose result titles (the field the schema names under `document_mapping.title`, basename with extension stripped) match all of its `expected_videos` (`cogniverse.profile_selection` spans are counted, not read) | `ProfileSelectionAgent`'s DSPy module via `BootstrapFewShot` |
 | `run_entity_extraction_optimization` | `cogniverse.entity_extraction` | `EntityExtractionAgent`'s DSPy module via `BootstrapFewShot` |
-| `run_gateway_thresholds_optimization` | `cogniverse.gateway` | `GatewayAgent.fast_path_confidence_threshold`, recalibrated deterministically from classification accuracy (`_compute_gateway_thresholds`) — not a DSPy signature compile |
+| `run_gateway_thresholds_optimization` | `cogniverse.gateway` | The gateway's `fast_path_confidence_threshold`, recalibrated deterministically from classification accuracy (`_compute_gateway_thresholds`) — not a DSPy signature compile |
 | `run_workflow_optimization` | `cogniverse.orchestration` | Workflow templates + agent performance profiles, via `OrchestrationEvaluator` extracting `WorkflowExecution` records and feeding `WorkflowIntelligence` — deterministic template mining, not DSPy prompt compilation |
 
-None of these jobs compile `ComposableQueryAnalysisModule`, `dspy_relationship_router.py`'s modules, or `AdaptiveThresholdSignature`. `BootstrapFewShot` is the only DSPy teleprompter actually instantiated anywhere in the codebase — `dspy.SIMBA`, `dspy.GEPA`, and `dspy.MIPROv2` appear only in docstrings, not as instantiated optimizers.
+None of these jobs compile `ComposableQueryAnalysisModule`, `dspy_relationship_router.py`'s modules, or `AdaptiveThresholdSignature`. They compile with `BootstrapFewShot`; `dspy.GEPA` runs only for the reflective recompile of an all-failure agent in `--mode triggered`, and `dspy.SIMBA` and `dspy.MIPROv2` are not used.
 
 See [Evaluation & Optimization Loop](./evaluation-optimization-loop.md) for the golden-set-driven prompt optimization pipeline that separately re-optimizes search/summarizer/report-generation agents via quality-monitor triggers.
 
@@ -229,7 +232,7 @@ A factory function selects the appropriate signature tier:
 
 ## Multi-Agent Orchestration
 
-Query complexity is determined at the entry point by `GatewayAgent`, which classifies queries as "simple" or "complex" using GLiNER entity classification (no LLM call, <100ms). `GatewayAgent` runs its own GLiNER call against a small, experimentally tuned 7-label set — `video_content`, `text_information`, `audio_content`, `image_content`, `document_content`, `summary_request`, `detailed_report_request` (`MODALITY_LABELS` + `GENERATION_LABELS` in `gateway_agent.py`) — chosen because it produces measurably higher GLiNER confidence scores than the general-purpose 15-type label set used elsewhere in the routing pipeline (average top score 0.56 vs. 0.41). A deterministic keyword fallback (`MODALITY_KEYWORDS`) covers queries GLiNER misses.
+Query complexity is determined at the entry point by `GatewayAgent`, which classifies queries as "simple" or "complex" from the router service, GLiNER entity classification and modality keywords (no LLM call). `GatewayAgent` runs its own GLiNER call against a 7-label set — `video_content`, `text_information`, `audio_content`, `image_content`, `document_content`, `summary_request`, `detailed_report_request` (`MODALITY_LABELS` + `GENERATION_LABELS` in `gateway_agent.py`). The router's source decision wins when it binds one; otherwise the GLiNER labels and the deterministic keyword fallback (`MODALITY_KEYWORDS`, which also names `code` and `wiki`) decide.
 
 ### Dispatch Execution Paths
 
@@ -241,14 +244,14 @@ When `GatewayAgent` classifies a query as `complexity="simple"`:
 
 1. `GatewayAgent._process_impl()` returns a `GatewayOutput` with the target agent name, modality, and generation type
 2. `_execute_downstream_agent` looks up the target agent in the registry and dispatches based on its capabilities:
-   - `search`/`video_search`/`retrieval` → `_execute_search_task` (with `conversation_history` for query rewrite, and the gateway's modality: the search runs on the tenant's default profile for it, a `text` query on the default document profile; a modality the tenant has no profile for answers `No <modality> content indexed for tenant '<tenant>'` with no results)
+   - `search`/`video_search`/`retrieval` → `_execute_search_task` (with `conversation_history` for query rewrite, and the gateway's modality: the search runs on the tenant's default profile for it; a modality the tenant has no profile for answers `No <modality> content indexed for tenant '<tenant>'` with no results)
    - `image_search`/`visual_analysis` → `_execute_image_search_task`
    - `audio_analysis`/`transcription` → `_execute_audio_search_task`
    - `document_analysis`/`pdf_processing` → `_execute_document_search_task`
    - `detailed_report` → `_execute_detailed_report_task`
    - `summarization`/`text_generation` → `_execute_summarization_task`
    - `text_analysis`/`sentiment`/`classification` → `_execute_text_analysis_task`
-   - `coding` → `_execute_coding_task` (not reachable via `SIMPLE_ROUTE_MAP` today since GatewayAgent has no "code" modality, but handled if a target agent is registered with this capability)
+   - `coding` → `_execute_coding_task` (`SIMPLE_ROUTE_MAP` routes the `code` source to `code_search_agent`, not to a `coding` agent)
 3. The response surfaces the executed agent's answer as the top-level response — its user-facing `message` and any hits (`results`/`results_count`) — so the rendered reply and the persisted assistant turn are the answer, not a routing breadcrumb. Gateway triage (`complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`) is stamped under `gateway`, and the raw executed-agent payload is kept under `downstream_result`. A raw-results search also searches its paired sources at the same time, each within the grounding search budget: the router's next-ranked source when it did not bind the routed one, and the documents when the routed source is code, each when the tenant serves it. Their replies are the entries of `searched_with` (`{source, ...}`), and `results` merges every search's hits up to `top_k` (`fuse_hits`, `docs/modules/routing.md`), each hit tagged with its `source` and its search's `span_id`. A failed or late paired search adds no hits and its entry is `{source, degraded: "<reason>"}`; a failed routed search cancels them. A summary or report grounds on the same sources (`detected_modalities` is `[<routed>, <paired sources>]`, then `"wiki"` when the wiki is searched beside). A raw-results search routed to a source other than the wiki, for a tenant that serves a wiki, also carries `wiki`: `{agent: "wiki_search_agent", profile, results, results_count}` with up to three pages in the same hit shape as `results`, or `{degraded: "<reason>"}` when the wiki search failed or timed out. The harness answer text, Telegram and the web client render it after the hits as "From the wiki"; they show each merged hit's source (`[code]` / `[document]` in text, the card's source line on the web) and the degraded paired searches as "Partial results: <reason>; <reason>.".
 
 #### Complex Path (Multi-Agent Orchestration)
@@ -289,7 +292,7 @@ sequenceDiagram
     participant A3 as Agent 3 (Report Gen)
     participant AGG as Result Aggregator
 
-    U->>O: Complex query (any of 6 orchestration signals)
+    U->>O: Complex query
 
     Note over O: Planning Phase
     O->>WP: Plan workflow (query + available agents)
@@ -321,9 +324,7 @@ sequenceDiagram
 
 2. **Phase-by-phase execution** — The topological sort produces execution phases. Within each phase, tasks run concurrently up to the orchestration semaphore limit (`_ORCH_CONCURRENCY`, default: 4).
 
-3. **Durable execution via checkpointing** — Each completed phase checkpoints its results. If a workflow fails mid-execution, it can resume from the last successful phase rather than restarting from scratch. Checkpoints store task status, results, and timestamps.
-
-4. **Direct HTTP execution** — `OrchestratorAgent` calls agents via `httpx.AsyncClient` to `POST /agents/{name}/process`, enabling heterogeneous agent types (search, generation, analysis) to exchange structured messages.
+3. **Direct HTTP execution** — `OrchestratorAgent` calls agents via `httpx.AsyncClient` to `POST /agents/{name}/process`, enabling heterogeneous agent types (search, generation, analysis) to exchange structured messages.
 
 ---
 
@@ -338,7 +339,7 @@ sequenceDiagram
 | `search_agent` | 8002 | yes | Multi-modal retrieval across video/image/text/audio/document via Vespa; DSPy query-rewrite on the plain-text path, RRF ensemble fusion across profiles or query variants |
 | `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance |
 | `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
-| `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search (semantic and hybrid BM25+ColPali modes) plus image-to-image lookup |
+| `image_search_agent` | 8006 | yes | Image search on the tenant's photo profile: MaxSim over stored patches for a multi-vector (ColPali) profile, nearest-neighbour search for a single-vector one |
 | `text_analysis_agent` | 8003 | yes | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config and a `/analyze` endpoint |
 | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search: transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid |
 | `document_agent` | 8008 | yes | Dual-strategy document search — ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid — with keyword-based auto strategy selection |
@@ -347,8 +348,8 @@ sequenceDiagram
 
 | Agent | Port | Enabled | Role |
 |---|---|---|---|
-| `gateway_agent` | 8000 | yes | LLM-free entry point; GLiNER + deterministic rules classify simple vs. complex and route directly or hand off to the orchestrator (see [Multi-Agent Orchestration](#multi-agent-orchestration)) |
-| `orchestrator_agent` | 8013 | yes | DSPy-planned multi-agent workflow execution over A2A HTTP, with checkpoint/resume, a sufficiency gate, iterative retrieval, and cross-modal fusion |
+| `gateway_agent` | 8000 | yes | Entry point; router service, GLiNER and keywords classify each query (no LLM) and dispatch it directly, to the planned search, or to the orchestrator (see [Multi-Agent Orchestration](#multi-agent-orchestration)) |
+| `orchestrator_agent` | 8013 | yes | DSPy-planned multi-agent workflow execution over A2A HTTP, with a sufficiency gate, iterative retrieval, and cross-modal fusion |
 | `summarizer_agent` | 8004 | yes | Turns search results into structured summaries (brief/comprehensive/bullet_points) with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 | yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 | yes | DSPy-driven selection of the optimal backend search profile from the available candidates, with a heuristic fallback |
@@ -451,7 +452,7 @@ flowchart TD
 
 ### Cross-Modal Optimization
 
-`FusionBenefitModel` (`libs/agents/cogniverse_agents/routing/xgboost_meta_models.py`) is an XGBoost regressor that can be trained to predict the benefit of multi-modal fusion from five features: primary/secondary modality confidence, modality agreement, query ambiguity score, and historical fusion success rate (each has a static fallback default when missing — no exponential-moving-average tracking code exists for the success-rate feature). It persists via `ArtifactManager.save_blob`/`load_blob` and has a `_fallback_benefit` heuristic for use before training. As of this writing it is not called from `_select_fusion_strategy` or anywhere else in the live orchestration path — it is exercised only by its own unit and storage-migration-roundtrip tests, and there is no `>= 0.5` (or any other) threshold gate wired into request-time fusion. It is documented here as an available-but-not-yet-integrated building block for learned fusion-strategy selection.
+`FusionBenefitModel` (`libs/agents/cogniverse_agents/routing/xgboost_meta_models.py`) is an XGBoost regressor that can be trained to predict the benefit of multi-modal fusion from five features: primary/secondary modality confidence, modality agreement, query ambiguity score, and historical fusion success rate (each has a static fallback default when missing — no exponential-moving-average tracking code exists for the success-rate feature). It persists via `ArtifactManager.save_blob`/`load_blob` and has a `_fallback_benefit` heuristic for use before training. It is not called from `_select_fusion_strategy` or anywhere else in the live orchestration path — it is exercised only by its own unit and storage-migration-roundtrip tests, and there is no `>= 0.5` (or any other) threshold gate wired into request-time fusion.
 
 ---
 
@@ -486,8 +487,7 @@ When `SemanticRouterConfig.enabled` is set, `apply_semantic_routing` rewrites an
 | **DSPy Optimizer (BootstrapFewShot)** | Offline prompt optimization | Recompiles per-agent DSPy modules (query enhancement, profile selection, entity extraction) from traced span outcomes via Argo batch jobs; the only teleprompter actually instantiated in the codebase today |
 | **Topological Sort** | Graph algorithms | Dependency-aware task scheduling for multi-agent workflows |
 | **A2A Protocol** | Agent communication | Structured inter-agent messaging |
-| **Durable Execution** | Reliability | Phase-level checkpointing for workflow resumability |
 | **Cross-Modal Fusion** | Information fusion | 5 selectable strategies; 2 (Score-Based, Hierarchical) have dedicated fusion logic today, the rest fall back to concatenation |
-| **FusionBenefitModel** | Learned optimization | Trainable XGBoost regressor for predicting fusion benefit; not yet wired into live fusion-strategy selection |
-| **Adaptive Thresholds** | Self-tuning | `GatewayAgent.fast_path_confidence_threshold` is recalibrated offline from real classification accuracy (`run_gateway_thresholds_optimization`); the DSPy `AdaptiveThresholdSignature` is a separate, not-yet-wired library signature |
+| **FusionBenefitModel** | Learned optimization | Trainable XGBoost regressor for predicting fusion benefit; not called by live fusion-strategy selection |
+| **Adaptive Thresholds** | Self-tuning | The gateway's `fast_path_confidence_threshold` is recalibrated offline from real classification accuracy (`run_gateway_thresholds_optimization`); the DSPy `AdaptiveThresholdSignature` is a separate library signature no live path calls |
 | **Conversational Query Rewrite** | Session intelligence | DSPy-based anaphora resolution using per-request conversation history |

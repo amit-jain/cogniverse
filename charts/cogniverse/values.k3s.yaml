@@ -348,7 +348,10 @@ config:
   tenants:
     - id: "default"
       name: "Default Tenant"
+  # The GPU overlays select the 30-second video profile, whose chunk
+  # descriptions need the pro model they enable.
   defaultProfiles:
+    video: video_embeddinggemma2_sv_chunk_6s
     audio: audio_clap_embeddinggemma2
 
 initJobs:

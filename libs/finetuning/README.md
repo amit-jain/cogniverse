@@ -4,9 +4,10 @@ End-to-end fine-tuning pipeline for LLM agents and embedding models with automat
 
 ## Features
 
-- **Auto-Selection**: Automatically chooses SFT vs DPO vs embedding training based on available data
+- **Auto-Selection**: Automatically chooses SFT vs DPO for LLM training based on available data
 - **Dataset Extraction**: Extracts training data from Phoenix telemetry (spans + annotations)
 - **Synthetic Integration**: Generates synthetic data via existing `cogniverse-synthetic` service with **mandatory** human approval
+- **Router Adapters**: Trains the GLiClass router classifiers (`OrchestrationConfig(model_type="classifier")`)
 - **LoRA Training**: Parameter-efficient fine-tuning with PEFT/LoRA adapters
 - **Modal GPU**: Cloud GPU training on Modal (T4, A10G, A100, H100)
 - **Multiple Formats**: Alpaca, ShareGPT, ChatML for LLM, triplet loss for embeddings

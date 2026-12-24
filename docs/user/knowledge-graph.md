@@ -15,16 +15,8 @@ Extended with graph extraction. No new flags — the existing `--type` flag cont
 
 ```bash
 cogniverse index ./src --type code   # tree-sitter extraction → nodes + edges
-cogniverse index ./docs --type docs  # GLiNER entity extraction → nodes only
+cogniverse index ./docs --type docs  # documents, images, audio and video
 ```
-
-> **Note:** The `cogniverse index` CLI command currently only accepts
-> `--type code`; `--type docs` and `--type video` are rejected with a
-> "not yet implemented" message. The extraction pipeline described below
-> (per-extension profile fan-out, GLiNER entities, multimodal graph
-> extraction) is fully implemented server-side and reachable directly via
-> `POST /ingestion/upload` + `POST /graph/upsert` — it just isn't wired
-> up to the `index` CLI command yet for non-code content types.
 
 The `docs` type uploads each file without naming a profile, and the runtime
 indexes it under the tenant's default profiles for its type:
@@ -43,7 +35,7 @@ Code files (`.py`, `.ts`, `.go`, etc.) go to `code_embeddinggemma2_sv` for conte
 
 Output shows both content and graph counts:
 
-```
+```text
 $ cogniverse index ./libs/runtime --type code
 Found 47 code files in ./libs/runtime
 Indexing ████████████████████ 47/47
@@ -62,20 +54,17 @@ Graph statistics: node count, edge count, and top-degree nodes (the hubs).
 cogniverse graph stats
 ```
 
-```
+```text
 Knowledge Graph (tenant: default)
   Nodes: 312
   Edges: 487
 
 Top nodes (by degree):
-┌─────────────────────┬────────┐
-│ Node                │ Degree │
-├─────────────────────┼────────┤
-│ searchagent         │     23 │
-│ codingagent         │     18 │
-│ memoryawaremixin    │     15 │
-│ vespabackend        │     12 │
-└─────────────────────┴────────┘
+  Node               Degree
+  searchagent            23
+  codingagent            18
+  memoryawaremixin       15
+  vespabackend           12
 ```
 
 ### `cogniverse graph search`
@@ -98,7 +87,7 @@ cogniverse graph neighbors CodingAgent --depth 2
 
 Output groups edges by direction and shows each edge's relation and provenance:
 
-```
+```text
 Neighbors of SearchAgent
   Outgoing:
     → vespabackend (calls, EXTRACTED)
@@ -148,7 +137,7 @@ Every edge has the same shape:
 | `target_node_id` | string | Normalized target node id |
 | `relation` | string | Free-text label: `calls`, `imports`, `defines` (code, EXTRACTED); `born_in`, `discovered`, `worked_at`, `won`, `contradicts`, `same_as`, ... (claims/cross-modal, INFERRED) |
 | `evidence_span` | string | Verbatim text span that grounded this edge |
-| `segment_id` | string | Segment (e.g. `frame_0`, `transcript_0`) where the edge was found |
+| `segment_id` | string | Segment (e.g. `frame_0`, `0`, `file_0`) where the edge was found |
 | `ts_start` | float | Segment start timestamp (seconds; 0.0 for non-temporal content) |
 | `ts_end` | float | Segment end timestamp |
 | `modality` | string | Content modality (`code`, `text`, `video`, `image`, `audio`) |
@@ -195,15 +184,14 @@ Supported extensions: `.md`, `.txt`, `.rst`, `.html`, `.htm`, `.pdf`.
 |---|---|
 | Named entities | GLiNER prediction |
 
-Co-occurrence `mentioned_with` edges have been removed from the codebase —
-edges are now produced only by `ClaimExtractor` (real SPO relations, see the
+There are no co-occurrence edges:
+edges are produced only by `ClaimExtractor` (real SPO relations, see the
 extractor below). `DocExtractor` itself is edge-capable only when
 constructed with a `claim_extractor`. Two separate call sites use it
 differently:
 
 - **CLI local pass** (`_extract_and_upsert_graph` in `cli/index.py`, used for
-  `--type code`'s text-like siblings and — once `--type docs` is wired up —
-  local text/PDF files) constructs `DocExtractor()` with no `claim_extractor`,
+  `--type docs` text and PDF files) constructs `DocExtractor()` with no `claim_extractor`,
   so this pass produces **nodes only, zero edges**.
 - **Automatic server-side pass** (`_extract_graph_per_segment`, triggered on
   every completed `POST /ingestion/upload` whose pipeline output contains
@@ -252,7 +240,7 @@ includes video/image/audio profiles and also the plain
 **Ingestion response** now includes graph counts so you can see what was extracted per file:
 
 ```bash
-$ curl -s -X POST http://localhost:28000/ingestion/upload \
+$ curl -s -X POST "http://localhost:28000/ingestion/upload?wait=true" \
     -F "file=@demo.mp4" -F "profile=video_colpali_smol500_mv_frame" -F "tenant_id=default"
 {
   "status": "success",
@@ -323,7 +311,8 @@ reads the shared, provenance-rich KG and merges the result into a `kg_*`
 output field on every request.
 
 At dispatch, the tenant's `GraphManager` is bound onto the agent —
-`agent_dispatcher._bind_graph_manager` on the orchestrator-routing path, and
+`agent_dispatcher._bind_graph_manager` when the dispatcher builds a generic
+agent, and
 `routers/knowledge.py::_bind_graph` on the `/admin/.../knowledge/...` routes.
 With the graph bound, the agent's `_process_impl` walks its own Mem0 memory
 **and** consults the shared KG, merging the KG result into dedicated output
@@ -334,7 +323,7 @@ fields (named below):
 | `KnowledgeGraphTraversalAgent` | `nodes` / `edges` | `start_subject_key` |
 | `TemporalReasoningAgent` | `kg_timeline` | `subject_key` |
 | `MultiDocumentSynthesisAgent` | `kg_claim_groups` | (query-agnostic; all claims) |
-| `ContradictionReconciliationAgent` | `kg_conflict_entries` | `subject_key` + `predicate` |
+| `ContradictionReconciliationAgent` | `kg_conflict_entries` / `kg_policy` | `subject_key` + `predicate` |
 | `KnowledgeSummarizationAgent` | `kg_video_summaries` | `subject_keys` |
 | `CitationTracingAgent` | `kg_primary_sources` | `claim_id` (KG Edge id) |
 
@@ -361,7 +350,7 @@ for the full nine-route breakdown.
 Each tenant gets its own Vespa schema — `knowledge_graph_<tenant>` — holding both nodes and edges in the same document type, discriminated by a `doc_type` field (`node` or `edge`). The schema is deployed lazily on the first graph upsert or query for a new tenant.
 
 **Namespace:** `graph_content` (Vespa Document v1 API).
-**Schema name:** `knowledge_graph_<tenant>` (e.g. `knowledge_graph_acme` for tenant `acme`).
+**Schema name:** `knowledge_graph_<tenant>` (e.g. `knowledge_graph_acme_acme` for tenant `acme`).
 **Queries:** All graph manager operations target the tenant's own schema, so tenants can't see each other's nodes/edges.
 
 ## Architecture
@@ -379,7 +368,7 @@ flowchart TD
     LocalExtract --> LocalUpsert["<span style='color:#000'>POST /graph/upsert<br/>→ GraphManager.upsert()</span>"]
     LocalUpsert --> Vespa[("<span style='color:#000'><b>Vespa</b><br/>knowledge_graph_&lt;tenant&gt;</span>")]
 
-    MultiPath --> MultiContent["<span style='color:#000'>POST /ingestion/upload<br/>→ Vespa (video_colpali,<br/>image_colpali, audio_clap)</span>"]
+    MultiPath --> MultiContent["<span style='color:#000'>POST /ingestion/upload<br/>→ Vespa (the tenant's default<br/>video, image and audio profiles)</span>"]
     MultiContent --> Pipeline["<span style='color:#000'>VideoIngestionPipeline<br/>runs Whisper / VLM / OCR</span>"]
     Pipeline --> Iter["<span style='color:#000'>_iter_segments_for_graph(result)<br/>yields one SegmentRecord per:<br/>transcript-seg, VLM-keyframe,<br/>OCR-block, document-file</span>"]
     Iter --> PerSegLoop["<span style='color:#000'><b>two passes, bounded-concurrent across segments:</b></span>"]
@@ -435,10 +424,10 @@ flowchart TD
 - Ties to the existing content index — the same `cogniverse index` call feeds both
 - Provenance-grounded LLM-based SPO claim extraction from text/video/audio (`ClaimExtractor`, DSPy ChainOfThought over a locked 16-predicate vocabulary, per-`Mention` timestamp/segment grounding) plus structural cross-modal `same_as` linking (`CrossModalLinker`)
 
-**What graphify has that cogniverse doesn't (yet):**
+**What graphify has that cogniverse doesn't:**
 
 - **Community detection** (Leiden clustering) for topic grouping — would need `graspologic`
-- **LLM-based inference of code relationships** — cogniverse's code edges (`calls`/`imports`/`defines`) are purely AST-structural; it doesn't LLM-infer semantic code relationships like graphify's "X implements Y", "X depends on Z". (Cogniverse does have LLM-based typed edge inference for extracted text/video/audio via `ClaimExtractor` — that gap has closed.)
+- **LLM-based inference of code relationships** — cogniverse's code edges (`calls`/`imports`/`defines`) are purely AST-structural; it doesn't LLM-infer semantic code relationships like graphify's "X implements Y", "X depends on Z". (Cogniverse does have LLM-based typed edge inference for extracted text/video/audio via `ClaimExtractor`.)
 - **Interactive HTML visualization, Obsidian export, Gephi, Neo4j cypher** — cosmetic output formats
 - **MCP server, git post-commit hook, watch mode** — integration conveniences
 - **Token reduction benchmark** — measuring query-time token savings

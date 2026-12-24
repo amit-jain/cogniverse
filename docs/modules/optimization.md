@@ -16,6 +16,12 @@ libs/agents/cogniverse_agents/optimizer/
 │                                    #   rollback_to_version, snapshot_active, save/load prompts+demos+blobs
 ├── dspy_agent_optimizer.py         # DSPyAgentPromptOptimizer + DSPyAgentOptimizerPipeline
 │                                    #   (BootstrapFewShot prompt compilation for 4 agent signatures)
+├── entity_extraction_ground_truth.py   # Tenant ground-truth blob: entity-extraction labels
+├── entity_self_consistency.py      # Teacher self-consistency sampling and review rows
+├── example_selection.py            # Which spans and records become training examples
+├── golden_set_ground_truth.py      # Tenant retrieval golden set blob
+├── ground_truth_blob.py            # Shared ground-truth blob loading contract
+├── profile_selection_ground_truth.py   # Tenant profile-selection labels blob
 ├── question_bank.py                # The tenant's question bank blob: canonicalize, load, and
 │                                    #   questions_for_day (the slice the daily run sends)
 ├── signature_variants.py           # SignatureVariantRegistry: per-tenant DSPy signature variants
@@ -53,13 +59,20 @@ libs/synthetic/cogniverse_synthetic/
 │   ├── base.py                     # Base generator classes
 │   ├── profile.py                  # ProfileGenerator: ProfileSelectionAgent training data
 │   ├── routing.py                  # RoutingGenerator: routing training data
+│   ├── entity_extraction.py        # Entity-extraction training data
+│   ├── query_enhancement.py        # Query-enhancement training data
+│   ├── router_queries.py           # Router-query training data
 │   └── workflow.py                 # WorkflowGenerator: workflow-orchestration training data
 ├── profile_selector.py             # LLM-based profile selection
 ├── backend_querier.py              # Vespa content sampling
+├── grounding.py                    # Grounding of generated text in sampled content
+├── topics.py                       # Topic extraction from a content item
 ├── approval/                       # Human-in-the-loop approval workflow for synthetic demos
 │   ├── confidence_extractor.py     # Extracts confidence signal from generated examples
-│   └── feedback_handler.py         # Approve/reject feedback processing
-└── utils/                          # Pattern extraction and agent inference
+│   ├── feedback_handler.py         # Approve/reject feedback processing
+│   ├── corrections.py              # Human corrections of generated examples
+│   └── uploads.py                  # Uploaded approval items
+└── utils/                          # Agent inference and profile servability
 ```
 
 ---
@@ -389,7 +402,10 @@ Steps:
 
     Returns (every shape except the three ground-truth skipped/failed ones carries
     "label_exclusions": {"count": int, "queries": list[str],
-    "incomplete_comparison_rate": float}):
+    "incomplete_comparison_rate": float}; from no_data on, the training stage also
+    carries "labels_by_profile", "dominant_label_share" and "exclusions_by_reason",
+    and from no_eval_material on (insufficient_population excepted)
+    "distinct_queries" and "holdout_queries"):
       - {"status": "success", "spans_found": int, "served_examples": int,
          "approved_examples": int, "served_scoreable_examples": int,
          "training_examples": int, "holdout_examples": int,
@@ -403,7 +419,7 @@ Steps:
       - {"status": "profile_labels_degenerate", "spans_found": int,
          "served_examples": int, "approved_examples": int,
          "served_scoreable_examples": int, "label_exclusions": {...},
-         "labels_by_profile": dict[str, int],
+         "labels_by_profile": dict[str, int], "dominant_label_share": float,
          "exclusions_by_reason": dict[str, int]}
       - {"status": "no_data", "spans_found": int, "examples": 0}
       - {"status": "failed", "reason": "retrieval_exclusion_rate_exceeded", "retryable": True,
@@ -491,6 +507,24 @@ holdout the run returns `no_eval_material` and persists nothing. The artifact ke
 `("model", "simba_query_enhancement")`; `QueryEnhancementAgent` reloads it via
 `am.load_blob("model", "simba_query_enhancement")`.
 
+Returns, where `counts` is `spans_found`, `examples`, `served_scoreable_examples`,
+`distinct_queries`, `holdout_queries`, `non_trainable_examples`, `unscoreable_examples`,
+`training_examples`, `holdout_examples`, `holdout_source` (`"served"`) and `selection`:
+
+```text
+success                 counts, served_examples, approved_examples, baseline_score,
+                        current_score, candidate_score, decision, version,
+                        consumed_example_ids
+skipped                 reason="served_score_at_ceiling", served_score, skip_above_score,
+                        baseline_score, current_score, rollback_version, counts,
+                        served_examples, approved_examples
+no_eval_material        counts
+insufficient_population spans_found, examples, distinct_queries, min_samples,
+                        min_unique_queries, version
+no_data                 spans_found, examples=0
+failed                  error, selection
+```
+
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
 ---
@@ -557,37 +591,30 @@ The artifact key is
 `("model", "entity_extraction")`; `EntityExtractionAgent` reloads it via
 `am.load_blob("model", "entity_extraction")`.
 
-Returns:
-  - {"status": "success", "spans_found": int, "served_examples": int,
-     "served_scoreable_examples": int, "distinct_queries": int,
-     "holdout_queries": int, "label_rows": int, "truth_rows": int,
-     "approved_rows": int, "training_examples": int, "holdout_examples": int,
-     "holdout_source": "ground_truth",
-     "bootstrap": {"trainset": int, "max_bootstrapped_demos": int,
-                   "max_labeled_demos": int, "max_rounds": int,
-                   "metric_threshold": float, "attempts": int, "errors": int,
-                   "error_causes": list[str],
-                   "examples_walked": int, "accepted": int,
-                   "bootstrapped_demos": int, "labeled_demos": int,
-                   "metric_values": list[float]} | None,
-     "baseline_score": float, "current_score": float | None,
-     "candidate_score": float | None,
-     "decision": "promote" | "keep" | "rollback" | "reject",
-     "version": int, "consumed_example_ids": list[str]}
-  - {"status": "skipped", "reason": "entity_extraction_ground_truth_missing",
-     "retryable": False, "error": str}
-  - {"status": "no_data", "spans_found": int, "served_examples": int,
-     "served_scoreable_examples": int, "label_rows": int, "truth_rows": int,
-     "approved_rows": int, "examples": 0}
-  - {"status": "insufficient_population", "spans_found": int, "examples": int,
-     "distinct_queries": int, "min_samples": int, "min_unique_queries": int,
-     "version": int}
-  - {"status": "skipped", "reason": "served_score_at_ceiling",
-     "served_score": float, "skip_above_score": float,
-     "baseline_score": float, "current_score": float | None,
-     "rollback_version": int | None, "spans_found": int,
-     "training_examples": int, "holdout_examples": int}
-  - {"status": "failed", "error": str}
+Returns, where `counts` is `spans_found`, `served_examples`, `served_scoreable_examples`,
+`label_rows`, `truth_rows` and `approved_rows`, and `split` is `distinct_queries`,
+`holdout_queries`, `training_examples`, `holdout_examples`, `holdout_source`
+(`"ground_truth"`) and `selection`:
+
+```text
+success                 counts, split, bootstrap, self_consistency, baseline_score,
+                        current_score, candidate_score, decision, version,
+                        consumed_example_ids
+skipped                 reason="served_score_at_ceiling", served_score, skip_above_score,
+                        baseline_score, current_score, rollback_version, counts, split
+skipped                 reason="entity_extraction_ground_truth_missing",
+                        retryable=False, error
+no_eval_material        counts, split
+insufficient_population counts, examples, distinct_queries, min_samples,
+                        min_unique_queries, version
+no_data                 counts, examples=0
+failed                  error, selection (ground-truth failures carry retryable and cause)
+```
+
+`bootstrap` is `None` without a training row, else `{trainset, max_bootstrapped_demos,
+max_labeled_demos, max_rounds, metric_threshold, attempts, errors, error_causes,
+examples_walked, accepted, bootstrapped_demos, labeled_demos, metric_values}`.
+`decision` is `promote`, `keep`, `rollback` or `reject`.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
@@ -747,8 +774,13 @@ come from the tenant's teacher endpoint:
    [promotion gate](#promotion-gate) as step 4 above, under `cited_answer_agent`. The result adds
    `"examples": {"picked": {<shape>: n}, "kept": n}`.
 
-With no accepted row the result is `{"status": "skipped", "reason": "no_positive_examples",
-"negative_examples": N}`.
+A published run returns `{"status": "success", "training_examples", "holdout_examples",
+"negative_probes", "examples", "served"}`. The skips are `served_score_at_ceiling`
+(`served_score`, `skip_above_score` and the three counts), `no_example_fits` (`examples`
+and the three counts) and, with no accepted row, `{"status": "skipped", "reason":
+"no_positive_examples", "negative_examples": N}`. A failure is `{"status": "failed",
+"error"}`, with `"reason": "baseline_not_reconstructable"` when the served prompts cannot
+be rebuilt.
 
 **Reflective recompile (all-failure agents).** When an agent's rows are all failures there are no
 positives to bootstrap from, so `BootstrapFewShot` cannot run. With `enable_reflective_recompile`
@@ -816,13 +848,14 @@ data exists to fit XGBoost). `TrainingStrategyModel._fallback_strategy`'s actual
 ```python
 # Fallback heuristic (untrained model only — select_strategy() uses the
 # fitted XGBoost classifier once train() has run on >= 20 samples):
-if context.real_sample_count < 10:
-    return SYNTHETIC if context.synthetic_sample_count >= 50 else SKIP
-if context.real_sample_count >= 100:
-    return PURE_REAL
-if context.real_sample_count >= 30:
-    return HYBRID if context.synthetic_sample_count >= 50 else PURE_REAL
-return SKIP  # 10 <= real_sample_count < 30
+def fallback_strategy(context):
+    if context.real_sample_count < 10:
+        return SYNTHETIC if context.synthetic_sample_count >= 50 else SKIP
+    if context.real_sample_count >= 100:
+        return PURE_REAL
+    if context.real_sample_count >= 30:
+        return HYBRID if context.synthetic_sample_count >= 50 else PURE_REAL
+    return SKIP  # 10 <= real_sample_count < 30
 ```
 
 `TrainingDecisionModel.train()` requires ≥10 historical `(ModelingContext, outcome)` pairs;
@@ -1382,7 +1415,7 @@ On-demand runs take the modes in `_MANUAL_OPTIMIZE_MODES`
 (`libs/runtime/cogniverse_runtime/routers/tenant.py`): `gateway-thresholds`,
 `simba`, `workflow`, `profile`, `entity-extraction`, `llm-annotate` and
 `synthetic` (with the optimizer types to generate data for, passed as
-`--agents`), plus the deployment's GPU modes (`router-adapter` where the
+`--agents`), `routing` and `unified`, plus the deployment's GPU modes (`router-adapter` where the
 chart renders `argo.optimization.gpuRun`), which run in the GPU trainer image
 under the teacher run's mutex as the weekly schedule does. `triggered` and
 `cleanup` aren't meant for interactive use and are CLI/cron-only.
@@ -1404,8 +1437,9 @@ print(f"Default threshold: {GATEWAY_DEFAULT_THRESHOLD}")  # 0.4
 ### Example 2: Profile Selection Optimization
 
 ```python
-# Trigger via the runtime CLI (or Argo Workflow --mode profile):
-# uv run python -m cogniverse_runtime.optimization_cli --mode profile --tenant-id acme:production
+# The Argo Workflow runs the two CLI stages under one run name:
+#   optimization_cli --mode profile --tenant-id acme:production --run <run> --stage labels
+#   optimization_cli --mode profile --tenant-id acme:production --run <run>
 
 # Or trigger on-demand via the admin API:
 import requests
@@ -1492,8 +1526,8 @@ argo list -n cogniverse --selector workflow-type=optimization
 ```
 
 **Performance Degradation Detection via QualityMonitor:**
-```python
-# QualityMonitor (cogniverse_evaluation) checks agent scores and submits its own
+```bash
+# QualityMonitor (cogniverse_runtime.quality_monitor) checks agent scores and submits its own
 # Argo Workflow (--mode triggered) automatically via quality_monitor_cli.
 # --llm-model is required (must match evaluators.llm_judge.model in config);
 # --runtime-url defaults to http://localhost:28000. TELEMETRY_OTLP_ENDPOINT and
@@ -1535,7 +1569,7 @@ The optimization module includes production-ready deployment infrastructure with
 
 #### CLI: `cogniverse_runtime.optimization_cli`
 
-**Command-line interface for per-agent optimization** (14 modes total):
+**Command-line interface for per-agent optimization** (24 modes):
 
 ```bash
 # Optimize query enhancement (mode named "simba"; runs BootstrapFewShot)
@@ -1558,10 +1592,11 @@ uv run python -m cogniverse_runtime.optimization_cli \
   --mode workflow \
   --tenant-id default
 
-# Optimize search profile selection
+# Optimize search profile selection: derive the labels, then train on them
 uv run python -m cogniverse_runtime.optimization_cli \
-  --mode profile \
-  --tenant-id default
+  --mode profile --run manual-1 --stage labels --tenant-id default
+uv run python -m cogniverse_runtime.optimization_cli \
+  --mode profile --run manual-1 --tenant-id default
 
 # Clean up old optimization logs
 LOG_DIR=/logs TEMP_DIR=/tmp/cogniverse-cleanup \
@@ -1574,7 +1609,21 @@ LOG_DIR=/logs TEMP_DIR=/tmp/cogniverse-cleanup \
 
 - `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | profile-ground-truth-check | entity-extraction | synthetic | routing | unified | rollback | ab-compare | egress-netpol | monthly-reports | pause-serving | resume-serving | serving-pause-check | hold-quality-triggers | release-quality-triggers | router-adapter`
 
-- `--tenant-id`: required for every mode except `cleanup`, `egress-netpol`, and `monthly-reports`
+- `--tenant-id`: required for every mode except `cleanup`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers` and `release-quality-triggers`
+
+- `--run`: required for `profile`, `routing` and `unified`; `--stage`: `labels | train` (default) `| eval`; `labels` runs for those three modes and `eval` for `triggered`
+
+- `--services` (with `--run`): the inference services `pause-serving` records as stopped; `--holder` / `--hold-seconds`: the holder of a quality-trigger hold and how long it stands
+
+**Other modes:**
+
+| Mode | What it does |
+|---|---|
+| `llm-annotate` | Labels the tenant's unlabelled routing decisions that need review |
+| `online-eval` | Scores each agent type's domain spans with its structural evaluators, persisted as `online_eval.<evaluator>` annotations |
+| `profile-ground-truth-check` | Prints `present` or `absent` for the tenant's profile-selection ground truth |
+| `pause-serving` / `resume-serving` / `serving-pause-check` | Record, clear and read which inference services an optimization run stops (`paused` / `clear`) |
+| `hold-quality-triggers` / `release-quality-triggers` | Hold or release the quality monitor's triggers |
 
 - `--lookback-hours`: hours of span history to analyze (default 24.0, accepts fractions)
 
@@ -1643,8 +1692,12 @@ enabled/scheduled via `values.yaml`'s `argo.optimization.*`):
 | `{fullname}-daily-cleanup` | `0 4 * * *` (daily 4 AM UTC) | `cleanup` |
 | `{fullname}-synthetic-generation` | `0 1 * * 6` (Saturday 1 AM UTC) | `synthetic` |
 | `{fullname}-question-bank` | `30 6 * * *` (daily 6:30 AM UTC, off by default) | `question_bank_cli`: sends the day's slice of the tenant's question bank through the gateway |
-| `{fullname}-scheduled-distillation` | daily | `quality_monitor_cli --once` (forces a distillation pass even when quality is stable, so learning doesn't stall during long healthy periods) |
+| `{fullname}-scheduled-distillation` | `0 5 * * *` (daily 5 AM UTC) | `quality_monitor_cli --once` (forces a distillation pass even when quality is stable, so learning doesn't stall during long healthy periods) |
 | `{fullname}-monthly-reports` | `0 5 1 * *` (1st of month 5 AM UTC) | `monthly-reports`, then uploads output to MinIO via `mc` (`minio.mcImage`) |
+| `{fullname}-router-adapter` | `0 2 * * 6` (Saturday 2 AM UTC; rendered when the GPU run is enabled) | `router-adapter` for the quality-monitor tenant |
+| `{fullname}-serving-pause-reaper` | `*/10 * * * *` (rendered with on-demand teacher or GPU runs) | Restores serving that a deleted run left paused |
+| `{fullname}-annotation-cycle` | `*/30 * * * *` | `quality_monitor_cli --annotation-cycle` |
+| `{fullname}-annotation-feedback` | `*/15 * * * *` | `quality_monitor_cli --annotation-feedback` |
 
 ```bash
 # View a schedule
@@ -1888,7 +1941,7 @@ training_data = [
 #### Missing Output Fields
 
 **Error:**
-```python
+```text
 AttributeError: 'Example' object has no attribute 'primary_intent'
 ```
 
@@ -1901,24 +1954,6 @@ example = dspy.Example(
     primary_intent="search",  # ← Add missing field
     # ... other fields
 ).with_inputs("query")
-```
-
-#### Incorrect Field Types
-
-**Error:**
-```python
-TypeError: expected str, got bool
-```
-
-**Cause:** DSPy Examples store all fields as strings internally.
-
-**Fix:** Convert to strings:
-```python
-# ❌ Bad
-needs_video_search=True
-
-# ✅ Good
-needs_video_search="true"
 ```
 
 ### Validation
@@ -1946,8 +1981,7 @@ validate_training_data(training_data, required)
 1. **Define all output fields upfront** - Check what your metrics access
 2. **Use consistent field names** - Match your DSPy signature output fields
 3. **Validate before optimization** - Catch missing fields early
-4. **Use string values** - DSPy converts everything to strings
-5. **Document required fields** - Keep a reference list for your team
+4. **Document required fields** - Keep a reference list for your team
 
 ### File References
 
@@ -2178,25 +2212,9 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 - `("config", "profile_selection_ground_truth")` blob — tenant-uploaded profile-selection labels, validated as rows with `query` plus normalized `expected_videos`
 - `("config", "entity_extraction_ground_truth")` blob — tenant-uploaded entity-extraction labels, validated as rows with `query` plus normalized `entities[{text, type}]`
 
-**Stored prompt artifact structure (retrieved from DatasetStore):**
-
-```json
-{
-  "system_prompt": "Optimized instructions...",
-  "few_shot_examples": [
-    {
-      "conversation_history": "",
-      "user_query": "Show me tutorials on Python",
-      "routing_decision": {"search_modality": "video", "generation_type": "raw_results"}
-    }
-  ],
-  "model_config": {
-    "student_model": "google/gemma-3-1b-it",
-    "temperature": 0.1,
-    "max_tokens": 100
-  }
-}
-```
+`DSPyAgentOptimizerPipeline.save_optimized_prompts` stores each compiled module's
+`signature` / `extended_signature` strings as its prompts, its demos when it has any,
+and one `ExperimentMetrics` row.
 
 ### File References
 
@@ -2219,20 +2237,6 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 
 ---
 
-**Next Steps:**
-
-1. Review the DSPy `BootstrapFewShot` teleprompter docs; MIPROv2/SIMBA are not wired into any mode today (GEPA is wired only for `--mode triggered`'s all-failure reflective recompile)
-
-2. Extend `_create_teleprompter` if a data-size-tiered optimizer switch (e.g. MIPROv2 above a higher example count) becomes worth the added compile cost
-
-3. Monitor optimization metrics in production via `ExperimentMetrics` rows (`load_latest_experiment`)
-
-4. Wire `TrainingStrategyModel` / `FusionBenefitModel` into a production caller (currently exercised only in tests)
-
-5. Test synthetic data generation for profile selection cold start via `POST /synthetic/generate`
-
----
-
 **File References:**
 
 - `libs/agents/cogniverse_agents/routing/xgboost_meta_models.py` - XGBoost meta-models for training decisions
@@ -2243,7 +2247,7 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 
 - `libs/agents/cogniverse_agents/optimizer/strategy_learner.py` - Trace distillation into reusable strategies
 
-- `libs/runtime/cogniverse_runtime/optimization_cli.py` - CLI entry point for all 14 optimization/maintenance modes
+- `libs/runtime/cogniverse_runtime/optimization_cli.py` - CLI entry point for all 24 optimization/maintenance modes
 
 - `libs/runtime/cogniverse_runtime/quality_monitor_cli.py` - Quality-triggered optimization driver
 

@@ -54,10 +54,10 @@ class RecursiveClaimBudgetError(RuntimeError):
         )
 
 
-# Threshold above which the input is routed through the recursive LM
+# Characters of text above which the input is routed through the recursive LM
 # path instead of a single ChainOfThought call. Tuned for typical
 # transcript-segment sizes; long PDF / code chunks trip this.
-RLM_PROMOTION_TOKENS = 3000
+RLM_PROMOTION_CHARS = 3000
 
 # Claim output budget: 4 claims * 224 tokens/claim + 256 reasoning = 1152
 # tokens. A claim whose 200-char evidence span is identifier-dense (image
@@ -291,7 +291,7 @@ class ClaimExtractor:
     def __init__(
         self,
         artifact_manager: Optional[Any] = None,
-        rlm_promotion_chars: int = RLM_PROMOTION_TOKENS,
+        rlm_promotion_chars: int = RLM_PROMOTION_CHARS,
         llm_config: Optional[Any] = None,
         config_manager: Optional[Any] = None,
     ) -> None:

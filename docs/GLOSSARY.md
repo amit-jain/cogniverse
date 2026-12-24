@@ -41,7 +41,7 @@ A2A agent (`cogniverse_agents/audit_explanation_agent.py`) that explains why a g
 Abstract interface for vector database operations (search, feed, delete). Implemented by `VespaBackend`.
 
 ### BackendProfileConfig
-Configuration for a specific embedding/search strategy. Defines embedding model, chunk strategy, top_k, etc. Read and written through `ConfigManager`'s backend-profile methods (`get_backend_profile`, `add_backend_profile`, `update_backend_profile`, `list_backend_profiles`), which default to `service="backend"` — the same config service used by both the runtime admin API and the web client's backend-profile editor.
+Configuration for a specific embedding/search strategy. Defines embedding model, schema, pipeline config, search strategies, etc. Read and written through `ConfigManager`'s backend-profile methods (`get_backend_profile`, `add_backend_profile`, `update_backend_profile`, `list_backend_profiles`), which default to `service="backend"` — the same config service used by both the runtime admin API and the web client's backend-profile editor.
 
 ### BackendRegistry
 Central registry for vector database backends. Enables switching backends without code changes.
@@ -84,7 +84,7 @@ Vision-language model that processes video chunks. Generates multi-vector embedd
 Central API for multi-tenant configuration. Manages system, agent, backend, routing, and telemetry configs.
 
 ### ConfigScope
-Category of configuration: `SYSTEM`, `AGENT`, `ROUTING`, `TELEMETRY`, `SCHEMA`, `BACKEND`.
+Category of configuration: `SYSTEM`, `AGENT`, `ROUTING`, `TELEMETRY`, `SCHEMA`, `BACKEND`, `DURABLE`.
 
 ---
 
@@ -156,8 +156,8 @@ Video processing strategy that extracts individual frames. Used with ColPali for
 ### GatewayAgent
 LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to `OrchestratorAgent`. Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
 
-### GEPA (Generalized Embedding-based Prompt Adaptation)
-DSPy optimizer for adapting prompts based on embeddings. Used for routing and modality optimization.
+### GEPA (Genetic-Pareto)
+DSPy optimizer that evolves prompts by reflecting on feedback. Used for routing optimization.
 
 ### GLiNER
 Named entity recognition model used for keyword extraction. Alternative to LLM-based entity extraction.
@@ -270,7 +270,7 @@ Evaluation metric: fraction of top-K results that are relevant.
 Pluggable component in ingestion pipeline. Examples: `KeyframeProcessor`, `AudioProcessor`, `VLMProcessor`.
 
 ### Profile
-Named configuration for backend, embedding model, and search strategy. Examples: `video_colpali_mv_frame`.
+Named configuration for backend, embedding model, and search strategy. Examples: `video_colpali_smol500_mv_frame`.
 
 ### ProfileSelectionAgent
 A2A agent (`cogniverse_agents/profile_selection_agent.py`) that uses DSPy LLM reasoning to pick the optimal backend search `Profile` for a query, with a heuristic fallback when the LLM is unavailable. Registered under `agents.profile_selection_agent`, enabled by default.

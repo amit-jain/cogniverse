@@ -17,7 +17,7 @@ The Synthetic module provides **training data generation** for DSPy optimizers:
   `backend_resolver` callable, not an instance, and lease per query — the
   registry closes what it evicts, so a service built once for a process
   cannot hold one.
-- **Optimizer Support**: Generates data for all seven registered optimizers — `query_enhancement`, `entity_extraction`, `profile`, `routing`, `workflow`, `unified`, and `cross_modal`
+- **Optimizer Support**: Generates data for all eight registered optimizers — `query_enhancement`, `entity_extraction`, `profile`, `routing`, `router_queries`, `workflow`, `unified`, and `cross_modal`
 - **REST API**: FastAPI router for HTTP endpoints
 - **HITL Approval**: Confidence scoring and rejection-feedback regeneration for human-in-the-loop review
 
@@ -45,7 +45,7 @@ async def generate_training_data(
 ) -> None:
     raw_config = json.loads(Path("configs/config.json").read_text())
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=BackendConfig(
             tenant_id="acme:production",
             backend_type="vespa",
@@ -106,7 +106,7 @@ Everything below is importable directly from `cogniverse_synthetic` (see `__init
 |--------|------------|
 | `SyntheticDataService` | Main orchestrator (`service.py`) |
 | `router` | FastAPI `APIRouter`, prefix `/synthetic` (`api.py`) |
-| `configure_service(backend, backend_config, generator_config, agents_config, entity_extractor, routing_decider, query_enhancer, profile_labeler, llm_client)` | Replaces the router's module-level service singleton and binds production labeling boundaries; `query_enhancer` receives `(query, tenant_id, source_text)` |
+| `configure_service(backend_resolver, backend_config, generator_config, agents_config, entity_extractor, routing_decider, query_enhancer, profile_labeler, llm_client, config_manager)` | Replaces the router's module-level service singleton and binds production labeling boundaries; `query_enhancer` receives `(query, tenant_id, source_text)` |
 | `OPTIMIZER_REGISTRY`, `OptimizerConfig` | Optimizer-to-generator/schema mapping (`registry.py`) |
 | `SyntheticDataRequest`, `SyntheticDataResponse` | API request/response schemas |
 | `ProfileSelectionExampleSchema`, `RoutingExperienceSchema`, `WorkflowExecutionSchema` | Per-optimizer training-example schemas |
@@ -728,7 +728,7 @@ backend = VespaBackend(
 )
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -794,8 +794,8 @@ profiles to sample from for a given optimizer — via LM reasoning when
 scoring keyed on optimizer name and profile characteristics through the
 configured `ProfileScoringRule`s in `SyntheticGeneratorConfig`. Rule selection
 takes the highest-scoring member of each model family before filling remaining
-slots; `cross_modal` first prefers profiles with an explicit
-`schema_config.embedding_dim` and then keeps one profile per modality before
+slots; `cross_modal` and `router_queries` first prefer profiles with an explicit
+`schema_config.embedding_dim` and then keep one profile per modality before
 backfilling the remaining slots.
 `profile_name_contains` and `_model_family` match delimiter-bounded tokens, so
 `colpali` does not match `colpaliish`.

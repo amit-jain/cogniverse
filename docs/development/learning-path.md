@@ -47,9 +47,13 @@ flowchart TD
     runtime --> core
     runtime --> vespa
     runtime --> agents
+    runtime --> foundation
+    runtime --> synthetic
+    runtime --> telemetry
+    runtime --> evaluation
+    messaging --> foundation
     cli --> foundation
     cli --> agents
-    finetuning --> sdk
     finetuning --> core
     finetuning --> agents
     finetuning --> synthetic
@@ -58,8 +62,12 @@ flowchart TD
     agents --> sdk
     agents --> core
     agents --> synthetic
+    agents --> foundation
+    agents --> vespa
+    agents --> evaluation
     vespa --> sdk
     vespa --> core
+    vespa --> foundation
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
@@ -67,9 +75,10 @@ flowchart TD
 
     core --> sdk
     core --> foundation
-    core --> evaluation
     evaluation --> foundation
     evaluation --> sdk
+    evaluation --> core
+    telemetry --> foundation
     telemetry --> core
     telemetry --> evaluation
 

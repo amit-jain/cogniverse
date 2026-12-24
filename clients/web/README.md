@@ -110,8 +110,9 @@ can only be joined for the tenant that started it; and the server revokes the
 unexpired keys it minted when it stops. A runtime that cannot issue a key fails
 the run with its reason. The operations views reach the runtime's admin, ingestion and
 event routes through `/ui-api/runtime/*`, which forwards an allowlist of those
-routes (`src/server/proxy.ts`) and streams their server-sent events; those
-routes take their tenant from their path. `GET /ui-api/agents/status` reports the
+routes (`src/server/proxy.ts`) and streams their server-sent events; its
+`/ag-ui` routes carry the tenant's harness key, and the rest name their tenant
+in the path, query or form. `GET /ui-api/agents/status` reports the
 runtime's health and each agent's. There is no user login, so anyone who can
 reach the server can use those routes and act for any registered tenant.
 

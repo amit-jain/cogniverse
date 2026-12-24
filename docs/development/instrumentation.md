@@ -253,6 +253,7 @@ class TelemetryConfig:
     tenant_service_template: str = "cogniverse-{tenant_id}-{service}"
     max_cached_tenants: int = 100  # LRU cache size
     tenant_cache_ttl_seconds: int = 3600  # 1 hour; 0 disables expiry
+    retirement_lease_timeout_seconds: float = 300.0
 
     # Batch export settings
     batch_config: BatchExportConfig = field(default_factory=BatchExportConfig)
@@ -286,7 +287,7 @@ class BatchExportConfig:
     schedule_delay_millis: int = 500
 
     # Test mode - synchronous export
-    use_sync_export: bool = False  # Set via TELEMETRY_SYNC_EXPORT=true
+    use_sync_export: bool = False
 ```
 
 Queue-full drop behaviour is handled natively by OTel's `BatchSpanProcessor`
@@ -331,10 +332,10 @@ with search_span(tenant_id="tenant-123", query="find basketball videos", top_k=1
 Backend-agnostic contract for querying telemetry data. Core has zero knowledge of Phoenix/LangSmith specifics — provider packages implement these interfaces.
 
 #### Key Classes
-- **`TelemetryProvider`** (ABC) — exposes exactly three store properties, `.traces`, `.annotations`, `.datasets`, plus `initialize(config)`, `configure_span_export(...)`, and `session_context(session_id)`
-- **`TraceStore`** (ABC) — bounded `get_spans(project, start_time=None, end_time=None, filters=None, limit=1000)`, lossless provider-paginated `get_all_spans(project, start_time=None, end_time=None, filters=None)`, `get_span_by_id(span_id, project)`, and `span_projects(span_ids)` (the project holding each span, `None` for one no project holds; Phoenix answers them in one `getSpanByOtelId` query)
+- **`TelemetryProvider`** (ABC) — exposes exactly three store properties, `.traces`, `.annotations`, `.datasets`, plus `initialize(config)`, `configure_span_export(...)`, `session_context(session_id)`, and project management (`list_projects`, `project_id`, `delete_project`)
+- **`TraceStore`** (ABC) — bounded `get_spans(project, start_time=None, end_time=None, filters=None, limit=1000)`, lossless provider-paginated `get_all_spans(project, start_time=None, end_time=None, filters=None)` and `iter_spans(...)`, `get_span_by_id(span_id, project)`, and `span_projects(span_ids)` (the project holding each span, `None` for one no project holds; Phoenix answers them in one `getSpanByOtelId` query)
 - **`AnnotationStore`** (ABC) — `add_annotation(...)`, `get_annotations(...)`, `log_evaluations(eval_name, evaluations_df, project)`
-- **`DatasetStore`** (ABC) — `create_dataset(...)`, `get_dataset(name)` (raises `DatasetNotFoundError` if missing), `append_to_dataset(...)` (raises `DatasetNotFoundError` if missing), `list_datasets()` (raises `DatasetStoreUnavailableError` when the store cannot answer), `delete_dataset(name)` (not abstract; default raises `NotImplementedError`), `replace_dataset(...)` (delete-then-create, default concrete method)
+- **`DatasetStore`** (ABC) — `create_dataset(...)`, `get_dataset(name)` (raises `DatasetNotFoundError` if missing), `append_to_dataset(...)` (raises `DatasetNotFoundError` if missing), `list_datasets()` and `describe_datasets()` (raise `DatasetStoreUnavailableError` when the store cannot answer), `delete_dataset(name)` (not abstract; default raises `NotImplementedError`), `replace_dataset(...)` (delete-then-create, default concrete method)
 - **`TelemetryRegistry`** — `EntryPointRegistry` subclass; providers register via the `cogniverse.telemetry.providers` entry-point group and are cached per `(tenant_id, project)` so distinct projects for one tenant don't share endpoints
 
 #### Usage
@@ -762,8 +763,8 @@ def check_telemetry_health():
 
 1. **Spans not appearing in backend**
 ```bash
-# Check synchronous export for immediate visibility (tests)
-export TELEMETRY_SYNC_EXPORT=true
+# Synchronous export for immediate visibility (tests):
+# TelemetryConfig(batch_config=BatchExportConfig(use_sync_export=True))
 
 # Or force flush manually (in Python)
 # telemetry.force_flush(timeout_millis=10000)
@@ -772,7 +773,7 @@ export TELEMETRY_SYNC_EXPORT=true
 export TELEMETRY_OTLP_ENDPOINT=localhost:4317
 
 # Verify telemetry backend is running (e.g., Phoenix)
-curl http://localhost:6006
+curl http://localhost:26006   # Phoenix under `cogniverse up`
 ```
 
 2. **High memory usage**
@@ -823,6 +824,9 @@ with telemetry.span("test", tenant_id="tenant-123", project_name="video") as spa
 - `test_tracer_cache_eviction.py` — LRU count cap, orphaned-provider cleanup, and `tenant_cache_ttl_seconds` expiry
 - `test_provider_project_cache.py` — `TelemetryRegistry` caches providers per `(tenant_id, project)`, not per tenant alone
 - `test_analytics_timestamp_tz.py` — `PhoenixAnalytics.get_traces` always returns timezone-aware timestamps, even when a span is missing `start_time`
+- `test_analytics_statistics.py`, `test_unflatten_attributes.py` — analytics statistics and span-attribute unflattening
+- `test_dataset_store_error_contracts.py`, `test_provider_cursor_pagination.py`, `test_provider_client_lifecycle.py`, `test_provider_span_lease.py` — `PhoenixProvider` store errors, pagination, client and span-lease lifecycle
+- `test_manager_singleton_lifecycle.py`, `test_first_span_loop_hold.py`, `test_phoenix_circuit_breaker.py`, `test_request_degradation.py` — manager lifecycle, event-loop safety and behaviour with Phoenix unavailable
 
 ### Integration Tests
 

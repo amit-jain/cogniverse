@@ -102,8 +102,8 @@ flowchart TB
 
 ### The pieces the chart must provide
 
-For the flow above to work, five things must exist. Each was a deployment gap
-that is now handled by the chart when `runtime.sandbox.inCluster.enabled=true`:
+For the flow above to work, five things must exist. The chart provides them
+when `runtime.sandbox.inCluster.enabled=true`:
 
 ```mermaid
 flowchart LR
@@ -132,15 +132,18 @@ flowchart LR
    only inside OpenShell's own node image, so a **[DaemonSet](#glossary)**
    (`openshell-node-installer.yaml`) copies it onto each node once.
 4. **mTLS certificates** — the gateway, runtime, and sandboxes authenticate each
-   other with client/server certs. A pre-install **[Job](#glossary)** generates
-   a CA and issues certs, storing them as Kubernetes [Secrets](#glossary).
-   Crucially the client secret includes **`ca.crt`** and is placed in **both**
-   the `cogniverse` (for the runtime) and `openshell` (for the sandbox pods)
-   namespaces.
+   other with client/server certs. A **[Job](#glossary)** run before every
+   `helm install` and `helm upgrade` generates a new CA and new certs and stores
+   them as Kubernetes [Secrets](#glossary): `openshell-server-tls`,
+   `openshell-server-client-ca`, `openshell-client-ca` and
+   `openshell-client-tls`. The last holds the client cert, key and **`ca.crt`**
+   and is written to **both** the release namespace (for the runtime) and
+   `openshell` (for the sandbox pods).
 5. **The `openshell` sandbox namespace and its [RBAC](#glossary)** — sandbox pods
-   live in a dedicated namespace, and the gateway needs permission (a `Role` +
-   `RoleBinding` *in that namespace*) to create Sandbox records and read events
-   there.
+   live in a dedicated namespace. The gateway's `Role` in that namespace lets it
+   create, change and delete Sandbox records and read events there; its
+   `ClusterRole` only reads nodes and runtime classes. Neither grants anything on
+   pods.
 
 ---
 
@@ -191,12 +194,12 @@ Symptoms map to the pieces above:
 
 | Symptom (runtime / gateway logs) | Likely cause |
 |---|---|
-| `CodingAgent requires a SandboxManager with an available OpenShell gateway` | Sandbox disabled, or the runtime couldn't reach the gateway at startup. |
-| Runtime: `Name or service not known` for the gateway | Gateway Service name ≠ the endpoint the runtime uses. The subchart `fullnameOverride: openshell` keeps them aligned. |
+| `Sandbox gateway is unavailable` | Sandbox disabled, or the runtime cannot reach the gateway. |
+| Runtime: `OpenShell gateway unavailable: ... Name or service not known` | Gateway Service name ≠ the endpoint the runtime uses. The subchart `fullnameOverride: openshell` keeps them aligned. |
 | Gateway: `TLS handshake failed: received corrupt message` | TLS mismatch — one side plaintext, the other mTLS. In-cluster is mTLS end-to-end; the runtime must present client certs. |
 | Sandbox pod `RunContainerError: openshell-sandbox: no such file` | The supervisor binary isn't on the node — the node-installer DaemonSet didn't run or the `clusterImage` is wrong. |
 | Sandbox pod: `failed to read CA cert from /etc/openshell-tls/client/ca.crt` | The `openshell-client-tls` secret in the `openshell` namespace is missing `ca.crt`. |
-| Gateway: `sandboxes.agents.x-k8s.io is forbidden` (403) | The gateway's `Role`/`RoleBinding` isn't in the `openshell` namespace, or the agent-sandbox CRD isn't installed. |
+| Gateway: `sandboxes.agents.x-k8s.io is forbidden` (403) | The gateway's `Role`/`RoleBinding` isn't in the `openshell` namespace. |
 | Sandbox pod stuck `ContainerCreating: secret "openshell-client-tls" not found` | The client cert secret wasn't created in the `openshell` namespace. |
 
 ---

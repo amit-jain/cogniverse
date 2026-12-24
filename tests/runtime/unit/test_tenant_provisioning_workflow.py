@@ -90,7 +90,7 @@ def _templates() -> dict:
 
 def _step_env(name: str) -> dict:
     return {
-        entry["name"]: entry["value"]
+        entry["name"]: entry.get("value")
         for entry in _templates()[name]["container"]["env"]
     }
 
@@ -263,7 +263,7 @@ def test_the_workflows_default_profiles_are_shipped_profiles():
         if d["kind"] == "WorkflowTemplate"
     ]
     parameters = {
-        entry["name"]: entry["value"]
+        entry["name"]: entry.get("value")
         for entry in document["spec"]["arguments"]["parameters"]
     }
     defaults = parameters["profiles"].split(",")
@@ -283,7 +283,8 @@ def _provisioning_shape(document: dict) -> dict:
     steps = [step["template"] for group in pipeline["steps"] for step in group]
     (tier_step,) = [t for t in template["templates"] if t["name"] == "set-tier"]
     parameters = {
-        entry["name"]: entry["value"] for entry in template["arguments"]["parameters"]
+        entry["name"]: entry.get("value")
+        for entry in template["arguments"]["parameters"]
     }
     return {
         "steps": steps,

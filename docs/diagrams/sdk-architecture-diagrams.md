@@ -22,27 +22,27 @@
 ```mermaid
 flowchart TB
     subgraph "Foundation Layer"
-        SDK["<span style='color:#000'>cogniverse_sdk<br/>v0.1.0<br/><br/>• Public API<br/>• Client SDK<br/>• Types</span>"]
-        Foundation["<span style='color:#000'>cogniverse_foundation<br/>v0.1.0<br/><br/>• Telemetry Base<br/>• Config Base<br/>• Common Utils</span>"]
+        SDK["<span style='color:#000'>cogniverse_sdk<br/><br/>• Public API<br/>• Client SDK<br/>• Types</span>"]
+        Foundation["<span style='color:#000'>cogniverse_foundation<br/><br/>• Telemetry Base<br/>• Config Base<br/>• Common Utils</span>"]
     end
 
     subgraph "Core Layer"
-        Core["<span style='color:#000'>cogniverse_core<br/>v0.1.0<br/><br/>• Multi-Agent System<br/>• Memory<br/>• Cache</span>"]
-        Evaluation["<span style='color:#000'>cogniverse_evaluation<br/>v0.1.0<br/><br/>• Experiment Tracking<br/>• Evaluators<br/>• Datasets</span>"]
-        Phoenix["<span style='color:#000'>cogniverse_telemetry_phoenix<br/>v0.1.0<br/><br/>• Phoenix Provider<br/>• Spans/Traces<br/>• Annotations</span>"]
-        Synthetic["<span style='color:#000'>cogniverse_synthetic<br/>v0.1.0<br/><br/>• DSPy Generators<br/>• Training Data<br/>• Backend Queries</span>"]
+        Core["<span style='color:#000'>cogniverse_core<br/><br/>• Multi-Agent System<br/>• Memory<br/>• Cache</span>"]
+        Evaluation["<span style='color:#000'>cogniverse_evaluation<br/><br/>• Experiment Tracking<br/>• Evaluators<br/>• Datasets</span>"]
+        Phoenix["<span style='color:#000'>cogniverse_telemetry_phoenix<br/><br/>• Phoenix Provider<br/>• Spans/Traces<br/>• Annotations</span>"]
+        Synthetic["<span style='color:#000'>cogniverse_synthetic<br/><br/>• DSPy Generators<br/>• Training Data<br/>• Backend Queries</span>"]
     end
 
     subgraph "Implementation Layer"
-        Agents["<span style='color:#000'>cogniverse_agents<br/>v0.1.0<br/><br/>• Routing Agent<br/>• Search Agent<br/>• Orchestrator</span>"]
-        Vespa["<span style='color:#000'>cogniverse_vespa<br/>v0.1.0<br/><br/>• Vespa Backend<br/>• Schema Mgmt<br/>• Multi-Tenant</span>"]
+        Agents["<span style='color:#000'>cogniverse_agents<br/><br/>• Routing Agent<br/>• Search Agent<br/>• Orchestrator</span>"]
+        Vespa["<span style='color:#000'>cogniverse_vespa<br/><br/>• Vespa Backend<br/>• Schema Mgmt<br/>• Multi-Tenant</span>"]
     end
 
     subgraph "Application Layer"
-        Runtime["<span style='color:#000'>cogniverse_runtime<br/>v0.1.0<br/><br/>• FastAPI Server<br/>• Ingestion Pipeline<br/>• Search API</span>"]
-        Messaging["<span style='color:#000'>cogniverse_messaging<br/>v0.1.0<br/><br/>• Telegram Gateway<br/>• Invite Auth<br/>• Conversation History</span>"]
-        Finetuning["<span style='color:#000'>cogniverse_finetuning<br/>v0.1.0<br/><br/>• Model Training<br/>• Adapter Management<br/>• LoRA/QLoRA</span>"]
-        Cli["<span style='color:#000'>cogniverse_cli<br/>v0.1.0<br/><br/>• Cluster Deploy<br/>• up / status / index / graph</span>"]
+        Runtime["<span style='color:#000'>cogniverse_runtime<br/><br/>• FastAPI Server<br/>• Ingestion Pipeline<br/>• Search API</span>"]
+        Messaging["<span style='color:#000'>cogniverse_messaging<br/><br/>• Telegram Gateway<br/>• Command Routing<br/>• Runtime Client</span>"]
+        Finetuning["<span style='color:#000'>cogniverse_finetuning<br/><br/>• Model Training<br/>• Adapter Management<br/>• LoRA/QLoRA</span>"]
+        Cli["<span style='color:#000'>cogniverse_cli<br/><br/>• Cluster Deploy<br/>• up / status / index / graph</span>"]
     end
 
     %% Foundation Layer dependencies
@@ -50,27 +50,35 @@ flowchart TB
 
     %% Core Layer dependencies
     Core --> Foundation
-    Core --> Evaluation
+    Core --> SDK
     Evaluation --> Foundation
+    Evaluation --> Core
     Phoenix --> Core
     Phoenix --> Evaluation
     Synthetic --> Foundation
     Synthetic --> Core
+    Synthetic --> Vespa
 
     %% Implementation Layer dependencies
     Agents --> Core
     Agents --> Synthetic
+    Agents --> Vespa
+    Agents --> Evaluation
     Vespa --> Core
 
     %% Application Layer dependencies
     Runtime --> Core
     Runtime --> Synthetic
-    Runtime -.->|optional extra| Agents
-    Runtime -.->|optional extra| Vespa
-    Messaging --> Core
+    Runtime --> Agents
+    Runtime --> Vespa
+    Runtime --> Evaluation
+    Runtime --> Phoenix
+    Messaging --> Foundation
     Finetuning --> Core
     Finetuning --> Agents
     Finetuning --> Synthetic
+    Cli --> Foundation
+    Cli --> Agents
     Cli -.->|HTTP| Runtime
 
     %% Styling - Foundation Layer (green)
@@ -127,24 +135,32 @@ flowchart TB
 
     %% Core to Foundation
     Core --> FoundationPkg
-    Core --> Evaluation
+    Core --> SDK
     Evaluation --> FoundationPkg
+    Evaluation --> Core
     Phoenix --> Core
     Phoenix --> Evaluation
     Synthetic --> FoundationPkg
     Synthetic --> Core
+    Synthetic --> Vespa
 
     %% Implementation to Core
     Agents --> Core
     Agents --> Synthetic
+    Agents --> Vespa
+    Agents --> Evaluation
     Vespa --> Core
 
     %% Application to Implementation/Core
     Runtime --> Core
     Runtime --> Synthetic
-    Runtime -.->|optional extra| Agents
-    Runtime -.->|optional extra| Vespa
-    Messaging --> Core
+    Runtime --> Agents
+    Runtime --> Vespa
+    Runtime --> Evaluation
+    Runtime --> Phoenix
+    Messaging --> FoundationPkg
+    Cli --> FoundationPkg
+    Cli --> Agents
     Finetuning --> Core
     Finetuning --> Agents
     Finetuning --> Synthetic
@@ -227,10 +243,10 @@ flowchart TB
         TenantConfig["<span style='color:#000'>TenantConfig</span>"]
     end
 
-    subgraph CommonUtils["<span style='color:#000'>Common Utilities</span>"]
-        LoggingUtils["<span style='color:#000'>Logging</span>"]
-        ExceptionHandling["<span style='color:#000'>Exceptions</span>"]
-        TypeUtils["<span style='color:#000'>Type Utilities</span>"]
+    subgraph CommonUtils["<span style='color:#000'>Other Modules</span>"]
+        Caching["<span style='color:#000'>caching/</span>"]
+        DspyHelpers["<span style='color:#000'>dspy/</span>"]
+        TenantUtils["<span style='color:#000'>common/tenant_utils</span>"]
     end
 
     FoundationPkg --> TelemetryMgr
@@ -239,9 +255,9 @@ flowchart TB
     FoundationPkg --> ConfigMgr
     FoundationPkg --> SystemConfig
     FoundationPkg --> TenantConfig
-    FoundationPkg --> LoggingUtils
-    FoundationPkg --> ExceptionHandling
-    FoundationPkg --> TypeUtils
+    FoundationPkg --> Caching
+    FoundationPkg --> DspyHelpers
+    FoundationPkg --> TenantUtils
 
     style FoundationPkg fill:#a5d6a7,stroke:#388e3c,stroke-width:3px,color:#000
     style TelemetryMgr fill:#a5d6a7,stroke:#388e3c,color:#000
@@ -250,9 +266,9 @@ flowchart TB
     style ConfigMgr fill:#a5d6a7,stroke:#388e3c,color:#000
     style SystemConfig fill:#a5d6a7,stroke:#388e3c,color:#000
     style TenantConfig fill:#a5d6a7,stroke:#388e3c,color:#000
-    style LoggingUtils fill:#a5d6a7,stroke:#388e3c,color:#000
-    style ExceptionHandling fill:#a5d6a7,stroke:#388e3c,color:#000
-    style TypeUtils fill:#a5d6a7,stroke:#388e3c,color:#000
+    style Caching fill:#a5d6a7,stroke:#388e3c,color:#000
+    style DspyHelpers fill:#a5d6a7,stroke:#388e3c,color:#000
+    style TenantUtils fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
 ### cogniverse_core Package Structure (Core Layer)
@@ -520,14 +536,14 @@ flowchart TB
     end
 
     subgraph RoutingSubg["<span style='color:#000'>Routing</span>"]
-        RoutingConfigUnified["<span style='color:#000'>RoutingConfigUnified</span>"]
-        GLiNERStrategy["<span style='color:#000'>GLiNER Strategy</span>"]
-        LLMStrategy["<span style='color:#000'>LLM Strategy</span>"]
+        RoutingConfig["<span style='color:#000'>AutomationRulesConfig<br/>config.py</span>"]
+        AnnotationAgent["<span style='color:#000'>AnnotationAgent<br/>annotation_agent.py</span>"]
+        OrchestrationEvaluator["<span style='color:#000'>OrchestrationEvaluator<br/>orchestration_evaluator.py</span>"]
     end
 
     subgraph SearchSubg["<span style='color:#000'>Search</span>"]
         Reranker["<span style='color:#000'>Multi-Modal Reranker</span>"]
-        QueryEncoders["<span style='color:#000'>Query Encoders</span>"]
+        VespaQuery["<span style='color:#000'>vespa_query.py</span>"]
     end
 
     AgentsPkg --> GatewayAgent
@@ -561,11 +577,11 @@ flowchart TB
     AgentsPkg --> SignatureVariants
     AgentsPkg --> StrategyLearner
     AgentsPkg --> DSPyAgentOptimizer
-    AgentsPkg --> RoutingConfigUnified
-    AgentsPkg --> GLiNERStrategy
-    AgentsPkg --> LLMStrategy
+    AgentsPkg --> RoutingConfig
+    AgentsPkg --> AnnotationAgent
+    AgentsPkg --> OrchestrationEvaluator
     AgentsPkg --> Reranker
-    AgentsPkg --> QueryEncoders
+    AgentsPkg --> VespaQuery
 
     style AgentsPkg fill:#ffcc80,stroke:#ef6c00,stroke-width:3px,color:#000
     style GatewayAgent fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -599,11 +615,11 @@ flowchart TB
     style SignatureVariants fill:#ffb74d,stroke:#ef6c00,color:#000
     style StrategyLearner fill:#ffb74d,stroke:#ef6c00,color:#000
     style DSPyAgentOptimizer fill:#ffb74d,stroke:#ef6c00,color:#000
-    style RoutingConfigUnified fill:#ffcc80,stroke:#ef6c00,color:#000
-    style GLiNERStrategy fill:#ffcc80,stroke:#ef6c00,color:#000
-    style LLMStrategy fill:#ffcc80,stroke:#ef6c00,color:#000
+    style RoutingConfig fill:#ffcc80,stroke:#ef6c00,color:#000
+    style AnnotationAgent fill:#ffcc80,stroke:#ef6c00,color:#000
+    style OrchestrationEvaluator fill:#ffcc80,stroke:#ef6c00,color:#000
     style Reranker fill:#ffcc80,stroke:#ef6c00,color:#000
-    style QueryEncoders fill:#ffcc80,stroke:#ef6c00,color:#000
+    style VespaQuery fill:#ffcc80,stroke:#ef6c00,color:#000
 ```
 
 ### cogniverse_vespa Package Structure (Implementation Layer)
@@ -768,24 +784,18 @@ flowchart TB
     Gateway["<span style='color:#000'>gateway.py<br/>Telegram/webhook entry point</span>"]
     TelegramHandler["<span style='color:#000'>telegram_handler.py</span>"]
     CommandRouter["<span style='color:#000'>command_router.py</span>"]
-    Conversation["<span style='color:#000'>conversation.py<br/>ConversationManager</span>"]
     RuntimeClient["<span style='color:#000'>runtime_client.py<br/>HTTP client to cogniverse_runtime</span>"]
-    Auth["<span style='color:#000'>auth.py<br/>invite-based auth</span>"]
 
     MessagingPkg --> Gateway
     Gateway --> TelegramHandler
     Gateway --> CommandRouter
-    Gateway --> Conversation
     Gateway --> RuntimeClient
-    Gateway --> Auth
 
     style MessagingPkg fill:#90caf9,stroke:#1565c0,stroke-width:3px,color:#000
     style Gateway fill:#90caf9,stroke:#1565c0,color:#000
     style TelegramHandler fill:#64b5f6,stroke:#1565c0,color:#000
     style CommandRouter fill:#64b5f6,stroke:#1565c0,color:#000
-    style Conversation fill:#64b5f6,stroke:#1565c0,color:#000
     style RuntimeClient fill:#64b5f6,stroke:#1565c0,color:#000
-    style Auth fill:#64b5f6,stroke:#1565c0,color:#000
 ```
 
 ### cogniverse_finetuning Package Structure (Application Layer)
@@ -815,7 +825,7 @@ flowchart TB
 
     subgraph FinetuningRegistrySubg["<span style='color:#000'>Adapters (cogniverse_core.adapters)</span>"]
         AdapterRegistry["<span style='color:#000'>AdapterRegistry<br/>adapter_registry.py</span>"]
-        AdapterStorage["<span style='color:#000'>AdapterStorage (ABC)<br/>HuggingFace / Local<br/>storage.py</span>"]
+        AdapterStorage["<span style='color:#000'>AdapterStorage (ABC)<br/>HuggingFace / S3 / Modal / Local<br/>storage.py</span>"]
     end
 
     subgraph FinetuningEvalSubg["<span style='color:#000'>Evaluation (evaluation/)</span>"]
@@ -1262,18 +1272,18 @@ flowchart TB
 
     subgraph CoreCan["<span style='color:#000'>cogniverse_core CAN import</span>"]
         CoreFoundation["<span style='color:#000'>cogniverse_foundation.*</span>"]
-        CoreEvaluation["<span style='color:#000'>cogniverse_evaluation.*</span>"]
+        CoreSdk["<span style='color:#000'>cogniverse_sdk.*</span>"]
         CoreThirdParty["<span style='color:#000'>3rd party:<br/>mem0ai, redis</span>"]
     end
 
     subgraph EvalCan["<span style='color:#000'>cogniverse_evaluation CAN import</span>"]
-        EvalFoundation["<span style='color:#000'>cogniverse_foundation.*</span>"]
+        EvalFoundation["<span style='color:#000'>cogniverse_foundation.*<br/>cogniverse_sdk.*<br/>cogniverse_core.*</span>"]
         EvalThirdParty["<span style='color:#000'>3rd party:<br/>pandas, polars</span>"]
     end
 
     subgraph AgentsCan["<span style='color:#000'>cogniverse_agents CAN import</span>"]
-        AgentsCore["<span style='color:#000'>cogniverse_core.*</span>"]
-        AgentsSynthetic["<span style='color:#000'>cogniverse_synthetic.*</span>"]
+        AgentsCore["<span style='color:#000'>cogniverse_core.*<br/>cogniverse_sdk.*<br/>cogniverse_foundation.*</span>"]
+        AgentsSynthetic["<span style='color:#000'>cogniverse_synthetic.*<br/>cogniverse_vespa.*<br/>cogniverse_evaluation.*</span>"]
         AgentsThirdParty["<span style='color:#000'>3rd party:<br/>litellm, PIL,<br/>transformers, dspy</span>"]
     end
 
@@ -1289,7 +1299,7 @@ flowchart TB
     Foundation --> FoundationThirdParty
 
     Core["<span style='color:#000'>cogniverse_core</span>"] --> CoreFoundation
-    Core --> CoreEvaluation
+    Core --> CoreSdk
     Core --> CoreThirdParty
 
     Evaluation["<span style='color:#000'>cogniverse_evaluation</span>"] --> EvalFoundation
@@ -1313,7 +1323,7 @@ flowchart TB
     style FoundationStdLib fill:#a5d6a7,stroke:#388e3c,color:#000
     style FoundationThirdParty fill:#a5d6a7,stroke:#388e3c,color:#000
     style CoreFoundation fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style CoreEvaluation fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style CoreSdk fill:#ce93d8,stroke:#7b1fa2,color:#000
     style CoreThirdParty fill:#ce93d8,stroke:#7b1fa2,color:#000
     style EvalFoundation fill:#ce93d8,stroke:#7b1fa2,color:#000
     style EvalThirdParty fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -1339,16 +1349,12 @@ flowchart TB
     Runtime["<span style='color:#000'>cogniverse_runtime</span>"]
 
     %% Invalid upward dependencies
-    Core -.->|❌ INVALID upward| Foundation
-    Agents -.->|❌ INVALID upward| Foundation
-    Runtime -.->|❌ INVALID upward| Foundation
-
-    %% Invalid cross-layer dependencies
-    Agents -.->|❌ INVALID cross| Vespa
-    Vespa -.->|❌ INVALID cross| Agents
-    Agents -.->|❌ INVALID cross| Evaluation
-
-    %% Note: Runtime→Vespa is VALID (application depends on implementation via optional extras)
+    Foundation -.->|❌ INVALID upward| Core
+    Foundation -.->|❌ INVALID upward| Agents
+    Core -.->|❌ INVALID upward| Agents
+    Core -.->|❌ INVALID upward| Runtime
+    Evaluation -.->|❌ INVALID upward| Agents
+    Vespa -.->|❌ INVALID| Agents
 
     style Foundation fill:#ffcccc,stroke:#c62828,color:#000
     style Core fill:#ffcccc,stroke:#c62828,color:#000
@@ -1463,21 +1469,9 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    subgraph VersionUpdate["<span style='color:#000'>Version Update</span>"]
-        UpdateVersion["<span style='color:#000'>Update version in<br/>pyproject.toml</span>"]
-        UpdateChangelog["<span style='color:#000'>Update CHANGELOG.md</span>"]
-        UpdateDeps["<span style='color:#000'>Update inter-package<br/>dependencies</span>"]
-    end
-
-    subgraph BuildTest["<span style='color:#000'>Build & Test</span>"]
-        BuildPkg["<span style='color:#000'>uv build</span>"]
-        TestBuild["<span style='color:#000'>Test built packages<br/>in clean environment</span>"]
-    end
-
     subgraph GitOps["<span style='color:#000'>Git Operations</span>"]
-        CommitChanges["<span style='color:#000'>git commit -m<br/>Release v0.2.0</span>"]
-        CreateTag["<span style='color:#000'>git tag -a v0.2.0</span>"]
-        PushTag["<span style='color:#000'>git push origin v0.2.0</span>"]
+        MakeRelease["<span style='color:#000'>make release VERSION=x.y.z<br/>bump chart, commit, tag</span>"]
+        PushTag["<span style='color:#000'>git push origin main --follow-tags</span>"]
     end
 
     subgraph Publish["<span style='color:#000'>Publish (Layer Order)</span>"]
@@ -1487,26 +1481,14 @@ flowchart TB
         PublishApp["<span style='color:#000'>4. Application Layer<br/>runtime</span>"]
     end
 
-    UpdateVersion --> UpdateChangelog
-    UpdateChangelog --> UpdateDeps
-    UpdateDeps --> BuildPkg
-    BuildPkg --> TestBuild
-    TestBuild --> CommitChanges
-    CommitChanges --> CreateTag
-    CreateTag --> PushTag
+    MakeRelease --> PushTag
 
     PushTag --> PublishFoundation
     PublishFoundation --> PublishCore
     PublishCore --> PublishImpl
     PublishImpl --> PublishApp
 
-    style UpdateVersion fill:#a5d6a7,stroke:#388e3c,color:#000
-    style UpdateChangelog fill:#a5d6a7,stroke:#388e3c,color:#000
-    style UpdateDeps fill:#a5d6a7,stroke:#388e3c,color:#000
-    style BuildPkg fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style TestBuild fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style CommitChanges fill:#ffcc80,stroke:#ef6c00,color:#000
-    style CreateTag fill:#ffcc80,stroke:#ef6c00,color:#000
+    style MakeRelease fill:#ffcc80,stroke:#ef6c00,color:#000
     style PushTag fill:#ffcc80,stroke:#ef6c00,color:#000
     style PublishFoundation fill:#a5d6a7,stroke:#388e3c,color:#000
     style PublishCore fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -1538,7 +1520,7 @@ flowchart TB
 
     subgraph PkgInstall["<span style='color:#000'>Package Installation</span>"]
         ProdInstall["<span style='color:#000'>pip install<br/>cogniverse-runtime</span>"]
-        AllDeps["<span style='color:#000'>Auto-installs all dependencies:<br/>Foundation: sdk, foundation<br/>Core: core, evaluation, synthetic<br/>Implementation: agents, vespa</span>"]
+        AllDeps["<span style='color:#000'>Auto-installs all dependencies:<br/>Foundation: sdk, foundation<br/>Core: core, evaluation, telemetry-phoenix, synthetic<br/>Implementation: agents, vespa</span>"]
     end
 
     DevWorkspace --> DevTests
@@ -1581,7 +1563,7 @@ This diagram collection provides comprehensive visual documentation of the **lay
 4. **Import Patterns**: Valid and invalid import paths with layer enforcement
 5. **Build & Deploy**: Complete pipeline from development to production
 6. **Knowledge Subsystem**: Full memory/ subsystem — provenance, contradiction, trust, federation, pinning, lifecycle
-7. **All 23 Agents**: Generation + routing (7), search + analysis (5), research + coding (2), and knowledge-graph/multi-tenant agents (9) — see the `cogniverse_agents Package Structure` diagram
+7. **Agents**: Generation + routing (7), search + analysis (5, `code_search_agent` and `wiki_search_agent` being `SearchAgent` instances), research + coding (2), and knowledge-graph/multi-tenant agents (9) — see the `cogniverse_agents Package Structure` diagram
 8. **Sandbox Policy Flow**: SandboxPolicy REQUIRED/OPTIONAL/DISABLED decision tree with GatewayHealthProbe
 9. **Application Package Structure**: Runtime internals include 22 FastAPI router modules, the async ingestion worker, sandbox, and optimizer CLI; `cogniverse_cli/modal_inference/servers/` owns the CLAP, face, GLiNER, and PyLate services
 

@@ -42,11 +42,11 @@ every field from it; **Blank profile** clears them.
 | Field | Required | Meaning |
 |---|---|---|
 | Profile name | yes | Unique within the tenant |
-| Type | yes | `video`, `image`, `audio`, `document` or `code` |
+| Type | yes | `video`, `image`, `audio`, `document`, `code` or `wiki` |
 | Schema name | yes | Base schema template, e.g. `video_colpali_smol500_mv_frame` |
 | Embedding model | yes | e.g. `TomoroAI/tomoro-colqwen3-embed-4b` |
 | Embedding type | yes | `multi_vector` or `single_vector` |
-| Model loader | no | Suggestions come from the shipped profiles |
+| Model loader | no | A loader ingestion embeds with; needed for content that is embedded |
 | Process type | no | Empty lets the runtime infer it |
 | Description | no | |
 | Pipeline config, Strategies, Schema config, Model-specific parameters, Extra config | no | JSON objects; empty means `{}` (model-specific: none) |
@@ -67,7 +67,7 @@ The system validates:
 
 - Profile name contains only alphanumeric characters, underscores, and hyphens (max 100 chars)
 
-- Profile type is one of: `video`, `image`, `audio`, `document`, `code`
+- Profile type is one of: `video`, `image`, `audio`, `document`, `code`, `wiki`
 
 - Schema name exists in schema directory (`configs/schemas/{schema_name}_schema.json`)
 
@@ -75,7 +75,9 @@ The system validates:
 
 - Embedding type is a valid enum value (`multi_vector` or `single_vector`)
 
-- Each strategy's `class` is importable (e.g., `FrameSegmentationStrategy`)
+- Each strategy's `class` is a registered ingestion strategy (e.g., `FrameSegmentationStrategy`)
+
+- A schema with several rank profiles needs `default_ranking` in Extra config
 
 - If `schema_config.embedding_dim` is set, it must be an integer between 1 and 100000
 
@@ -121,7 +123,7 @@ Only these fields can be updated after creation:
    saved fields and the new config version, or "Nothing to save; no field
    changed."
 
-Every update is versioned — each write creates a new, incrementing version number that is shown as the profile panel's **Config version**. There is no client-supplied version check: updates are not rejected for being based on a stale read, and two concurrent writers will silently overwrite each other (the last write wins). A single runtime process serializes its own writes with an internal lock, but this does not protect against concurrent writes from separate processes.
+Every update is versioned: each write creates a new version number, shown as the profile panel's **Config version**. Writes are compare-and-set, so concurrent changes to different fields all persist. There is no client-supplied version check: two edits of the same field both succeed and the later one wins.
 
 ## Deploying a Schema
 
@@ -148,8 +150,9 @@ The system will:
 1. Generate a tenant-specific schema name. The tenant ID is canonicalized to
    `org:tenant` form first (a simple ID like `acme` becomes `acme:acme`), then
    the colon is replaced with an underscore and appended to the base schema
-   name — e.g., schema `video_colpali` + tenant `acme` → `video_colpali_acme_acme`;
-   tenant `acme:prod` → `video_colpali_acme_prod`
+   name — e.g., schema `video_colpali_smol500_mv_frame` + tenant `acme` →
+   `video_colpali_smol500_mv_frame_acme_acme`; tenant `acme:prod` →
+   `video_colpali_smol500_mv_frame_acme_prod`
 2. Skip deployment and report `already_deployed` if the schema already exists and Force Redeployment is off
 3. Load schema template from disk and apply profile-specific configurations
 4. Submit to Vespa via the schema registry
@@ -239,7 +242,7 @@ Both can coexist without conflict.
 - Validation error (check JSON syntax)
 
 ### Changes appear lost after a concurrent edit
-- Updates are not conflict-checked — the last write wins, and the profile's version number simply keeps incrementing
+- Updates carry no client version, so of two edits to the same field the later one wins
 - If two people (or two browser tabs) edit the same profile at once, reload the profile before editing again and re-apply your change
 
 ## API Alternative

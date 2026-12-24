@@ -123,8 +123,7 @@ Bind for 0.0.0.0:28000 failed: port is already allocated
 
 `cogniverse up` maps a fixed set of host ports through the k3d loadbalancer:
 `8080`/`19071` (Vespa), `28000` (runtime), `28400` (web client), `26006`
-(Phoenix), `4317` (OTLP), `2746` (Argo), plus `29001`-`29011` for inference
-sidecars.
+(Phoenix), `4317` (OTLP), `2746` (Argo) and `29001`-`29015` (inference services).
 
 `cogniverse start` checks the stored mappings of a stopped load balancer before
 starting any cluster node. If a port is occupied, it reports the host port and
@@ -302,10 +301,10 @@ Expected 768 values, got 1024
 
 ```bash
 # Check schema tensor types (schemas are JSON files in configs/schemas/)
-cat configs/schemas/video_colpali_smol500_mv_frame_schema.json | grep -A2 '"embedding"'
+cat configs/schemas/video_embeddinggemma2_sv_chunk_6s_schema.json | grep -A2 '"embedding"'
 
 # Embeddings use tensor type definitions with dimensions specified in brackets
-# Example: tensor<bfloat16>(patch{}, v[320]) means multi-vector with 320-dim patches
+# Example: tensor<float>(v[768]) is one 768-dim vector per document
 ```
 
 ### Search Returns No Results
@@ -331,7 +330,7 @@ curl http://localhost:8080/ApplicationStatus | jq '.services'
 curl http://localhost:8080/document/v1/<schema>/docid/?cluster=cogniverse_content | jq '.documentCount'
 
 # Re-ingest if needed
-uv run python scripts/run_ingestion.py --video_dir data/testset/evaluation/sample_videos --backend vespa
+uv run python scripts/run_ingestion.py --tenant-id <tenant> --video_dir data/testset/evaluation/sample_videos --backend vespa
 ```
 
 ---
@@ -446,7 +445,7 @@ OSError: Unable to load weights from pytorch checkpoint
 rm -rf ~/.cache/huggingface/hub
 
 # Download model explicitly
-uv run python -c "from transformers import AutoModel; AutoModel.from_pretrained('TomoroAI/tomoro-colqwen3-embed-4b')"
+uv run python -c "from huggingface_hub import snapshot_download; snapshot_download('google/embeddinggemma-2')"
 
 # Check disk space
 df -h
@@ -514,7 +513,7 @@ asyncio.TimeoutError: Agent process exceeded timeout
 
 **Solution:**
 
-Agent timeout is controlled via `AgentEndpoint.timeout` (default: 30 seconds) or at the HTTP client level:
+Agent timeout is controlled via `AgentEndpoint.timeout` (default: 240 seconds) or at the HTTP client level:
 
 ```python
 # Configure timeout when registering agent
@@ -734,6 +733,9 @@ The Cogniverse runtime at http://cogniverse-runtime:8000 did not answer (TypeErr
 # The web server itself is up when /healthz answers
 curl http://localhost:28400/healthz   # {"status":"ok"}
 
+# A k3d cluster that does not publish 28400 needs the mapping added
+k3d cluster edit cogniverse --port-add 28400:28400@loadbalancer
+
 # Its logs name the runtime URL it calls
 cogniverse logs web
 
@@ -744,9 +746,6 @@ curl http://localhost:28000/admin/tenants/acme:production
 
 A run that fails with "The runtime did not issue a harness key for tenant …"
 names the runtime's answer from `/admin/harness/keys`.
-
-A k3d cluster created before port 28400 was published needs the mapping added:
-`k3d cluster edit cogniverse --port-add 28400:28400@loadbalancer`.
 
 ---
 

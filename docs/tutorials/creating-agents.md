@@ -800,12 +800,12 @@ class SummarizationAgent(A2AAgent[SummarizationInput, SummarizationOutput, Summa
 
 ## Real-World Examples
 
-The `SummarizationAgent` above is a minimal teaching example. Cogniverse ships 23
+The `SummarizationAgent` above is a minimal teaching example. Cogniverse ships 25
 production agents (see [Agents Module](../modules/agents.md) for the full roster);
 these show the same patterns with real mixins and dependencies:
 
 - **`MemoryAwareMixin`** — used by `SummarizerAgent`, `SearchAgent`, `DocumentAgent`,
-  `OrchestratorAgent`, `QueryEnhancementAgent`, `EntityExtractionAgent`, and 14 other
+  `OrchestratorAgent`, `QueryEnhancementAgent`, `EntityExtractionAgent`, and most other
   agents in `libs/agents/cogniverse_agents/` to persist and recall conversation
   context across turns.
 - **`DynamicDSPyMixin`** (`cogniverse_core.common.dynamic_dspy_mixin`) — used by

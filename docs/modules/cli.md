@@ -328,6 +328,53 @@ and a call still running after `--call-timeout` (180 s) is killed and answered
 `ANTHROPIC_API_KEY` is set, since print mode would bill that key instead of
 the sign-in.
 
+#### Start it automatically
+
+`deploy/teacher_bridge/cv-teacher-bridge.service` is a systemd user service
+that runs the bridge from this checkout's `.venv`. It starts at login and is
+started again 10 s after any exit. From the repository root, with `claude`
+signed in and `uv sync` done:
+
+```bash
+# The token is the cluster's COGNIVERSE_INFERENCE_API_KEY.
+install -d -m 700 ~/.cogniverse
+(umask 077; printf '%s\n' "$COGNIVERSE_INFERENCE_API_KEY" > ~/.cogniverse/teacher-bridge.token)
+
+systemctl --user enable --now "$PWD/deploy/teacher_bridge/cv-teacher-bridge.service"
+curl http://172.21.0.1:28450/health
+```
+
+The service is linked, not copied, so the checkout has to stay where it is.
+To have the bridge run from boot, before anyone logs in, also run
+`loginctl enable-linger`.
+
+| Task | Command |
+|---|---|
+| State | `systemctl --user status cv-teacher-bridge` |
+| Logs | `journalctl --user -u cv-teacher-bridge` |
+| Load new bridge code | `systemctl --user restart cv-teacher-bridge` |
+| Stop and no longer start it | `systemctl --user disable --now cv-teacher-bridge` |
+
+`BRIDGE_HOST`, `BRIDGE_PORT`, `BRIDGE_MODEL`, `BRIDGE_EFFORT` and
+`BRIDGE_DAILY_CALLS` are set in the service file; `BRIDGE_HOST` is the gateway
+address of the k3d network, which pods can reach. Change them for one host with
+`systemctl --user edit cv-teacher-bridge`:
+
+```ini
+[Service]
+Environment=BRIDGE_MODEL=sonnet
+```
+
+The cluster's `inference.vllm_llm_teacher` values name the same bridge:
+
+```yaml
+inference:
+  vllm_llm_teacher:
+    externalUrl: "http://172.21.0.1:28450"
+    trainingOnly: true
+    model: claude-opus-5-6
+```
+
 ---
 
 ## Configuration
@@ -357,7 +404,7 @@ Environment variables read across CLI commands:
 uv run pytest tests/cli/unit/ -v --tb=long
 ```
 
-One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`start`/`stop`, host-LLM probing, port-forward start/reap wiring), `test_cluster.py` (prerequisite checks, k3d lifecycle, orphan-free port-forward restart/stop), `test_config.py` (chart/workflow path resolution in dev vs. installed mode), `test_deploy.py` (Helm install/upgrade/uninstall, release-existence classification), `test_images.py` (torch-backend detection, image build/import), `test_argo.py` (WorkflowTemplate/CronWorkflow filtering), `test_health.py` (URL polling and health snapshots), `test_secrets_sync.py` (hf-token + inference-key sync), `test_sandbox_cli.py` (OpenShell gateway install/sync/status, and readiness as an mTLS handshake against a local TLS server holding certificates the test issues), `test_code_cli.py` (A2A request building, SSE event parsing, the REPL session, slash commands, and `index.py`'s `collect_files` filtering), and `test_admin_and_graph_cli.py` (orphan reconciliation, graph stats/search/upsert payloads) — each against a mocked `subprocess`/`kubectl`/`helm`/`httpx` boundary.
+One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`start`/`stop`, builtin and external LLM options, port-forward start/reap wiring), `test_cluster.py` (prerequisite checks, k3d lifecycle, orphan-free port-forward restart/stop), `test_config.py` (chart/workflow path resolution in dev vs. installed mode), `test_deploy.py` (Helm install/upgrade/uninstall, release-existence classification), `test_images.py` (torch-backend detection, image build/import), `test_argo.py` (WorkflowTemplate/CronWorkflow filtering), `test_health.py` (URL polling and health snapshots), `test_secrets_sync.py` (hf-token + inference-key sync), `test_sandbox_cli.py` (OpenShell gateway install/sync/status, and readiness as an mTLS handshake against a local TLS server holding certificates the test issues), `test_code_cli.py` (A2A request building, SSE event parsing, the REPL session, slash commands, and `index.py`'s `collect_files` filtering), and `test_admin_and_graph_cli.py` (orphan reconciliation, graph stats/search/upsert payloads) — each against a mocked `subprocess`/`kubectl`/`helm`/`httpx` boundary.
 
 `tests/cli/integration/test_installed_assets.py` builds the wheel from the checkout and from an unpacked sdist, installs it into a clean Python 3.12 environment, resolves every path helper from an unrelated directory against the tracked source files' hashes, and renders the packaged chart with `helm template`.
 
@@ -392,7 +439,7 @@ with `cogniverse-agents`' code and document extractors before posting it to
 `/graph/upsert`. It drives deployed services over `kubectl`/`helm` and the
 runtime's HTTP API.
 
-**Dependencies:** `click`, `cogniverse-foundation`, `cogniverse-agents`, `fastapi`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
+**Dependencies:** `click`, `cogniverse-foundation`, `cogniverse-agents`, `fastapi`, `uvicorn`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
 
 **Dependents:** none (standalone entry point)
 

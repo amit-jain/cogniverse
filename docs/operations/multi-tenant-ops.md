@@ -27,7 +27,7 @@ flowchart LR
     S2[("<span style='color:#000'>agent_memories<br/>_acme_production</span>")]
     Mem["<span style='color:#000'><b>Mem0MemoryManager</b><br/>per-tenant singleton</span>"]
     Route["<span style='color:#000'><b>RoutingConfigUnified</b><br/>per-tenant routing config</span>"]
-    Tel[("<span style='color:#000'>Phoenix project<br/>cogniverse-acme:production-...</span>")]
+    Tel[("<span style='color:#000'>Phoenix project<br/>cogniverse-acme:production</span>")]
 
     Org -->|"POST /admin/tenants"| T1
     Org -->|"POST /admin/tenants"| T2
@@ -63,7 +63,7 @@ Tenants live under an **organization** in `org:tenant` form (e.g.
 org doesn't exist yet.
 
 ```bash
-RUNTIME_URL=http://localhost:8000
+RUNTIME_URL=http://localhost:28000
 
 # Optional: create the org explicitly (otherwise auto-created by the
 # first tenant create call below)
@@ -84,8 +84,8 @@ curl -sf "$RUNTIME_URL/admin/organizations/acme/tenants" | jq .
 # Get one tenant
 curl -sf "$RUNTIME_URL/admin/tenants/acme:production" | jq .
 
-# Delete a tenant — drops its schemas AND its tenant_metadata record
-# in one call (this is what "3. Tenant Deletion" below wraps)
+# Delete a tenant — drops its schemas, stored state, Phoenix projects,
+# workflows, uploaded objects and tenant_metadata record in one call
 curl -sfX DELETE "$RUNTIME_URL/admin/tenants/acme:production"
 
 # Delete an organization — cascades to delete every tenant in it first
@@ -123,12 +123,12 @@ system_config = SystemConfig(
     base_url="http://localhost:29010/v1",
     backend_url="http://localhost",
     backend_port=8080,
-    telemetry_url="http://localhost:6006",
+    telemetry_url="http://localhost:26006",
 )
 config_manager.set_system_config(system_config)
 
-# 2. Deploy schemas using script (from project root)
-# uv run python scripts/deploy_json_schema.py configs/schemas/video_colpali_smol500_mv_frame_schema.json
+# 2. Schemas are deployed when the tenant is registered (see "0. Register
+# Tenant") or with POST /admin/profiles/{profile}/deploy
 
 # 3. Initialize tenant memory
 from cogniverse_core.memory.manager import Mem0MemoryManager  # Core layer
@@ -163,10 +163,7 @@ from cogniverse_foundation.config.unified_config import RoutingConfigUnified  # 
 # Configure routing for tenant
 routing_config = RoutingConfigUnified(
     tenant_id=tenant_id,
-    # "tiered" is the only mode implemented end-to-end (fast + slow +
-    # fallback path below). Other string values are accepted by the
-    # dataclass for forward-compat but produce no behavior change at
-    # dispatch time — do not rely on them.
+    # "tiered" is the only mode; other strings are accepted and have no effect.
     routing_mode="tiered",
     enable_fast_path=True,
     fast_path_confidence_threshold=0.7,
@@ -209,9 +206,9 @@ def soft_delete_tenant(tenant_id: str):
 
 # Hard delete (permanent removal). Prefer
 # `curl -X DELETE $RUNTIME_URL/admin/tenants/{tenant_id}` (see "0. Register
-# Tenant" above) — it does steps 1+3 below in one call via the same
-# `delete_tenant_internal` code path. The function here shows what that
-# endpoint does under the hood for callers driving it directly.
+# Tenant" above) — `delete_tenant_internal` also removes stored state,
+# Phoenix projects, workflows, uploaded objects and harness keys. The
+# function here covers only the schema and memory library calls.
 def hard_delete_tenant(tenant_id: str):
     """Hard delete - permanent removal"""
 
@@ -224,8 +221,7 @@ def hard_delete_tenant(tenant_id: str):
     # server-side, use the DELETE endpoint above for real operations.
     schema_manager.delete_tenant_schemas(tenant_id)
 
-    # 2. Delete telemetry project
-    # (manual cleanup required via telemetry provider UI or API)
+    # 2. Telemetry projects are deleted by the DELETE endpoint
 
     # 3. Delete configurations (if delete method exists)
     # config_manager.delete_tenant_config(tenant_id)
@@ -273,15 +269,14 @@ Register Tenant" above) for anything where you'll need to predict or
 construct the schema name yourself (backup scripts, troubleshooting
 commands) — it avoids the bare-id doubling entirely.
 
-### Deploy Schema
+### List deployed schemas
+
+The Vespa config server lists every document type in the live application
+package (19071 is the config server port):
 
 ```bash
-# Deploy ColPali schema
-uv run python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
-
-# Verify schema deployed
-curl http://localhost:8080/document/v1/ | jq '.schemas'
+curl -sf "http://localhost:19071/application/v2/tenant/default/application/default/environment/prod/region/default/instance/default/content/schemas/" \
+  | jq -r '.[] | split("/")[-1] | rtrimstr(".sd")'
 ```
 
 ### Deploy Tenant Schemas
@@ -291,7 +286,7 @@ through ``SchemaRegistry.deploy_schema`` so peer-tenant schemas are
 preserved through redeploys.
 
 ```bash
-RUNTIME_URL=http://localhost:8000
+RUNTIME_URL=http://localhost:28000
 
 # Register the tenant first if it isn't already
 curl -sfX POST "$RUNTIME_URL/admin/tenants" \
@@ -314,23 +309,41 @@ done
 
 ### List Tenant Schemas
 
+`SchemaRegistry.get_tenant_schemas` returns the schemas registered for one
+tenant. With `strict=True` it raises when the registry cannot be read instead
+of answering from its cache.
+`create_default_config_manager()` requires `BACKEND_URL` in the environment.
+
 ```python
-# List all schemas via backend API
-import requests
+from pathlib import Path
 
-backend_url = "http://localhost:8080"
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager
 
-# Query backend for deployed schemas
-response = requests.get(f"{backend_url}/ApplicationStatus")
-if response.status_code == 200:
-    # Parse schema names from response
-    # (Implementation depends on backend API response format)
-    print("Schemas deployed successfully")
-else:
-    print(f"Failed to query schemas: {response.status_code}")
+config_manager = create_default_config_manager()
+schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 
-# Note: Schema listing is best done via backend CLI or API
-# Tenant-specific schemas follow pattern: {base_schema}_{tenant_id}
+
+def tenant_schemas(tenant_id: str) -> list[str]:
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        name="vespa",
+        tenant_id=tenant_id,
+        config={
+            "backend": {
+                "url": "http://localhost",
+                "port": 8080,
+                "config_port": 19071,
+            }
+        },
+        config_manager=config_manager,
+        schema_loader=schema_loader,
+    )
+    registered = backend.schema_registry.get_tenant_schemas(tenant_id, strict=True)
+    return sorted(info.full_schema_name for info in registered)
+
+
+print(tenant_schemas("acme:production"))
 ```
 
 ### Bulk delete tenant schemas
@@ -403,8 +416,8 @@ rollout has replaced every pod; a restart of one runtime pod runs the
 migration again.
 
 The live definition of one tenant schema, read from the Vespa config server
-(read-only; `19071` is the config server port, `33071` on the k3d cluster's
-host mapping):
+(read-only; `19071` is the config server port, `33071` on the
+`cogniverse-e2e` cluster):
 
 ```bash
 CONFIG_SERVER=http://localhost:19071
@@ -574,8 +587,10 @@ uv run python scripts/run_ingestion.py \
   --profile video_colpali_smol500_mv_frame \
   --tenant-id acme:production
 
-# Verify ingestion (backend-specific - example for Vespa)
-curl "http://localhost:8080/document/v1/video_colpali_smol500_mv_frame_acme_production/frame/docid/1"
+# Count the tenant's indexed documents
+curl -sfG "http://localhost:8080/search/" \
+  --data-urlencode "yql=select * from video_colpali_smol500_mv_frame_acme_production where true" \
+  --data-urlencode "hits=0" | jq '.root.fields.totalCount'
 ```
 
 ### Bulk Tenant Ingestion
@@ -689,7 +704,7 @@ with telemetry.span("video_search", tenant_id=tenant_id) as span:
 
 ```bash
 # Access telemetry dashboard (Phoenix)
-open http://localhost:6006
+open http://localhost:26006
 
 # Projects visible (TelemetryConfig.tenant_project_template is
 # "cogniverse-{tenant_id}"; a "service" argument to get_project_name
@@ -720,7 +735,7 @@ from datetime import datetime
 # org (see "0. Register Tenant" above) rather than being hard-coded.
 tenant_ids = ["acme:production", "globex:dev"]
 
-analytics = PhoenixAnalytics(telemetry_url="http://localhost:6006")
+analytics = PhoenixAnalytics(telemetry_url="http://localhost:26006")
 
 start_time = datetime(2025, 1, 1)
 end_time = datetime(2025, 1, 31)
@@ -824,9 +839,8 @@ pinned and then silently lost on session close.
 
 The wire end-to-end:
 
-1. **Caller stamps `session_id` on the request.** The gateway's HTTP
-   handler reads `session_id` from the request body / cookie / JWT and
-   puts it onto the dispatcher's per-request `context["session_id"]`.
+1. **Caller stamps `session_id` on the request.** It reaches the
+   dispatcher as the per-request `context["session_id"]`.
 2. **Dispatcher propagates it to memory-aware agents.** When the agent
    inherits `MemoryAwareMixin`, the dispatcher wraps the call in
    `_scoped_session(agent, session_id)` which calls
@@ -843,7 +857,7 @@ The wire end-to-end:
    `session_id` so a missed propagation never produces a memory the
    cleanup path can't find.
 5. **Session close fans out cleanup.** When the session ends, the
-   gateway POSTs once to the runtime — see endpoints below.
+   caller POSTs once to the runtime — see endpoints below.
 
 #### Admin endpoints
 
@@ -855,7 +869,7 @@ curl -X DELETE "https://runtime/admin/tenants/${TENANT}/sessions/${SID}"
 #         "deleted_by_kind":{"session_scratch":3},"total_deleted":3}
 
 # Cross-tenant fan-out: drop one session everywhere it has rows.
-# This is the endpoint the gateway hits on logout / ws-disconnect.
+# Call this when a session ends.
 # It iterates every warm Mem0 instance in the runtime's LRU and calls
 # drop_session on each. Tenants evicted from the warm cache are
 # skipped (their rows still exist; the next request that warms the
@@ -877,8 +891,10 @@ from cogniverse_core.memory.schema import (
     Pinnable,
     Retention,
     Sensitivity,
+    build_default_registry,
 )
 
+reg = build_default_registry()
 reg.register(
     KnowledgeSchema(
         kind="my_session_view",
@@ -932,19 +948,19 @@ TENANT_TEMPLATES = {
         "llm_model": "mistral:7b-instruct",
         "backend_url": "http://localhost",
         "backend_port": 8080,
-        "telemetry_url": "http://localhost:6006"
+        "telemetry_url": "http://localhost:26006"
     },
     "startup": {
         "llm_model": "openai/google/gemma-4-e4b-it",
         "backend_url": "http://localhost",
         "backend_port": 8080,
-        "telemetry_url": "http://localhost:6006"
+        "telemetry_url": "http://localhost:26006"
     },
     "trial": {
         "llm_model": "openai/google/gemma-4-e4b-it",
         "backend_url": "http://localhost",
         "backend_port": 8080,
-        "telemetry_url": "http://localhost:6006"
+        "telemetry_url": "http://localhost:26006"
     }
 }
 
@@ -1039,7 +1055,7 @@ falls through with no dedicated policy and no dispatch-time check.
 | **CodingAgent** | ✅ ``task_session`` | n/a | ✅ | ✅ |
 | **OrchestratorAgent** (A2A subagent dispatch) | n/a | ✅ ``PolicyEnforcingTransport`` | ✅ | ✅ |
 | **SearchAgent / SummarizerAgent / GatewayAgent** (policy file: `routing_agent.yaml`) | n/a | ◯ deliberately not wired (see "Why no app-layer enforcement on Vespa egress" below) | ✅ | ✅ |
-| **All other 20 agents** — `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ `agent_dispatcher.py` has no `validate_dispatch_endpoints` call for these agent names |
+| **All other 20 agents** — `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ no policy to check against |
 
 **What "wired" means**:
 
@@ -1064,11 +1080,10 @@ falls through with no dedicated policy and no dispatch-time check.
     file, selecting on the runtime pod's labels rather than per-agent
     labels (per-agent pod selectors are only meaningful if each agent
     ever runs in its own Deployment).
-  - **Dispatch-time validation**: at boot, the dispatcher cross-checks
-    every agent's *configured* backend URLs against the policy YAML's
-    egress allowlist. Catches operator config drift (someone moved the
-    Vespa port without updating the policy) as a logged warning before
-    the first request runs into a CNI deny or an `EgressDeniedError`.
+  - **Dispatch-time validation**: on each dispatch, the dispatcher checks
+    the agent's *configured* backend URLs against its policy YAML's
+    egress allowlist. Config drift (someone moved the Vespa port without
+    updating the policy) is logged as a warning.
 
 ### Why no app-layer enforcement on Vespa / LLM egress
 
@@ -1086,8 +1101,8 @@ at runtime**. For these agents that scenario doesn't exist:
 The realistic threats reduce to:
 
   - **Config drift** (policy YAML and `BackendConfig` disagree on the
-    port) — caught by `validate_dispatch_endpoints` at boot, before
-    any request runs.
+    port) — reported by `validate_dispatch_endpoints` on each
+    dispatch.
   - **Code drift** (a new hard-coded URL slips into the data-plane
     code) — caught by code review; if it slips through, CNI catches
     it at the kernel.
@@ -1111,25 +1126,11 @@ need it; Search/Summarizer/Gateway (one fixed config value) get
 nothing useful from it on top of dispatch-time validation + CNI.
 
 The same "one fixed config value" reasoning applies to the other 20
-agents in the matrix above (`code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`,
-`text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`,
-`detailed_report_agent`, `profile_selection_agent`,
-`query_enhancement_agent`, `entity_extraction_agent`, the federation
-pair, and the 7 Knowledge-Graph agents) — none of them source a
-target URL from user input or a dynamic registry either. Unlike
-Search/Summarizer/Gateway, though, they have neither a dedicated
-policy YAML nor a `validate_dispatch_endpoints` call, so they get
-*only* the incidental CNI coverage from the shared runtime pod's
-unified egress union — a config-drift typo in one of these agents'
-`BackendConfig.url:port` is not caught at boot the way it is for the
-three wired agents. It still fails loud (connection error / 4xx)
-rather than silently, since the URL space is exactly as fixed as
-SearchAgent's; there's just no dispatch-time check confirming it
-matches policy before the first request. Extending
-`validate_dispatch_endpoints` and a policy YAML to these agents is
-tracked as a hardening item, not a currently-wired guarantee — don't
-document them as covered until a policy file exists in
-`configs/agent_policies/`.
+agents in the matrix above: none of them source a target URL from user
+input or a dynamic registry. They have no policy YAML, so they get only
+the CNI coverage from the shared runtime pod's unified egress union, and
+a wrong `BackendConfig.url:port` is not reported at dispatch time; it
+fails with a connection error or a 4xx.
 
 **For dev / test environments** (where NetworkPolicy doesn't apply —
 local k3d, pytest CI), the same reasoning holds: the agent code
@@ -1152,66 +1153,72 @@ COGNIVERSE_SANDBOX_POLICY=disabled
 
 ### Tenant Isolation Verification
 
+Each check writes something only tenant B has, proves tenant B finds it, and
+asserts tenant A does not. `tests/e2e/test_multiprofile_and_isolation_e2e.py`
+(`TestCrossTenantIsolation`) and
+`tests/memory/integration/test_mem0_vespa_integration.py`
+(`test_multi_tenant_isolation`) are the full versions.
+
 ```python
+import time
 from pathlib import Path
 
-from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
-from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from cogniverse_foundation.config.utils import create_default_config_manager
+import httpx
 
-config_manager = create_default_config_manager()
+RUNTIME_URL = "http://localhost:28000"
 
 
-async def verify_tenant_isolation(tenant_a: str, tenant_b: str):
-    """Verify complete isolation between two tenants"""
+def verify_search_isolation(
+    video: Path, query: str, profile: str, tenant_a: str, tenant_b: str
+):
+    """Both tenants are registered with ``profile`` deployed; only tenant B
+    gets ``video``, which ``query`` describes."""
+    with httpx.Client(base_url=RUNTIME_URL, timeout=600.0) as client:
+        with video.open("rb") as handle:
+            upload = client.post(
+                "/ingestion/upload?wait=true&wait_timeout=540",
+                files={"file": (video.name, handle, "video/mp4")},
+                data={"profile": profile, "tenant_id": tenant_b},
+            )
+        upload.raise_for_status()
+        assert upload.json()["status"] == "success", upload.json()
+        video_id = upload.json()["video_id"]
 
-    checks = []
+        def found(tenant_id: str) -> set[str]:
+            response = client.post(
+                "/search/",
+                json={"query": query, "profile": profile, "tenant_id": tenant_id},
+            )
+            response.raise_for_status()
+            return {hit["metadata"]["video_id"] for hit in response.json()["results"]}
 
-    # 1. Schema isolation
-    # Note: Schema isolation is enforced by tenant-suffixed schema names
-    # (see "Schema Naming Convention" above for the exact suffix rule —
-    # it differs for a bare tenant_id vs an explicit org:tenant id).
-    checks.append(("Schema Isolation", True))  # Enforced by design
+        assert video_id in found(tenant_b)
+        assert video_id not in found(tenant_a)
 
-    # 2. Data isolation (search)
-    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-    agent = SearchAgent(
-        deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
-        config_manager=config_manager,
-        schema_loader=schema_loader,
+
+def verify_memory_isolation(memory_a, memory_b, tenant_a: str, tenant_b: str):
+    """``memory_a`` and ``memory_b`` are initialized managers (see
+    "Per-Tenant Memory")."""
+    agent_name = "isolation_check"
+    memory_id = memory_b.add_memory(
+        content="Trains therapy dogs for hospitals",
+        tenant_id=tenant_b,
+        agent_name=agent_name,
+        infer=False,
     )
-    results_a = agent.search_by_text(query="test query", tenant_id=tenant_a, top_k=100)  # synchronous
-    # Verify tenant isolation by checking results are from correct tenant's schema
-    checks.append(("Data Isolation", len(results_a) >= 0))  # Verify search works
+    try:
+        time.sleep(2)
 
-    # 3. Memory isolation
-    memory_a = Mem0MemoryManager(tenant_id=tenant_a)
-    memories_a = memory_a.get_all_memories(tenant_id=tenant_a, agent_name="video_search_agent")
-    checks.append(("Memory Isolation", len(memories_a) >= 0))  # Verify access works
+        def found(manager, tenant_id: str) -> set[str]:
+            rows = manager.search_memory(
+                query="therapy dogs", tenant_id=tenant_id, agent_name=agent_name
+            )
+            return {row["id"] for row in rows}
 
-    # 4. Configuration isolation (per-tenant routing configs are isolated)
-    from cogniverse_foundation.config.utils import get_config
-    config_a = get_config(tenant_id=tenant_a, config_manager=config_manager)
-    config_b = get_config(tenant_id=tenant_b, config_manager=config_manager)
-    checks.append(("Config Isolation", True))  # get_config scopes by tenant_id by design
-
-    # Report
-    print(f"\n🔒 Tenant Isolation Verification")
-    print(f"   Tenant A: {tenant_a}")
-    print(f"   Tenant B: {tenant_b}\n")
-
-    all_passed = True
-    for check_name, passed in checks:
-        status = "✅" if passed else "❌"
-        print(f"   {status} {check_name}")
-        if not passed:
-            all_passed = False
-
-    return all_passed
-
-# Run verification (in async context)
-isolation_verified = await verify_tenant_isolation("acme_corp", "globex_inc")
-assert isolation_verified, "Tenant isolation verification failed!"
+        assert memory_id in found(memory_b, tenant_b)
+        assert memory_id not in found(memory_a, tenant_a)
+    finally:
+        memory_b.clear_agent_memory(tenant_b, agent_name)
 ```
 
 ### Access Control
@@ -1282,7 +1289,7 @@ import requests
 # Submit an optimization run for a specific tenant
 def trigger_tenant_optimization(tenant_id: str, mode: str = "gateway-thresholds"):
     response = requests.post(
-        f"http://localhost:8000/admin/tenant/{tenant_id}/optimize",
+        f"http://localhost:28000/admin/tenant/{tenant_id}/optimize",
         json={"mode": mode},
     )
     result = response.json()
@@ -1290,9 +1297,9 @@ def trigger_tenant_optimization(tenant_id: str, mode: str = "gateway-thresholds"
     print(f"Track progress: {result['status_url']}")
     return result
 
-# Available modes: gateway-thresholds, simba, workflow, profile, entity-extraction
-# (synthetic-data generation runs on its own scheduled CronWorkflow, not
-# through this on-demand endpoint)
+# Available modes: gateway-thresholds, simba, workflow, profile, entity-extraction,
+# llm-annotate, synthetic, routing, unified, plus the modes the deployment
+# trains in its GPU trainer image
 trigger_tenant_optimization("acme_corp", mode="gateway-thresholds")
 ```
 
@@ -1300,85 +1307,19 @@ trigger_tenant_optimization("acme_corp", mode="gateway-thresholds")
 
 ## Backup & Recovery
 
-### Tenant Data Backup
+Backups cover whole stores, not single tenants. With
+`hostStorage.backup.enabled`, the chart
+(`charts/cogniverse/templates/data-backup-cronworkflows.yaml`) runs one nightly
+CronWorkflow per service in `hostStorage.backup.services`, by default:
 
-Tenant data can be backed up using backend-specific tools:
+- `<release>-backup-vespa`: a tar of `/opt/vespa/var` in the Vespa pod, which
+  holds every tenant's documents, memories and the config store. The tar reads
+  a live directory and is not crash-consistent.
+- `<release>-backup-phoenix`: Phoenix's traces, datasets and annotations.
 
-```bash
-# Example: Backup tenant data manually using backend API
-
-# Use explicit org:tenant form — the schema suffix below is
-# TENANT_ID with ":" replaced by "_" (see "Schema Naming Convention").
-# A bare tenant_id (no colon) gets doubled by canonicalization before
-# the suffix is derived, so this substitution would be wrong for one.
-TENANT_ID="acme:production"
-SCHEMA_SUFFIX="${TENANT_ID//:/_}"
-BACKUP_DIR="backups/${SCHEMA_SUFFIX}/$(date +%Y%m%d_%H%M%S)"
-
-mkdir -p "$BACKUP_DIR"
-
-echo "Backing up tenant: $TENANT_ID"
-
-# 1. Backup configuration (stored in backend via ConfigManager)
-# Configuration is already persisted in the backend config store
-
-# 2. Backup backend documents (per schema - example for Vespa)
-for schema in video_colpali_smol500_mv_frame video_embeddinggemma2_sv_chunk_6s; do
-  schema_name="${schema}_${SCHEMA_SUFFIX}"
-  # Use backend visit API to export all documents
-  curl "http://localhost:8080/document/v1/${schema_name}/frame/docid" \
-    > "$BACKUP_DIR/${schema_name}_documents.json"
-done
-
-# 3. Backup memory from backend
-curl "http://localhost:8080/document/v1/agent_memories_${SCHEMA_SUFFIX}/memory/docid" \
-  > "$BACKUP_DIR/memory.json"
-
-echo "✅ Backup complete: $BACKUP_DIR"
-
-# Note: For production, use backend-specific backup tools (e.g., Vespa snapshots)
-```
-
-### Tenant Data Restore
-
-```bash
-# Example: Restore tenant data manually using backend API
-
-TENANT_ID="acme:production"
-SCHEMA_SUFFIX="${TENANT_ID//:/_}"
-BACKUP_DIR="$1"
-
-echo "Restoring tenant: $TENANT_ID from $BACKUP_DIR"
-
-# 1. Restore configuration (via ConfigManager API - not file-based)
-# Configuration should be restored using config_manager.set_system_config()
-
-# 2. Re-register tenant + deploy its schemas via runtime admin API
-curl -sfX POST "$RUNTIME_URL/admin/tenants" \
-  -H 'Content-Type: application/json' \
-  -d "{\"tenant_id\": \"$TENANT_ID\", \"created_by\": \"restore-script\"}"
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
-  -H 'Content-Type: application/json' \
-  -d "{\"tenant_id\": \"$TENANT_ID\", \"force\": true}"
-
-# 3. Restore backend documents
-for doc_file in "$BACKUP_DIR"/*_documents.json; do
-  curl -X POST \
-    -H "Content-Type: application/json" \
-    --data-binary "@$doc_file" \
-    "http://localhost:8080/document/v1/"
-done
-
-# 4. Restore memory
-curl -X POST \
-  -H "Content-Type: application/json" \
-  --data-binary "@$BACKUP_DIR/memory.json" \
-  "http://localhost:8080/document/v1/agent_memories_${SCHEMA_SUFFIX}/memory/"
-
-echo "✅ Restore complete for $TENANT_ID"
-
-# Note: For production, use backend-specific restore tools (e.g., Vespa snapshots)
-```
+MinIO bucket contents (uploads and keyframes) are not in the default list.
+There is no per-tenant backup or restore command; see the
+[restore procedure](persistence-and-backup.md#restore-procedure).
 
 ---
 
@@ -1390,36 +1331,23 @@ echo "✅ Restore complete for $TENANT_ID"
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 
 
-# Check if tenant schemas exist
-def diagnose_tenant_schemas(tenant_id: str):
-    """Diagnose tenant schema issues"""
-
-    print(f"Diagnosing schemas for: {tenant_id}\n")
-
-    # A naive f"{base}_{tenant_id}" is wrong for BOTH a bare tenant_id
-    # (canonicalization doubles it: "acme" -> "acme:acme" -> suffix
-    # "acme_acme") and an org:tenant id (the literal ":" isn't a valid
-    # Vespa schema-name character). Mirror the real
-    # VespaSchemaManager.get_tenant_schema_name suffix logic instead.
+def missing_schemas(tenant_id: str, base_schemas: list[str]) -> list[str]:
+    """Uses ``tenant_schemas`` from "List Tenant Schemas"."""
     suffix = canonical_tenant_id(tenant_id).replace(":", "_")
-    expected_schemas = [
-        f"video_colpali_smol500_mv_frame_{suffix}",
-        f"video_embeddinggemma2_sv_chunk_6s_{suffix}",
-    ]
+    expected = {f"{base}_{suffix}" for base in base_schemas}
+    return sorted(expected - set(tenant_schemas(tenant_id)))
 
-    print(f"Expected schemas for {tenant_id}:")
-    for schema in expected_schemas:
-        print(f"   - {schema}")
-        # To verify: curl http://localhost:8080/document/v1/{schema}/...
 
-    print(
-        f"\n   To deploy, POST /admin/profiles/<profile>/deploy with "
-        f"tenant_id={tenant_id} against the runtime."
+print(
+    missing_schemas(
+        "acme:production",
+        ["video_colpali_smol500_mv_frame", "video_embeddinggemma2_sv_chunk_6s"],
     )
-
-# Usage
-diagnose_tenant_schemas("acme:production")
+)
 ```
+
+Deploy a missing one with `POST /admin/profiles/<profile>/deploy` and
+`{"tenant_id": "<tenant>"}`.
 
 ### Tenant Configuration Missing
 
@@ -1498,87 +1426,36 @@ results = agent.search_by_text(
 
 ### 2. Verify Tenant Isolation
 
-```python
-from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
-from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from pathlib import Path
-
-config_manager = create_default_config_manager()
-schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-
-# One agent instance serves ALL tenants
-agent = SearchAgent(
-    deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
-    config_manager=config_manager,
-    schema_loader=schema_loader,
-)
-
-# Search as tenant A
-results_a = agent.search_by_text(
-    query="test query",
-    tenant_id="tenant_a",
-    top_k=10,
-)
-
-# Search as tenant B — completely isolated schemas
-results_b = agent.search_by_text(
-    query="test query",
-    tenant_id="tenant_b",
-    top_k=10,
-)
-
-# No cross-tenant leakage — each tenant has its own Vespa schemas
-```
+One agent instance serves all tenants; the `tenant_id` of each call selects the
+tenant's schemas. Check it with the functions in
+[Tenant Isolation Verification](#tenant-isolation-verification).
 
 ### 3. Monitor Tenant Health
 
 ```python
-from cogniverse_core.memory.manager import Mem0MemoryManager
-from cogniverse_foundation.config.utils import create_default_config_manager
-
-config_manager = create_default_config_manager()
+from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_sdk.interfaces.config_store import ConfigScope
 
 
-# Regular tenant health checks
-async def monitor_tenant_health(tenant_id: str):
-    """Monitor tenant health metrics"""
-
-    # Check per-tenant routing config existence. get_config()/
-    # get_routing_config() never raise for a missing tenant — they
-    # silently return defaults — so query the store directly (returns
-    # None when nothing has been written for this tenant). Canonicalize
-    # first — set_routing_config stores under the canonical org:tenant form.
-    from cogniverse_core.common.tenant_utils import canonical_tenant_id
-    from cogniverse_sdk.interfaces.config_store import ConfigScope
-
+def tenant_health(tenant_id: str) -> dict:
+    """Uses ``config_manager`` and ``tenant_schemas`` from "List Tenant
+    Schemas". get_routing_config() returns defaults for a tenant with nothing
+    stored, so the store is queried directly."""
     entry = config_manager.store.get_config(
         tenant_id=canonical_tenant_id(tenant_id),
         scope=ConfigScope.ROUTING,
         service="gateway_agent",
         config_key="routing_config",
     )
-    has_config = entry is not None
-
-    # Check if tenant has memory manager instance
-    has_memory = tenant_id in Mem0MemoryManager._instances
-
-    health = {
-        "schemas": 0,  # Would need schema_manager.list_schemas() if available
-        "config": has_config,
-        "memory_initialized": has_memory,
-        "telemetry_project": tenant_id
+    return {
+        "schemas": tenant_schemas(tenant_id),
+        "stored_routing_config": entry is not None,
     }
-
-    # Alert if any health check fails
-    if health["schemas"] == 0:
-        alert(f"Tenant {tenant_id}: No schemas deployed")
-
-    if not health["config"]:
-        alert(f"Tenant {tenant_id}: Configuration missing")
-
-    return health
 ```
+
+A registered tenant has at least its base schemas, so an empty `schemas` list
+means none are registered. `stored_routing_config: False` means the defaults
+are in effect.
 
 ### 4. Implement Tenant Quotas
 

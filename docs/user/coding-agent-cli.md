@@ -99,11 +99,12 @@ cogniverse index ./src --type code
 | Option | Default | Description |
 |---|---|---|
 | `<path>` | _required_ | Directory to index |
-| `--type` | `code` | Content type: `code` (only `code` is currently implemented) |
+| `--type` | `code` | Content type: `code` or `docs` (`video` is accepted and indexes nothing) |
 | `--tenant` | `$COGNIVERSE_TENANT_ID` (required) | Tenant identifier |
 | `--profile` | _(the tenant's default for the content)_ | Override Vespa profile |
+| `--gliner-url` | _(from system configuration)_ | GLiNER service used for text graph extraction |
 
-Code files go to the tenant's default code profile, `code_embeddinggemma2_sv` as shipped (tree-sitter AST chunking, one EmbeddingGemma 2 vector per chunk). The `--type docs` and `--type video` choices are accepted by the CLI but not yet implemented — the command prints a warning and returns without indexing.
+Code files go to the tenant's default code profile, `code_embeddinggemma2_sv` as shipped (tree-sitter AST chunking, one EmbeddingGemma 2 vector per chunk). `--type docs` uploads text, PDF, HTML, video, image and audio files, each indexed under the tenant's default profiles for its content type.
 
 **Knowledge graph extraction** — in addition to content indexing, `cogniverse index` extracts a knowledge graph of entities and relationships from code and text files and writes it to a separate schema. Query it with `cogniverse graph`. See [Knowledge Graph](knowledge-graph.md) for full details.
 

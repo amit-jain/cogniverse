@@ -540,22 +540,20 @@ def build_rlm_from_options(
 ) -> RLMInference:
     """Build an ``RLMInference`` from an agent's LLM config + per-request options.
 
-    Resolves the endpoint config (falling back to an ``RLMOptions``-derived
-    default model when the agent has none wired) and applies the option's
-    iteration / call / timeout caps. Shared by the KG summariser agents whose
-    ``_summarise_with_rlm`` setup was otherwise identical.
+    ``rlm_endpoint`` picks the endpoint (the request's model, else
+    ``llm_config``, else the tenant's configured one); the iteration, call and
+    timeout caps come from ``rlm_options``. Shared by the KG summariser agents.
 
     When ``config_manager`` and ``tenant_id`` are supplied, the resolved
     endpoint is routed through the semantic router for that tenant (task
     ``rlm_inference``); the RLM's own LM is then built from the routed
     endpoint. Omitting them keeps the direct-to-backend path.
     """
-    resolved = (
-        llm_config
-        if llm_config is not None
-        else rlm_endpoint(
-            rlm_options, config_manager=config_manager, tenant_id=tenant_id
-        )
+    resolved = rlm_endpoint(
+        rlm_options,
+        llm_config,
+        config_manager=config_manager,
+        tenant_id=tenant_id,
     )
     resolved = route_rlm_endpoint(resolved, config_manager, tenant_id)
     return RLMInference(

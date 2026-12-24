@@ -542,6 +542,7 @@ exists = schema_manager.tenant_schema_exists(
 ```python
 from pathlib import Path
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
@@ -574,6 +575,7 @@ search_backend = VespaSearchBackend(
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # Run a tenant-scoped search. tenant_id is REQUIRED in the query_dict; strategy
@@ -1976,6 +1978,7 @@ def add_user_preference(
         llm_model=memory_config["llm_model"],       # Required
         embedding_model=memory_config["embedding_model"],  # Required
         llm_base_url=memory_config["llm_base_url"],  # Required
+        embedder_base_url=memory_config["embedder_base_url"],  # Required
         config_manager=config_manager,               # Required for schema deployment
         schema_loader=schema_loader,                 # Required for schema templates
         base_schema_name="agent_memories",
@@ -2035,7 +2038,7 @@ async def process_query_with_telemetry(
 ls -la configs/schemas/
 
 # Ensure base schema file exists
-ls -la configs/schemas/video_frames_schema.json
+ls -la configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
 ```
 
 ### Issue: Tenant Schema Already Exists

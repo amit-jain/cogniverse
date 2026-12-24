@@ -12,7 +12,7 @@ All endpoints are under the `/admin` prefix.
 
 ## Authentication
 
-Currently no authentication required. Future versions will require API keys or OAuth tokens.
+No authentication is required.
 
 ## Common Headers
 
@@ -66,11 +66,15 @@ Common status codes:
 
 - `404`: Resource not found
 
-- `409`: Conflict — only returned by Delete Profile when `delete_schema=true` and another profile still references the same schema
+- `409`: Conflict — concurrent writes to the tenant's backend config outlasted every compare-and-set attempt, or Delete Profile with `delete_schema=true` while another profile references the schema
 
 - `422`: Unprocessable entity (request body missing a required field or failing Pydantic type validation, e.g. `tenant_id` omitted entirely)
 
-- `500`: Internal server error
+- `410`: Deploy Schema for a deleted tenant
+
+- `500`: Internal server error; `detail` is an object with a stable `error` code and a `message`
+
+- `503`: A profile write is stored, but not every runtime or ingestion worker confirmed dropping the profiles it held; they read the change within a minute
 
 ---
 
@@ -116,7 +120,7 @@ Create a new backend profile for a tenant.
     "embedding_dim": 128,
     "num_patches": 1024
   },
-  "model_loader": "string (required for embedded types, enum: colbert|colpali|colqwen|embeddinggemma2)",
+  "model_loader": "string (required for embedded types, enum: colbert|colpali|colqwen|embeddinggemma2|pplx_embed|pplx_page)",
   "process_type": "string (optional, enum: direct_video|frame_based|video_chunks)",
   "extra_config": {
     "default_ranking": "default",
@@ -186,11 +190,11 @@ schema and the failure, for a deploy from the profile.
 - `schema_name`: Must have a matching template file `{schema_name}_schema.json` in the configured schema templates directory (defaults to `configs/schemas/`); the template must contain top-level `name` and `document.fields`
 - `embedding_model`: Format `org/model` or `model-name`
 - `embedding_type`: Must be `multi_vector` or `single_vector`
-- `strategies`: Optional (defaults to empty dict); each entry must be an object with a `class` key naming an importable strategy class
+- `strategies`: Optional (defaults to empty dict); each entry must be an object with a `class` key naming a registered ingestion strategy (bare class name)
 - `pipeline_config`: Optional (defaults to empty dict), must be valid JSON object
 - `model_specific`: Optional (defaults to null), must be valid JSON object
 - `schema_config`: Optional (defaults to empty dict); if it includes `embedding_dim`, the value must be an integer between 1 and 100000
-- `model_loader`: The loader ingestion embeds with: `colbert`, `colpali`, `colqwen` or `embeddinggemma2` (`EMBEDDING_MODEL_LOADERS`). Required when every shipped profile of the profile's `type` names one (today every type but `wiki`); a profile without it could be deployed but not ingested into
+- `model_loader`: The loader ingestion embeds with: `colbert`, `colpali`, `colqwen`, `embeddinggemma2`, `pplx_embed` or `pplx_page` (`EMBEDDING_MODEL_LOADERS`). Required when every shipped profile of the profile's `type` names one (today every type but `wiki`); a profile without it could be deployed but not ingested into
 - `process_type`: Optional (defaults to null, inferred by ingestion); one of `direct_video`, `frame_based`, `video_chunks` (`PROCESS_TYPES`)
 - `extra_config`: Optional (defaults to empty dict); further profile keys stored beside the named fields, such as `inference_services`, `model_config`, `result_granularity` or `semantic_model`. A key named like a profile field is refused. `default_ranking` (the rank profile a search naming no strategy uses) is required when the profile's schema has several rank profiles and must name one of them, and `search_strategies` (the rank profiles an ensemble search runs as separate legs) must list two or more distinct ones
 - `deploy_schema`: Optional (defaults to false), boolean flag
@@ -231,7 +235,7 @@ own profile under is left out.
   ],
   "profile_types": ["video", "image", "audio", "document", "code", "wiki"],
   "embedding_types": ["multi_vector", "single_vector"],
-  "model_loaders": ["colbert", "colpali", "colqwen", "embeddinggemma2"],
+  "model_loaders": ["colbert", "colpali", "colqwen", "embeddinggemma2", "pplx_embed", "pplx_page"],
   "process_types": ["direct_video", "frame_based", "video_chunks"]
 }
 ```
@@ -463,7 +467,7 @@ If `strategies` is one of the provided mutable fields, its value is re-validated
 
 **Concurrency:**
 
-- Updates are serialized via a single in-process lock on the shared `ConfigManager` instance — it guards backend-profile reads/writes for every tenant in that runtime process, not just the tenant being updated; it does not span multiple runtime processes
+- Each write is a compare-and-set on the tenant's stored backend config, retried on the newer config when another process writes first, so no replica's change is overwritten; `409` when every attempt loses
 
 - The config store versions every write — each successful update creates a new version and `version` in the response is the resulting version number
 
@@ -523,13 +527,7 @@ curl -X DELETE "http://localhost:8000/admin/profiles/video_colpali_mv_frame?tena
 }
 ```
 
-**Error Response:** `500` (only when `delete_schema=true` and the redeploy would also drop deployed schemas the schema registry does not know — e.g. a schema deployed without registration). The delete is refused instead of silently destroying the sibling schemas; register them or remove them explicitly first (`delete_tenant_schemas` / `POST /admin/reconcile-orphans`), then retry.
-
-```json
-{
-  "detail": "Refusing to delete 'video_colpali_smol500_mv_frame_acme_acme': redeploying without it would also drop ['knowledge_graph_acme_acme'] — deployed schemas the registry does not know and cannot reconstruct. Register them or remove them explicitly first (delete_tenant_schemas / POST /admin/reconcile-orphans)."
-}
-```
+**Error Response:** `500` with `error: "profile_delete_failed"`. With `delete_schema=true` this includes a refused schema removal: a redeploy that would also drop deployed schemas the schema registry does not know is not run, and the runtime log names them (register them, or remove them with `POST /admin/reconcile-orphans`, then retry).
 
 **Notes:**
 
@@ -588,17 +586,18 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
 }
 ```
 
-**Error Response:** `200 OK` (with failed status)
+**Error Response:** `500 Internal Server Error` when the deployment fails.
+`failure` is the error's class; the runtime log names the cause.
 
 ```json
 {
-  "profile_name": "video_colpali_mv_frame",
-  "tenant_id": "acme_corp",
-  "schema_name": "video_colpali_smol500_mv_frame",
-  "tenant_schema_name": "",
-  "deployment_status": "failed",
-  "deployed_at": "2024-01-15T10:30:00.000Z",
-  "error_message": "Connection to Vespa refused"
+  "detail": {
+    "error": "schema_deploy_failed",
+    "message": "Deploying the schema of profile 'video_colpali_mv_frame' failed; the runtime log names the cause.",
+    "failure": "BackendDeploymentError",
+    "profile_name": "video_colpali_mv_frame",
+    "tenant_id": "acme_corp"
+  }
 }
 ```
 
@@ -607,7 +606,7 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
 1. Check if schema already exists (skip if exists and force=false)
 2. Call backend.schema_registry.deploy_schema() with tenant_id, base_schema_name, optional config, and optional force parameter
 3. Generate tenant-specific schema name via `backend.get_tenant_schema_name(tenant_id, base_schema_name)`: the tenant_id is first canonicalized to `org:tenant` form (a bare tenant like `acme_corp` canonicalizes to `acme_corp:acme_corp`; an explicit `org:tenant` value like `acme:prod` is used as-is), then the colon is replaced with an underscore and appended — so `tenant_id="acme_corp"` yields `{base_schema_name}_acme_corp_acme_corp`, and `tenant_id="acme:prod"` yields `{base_schema_name}_acme_prod`
-4. Return deployment status ("success", "failed", or "already_deployed")
+4. Return deployment status ("success" or "already_deployed")
 
 **Prerequisites:**
 
@@ -639,7 +638,7 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
   pipeline_config?: object,    // Optional (default: {}, Dict[str, Any])
   model_specific?: object,     // Optional (default: null, Dict[str, Any])
   schema_config?: object,      // Optional (default: {}, Dict[str, Any])
-  model_loader?: string,       // colbert | colpali | colqwen | embeddinggemma2; required for embedded types
+  model_loader?: string,       // colbert | colpali | colqwen | embeddinggemma2 | pplx_embed | pplx_page; required for embedded types
   process_type?: string | null, // direct_video | frame_based | video_chunks (default: null)
   extra_config?: object,       // Optional (default: {}), keys stored beside the fields
   deploy_schema?: boolean      // Optional (default: false)
@@ -746,9 +745,8 @@ curl -X POST http://localhost:8000/admin/profiles/video_colpali_mv_frame/deploy 
   tenant_id: string,
   schema_name: string,
   tenant_schema_name: string,
-  deployment_status: string,      // "success" | "failed" | "already_deployed"
-  deployed_at: string,            // ISO 8601 timestamp
-  error_message?: string          // Only present if deployment_status is "failed"
+  deployment_status: "success" | "already_deployed",
+  deployed_at: string             // ISO 8601 timestamp
 }
 ```
 
@@ -817,26 +815,6 @@ curl "http://localhost:8000/admin/profiles?tenant_id=test_tenant"
 ```bash
 curl -X DELETE "http://localhost:8000/admin/profiles/video_test_profile?tenant_id=test_tenant&delete_schema=true"
 ```
-
----
-
-## Rate Limiting
-
-Currently no rate limiting. Future versions will implement:
-
-- Per-tenant request limits
-
-- Burst protection
-
-- Deployment throttling
-
----
-
-## Versioning
-
-API version: `v1` (implicit, no version prefix required)
-
-Breaking changes will be introduced in new API versions (`/v2/admin/profiles`).
 
 ---
 
