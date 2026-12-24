@@ -9,7 +9,7 @@ End-to-end fine-tuning pipeline for LLM agents and embedding models with automat
 - **Synthetic Integration**: Generates synthetic data via existing `cogniverse-synthetic` service with **mandatory** human approval
 - **Router Adapters**: Trains the GLiClass router classifiers (`OrchestrationConfig(model_type="classifier")`)
 - **LoRA Training**: Parameter-efficient fine-tuning with PEFT/LoRA adapters
-- **Modal GPU**: Cloud GPU training on Modal (T4, A10G, A100, H100)
+- **Modal GPU**: Cloud GPU training on Modal (T4, A10, A100, H100)
 - **Multiple Formats**: Alpaca, ShareGPT, ChatML for LLM, triplet loss for embeddings
 
 ## Quick Start
