@@ -2729,7 +2729,8 @@ repeat deletes the rest.
 
 `WikiManager.delete_page(doc_id)` deletes one page and rebuilds the index from
 the pages left. When Vespa lists those from part of its documents it raises and
-leaves the index as it was; a repeat rebuilds it.
+leaves the index as it was; a repeat rebuilds it. The index and `lint` read
+every page of the wiki, 500 at a time in `doc_id` order.
 
 `GraphManager.delete_mentions_of(source_doc_id)` removes the source's mentions
 from every node and deletes each node left with none, returning

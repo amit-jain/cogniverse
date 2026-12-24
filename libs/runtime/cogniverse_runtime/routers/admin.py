@@ -2502,7 +2502,20 @@ async def restore_memory(tenant_id: str, memory_id: str) -> RestoreMemoryRespons
     """clear the archived flag on a soft-deleted memory."""
     tenant_id = canonical_tenant_or_400(tenant_id)
     source_mm = (await _pin_service_for(tenant_id))._mm  # reuse the lazy-init path
-    ok = await asyncio.to_thread(source_mm.restore_archived_memory, memory_id)
+    try:
+        ok = await asyncio.to_thread(source_mm.restore_archived_memory, memory_id)
+    except TenantDeletedError:
+        raise
+    except Exception as exc:
+        raise failure_response(
+            502,
+            "memory_restore_failed",
+            f"Memory {memory_id} of tenant '{tenant_id}' could not be restored; "
+            "the runtime log names the cause.",
+            exc,
+            tenant_id=tenant_id,
+            memory_id=memory_id,
+        ) from exc
     if not ok:
         raise HTTPException(
             404,

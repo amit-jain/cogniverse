@@ -37,6 +37,7 @@ _MAX_CAS_ATTEMPTS = 6
 # Seconds Vespa gets to enumerate a tenant's pages, a query with no rank
 # profile to declare a budget.
 _LIST_PAGES_TIMEOUT_S = 10.0
+_LIST_PAGE_SIZE = 500
 
 # Serialize a topic's read-merge-write per (tenant, doc_id). Two concurrent
 # save_session calls for the same tenant+entity would otherwise both read the
@@ -576,11 +577,10 @@ class WikiManager:
             )
             return old_content + _CONTENT_SEPARATOR + new_content
 
-    def _list_pages(
-        self, top_k: int = 500, *, whole: bool = False
-    ) -> List[Dict[str, Any]]:
-        """All wiki pages for this tenant, as field dicts. With ``whole``, an
-        answer from part of the documents raises.
+    def _list_pages(self, *, whole: bool = False) -> List[Dict[str, Any]]:
+        """All wiki pages for this tenant, as field dicts in ``doc_id`` order,
+        read ``_LIST_PAGE_SIZE`` at a time. With ``whole``, an answer from
+        part of the documents raises.
 
         Unranked filtered query — enumeration must not depend on a query
         encoder or ranking profile (the previous ranked semantic search
@@ -596,32 +596,39 @@ class WikiManager:
             if not backend.schema_exists(_WIKI_BASE_SCHEMA, tenant_id=self._tenant_id):
                 return []
             endpoint = f"{backend._url}:{backend._port}"
-        body = {
-            "yql": (
-                f"select * from {self._schema_name} "
-                f"where tenant_id contains {yql_quote(self._tenant_id)}"
-            ),
-            "hits": top_k,
-            # The default query profile caps hits at 400; raise the native
-            # limits per request so a large wiki enumerates fully.
-            "maxHits": top_k,
-            "maxOffset": top_k,
-            "ranking": "unranked",
-            "model.restrict": self._schema_name,
-        }
-        resp = vespa_search_post(
-            endpoint,
-            body,
-            timeout_s=_LIST_PAGES_TIMEOUT_S,
-            correlation_id=f"wiki_manager:{self._tenant_id}",
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Wiki page enumeration failed ({resp.status_code}): {resp.text[:200]}"
+        pages: List[Dict[str, Any]] = []
+        while True:
+            offset = len(pages)
+            body = {
+                "yql": (
+                    f"select * from {self._schema_name} "
+                    f"where tenant_id contains {yql_quote(self._tenant_id)} "
+                    "order by doc_id"
+                ),
+                "hits": _LIST_PAGE_SIZE,
+                "offset": offset,
+                # The default query profile caps hits at 400 and offsets at
+                # 1000; raise both per request so a large wiki lists fully.
+                "maxHits": _LIST_PAGE_SIZE,
+                "maxOffset": offset + _LIST_PAGE_SIZE,
+                "ranking": "unranked",
+                "model.restrict": self._schema_name,
+            }
+            resp = vespa_search_post(
+                endpoint,
+                body,
+                timeout_s=_LIST_PAGES_TIMEOUT_S,
+                correlation_id=f"wiki_manager:{self._tenant_id}",
             )
-        return [
-            c.get("fields", {}) for c in vespa_search_children(resp.json(), whole=whole)
-        ]
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Wiki page enumeration failed ({resp.status_code}): "
+                    f"{resp.text[:200]}"
+                )
+            hits = vespa_search_children(resp.json(), whole=whole)
+            pages += [hit.get("fields", {}) for hit in hits]
+            if len(hits) < _LIST_PAGE_SIZE:
+                return pages
 
     def _rebuild_index(self, *, whole: bool = False) -> None:
         """Query all wiki pages for this tenant and rebuild the index document.

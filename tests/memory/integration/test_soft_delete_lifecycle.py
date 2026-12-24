@@ -19,11 +19,13 @@ This test verifies, against real Vespa:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from cogniverse_core.factories.backend_factory import BackendFactory
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.memory.schema import (
     KnowledgeSchema,
@@ -34,9 +36,12 @@ from cogniverse_core.memory.schema import (
 )
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
-from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.config.unified_config import BackendConfig, SystemConfig
+from cogniverse_vespa.backend import VespaBackend
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
+from tests.utils.vespa_test_helpers import make_config_manager
 
 pytestmark = pytest.mark.integration
 
@@ -116,6 +121,58 @@ def _seed_aged(mm, content: str, age_days: float) -> str:
     )
 
 
+@contextmanager
+def _store_refusing(mm, vespa, monkeypatch, refused_method: str, refused_path: str):
+    """The manager's memory store over a Vespa that answers 503 to one kind of
+    request and forwards the rest."""
+
+    def refuse(method, path, body):
+        if method == refused_method and path.startswith(refused_path):
+            return 503, {"message": "store is down"}
+        return None
+
+    with InterceptFaultProxy(f"http://localhost:{vespa['http_port']}", refuse) as proxy:
+        backend = BackendFactory.create_backend_with_dependencies(
+            backend_class=VespaBackend,
+            backend_config=BackendConfig(
+                backend_type="vespa",
+                url="http://localhost",
+                port=proxy.port,
+                tenant_id=TENANT,
+            ),
+            config_manager=make_config_manager(vespa),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            backend_init_config={"config_port": vespa["config_port"]},
+        )
+        try:
+            with monkeypatch.context() as patched:
+                patched.setattr(
+                    mm.memory.vector_store, "_resolve_backend", lambda: backend
+                )
+                yield
+        finally:
+            backend.close()
+
+
+def test_an_update_the_store_refuses_raises_and_keeps_the_old_text(
+    lifecycle_mm, shared_memory_vespa, monkeypatch
+):
+    mm = lifecycle_mm
+    mid = _seed_aged(mm, "the pump runs at noon", age_days=0)
+    store = mm.memory.vector_store
+    change = {"data": "the pump runs at dusk"}
+
+    with _store_refusing(mm, shared_memory_vespa, monkeypatch, "PUT", "/document/v1/"):
+        with pytest.raises(
+            RuntimeError, match=f"^the backend did not store memory {mid}$"
+        ):
+            store.update(vector_id=mid, vector=None, payload=change)
+    assert mm.memory.get(mid)["memory"] == "the pump runs at noon"
+
+    store.update(vector_id=mid, vector=None, payload=change)
+    assert mm.memory.get(mid)["memory"] == "the pump runs at dusk"
+
+
 class TestSoftDeleteCycle:
     def test_past_ttl_under_2x_archives_not_deletes(self, lifecycle_mm):
         mm = lifecycle_mm
@@ -189,6 +246,42 @@ class TestSoftDeleteCycle:
         meta = restored.get("metadata") or {}
         assert "archived" not in meta or meta.get("archived") is not True
         assert "archived_at" not in meta
+
+    def test_restore_finds_a_memory_older_than_one_default_page(self, lifecycle_mm):
+        """mem0 returns the newest 100 rows unless told otherwise; an archived
+        memory with 105 newer ones is still restored."""
+        mm = lifecycle_mm
+        mid = _seed_aged(mm, "archived long before the others", age_days=1.5)
+        mm.cleanup_with_schema(_registry_with_short_ttl())
+        assert mm._read_metadata(mm.memory.get(mid))["archived"] is True
+        for i in range(105):
+            _seed_aged(mm, f"newer note {i}", age_days=0)
+
+        assert mm.restore_archived_memory(mid) is True
+        assert "archived" not in mm._read_metadata(mm.memory.get(mid))
+
+    @pytest.mark.parametrize(
+        "failing", [("POST", "/search/"), ("PUT", "/document/v1/")]
+    )
+    def test_restore_raises_when_the_store_fails(
+        self, lifecycle_mm, shared_memory_vespa, monkeypatch, failing
+    ):
+        """A store that cannot be read or written is not a memory that does not
+        exist: restore raises, the memory stays archived, a repeat restores it."""
+        mm = lifecycle_mm
+        mid = _seed_aged(mm, f"archived before the {failing[0]} outage", age_days=1.5)
+        mm.cleanup_with_schema(_registry_with_short_ttl())
+        assert mm._read_metadata(mm.memory.get(mid))["archived"] is True
+
+        with _store_refusing(mm, shared_memory_vespa, monkeypatch, *failing):
+            with pytest.raises(RuntimeError) as raised:
+                mm.restore_archived_memory(mid)
+        assert str(raised.value).startswith(
+            f"Failed to restore memory {mid} for tenant {TENANT}"
+        )
+        assert mm._read_metadata(mm.memory.get(mid))["archived"] is True
+
+        assert mm.restore_archived_memory(mid) is True
 
     def test_restore_unknown_memory_returns_false(self, lifecycle_mm):
         assert lifecycle_mm.restore_archived_memory("no-such-id") is False
@@ -268,8 +361,8 @@ class _ArchiveSpyMemory:
         self.vector_store = _ArchiveSpyVectorStore()
         self.reembedding_update_calls: list[str] = []
 
-    def get_all(self, user_id=None):
-        return {"results": list(self._rows)}
+    def get_all(self, user_id=None, limit=100):
+        return {"results": self._rows[:limit]}
 
     def get(self, memory_id):
         return next((row for row in self._rows if row["id"] == memory_id), None)

@@ -167,6 +167,31 @@ def test_drop_session_deletes_only_matching_session_kind(session_env):
     assert permanent_id in surviving, "permanent kind must survive drop_session"
 
 
+def test_drop_session_reaches_rows_past_one_default_page(session_env):
+    """mem0 returns the newest 100 rows unless told otherwise; a session of
+    105 is dropped whole and its neighbour stays."""
+    mm, registry = session_env
+
+    def write(session, text):
+        return mm.add_memory(
+            content=text,
+            tenant_id=TENANT,
+            agent_name=AGENT,
+            metadata={"kind": SESSION_KIND, "session_id": session},
+            infer=False,
+        )
+
+    neighbour = write("s_neighbour", "note of the session next door")
+    rows = {write("s_long", f"long session note {i}") for i in range(105)}
+    assert len(rows) == 105
+
+    assert mm.drop_session("s_long", registry) == {SESSION_KIND: 105}
+
+    everything = mm.memory.get_all(user_id=mm._storage_tenant_id, limit=None)
+    left = {row["id"] for row in everything["results"]}
+    assert left & {neighbour, *rows} == {neighbour}
+
+
 def test_drop_session_empty_id_raises(session_env):
     mm, registry = session_env
     with pytest.raises(ValueError, match="non-empty session_id"):

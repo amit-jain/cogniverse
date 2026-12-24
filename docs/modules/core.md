@@ -1422,6 +1422,7 @@ memory = Mem0MemoryManager(tenant_id="acme")
 # BackendRegistry per operation, leased for the operation's duration. The same
 # resolver goes into Mem0's vector_store config as `backend_resolver`, so
 # BackendVectorStore resolves and leases per insert/search/get/update/list.
+# An update the backend did not store raises.
 
 # Initialize with required parameters
 from cogniverse_core.memory.schema import build_default_registry

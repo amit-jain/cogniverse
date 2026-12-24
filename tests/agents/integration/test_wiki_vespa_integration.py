@@ -1034,3 +1034,73 @@ def test_a_page_delete_never_rewrites_the_index_from_a_partial_listing(
             assert set(index().split("\n")) == listing("lighthouse", "pilot")
         finally:
             backend.close()
+
+
+@pytest.mark.integration
+def test_the_index_and_lint_cover_a_wiki_larger_than_one_listing_page(shared_vespa):
+    """Pages are listed 500 at a time; the index and lint of a wiki of 1,003
+    topics hold every one of them."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+
+    from cogniverse_core.factories.backend_factory import BackendFactory
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_foundation.config.unified_config import BackendConfig
+    from cogniverse_vespa.backend import VespaBackend
+
+    tenant = f"wikibig{os.urandom(3).hex()}:main"
+    config_manager = make_config_manager(shared_vespa)
+    schema = deploy_tenant_schema(
+        shared_vespa,
+        tenant_id=tenant,
+        base_schema_name="wiki_pages",
+        config_manager=config_manager,
+    )
+    port = shared_vespa["http_port"]
+    assert _wait_for_schema_ready(port, schema, timeout=120)
+    safe = tenant.replace(":", "_")
+    documents = f"http://localhost:{port}/document/v1/wiki_content/{schema}/docid"
+
+    def feed(number: int) -> None:
+        slug = f"topic_{number:04d}"
+        requests.post(
+            f"{documents}/wiki_topic_{safe}_{slug}",
+            json={
+                "fields": {
+                    "doc_id": f"wiki_topic_{safe}_{slug}",
+                    "tenant_id": tenant,
+                    "page_type": "topic",
+                    "title": f"Topic {number:04d}",
+                    "slug": slug,
+                    "content": f"notes {number:04d}",
+                }
+            },
+            timeout=30,
+        ).raise_for_status()
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(feed, range(1003)))
+
+    backend = BackendFactory.create_backend_with_dependencies(
+        backend_class=VespaBackend,
+        backend_config=BackendConfig(
+            backend_type="vespa", url="http://localhost", port=port, tenant_id=tenant
+        ),
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        backend_init_config={"config_port": shared_vespa["config_port"]},
+    )
+    manager = WikiManager(
+        backend_resolver=lambda: backend, tenant_id=tenant, schema_name=schema
+    )
+    try:
+        assert manager.lint()["total_pages"] == 1003
+        manager._rebuild_index()
+        index = requests.get(f"{documents}/wiki_index_{safe}", timeout=10).json()
+        assert sorted(
+            line
+            for line in index["fields"]["content"].split("\n")
+            if line.startswith("- ")
+        ) == [f"- **Topic {n:04d}**: notes {n:04d}" for n in range(1003)]
+    finally:
+        backend.close()
