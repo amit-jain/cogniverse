@@ -182,8 +182,14 @@ class BodyBoundedLM(dspy.LM):
     def _within_deadline(self, kwargs: dict[str, Any]) -> None:
         """Refuse a request once its caller's deadline is spent. An
         OpenAI-compatible request goes through the client that sends it with
-        the time left at that moment as its timeout."""
+        the time left at that moment as its timeout.
+
+        A streamed request is sent by an async client on the stream's event
+        loop, which the shared sync client cannot serve; its caller holds it
+        to the deadline by cancelling the stream."""
         deadline = self._refuse_past_deadline()
+        if dspy.settings.send_stream is not None:
+            return
         api_base = self.kwargs.get("api_base")
         if deadline is None or not api_base or not self.model.startswith("openai/"):
             return

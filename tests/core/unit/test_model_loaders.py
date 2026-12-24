@@ -1932,6 +1932,142 @@ def _gliclass_answer(adapter_id=None, predictions=None, model=GLICLASS_MODEL):
     )
 
 
+def _serve_gliclass_dropping(dropped):
+    """A keep-alive router service that reads request ``n`` and closes its
+    connection without a reply when ``dropped(n)``, else answers each text
+    with the number in it. Returns the server, its url and the texts of every
+    request it read."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    read = []
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with lock:
+                number = len(read)
+                read.append(body["queries"])
+            if dropped(number):
+                self.close_connection = True
+                return
+            reply = _gliclass_answer(
+                predictions=[
+                    {"video": float(text), "image": 0.0} for text in body["queries"]
+                ]
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}", read
+
+
+class TestARouterConnectionClosedWhileIdle:
+    """The service closes a kept-alive connection as the next request goes
+    out on it: that request was never answered, and is sent once more."""
+
+    def test_the_request_is_sent_again_and_answered(self):
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        server, url, read = _serve_gliclass_dropping(lambda number: number == 1)
+        try:
+            client = RemoteGliclassClient(url, GLICLASS_MODEL)
+            answers = [
+                client.classify([text], "Which collection?", ROUTER_LABELS)
+                for text in ("1", "2")
+            ]
+        finally:
+            server.shutdown()
+
+        assert read == [["1"], ["2"], ["2"]]
+        assert answers == [
+            [{"video": 1.0, "image": 0.0}],
+            [{"video": 2.0, "image": 0.0}],
+        ]
+
+    def test_a_service_that_keeps_closing_raises_after_the_second_request(self):
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        server, url, read = _serve_gliclass_dropping(lambda number: True)
+        try:
+            with pytest.raises(requests.ConnectionError):
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    ["1"], "Which collection?", ROUTER_LABELS
+                )
+        finally:
+            server.shutdown()
+
+        assert read == [["1"], ["1"]]
+
+    def test_a_request_that_timed_out_is_not_sent_again(self):
+        import threading
+
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        release = threading.Event()
+        server, url, read = _serve_gliclass_dropping(lambda number: release.wait(10))
+        try:
+            with pytest.raises(requests.ReadTimeout):
+                RemoteGliclassClient(url, GLICLASS_MODEL, timeout=0.3).classify(
+                    ["1"], "Which collection?", ROUTER_LABELS
+                )
+        finally:
+            release.set()
+            server.shutdown()
+
+        assert read == [["1"]]
+
+    def test_requests_dropped_together_each_get_their_own_answer(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        count = 8
+        together = threading.Barrier(count)
+
+        def dropped(number):
+            if number >= count:
+                return False
+            together.wait(timeout=20)
+            return True
+
+        server, url, read = _serve_gliclass_dropping(dropped)
+        texts = [str(number) for number in range(count)]
+        try:
+            client = RemoteGliclassClient(url, GLICLASS_MODEL)
+            with ThreadPoolExecutor(count) as pool:
+                answers = list(
+                    pool.map(
+                        lambda text: client.classify(
+                            [text], "Which collection?", ROUTER_LABELS
+                        ),
+                        texts,
+                    )
+                )
+        finally:
+            server.shutdown()
+
+        assert answers == [[{"video": float(text), "image": 0.0}] for text in texts]
+        assert sorted(read) == sorted([[text] for text in texts] * 2)
+
+
 class TestRemoteGliclassClientHTTPContract:
     """Exercise RemoteGliclassClient against a real sidecar-shaped HTTP server."""
 

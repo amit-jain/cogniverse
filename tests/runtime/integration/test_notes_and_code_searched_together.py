@@ -1701,6 +1701,8 @@ async def test_concurrent_several_step_queries_each_get_their_own_plan(stack):
     queries = [PORT_COMPARISON, HEAP_COMPARISON] * per_query
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        # Equal requests would share one call; all eight have to be made.
+        lm.response_cache_enabled = False
         replies = await asyncio.gather(
             *(dispatcher._execute_gateway_task(query, {}, BOTH) for query in queries)
         )
@@ -2275,6 +2277,8 @@ async def test_concurrent_written_answers_each_cite_their_own_hits(stack):
     queries = [PORT_COMPARISON, HEAP_COMPARISON] * per_query
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        # Equal requests would share one call; all eight have to be made.
+        lm.response_cache_enabled = False
         replies = await asyncio.gather(
             *(dispatcher._execute_gateway_task(query, {}, BOTH) for query in queries)
         )
