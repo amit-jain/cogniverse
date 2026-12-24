@@ -40,6 +40,55 @@ class ReviewedBatchIncompleteError(RuntimeError):
         self.total = total
 
 
+def overlay_applied_items(
+    batch: ApprovalBatch, applied_items: List[ReviewItem]
+) -> None:
+    """Put the items just persisted into a read of their batch that Phoenix may
+    have served before indexing them."""
+    for applied_item in applied_items:
+        original_item_id = applied_item.metadata.get("original_item_id")
+        if original_item_id is not None:
+            if (
+                not isinstance(original_item_id, str)
+                or not original_item_id
+                or original_item_id == applied_item.item_id
+            ):
+                raise RuntimeError(
+                    "Invalid approval item lineage: "
+                    f"item={applied_item.item_id} "
+                    f"original_item_id={original_item_id!r} "
+                    f"status={applied_item.status.value}"
+                )
+
+            original = next(
+                (
+                    candidate
+                    for candidate in batch.items
+                    if candidate.item_id == original_item_id
+                ),
+                None,
+            )
+            if original is None:
+                raise RuntimeError(
+                    "Approval item lineage references an unknown original: "
+                    f"batch={batch.batch_id} item={applied_item.item_id} "
+                    f"original_item_id={original_item_id}"
+                )
+            original.status = ApprovalStatus.REJECTED
+        elif applied_item.status is ApprovalStatus.REGENERATED:
+            raise RuntimeError(
+                "Regenerated approval item is missing its original item: "
+                f"batch={batch.batch_id} item={applied_item.item_id}"
+            )
+
+        for index, candidate in enumerate(batch.items):
+            if candidate.item_id == applied_item.item_id:
+                batch.items[index] = applied_item
+                break
+        else:
+            batch.items.append(applied_item)
+
+
 class HumanApprovalAgent:
     """
     Generic human-in-the-loop approval agent
@@ -244,8 +293,12 @@ class HumanApprovalAgent:
         await self.storage.save_batch(batch)
         # Approval annotates each item's span, so wait for the backend to
         # serve the saved batch first.
-        if await self.storage.get_batch(batch.batch_id) is None:
+        saved = await self.storage.get_batch(batch.batch_id)
+        if saved is None:
             raise ReviewedBatchIncompleteError(batch.batch_id, [], len(batch.items))
+        span_ids = {item.item_id: item.span_id for item in saved.items}
+        for item in batch.items:
+            item.span_id = span_ids.get(item.item_id)
         for index, item in enumerate(list(batch.items)):
             try:
                 batch.items[index] = await persist_approved(
@@ -343,8 +396,12 @@ class HumanApprovalAgent:
         return batch
 
     async def apply_decision(
-        self, batch_id: str, decision: ReviewDecision
-    ) -> Optional[ReviewItem]:
+        self,
+        batch_id: str,
+        decision: ReviewDecision,
+        *,
+        batch: Optional[ApprovalBatch] = None,
+    ) -> ReviewItem:
         """
         Apply human decision to a review item
 
@@ -354,22 +411,65 @@ class HumanApprovalAgent:
         Args:
             batch_id: Batch containing the item
             decision: Human decision with feedback
+            batch: The batch as the caller just read it from this storage; read
+                here when omitted. Its items take the outcome of the decision.
 
         Returns:
             Updated ReviewItem (or regenerated item if rejected)
         """
-        logger.info(
-            f"Applying decision for {decision.item_id} in batch {batch_id}: "
-            f"{'APPROVED' if decision.approved else 'REJECTED'}"
-        )
+        if batch is None:
+            batch = await self._read_batch(batch_id)
+        elif batch.batch_id != batch_id:
+            raise ValueError(f"Decision on batch {batch_id} given {batch.batch_id}")
+        return await self._decide(batch, decision)
 
-        # Get batch and item
+    async def apply_decisions(
+        self, batch_id: str, decisions: List[ReviewDecision]
+    ) -> List[ReviewItem]:
+        """Apply ``decisions`` in order and return the item each one left.
+
+        One read of the batch serves them all: Redis, not that read, decides
+        whether an item was already decided. The batch is read again only for
+        an item the read does not hold, such as a replacement another reviewer
+        caused since. A failure raises with a note naming the decisions
+        applied before it, which stay applied.
+        """
+        batch: Optional[ApprovalBatch] = None
+        applied: List[ReviewItem] = []
+        try:
+            for decision in decisions:
+                if batch is None or all(
+                    item.item_id != decision.item_id for item in batch.items
+                ):
+                    batch = await self._read_batch(batch_id)
+                applied.append(await self._decide(batch, decision))
+        except Exception as exc:
+            decided = ", ".join(
+                decision.item_id for decision in decisions[: len(applied)]
+            )
+            exc.add_note(
+                f"Applied {len(applied)} of {len(decisions)} decisions to batch "
+                f"{batch_id}: {decided or 'none'}"
+            )
+            raise
+        return applied
+
+    async def _read_batch(self, batch_id: str) -> ApprovalBatch:
         if not self.storage:
-            raise ValueError("Storage required for apply_decision")
-
+            raise ValueError("Storage required to apply a decision")
         batch = await self.storage.get_batch(batch_id)
         if not batch:
             raise ValueError(f"Batch {batch_id} not found")
+        return batch
+
+    async def _decide(
+        self, batch: ApprovalBatch, decision: ReviewDecision
+    ) -> ReviewItem:
+        """Persist ``decision`` on its item of ``batch``."""
+        logger.info(
+            f"Applying decision for {decision.item_id} in batch {batch.batch_id}: "
+            f"{'APPROVED' if decision.approved else 'REJECTED'}"
+        )
 
         from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl
 
@@ -388,7 +488,9 @@ class HumanApprovalAgent:
 
         item = next((i for i in batch.items if i.item_id == decision.item_id), None)
         if not item:
-            raise ValueError(f"Item {decision.item_id} not found in batch {batch_id}")
+            raise ValueError(
+                f"Item {decision.item_id} not found in batch {batch.batch_id}"
+            )
 
         if isinstance(self.storage, ApprovalStorageImpl):
             await self.storage.select_review_decision(
@@ -470,26 +572,16 @@ class HumanApprovalAgent:
                         "corrections": dict(decision.corrections),
                         "timestamp": decision.timestamp.isoformat(),
                     }
-                    await self.storage.replace_item(batch.batch_id, item, regenerated)
-                    persisted_batch = await self.storage.get_batch(batch.batch_id)
-                    if persisted_batch is None:
+                    regenerated = await self.storage.replace_item(
+                        batch.batch_id, item, regenerated
+                    )
+                    if regenerated.status is not ApprovalStatus.REGENERATED:
                         raise RuntimeError(
-                            "Replacement batch disappeared after persistence: "
-                            f"batch={batch.batch_id} original={item.item_id}"
+                            f"Replacement {regenerated.item_id} of item "
+                            f"{item.item_id} in batch {batch.batch_id} is already "
+                            f"{regenerated.status.value}"
                         )
-                    canonical_replacements = [
-                        candidate
-                        for candidate in persisted_batch.items
-                        if candidate.status is ApprovalStatus.REGENERATED
-                        and candidate.metadata.get("original_item_id") == item.item_id
-                    ]
-                    if len(canonical_replacements) != 1:
-                        raise RuntimeError(
-                            "Expected one canonical replacement after persistence: "
-                            f"batch={batch.batch_id} original={item.item_id} "
-                            f"count={len(canonical_replacements)}"
-                        )
-                    regenerated = canonical_replacements[0]
+                    self._add_replacement(batch, item, regenerated)
                     logger.info(
                         f"Item {item.item_id} regenerated successfully as "
                         f"{regenerated.item_id}"
@@ -518,12 +610,13 @@ class HumanApprovalAgent:
                     "Review decision timestamp must include timezone information"
                 )
             if isinstance(self.storage, ApprovalStorageImpl):
-                span_id = await self.storage.get_item_span_id(
-                    item.item_id, batch_id=batch.batch_id
-                )
-                if span_id:
+                if not item.span_id:
+                    item.span_id = await self.storage.get_item_span_id(
+                        item.item_id, batch_id=batch.batch_id
+                    )
+                if item.span_id:
                     await self.storage.log_approval_decision(
-                        span_id=span_id,
+                        span_id=item.span_id,
                         item_id=item.item_id,
                         approved=False,
                         feedback=decision.feedback,
@@ -542,6 +635,30 @@ class HumanApprovalAgent:
             await self.storage.update_item(item, batch_id=batch.batch_id)
             return item
 
+    @staticmethod
+    def _add_replacement(
+        batch: ApprovalBatch, original: ReviewItem, replacement: ReviewItem
+    ) -> None:
+        """Reflect a persisted replacement in ``batch``, so a later decision
+        finds it there."""
+        for index, candidate in enumerate(batch.items):
+            if candidate.item_id != replacement.item_id:
+                continue
+            if candidate.metadata.get("original_item_id") != original.item_id:
+                raise ValueError(
+                    "Replacement item ID conflicts with existing item "
+                    f"{replacement.item_id!r} in batch {batch.batch_id!r}"
+                )
+            batch.items[index] = replacement
+            break
+        else:
+            batch.items.append(replacement)
+        original.status = ApprovalStatus.REJECTED
+        if original.reviewed_at is None:
+            original.reviewed_at = datetime.fromisoformat(
+                replacement.metadata["decision"]["timestamp"]
+            )
+
     async def apply_batch_decisions(
         self, batch_id: str, decisions: List[ReviewDecision]
     ) -> ApprovalBatch:
@@ -557,13 +674,13 @@ class HumanApprovalAgent:
         """
         logger.info(f"Applying {len(decisions)} decisions to batch {batch_id}")
 
-        for decision in decisions:
-            await self.apply_decision(batch_id, decision)
+        applied_items = await self.apply_decisions(batch_id, decisions)
 
         # Return updated batch
         if self.storage:
             batch = await self.storage.get_batch(batch_id)
             if batch:
+                overlay_applied_items(batch, applied_items)
                 return batch
 
         raise ValueError(f"Failed to retrieve updated batch {batch_id}")

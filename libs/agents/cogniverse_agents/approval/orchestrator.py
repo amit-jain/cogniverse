@@ -9,7 +9,10 @@ import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from cogniverse_agents.approval.human_approval_agent import HumanApprovalAgent
+from cogniverse_agents.approval.human_approval_agent import (
+    HumanApprovalAgent,
+    overlay_applied_items,
+)
 from cogniverse_agents.workflow.state_machine import (
     WorkflowState,
     WorkflowStateMachine,
@@ -418,17 +421,9 @@ class DecisionOrchestrator:
             f"Applying {len(decisions)} approval decisions to workflow {self.workflow_id}"
         )
 
-        applied_items = []
-        for decision in decisions:
-            applied_item = await self.approval_agent.apply_decision(
-                batch.batch_id, decision
-            )
-            if applied_item is None:
-                raise RuntimeError(
-                    "Approval decision produced no persisted item: "
-                    f"batch={batch.batch_id} item={decision.item_id}"
-                )
-            applied_items.append(applied_item)
+        applied_items = await self.approval_agent.apply_decisions(
+            batch.batch_id, decisions
+        )
 
         # Phoenix span queries are eventually consistent even after a checked
         # export. Reload the latest visible batch, then overlay the exact items
@@ -447,48 +442,7 @@ class DecisionOrchestrator:
                 f"its initial tenant: initial={self.tenant_id} batch={batch_tenant}"
             )
         batch.context["tenant_id"] = batch_tenant
-        for applied_item in applied_items:
-            original_item_id = applied_item.metadata.get("original_item_id")
-            if original_item_id is not None:
-                if (
-                    not isinstance(original_item_id, str)
-                    or not original_item_id
-                    or original_item_id == applied_item.item_id
-                ):
-                    raise RuntimeError(
-                        "Invalid approval item lineage: "
-                        f"item={applied_item.item_id} "
-                        f"original_item_id={original_item_id!r} "
-                        f"status={applied_item.status.value}"
-                    )
-
-                original = next(
-                    (
-                        candidate
-                        for candidate in batch.items
-                        if candidate.item_id == original_item_id
-                    ),
-                    None,
-                )
-                if original is None:
-                    raise RuntimeError(
-                        "Approval item lineage references an unknown original: "
-                        f"batch={batch.batch_id} item={applied_item.item_id} "
-                        f"original_item_id={original_item_id}"
-                    )
-                original.status = ApprovalStatus.REJECTED
-            elif applied_item.status is ApprovalStatus.REGENERATED:
-                raise RuntimeError(
-                    "Regenerated approval item is missing its original item: "
-                    f"batch={batch.batch_id} item={applied_item.item_id}"
-                )
-
-            for index, candidate in enumerate(batch.items):
-                if candidate.item_id == applied_item.item_id:
-                    batch.items[index] = applied_item
-                    break
-            else:
-                batch.items.append(applied_item)
+        overlay_applied_items(batch, applied_items)
 
         # Update context
         pending_count = len(batch.pending_review)

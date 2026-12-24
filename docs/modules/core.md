@@ -1366,7 +1366,7 @@ batch.approval_rate     # (auto_approved + approved) / total
 | Type | Role |
 |---|---|
 | `ApprovalStatus` | `auto_approved` / `pending_review` / `approved` / `rejected` / `regenerated`; a regenerated replacement remains in `ApprovalBatch.pending_review` until a reviewer resolves it |
-| `ReviewItem` / `ReviewDecision` / `ApprovalBatch` | Dataclasses carrying domain-specific `data` + review outcome |
+| `ReviewItem` / `ReviewDecision` / `ApprovalBatch` | Dataclasses carrying domain-specific `data` + review outcome; `ReviewItem.span_id` is the telemetry span the store read the item from |
 | `ConfidenceExtractor` (ABC) | `extract(data) -> float` — domain-specific confidence scoring |
 | `FeedbackHandler` (ABC) | `process_rejection(item, decision) -> Optional[ReviewItem]` — regenerate on rejection |
 | `ApprovalStorage` (ABC) | `save_batch` / `get_batch` / `update_item` / `replace_item` / `get_pending_batches` — persistence backend |
