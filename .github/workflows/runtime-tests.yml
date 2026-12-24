@@ -33,6 +33,8 @@ on:
       - 'tests/e2e/test_batch_optimization_e2e.py'
       - 'tests/e2e/data/entity_extraction_ground_truth.json'
       - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
+      # test_video_and_photos_merged_by_score.py ingests this video.
+      - 'tests/system/resources/videos/v_-D1gdv_gQyw.mp4'
       # test_router_decision_catalog.py scans every library for routed call
       # sites; it and test_semantic_router_cache_threshold.py read the chart's
       # router config.
@@ -69,6 +71,8 @@ on:
       - 'tests/e2e/test_batch_optimization_e2e.py'
       - 'tests/e2e/data/entity_extraction_ground_truth.json'
       - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
+      # test_video_and_photos_merged_by_score.py ingests this video.
+      - 'tests/system/resources/videos/v_-D1gdv_gQyw.mp4'
       # test_router_decision_catalog.py scans every library for routed call
       # sites; it and test_semantic_router_cache_threshold.py read the chart's
       # router config.
