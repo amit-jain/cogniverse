@@ -2694,7 +2694,7 @@ class TestPromotionGateConfig:
         def store_down(*args, **kwargs):
             raise ConnectionError("config store unreachable")
 
-        monkeypatch.setattr(manager, "get_system_config", store_down)
+        monkeypatch.setattr(manager.store, "get_config", store_down)
 
         with pytest.raises(ConnectionError) as raised:
             _promotion_gate_from_config("acme:acme", manager)

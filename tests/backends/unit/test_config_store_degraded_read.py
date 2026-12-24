@@ -1,6 +1,7 @@
 """Config reads distinguish successful absence from backend degradation.
 
-Public config reads use Document v1 visits and propagate transport failures.
+Public config reads use Document v1 reads and visits and propagate transport
+failures.
 Query-backed maintenance operations still reject HTTP-200 soft timeouts with
 root errors or degraded coverage instead of reporting empty state.
 """
@@ -46,6 +47,9 @@ class _FakeVespaApp:
     def __init__(self, response):
         self._response = response
         self.url = "http://localhost:8080"
+
+    def get_document_v1_path(self, id, schema, namespace):
+        return f"/document/v1/{namespace}/{schema}/docid/{id}"
 
     def query(self, yql=None, **kwargs):
         return self._response
@@ -156,6 +160,18 @@ def _healthy_fields():
     return _healthy_hit_response().hits[0]["fields"]
 
 
+def _visit_only(payload):
+    """Answers a visit with ``payload``; no document is stored under any id, a
+    version counter included, so a latest read comes down to that visit."""
+
+    def get(url, params, timeout):
+        if url.endswith("/docid/"):
+            return _FakeVisitResponse(payload)
+        return _missing_response()
+
+    return get
+
+
 class _FakeClock:
     def __init__(self, start: float = 1000.0):
         self.current = start
@@ -168,15 +184,15 @@ class _FakeClock:
 
 
 def _expected_visit_failure_message(
-    attempts: int, elapsed: float, error: Exception
+    attempts: int, elapsed: float, error: Exception, *, operation: str = "visit"
 ) -> str:
     return (
-        "Failed to read Vespa config visit after "
+        f"Failed to read Vespa config {operation} after "
         f"{attempts} attempts over {elapsed:.3f}s: {type(error).__name__}: {error}"
     )
 
 
-def test_get_config_raises_on_visit_timeout(monkeypatch):
+def test_get_config_raises_on_document_timeout(monkeypatch):
     clock = _FakeClock()
     monkeypatch.setattr(
         config_store_module,
@@ -186,7 +202,7 @@ def test_get_config_raises_on_visit_timeout(monkeypatch):
     )
 
     attempts = config_store_module._CONFIG_STORE_READ_MAX_ATTEMPTS
-    failures = [requests.Timeout("visit timed out") for _ in range(attempts)]
+    failures = [requests.Timeout("read timed out") for _ in range(attempts)]
     calls = {"count": 0}
 
     def timeout(*_args, **_kwargs):
@@ -209,6 +225,7 @@ def test_get_config_raises_on_visit_timeout(monkeypatch):
             for attempt in range(1, attempts)
         ),
         failures[-1],
+        operation="document",
     )
 
 
@@ -217,7 +234,7 @@ def test_get_config_returns_none_on_clean_absence(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda *args, **kwargs: _FakeVisitResponse(_visit_payload()),
+        _visit_only(_visit_payload()),
     )
     result = store.get_config("acme", ConfigScope.SYSTEM, "system", "poll_state")
     assert result is None
@@ -228,7 +245,7 @@ def test_get_config_returns_entry_on_healthy_hit(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda *args, **kwargs: _FakeVisitResponse(_visit_payload(_healthy_fields())),
+        _visit_only(_visit_payload(_healthy_fields())),
     )
     entry = store.get_config("acme", ConfigScope.SYSTEM, "system", "poll_state")
     assert isinstance(entry, ConfigEntry)
@@ -247,7 +264,7 @@ def test_get_config_rejects_obsolete_naive_timestamp(monkeypatch):
     monkeypatch.setattr(
         requests,
         "get",
-        lambda *args, **kwargs: _FakeVisitResponse(_visit_payload(fields)),
+        _visit_only(_visit_payload(fields)),
     )
     with pytest.raises(ValueError, match="created_at.*timezone"):
         store.get_config("acme", ConfigScope.SYSTEM, "system", "poll_state")
@@ -373,6 +390,7 @@ def test_latest_version_read_is_a_visit_and_asks_no_query(monkeypatch):
             "http://localhost:8080/document/v1/config_metadata/config_metadata/docid/",
             {
                 "wantedDocumentCount": 1000,
+                "concurrency": 4,
                 "selection": 'config_metadata.tenant_id == "acme" and '
                 'config_metadata.scope == "system" and '
                 'config_metadata.service == "system" and '

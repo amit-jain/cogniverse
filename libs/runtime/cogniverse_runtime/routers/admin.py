@@ -1350,7 +1350,8 @@ async def _resolve_outbound_queue():
 
     redis_url = ""
     if _config_manager is not None:
-        redis_url = _config_manager.get_system_config().redis_url
+        system_config = await asyncio.to_thread(_config_manager.get_system_config)
+        redis_url = system_config.redis_url
     if redis_url:
         from cogniverse_core.messaging_redis import get_redis_outbound_queue
 

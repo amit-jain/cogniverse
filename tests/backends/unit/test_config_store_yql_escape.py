@@ -58,6 +58,7 @@ def test_versioned_config_selection_is_escaped(monkeypatch):
         ),
         "params": {
             "wantedDocumentCount": 1000,
+            "concurrency": 4,
             "selection": (
                 'config_metadata.tenant_id == "acme:\\"quoted" and '
                 'config_metadata.scope == "schema" and '
@@ -95,6 +96,7 @@ def test_config_key_suffix_narrows_the_selection(monkeypatch):
     assert result == []
     assert captured["params"] == {
         "wantedDocumentCount": 1000,
+        "concurrency": 4,
         "selection": (
             'config_metadata.scope == "schema" and '
             'config_metadata.service == "schema_deployment_intents" and '

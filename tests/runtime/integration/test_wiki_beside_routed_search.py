@@ -865,14 +865,13 @@ async def test_a_config_store_outage_fails_the_call_before_any_search(stack):
 
     message = str(raised.value)
     assert message.startswith(
-        "Failed to read Vespa config visit after 5 attempts over "
+        "Failed to read Vespa config document after 5 attempts over "
     ), message
     assert (
         f"ConnectionError: HTTPConnectionPool(host='127.0.0.1', port={dead_port}): "
-        "Max retries exceeded with url: /document/v1/config_metadata/"
-        "config_metadata/docid/?wantedDocumentCount=1000&selection="
-        "config_metadata.tenant_id+%3D%3D+%22wikibeside%3Aalpha%22+and+"
-        "config_metadata.scope+%3D%3D+%22backend%22"
+        "Max retries exceeded with url: /document/v1/config_version_counter/"
+        "config_metadata/docid/wikibeside%3Aalpha%3Abackend%3Abackend%3A"
+        "backend_config "
     ) in message
     assert dispatcher.searches == []
 

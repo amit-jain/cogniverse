@@ -789,11 +789,12 @@ async def test_a_config_store_that_is_down_fails_the_read_naming_it(stack):
         await dispatcher._sources_beside("document", ALPHA, ("image",))
 
     assert re.fullmatch(
-        r"Failed to read Vespa config visit after 5 attempts over [0-9.]+s: "
+        r"Failed to read Vespa config document after 5 attempts over [0-9.]+s: "
         r"ConnectionError: HTTPConnectionPool\(host='localhost', "
         rf"port={DEAD_STORE_PORT}\): Max retries exceeded with url: "
-        r"/document/v1/config_metadata/config_metadata/docid/\?.*"
-        rf"{ALPHA.replace(':', '%3A')}.*Connection refused.*",
+        r"/document/v1/config_version_counter/config_metadata/docid/"
+        rf"{ALPHA.replace(':', '%3A')}%3Abackend%3Abackend%3Abackend_config "
+        r".*Connection refused.*",
         str(failure.value),
     ), str(failure.value)
 

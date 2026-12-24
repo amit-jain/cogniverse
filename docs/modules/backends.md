@@ -624,6 +624,7 @@ operations:
 | Method | Purpose |
 |--------|---------|
 | `search(query_dict)` | Tenant-scoped search (delegates to `VespaSearchBackend`) |
+| `prepare_search()` | Build what every tenant's search shares before one needs it: the search client and its connection pool, the system tenant's profiles and the shipped schemas' ranking strategies |
 | `count_sources(profile, tenant_id)` | Distinct sources the tenant holds in the profile's schema |
 | `ingest_documents(documents, schema_name)` | Batch ingest via a per-tenant `VespaPyClient` |
 | `put_document(document, schema_name, namespace=None, base_schema_name=None)` | Full-put a generic `cogniverse_sdk` `Document`, serialized through the base schema's declared `document_mapping` block; raises `ValueError` when the schema declares no mapping |
@@ -3022,7 +3023,15 @@ types the field as `string`, not a nested object:
 }
 ```
 
-Every reader — the visit-based `get_config`, `get_config_history`,
+`get_config` reads a config's latest version by document id: the version
+counter, then the version it names. It visits the config's stored versions only
+when that does not settle the latest: the config has no counter, as one never
+written has not, or the version the counter names is not stored, as between a
+writer's reservation and its write. Vespa applies a visit's selection to every
+document of the content cluster, so a visit takes longer as any tenant's content
+grows; visits read four buckets at a time (`concurrency`).
+
+Every reader — `get_config`, the visit-based `get_config_history`,
 `list_configs`, `list_all_configs`, `count_version_rows` and
 `prune_all_configs`, and the single-document `get_immutable_config` —
 shares one bounded retry/backoff helper over the Document v1 API, so a
@@ -3031,14 +3040,14 @@ backend that accepts a connection and never answers ends in
 per-attempt budget is 5s for a single document and for one bounded page,
 30s and 60s for the wider scans. Connection errors, timeouts, and 5xx responses retry;
 `404` or a genuinely empty visit returns `None` or an empty collection; other
-failures raise. A `get_immutable_config` answer without `fields` raises
+failures raise. A single-document answer without `fields` raises
 `ConfigStoreUnavailableError`; a visited document without `fields` raises
 `ValueError` naming its id, and `list_all_configs` and `get_stats` skip it
 with a warning as they skip any malformed row. A completed `set_config` is
 therefore immediately visible to those readers without sleeps or search-index
 convergence retries.
 
-A write takes its version from the key's version counter: one document per config under the `config_version_counter` namespace, which pruning never deletes. The writer reads the counter, moves it one version forward with a conditional update (`version == <read>`), and only then writes that version's document, so no two writers are handed the same version however long either stalls. A version document's absence cannot grant a version: pruning deletes old version documents, and Vespa applies a conditional put with `create` to a missing document without evaluating its condition. A missing counter is created, conditionally on its absence, at the latest stored version, read with the same visit `get_config` uses. A counter or version read the store does not answer raises `ConfigStoreUnavailableError`; nothing is written. Visits run in the `config_metadata` namespace and the prune query matches on `config_id`, which the counter does not carry, so no reader sees a counter. `delete_config` removes the counter after the versions, so a recreated key starts at version 1. The write's prune of old versions is the one step that queries; a listing Vespa answers degraded (`root.errors`, a `coverage.degraded` flag, or a hit without its `version`, which is how Vespa answers for a row another writer deleted between match and summary fill) raises `ConfigStoreUnavailableError` chained to `VespaQueryDegraded` (`cogniverse_vespa._vespa_factory`) inside it, and the prune deletes nothing until the next write.
+A write takes its version from the key's version counter: one document per config under the `config_version_counter` namespace, which pruning never deletes. The writer reads the counter, moves it one version forward with a conditional update (`version == <read>`), and only then writes that version's document, so no two writers are handed the same version however long either stalls. A version document's absence cannot grant a version: pruning deletes old version documents, and Vespa applies a conditional put with `create` to a missing document without evaluating its condition. A missing counter is created, conditionally on its absence, at the latest stored version, read by visiting the stored versions. A counter or version read the store does not answer raises `ConfigStoreUnavailableError`; nothing is written. Visits run in the `config_metadata` namespace and the prune query matches on `config_id`, which the counter does not carry, so no reader sees a counter. `delete_config` removes the counter after the versions, so a recreated key starts at version 1. The write's prune of old versions is the one step that queries; a listing Vespa answers degraded (`root.errors`, a `coverage.degraded` flag, or a hit without its `version`, which is how Vespa answers for a row another writer deleted between match and summary fill) raises `ConfigStoreUnavailableError` chained to `VespaQueryDegraded` (`cogniverse_vespa._vespa_factory`) inside it, and the prune deletes nothing until the next write.
 
 `compare_and_set_config(..., expected_version=n)` conditionally writes revision
 `n + 1` and returns `None` on contention. Its version checks and history retention

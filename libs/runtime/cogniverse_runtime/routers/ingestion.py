@@ -2359,7 +2359,7 @@ async def _write_backrefs_to_content(
     # BACKEND_URL + BACKEND_PORT env vars (also the historical
     # VESPA_URL / VESPA_ENDPOINT aliases) and stores the canonical
     # values on SystemConfig.backend_url + .backend_port.
-    sys_cfg = config_manager.get_system_config()
+    sys_cfg = await asyncio.to_thread(config_manager.get_system_config)
     bu = sys_cfg.backend_url
     bp = sys_cfg.backend_port
     if not (bu and bp):

@@ -313,7 +313,7 @@ def test_unavailable_system_profile_store_raises_and_can_retry(
                 with pytest.raises(ConfigStoreUnavailableError) as error:
                     config.get("backend")
                 assert f"port={port}" in str(error.value)
-                assert "Failed to read Vespa config visit" in str(error.value)
+                assert "Failed to read Vespa config document" in str(error.value)
             finally:
                 broken_store.close()
                 reader.store = store

@@ -1353,7 +1353,7 @@ async def test_profile_failures_leave_real_minio_and_redis_unchanged(
                 f"Upload profile configuration is unavailable for tenant "
                 f"'{tenant}'; retry."
             ),
-            "failure": "ValueError",
+            "failure": "ConfigStoreUnavailableError",
             "tenant_id": tenant,
         }
     }

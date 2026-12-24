@@ -70,7 +70,8 @@ async def _resolve_inbound_registry():
     """
     redis_url = ""
     if _config_manager is not None:
-        redis_url = _config_manager.get_system_config().redis_url
+        system_config = await asyncio.to_thread(_config_manager.get_system_config)
+        redis_url = system_config.redis_url
     return await resolve_inbound_queue_registry(redis_url)
 
 

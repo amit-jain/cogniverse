@@ -442,7 +442,7 @@ async def test_a_put_the_store_cannot_complete_answers_503_and_writes_nothing(
     ]
     assert unreadable_cause.startswith(
         "store_unavailable: ConfigStoreUnavailableError: Failed to read Vespa "
-        "config visit after 5 attempts over "
+        "config document after 5 attempts over "
     ), unreadable_cause
     assert refused_cause == "store_unavailable: VespaError: write refused"
     assert served_while_refusing.json() == {

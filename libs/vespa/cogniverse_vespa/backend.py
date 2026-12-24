@@ -896,6 +896,13 @@ class VespaBackend(Backend):
                 include_embeddings=include_embeddings,
             )
 
+    def prepare_search(self) -> None:
+        """Build what every tenant's search shares, before one needs it: the
+        search client with its connection pool, the system tenant's profiles
+        and each shipped schema's ranking strategies."""
+        self._require_open()
+        self._initialize_search_backend().ranking_strategies()
+
     def _initialize_search_backend(self) -> VespaSearchBackend:
         """Return the owned VespaSearchBackend, building it on first use.
 
