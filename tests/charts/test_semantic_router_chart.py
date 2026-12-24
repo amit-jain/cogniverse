@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from cogniverse_foundation.config.routed_lm import ROUTER_CACHE_CONTROL_HEADER
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -813,7 +814,7 @@ _EXACT_CACHE_PLUGIN = {
         "scope": "user",
         "request_controls": {
             "enabled": True,
-            "header": "x-vsr-cache-control",
+            "header": ROUTER_CACHE_CONTROL_HEADER,
             "allowed": ["max-age"],
         },
     },

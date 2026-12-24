@@ -386,6 +386,11 @@ def _annotate_completion(response, metadata: dict[str, Any]):
     return response.model_copy(update=metadata)
 
 
+# The request header the router's response cache takes its controls from
+# (``request_controls`` in charts/cogniverse/files/semantic-router/config.yaml).
+ROUTER_CACHE_CONTROL_HEADER = "x-vsr-cache-control"
+
+
 class RoutedLM(BodyBoundedLM):
     """A ``dspy.LM`` addressing the semantic router that names its failures.
 
@@ -526,6 +531,15 @@ class RoutedLM(BodyBoundedLM):
             and not isinstance(failure, UpstreamNotServing)
             and attempt < self.call_attempts
         )
+
+    def _fresh_reply_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The router caches replies too; this request asks for a new one."""
+        headers = {
+            **(self.kwargs.get("extra_headers") or {}),
+            **(kwargs.get("extra_headers") or {}),
+            ROUTER_CACHE_CONTROL_HEADER: "max-age=0",
+        }
+        return {**kwargs, "extra_headers": headers}
 
     def forward(self, prompt=None, messages=None, **kwargs):
         carrier = self._carrier(prompt, messages)
