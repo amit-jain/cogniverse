@@ -98,6 +98,8 @@ _SOURCE_COLLAPSE_OVERSAMPLE_MAX = 64
 _SOURCE_GROUPING_MAX_ROWS = 10000
 # Documents asked of each document/v1 visit response.
 VISIT_PAGE_DOCUMENTS = 16
+# Buckets a visit that only lists matching documents reads at a time.
+_LISTING_VISIT_CONCURRENCY = 4
 # Bytes of a visit response read off the stream at a time.
 _VISIT_READ_BYTES = 64 * 1024
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -2595,6 +2597,7 @@ class VespaSearchBackend(SearchBackend):
         params = {
             "selection": f"id.specific =~ {yql_quote(pattern)}",
             "fieldSet": "[id]",
+            "concurrency": _LISTING_VISIT_CONCURRENCY,
         }
         for document in self._visit_documents(schema, params, None):
             yield document["id"].rsplit("::", 1)[-1]
@@ -2619,6 +2622,7 @@ class VespaSearchBackend(SearchBackend):
         params = {
             "selection": f"{schema}.{field_name} =~ {yql_quote(pattern)}",
             "fieldSet": f"{schema}:{','.join(fields)}",
+            "concurrency": _LISTING_VISIT_CONCURRENCY,
         }
         yield from self._visit_documents(schema, params, None, namespace=namespace)
 
