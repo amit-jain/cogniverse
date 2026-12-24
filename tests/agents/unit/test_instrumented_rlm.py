@@ -12,6 +12,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from dspy.primitives import LocalInterpreter
 
 from cogniverse_agents.inference import (
     InstrumentedRLM,
@@ -476,7 +477,10 @@ class TestFailedRunReportsItself:
 
         with pytest.raises(_RunFailed, match="^LM down$"):
             await asyncio.to_thread(
-                _failing_rlm(queue).forward, context="text", query="q"
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
             )
 
         assert _outline(queue.events) == [
@@ -497,7 +501,11 @@ class TestFailedRunReportsItself:
         queue = _EventLog()
 
         with pytest.raises(ValueError):
-            await asyncio.to_thread(_failing_rlm(queue).forward, query="q")
+            await asyncio.to_thread(
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                query="q",
+            )
 
         assert [(e.event_type, e.error_type) for e in queue.events] == [
             (EventType.ERROR, "ValueError")
@@ -509,7 +517,10 @@ class TestFailedRunReportsItself:
 
         with pytest.raises(_RunFailed, match="^LM down$"):
             await asyncio.to_thread(
-                _failing_rlm(queue).forward, context="text", query="q"
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
             )
 
         assert [event.event_type for event in queue.events] == [
@@ -531,7 +542,10 @@ class TestFailedRunReportsItself:
 
         with pytest.raises(RLMCancelledError):
             await asyncio.to_thread(
-                _failing_rlm(queue).forward, context="text", query="q"
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
             )
 
         assert [event.event_type for event in queue.events] == [EventType.STATUS]
@@ -552,7 +566,7 @@ class TestFailedRunReportsItself:
                 return fail(*args, **kwargs)
 
             rlm._execute_iteration = fail_together
-            rlm.forward(context="text", query="q")
+            rlm.forward(interpreter_factory=LocalInterpreter, context="text", query="q")
 
         results = await asyncio.gather(
             *(asyncio.to_thread(run, index) for index in range(8)),
