@@ -25,6 +25,7 @@ from cogniverse_cli.inference_endpoints import ResolvedInferenceEndpoint
 import tests.utils.hermetic_llm as hermetic_llm
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from tests.fixtures.inference import (
+    _STARTED_URLS_KEY,
     InferenceSessionResolver,
     publish_inference_endpoints,
 )
@@ -1340,15 +1341,22 @@ def test_lm_runtime_gate_fails_instead_of_skipping(monkeypatch):
     )
 
 
-def test_ingestion_configure_does_not_start_unrequested_services():
+def test_ingestion_configure_does_not_start_unrequested_services(monkeypatch):
+    started = '{"vllm_colpali": "http://127.0.0.1:34123"}'
+    monkeypatch.setenv("INFERENCE_SERVICE_URLS", started)
     configured: list[tuple[str, str]] = []
 
     class Config:
+        stash = pytest.Stash()
+
         def addinivalue_line(self, group, value):
             configured.append((group, value))
 
     configure_inference_plugin(Config())
 
+    assert len(Config.stash) == 1
+    assert Config.stash[_STARTED_URLS_KEY] == started
+    assert os.environ["INFERENCE_SERVICE_URLS"] == started
     assert configured == [
         (
             "markers",

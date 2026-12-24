@@ -392,7 +392,9 @@ class WikiManager:
     def delete_page(self, doc_id: str) -> None:
         """Delete a wiki document from Vespa by doc_id and rebuild the index.
 
-        Raises RuntimeError if the Vespa DELETE request fails.
+        Raises RuntimeError if the Vespa DELETE request fails, or if Vespa
+        lists the remaining pages from part of its documents: the index is
+        then left as it was and a repeat rebuilds it.
         """
         try:
             with leased_backend(self._resolve_backend) as backend:
@@ -404,7 +406,7 @@ class WikiManager:
         except Exception as exc:
             raise RuntimeError(f"Failed to delete wiki page {doc_id}: {exc}") from exc
 
-        self._rebuild_index()
+        self._rebuild_index(whole=True)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -574,8 +576,11 @@ class WikiManager:
             )
             return old_content + _CONTENT_SEPARATOR + new_content
 
-    def _list_pages(self, top_k: int = 500) -> List[Dict[str, Any]]:
-        """All wiki pages for this tenant, as field dicts.
+    def _list_pages(
+        self, top_k: int = 500, *, whole: bool = False
+    ) -> List[Dict[str, Any]]:
+        """All wiki pages for this tenant, as field dicts. With ``whole``, an
+        answer from part of the documents raises.
 
         Unranked filtered query — enumeration must not depend on a query
         encoder or ranking profile (the previous ranked semantic search
@@ -614,14 +619,17 @@ class WikiManager:
             raise RuntimeError(
                 f"Wiki page enumeration failed ({resp.status_code}): {resp.text[:200]}"
             )
-        return [c.get("fields", {}) for c in vespa_search_children(resp.json())]
+        return [
+            c.get("fields", {}) for c in vespa_search_children(resp.json(), whole=whole)
+        ]
 
-    def _rebuild_index(self) -> None:
-        """Query all wiki pages for this tenant and rebuild the index document."""
+    def _rebuild_index(self, *, whole: bool = False) -> None:
+        """Query all wiki pages for this tenant and rebuild the index document.
+        ``whole`` is :meth:`_list_pages`'s."""
         safe = self._tenant_id.replace(":", "_")
 
         index = WikiIndex(tenant_id=self._tenant_id)
-        for fields in self._list_pages():
+        for fields in self._list_pages(whole=whole):
             page_type = fields.get("page_type", "topic")
             if page_type == "index":
                 # The index document must not list itself.

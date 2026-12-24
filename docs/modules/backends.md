@@ -631,7 +631,7 @@ operations:
 | `conditional_update_document_fields(document_id, fields, *, condition, schema_name=None, namespace=None, create=False)` | Partial update of raw fields that lands only while `condition` holds; `False` on a 412 condition mismatch, raises on every other failure. `create=True` inserts a missing document |
 | `put_document_fields` / `get_document_fields` / `update_document_fields` / `delete_document_fields` | Namespace-aware raw-fields document CRUD (the primitives wiki/graph/ingestion use) |
 | `conditional_delete_document_fields(document_id, *, condition, schema_name=None, namespace=None)` | Delete that lands only while `condition` holds; `False` on a 412 (the condition no longer holds, or the document is already gone), raises on every other failure |
-| `iter_documents_matching(schema_name, field_name, pattern, fields, namespace)` | Document v1 visit yielding the id and `fields` of every document whose string field `field_name` holds a match of the regular expression `pattern`; a page that cannot be read in full raises |
+| `iter_documents_matching(schema_name, field_name, pattern, fields, namespace)` | Document v1 visit yielding the id and `fields` of every document whose string field `field_name` holds a match of the regular expression `pattern`; reads four buckets at a time (`concurrency`), and a page that cannot be read in full raises |
 | `feed(document, schema_name)` | Feed a single document |
 | `ingest_stream(documents, schema_name)` | Stream ingestion for large datasets |
 | `update_document(document_id, document, schema_name)` | Partial or full document update; raises on backend failure or id mismatch (False means the write was rejected, never that the backend was unreachable) |
@@ -1794,8 +1794,9 @@ leaving out tensor fields when `include_embeddings` is False.
 `delete_item_documents(schema_name, item_id)` deletes every document one
 ingested item is stored as in the tenant's schema — ids equal to `item_id` or
 beginning with it and an underscore, found with
-`VespaSearchBackend.iter_document_ids` — and returns the count. It deploys
-nothing; a failed visit or delete raises and a repeat deletes the rest.
+`VespaSearchBackend.iter_document_ids`, which visits the schema four buckets
+at a time (`concurrency`) — and returns the count. It deploys nothing; a failed
+visit or delete raises and a repeat deletes the rest.
 
 Search retries use the `RetryConfig` supplied to the constructor, including
 after `initialize()` is called. Reconstructed results retain the query content
