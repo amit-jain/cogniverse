@@ -153,6 +153,196 @@ def test_a_hit_carries_the_closeness_its_rank_profile_reports(reported_under):
     assert reported_under not in results[0].document.metadata
 
 
+@pytest.mark.parametrize("reported_under", ["matchfeatures", "summaryfeatures"])
+@pytest.mark.parametrize(
+    "feature",
+    [sb_module.EMBEDDING_CLOSENESS_FEATURE, sb_module.FLOAT_BINARY_SIMILARITY_FEATURE],
+)
+def test_a_hit_names_the_feature_its_similarity_was_reported_under(
+    feature, reported_under
+):
+    """Two rankings report a similarity on two scales, so a hit says which
+    feature measured its own; a hit whose rank profile reports neither names
+    none."""
+    backend = object.__new__(VespaSearchBackend)
+    body = _clean_body()
+    body["root"]["children"][0]["fields"][reported_under] = {
+        feature: 11.4,
+        "distance(field,embedding_binary)": 212.0,
+    }
+
+    results = backend._process_results(_response(body), "corr-measure", "video")
+
+    assert sb_module.SIMILARITY_FEATURES == (
+        "closeness(field,embedding)",
+        "float_binary_similarity",
+    )
+    assert [
+        (r.document.id, r.score, r.similarity, r.similarity_measure) for r in results
+    ] == [("doc1", 0.9, 11.4, feature), ("doc2", 0.8, None, None)]
+    assert [
+        (r.to_dict().get("similarity"), r.to_dict().get("similarity_measure"))
+        for r in results
+    ] == [(11.4, feature), (None, None)]
+
+
+def test_a_hit_reporting_two_similarities_is_refused():
+    """One similarity ranks a hit beside another search's; a rank profile
+    that reports both leaves no telling which."""
+    backend = object.__new__(VespaSearchBackend)
+    body = _clean_body()
+    body["root"]["children"][0]["fields"]["summaryfeatures"] = {
+        "closeness(field,embedding)": 0.6,
+        "float_binary_similarity": 11.4,
+    }
+
+    with pytest.raises(ValueError) as refused:
+        backend._process_results(_response(body), "corr-two", "video")
+
+    assert str(refused.value) == (
+        "Vespa hit reports several similarities: "
+        "['closeness(field,embedding)', 'float_binary_similarity']"
+    )
+
+
+def _shipped_rank_profiles() -> dict:
+    """Every shipped rank profile, by (schema, rank profile), with the
+    schema's fields."""
+    found = {}
+    for path in sorted(Path("configs/schemas").glob("*_schema.json")):
+        schema = json.loads(path.read_text())
+        fields = {field["name"]: field for field in schema["document"]["fields"]}
+        for profile in schema.get("rank_profiles", []):
+            found[(schema["name"], profile["name"])] = (profile, fields)
+    return found
+
+
+def _reported(profile: dict) -> list:
+    """The similarity features ``profile`` reports, as Vespa names them."""
+    listed = [*profile.get("summary_features", []), *profile.get("match_features", [])]
+    return sorted(
+        {name.replace(" ", "") for name in listed} & set(sb_module.SIMILARITY_FEATURES)
+    )
+
+
+FLOAT_BINARY_EXPRESSION = "sum(query(qt) * unpack_binary_representation, v)"
+
+
+def _last_phase(profile: dict) -> str:
+    return (
+        profile["second_phase"]["expression"]
+        if "second_phase" in profile
+        else profile.get("first_phase", "")
+    )
+
+
+def _ranks_by_float_binary(profile: dict) -> bool:
+    """True when ``profile`` orders its hits by the query's float vector
+    against the stored sign bits, written inline or as a function."""
+    functions = {f["name"]: f["expression"] for f in profile.get("functions", [])}
+    last = _last_phase(profile)
+    return functions.get(last, last) == FLOAT_BINARY_EXPRESSION
+
+
+def test_the_shipped_video_and_photo_rankings_by_float_binary_report_it():
+    """A video's score is compared with a photo's under this one name, so in
+    every video and photo schema it is the same expression over the same
+    vectors, reported by exactly the rankings that order their hits by it."""
+    feature = sb_module.FLOAT_BINARY_SIMILARITY_FEATURE
+    backend = json.loads(Path("configs/config.json").read_text())["backend"]
+    media_schemas = {
+        profile["schema_name"]
+        for profile in backend["profiles"].values()
+        if profile["type"] in ("video", "image")
+    }
+    shipped = _shipped_rank_profiles()
+    reporting = {
+        key: found
+        for key, found in shipped.items()
+        if feature in found[0].get("summary_features", [])
+    }
+
+    assert sorted(reporting) == sorted(
+        key
+        for key, (profile, _) in shipped.items()
+        if key[0] in media_schemas and _ranks_by_float_binary(profile)
+    )
+    defaults = [
+        backend["profiles"][backend["default_profiles"][source]["profile"]]
+        for source in ("video", "image")
+    ]
+    assert [
+        (profile["schema_name"], profile["default_ranking"]) in reporting
+        for profile in defaults
+    ] == [True, True]
+    for key, (profile, fields) in reporting.items():
+        functions = {f["name"]: f["expression"] for f in profile["functions"]}
+        inputs = {i["name"]: i["type"] for i in profile["inputs"]}
+        assert (
+            key,
+            _last_phase(profile),
+            functions[feature],
+            functions["unpack_binary_representation"],
+            inputs["query(qt)"],
+            fields["embedding_binary"]["type"],
+        ) == (
+            key,
+            feature,
+            FLOAT_BINARY_EXPRESSION,
+            "2*unpack_bits(attribute(embedding_binary)) - 1",
+            "tensor<float>(v[768])",
+            "tensor<int8>(v[96])",
+        )
+
+
+@pytest.mark.parametrize(
+    ("profile", "ranks_by_it"),
+    [
+        ({"first_phase": FLOAT_BINARY_EXPRESSION}, True),
+        (
+            {
+                "first_phase": "closeness(field, embedding_binary)",
+                "second_phase": {"expression": FLOAT_BINARY_EXPRESSION},
+            },
+            True,
+        ),
+        (
+            {
+                "first_phase": "float_binary_similarity",
+                "functions": [
+                    {
+                        "name": "float_binary_similarity",
+                        "expression": FLOAT_BINARY_EXPRESSION,
+                    }
+                ],
+            },
+            True,
+        ),
+        (
+            {
+                "first_phase": FLOAT_BINARY_EXPRESSION,
+                "second_phase": {"expression": "nativeRank(title)"},
+            },
+            False,
+        ),
+        ({"first_phase": "closeness(field, embedding_binary)"}, False),
+        ({"inherits": "phased"}, False),
+    ],
+)
+def test_a_ranking_by_float_binary_is_told_from_its_last_phase(profile, ranks_by_it):
+    assert _ranks_by_float_binary(profile) is ranks_by_it
+
+
+def test_no_shipped_ranking_reports_two_similarities():
+    several = {
+        key: _reported(profile)
+        for key, (profile, _) in _shipped_rank_profiles().items()
+        if len(_reported(profile)) > 1
+    }
+
+    assert several == {}
+
+
 @pytest.mark.parametrize(
     ("query_type", "expected"),
     [

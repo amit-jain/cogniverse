@@ -718,6 +718,17 @@ tenant share one store read; a failed read raises `RegistryStorageError` to each
 caller and caches nothing. A failed background read is logged and the entry
 keeps answering until `max_staleness_s`, after which the next call raises.
 
+`reader.names(tenant_id) -> TenantSchemaNames` is the whole entry, on the same
+ages: a caller that asks about several schemas reads at most once. A schema
+another process deploys or deletes is in or out of it within
+`max_staleness_s`; one this process deploys or deletes, at once.
+`TenantSchemaNames` is a `frozenset` of the names whose `registered` attribute
+is the subset with a registry row; the rest are activations in flight, which
+Vespa does not serve yet. `reader.registered(tenant_id)` returns that subset.
+The runtime's `AgentDispatcher` holds one reader and answers a gateway
+request's served sources from `names` and a document, image or audio search's
+schemas from `registered`.
+
 ```python
 from cogniverse_core.registries.schema_registry import tenant_deployed_schema_names
 

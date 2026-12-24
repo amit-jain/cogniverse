@@ -13,7 +13,6 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -863,50 +862,57 @@ async def test_tenant_list_jobs_offloaded(monkeypatch):
     assert ticks >= 10, f"only {ticks} ticks — list_configs ran on the loop"
 
 
-def _media_backend(monkeypatch):
-    """Patch ``get_backend`` with a cold metadata-backend resolve: the
-    ConfigUtils ensure-chain plus the registry's schema load, both synchronous
-    Vespa reads. The tenant has no media schema, so the dispatch answers from
-    the resolved backend and stops."""
-    import cogniverse_runtime.admin.tenant_manager as tenant_manager
+def _dispatcher_on_a_slow_registry():
+    """A dispatcher whose config store takes 0.3 s to list a tenant's schema
+    registry rows, with the tenants it was asked for. The store holds no
+    rows: the tenant has no media schema, so the dispatch answers from that
+    read and stops."""
+    from cogniverse_core.registries.schema_registry import (
+        SCHEMA_REGISTRY_SERVICE,
+        DeployedSchemaNames,
+    )
+    from cogniverse_foundation.config.unified_config import SystemConfig
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    from tests.utils.stub_search import memory_config_manager
 
-    backend = MagicMock()
-    backend.schema_exists.return_value = False
+    config_manager = memory_config_manager()
+    config_manager.set_system_config(SystemConfig(inference_service_urls={}))
+    store = config_manager.store
+    list_configs = store.list_configs
+    listed = []
 
-    def _slow_get_backend():
-        time.sleep(0.3)
-        return backend
+    def slow_list(*args, **kwargs):
+        if kwargs.get("service") == SCHEMA_REGISTRY_SERVICE:
+            listed.append(kwargs.get("tenant_id"))
+            time.sleep(0.3)
+        return list_configs(*args, **kwargs)
 
-    monkeypatch.setattr(tenant_manager, "get_backend", _slow_get_backend)
-    return backend
+    store.list_configs = slow_list
+    d = object.__new__(AgentDispatcher)
+    d._config_manager = config_manager
+    d._deployed_schema_names = DeployedSchemaNames(config_manager)
+    return d, listed
 
 
 @pytest.mark.asyncio
-async def test_image_search_backend_resolution_offloaded(monkeypatch):
-    """``_execute_image_search_task`` resolves the metadata backend off the
-    loop; inline, the config-store read froze the replica for its duration."""
-    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
-
-    backend = _media_backend(monkeypatch)
+async def test_image_search_deployed_schemas_read_offloaded(monkeypatch):
+    """``_execute_image_search_task`` reads the tenant's deployed schemas off
+    the loop; inline, the config-store read froze the replica for its
+    duration."""
     shipped_backend = json.loads(Path("configs/config.json").read_text())["backend"]
     monkeypatch.setattr(
         "cogniverse_foundation.config.utils.get_config",
         lambda **kwargs: {"backend": shipped_backend},
     )
-    d = object.__new__(AgentDispatcher)
-    d._config_manager = MagicMock()
+    d, listed = _dispatcher_on_a_slow_registry()
     result = {}
 
     async def _run():
         result.update(await d._execute_image_search_task("q", "acme:acme", 5))
 
     ticks = await _ticks_during(_run)
-    assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
-    assert [c.args for c in backend.schema_exists.call_args_list] == [
-        (profile["schema_name"], "acme:acme")
-        for profile in shipped_backend["profiles"].values()
-        if profile["type"] == "image"
-    ]
+    assert ticks >= 10, f"only {ticks} ticks — the registry read ran on the event loop"
+    assert listed == ["acme:acme"]
     assert result == {
         "status": "success",
         "agent": "image_search_agent",
@@ -917,34 +923,24 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_audio_search_backend_resolution_offloaded(monkeypatch):
-    """``_execute_audio_search_task`` resolves the metadata backend off the
-    loop; inline, the config-store read froze the replica for its duration."""
-    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
-
-    backend = _media_backend(monkeypatch)
+async def test_audio_search_deployed_schemas_read_offloaded(monkeypatch):
+    """``_execute_audio_search_task`` reads the tenant's deployed schemas off
+    the loop; inline, the config-store read froze the replica for its
+    duration."""
     shipped_backend = json.loads(Path("configs/config.json").read_text())["backend"]
     monkeypatch.setattr(
         "cogniverse_foundation.config.utils.get_config",
         lambda **kwargs: {"backend": shipped_backend},
     )
-    d = object.__new__(AgentDispatcher)
-    d._config_manager = MagicMock()
-    d._config_manager.get_system_config.return_value = SimpleNamespace(
-        inference_service_urls={}
-    )
+    d, listed = _dispatcher_on_a_slow_registry()
     result = {}
 
     async def _run():
         result.update(await d._execute_audio_search_task("q", "acme:acme", 5))
 
     ticks = await _ticks_during(_run)
-    assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
-    assert [c.args for c in backend.schema_exists.call_args_list] == [
-        ("audio_content", "acme:acme"),
-        ("audio_clap_embeddinggemma2", "acme:acme"),
-        ("audio_embeddinggemma2", "acme:acme"),
-    ]
+    assert ticks >= 10, f"only {ticks} ticks — the registry read ran on the event loop"
+    assert listed == ["acme:acme"]
     assert result == {
         "status": "success",
         "agent": "audio_analysis_agent",

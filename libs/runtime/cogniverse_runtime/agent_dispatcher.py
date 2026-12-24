@@ -28,6 +28,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Tuple,
     get_args,
 )
@@ -62,6 +63,7 @@ from cogniverse_core.events import (
     create_status_event,
 )
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.session_state import (
     ConversationLedger,
@@ -88,7 +90,9 @@ from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
 from cogniverse_foundation.telemetry.request_degradation import (
+    Degradation,
     collecting_degradations,
+    degradations_reply,
     record_degradation,
     record_gateway_request,
 )
@@ -802,11 +806,16 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
     )
 
 
-def _similarity_model(hits: List[Dict[str, Any]]) -> Optional[str]:
-    """The one embedding model a search's hits carry their similarity to the
-    query from; None when they carry none, or from several models."""
-    models = {hit["similarity"]["model"] for hit in hits if hit.get("similarity")}
-    return models.pop() if len(models) == 1 else None
+def _similarity_scale(hits: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+    """The one scale a search's hits carry their similarity to the query on:
+    the embedding model and the rank feature that measured it. None when they
+    carry none, or on several scales."""
+    scales = {
+        (hit["similarity"]["model"], hit["similarity"]["measure"])
+        for hit in hits
+        if hit.get("similarity")
+    }
+    return scales.pop() if len(scales) == 1 else None
 
 
 def _placed_similarities(hits: List[Dict[str, Any]]) -> List[float]:
@@ -833,9 +842,10 @@ def fuse_hits(
     """The hits of several ``(source, search reply)`` pairs as one list, the
     best ``top_k`` first.
 
-    Searches whose hits carry a ``similarity`` to the query from the same
-    embedding model are one ranking, the most similar hit first. Every other
-    search is a ranking of its own, in the order it returned. An item scores
+    Searches whose hits carry a ``similarity`` to the query on the same scale
+    (one embedding model, measured by one rank feature) are one ranking, the
+    most similar hit first, equal ones as first met. Every other search is a
+    ranking of its own, in the order it returned. An item scores
     ``1 / (PLANNED_FUSION_K + rank)`` in each ranking it is in, ties in the
     order of the rankings, so rankings that share nothing take turns.
 
@@ -847,12 +857,12 @@ def fuse_hits(
     writer reads."""
     hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
     texts: Dict[Tuple[Any, Any], List[str]] = {}
-    models = [_similarity_model(reply["results"]) for _, reply in searches]
-    shared = {model for model in models if model and models.count(model) > 1}
+    scales = [_similarity_scale(reply["results"]) for _, reply in searches]
+    shared = {scale for scale in scales if scale and scales.count(scale) > 1}
     rankings: List[List[Tuple[Any, Any]]] = []
-    ranking_of: Dict[str, List[Tuple[Any, Any]]] = {}
-    measured: Dict[str, Dict[Tuple[Any, Any], float]] = {}
-    for (source, reply), model in zip(searches, models):
+    ranking_of: Dict[Tuple[str, str], List[Tuple[Any, Any]]] = {}
+    measured: Dict[Tuple[str, str], Dict[Tuple[Any, Any], float]] = {}
+    for (source, reply), scale in zip(searches, scales):
         keys = []
         for hit in reply["results"]:
             tagged = {"source": source, "span_id": reply.get("span_id"), **hit}
@@ -864,17 +874,17 @@ def fuse_hits(
             text = _found_text(tagged)
             if text and text not in texts.setdefault(key, []):
                 texts[key].append(text)
-        if model not in shared:
+        if scale not in shared:
             rankings.append(list(dict.fromkeys(keys)))
             continue
-        if model not in measured:
-            measured[model] = {}
+        if scale not in measured:
+            measured[scale] = {}
             rankings.append([])
-            ranking_of[model] = rankings[-1]
+            ranking_of[scale] = rankings[-1]
         for key, value in zip(keys, _placed_similarities(reply["results"])):
-            measured[model][key] = max(value, measured[model].get(key, value))
-    for model, values in measured.items():
-        ranking_of[model].extend(sorted(values, key=lambda key: -values[key]))
+            measured[scale][key] = max(value, measured[scale].get(key, value))
+    for scale, values in measured.items():
+        ranking_of[scale].extend(sorted(values, key=lambda key: -values[key]))
 
     scores: Dict[Tuple[Any, Any], float] = {}
     for ranking in rankings:
@@ -1143,6 +1153,8 @@ class AgentDispatcher:
             _new_rail_chains_cache()
         )
         self._rail_chains_cache_lock = threading.Lock()
+        # Which schemas each tenant has deployed, held for the request path.
+        self._deployed_schema_names = DeployedSchemaNames(config_manager)
         # Per-tenant OrchestratorAgent cache — the orchestration path (dispatch
         # and streaming) resolves through it so the workflow corpus is read once
         # per TTL, not per complex query.
@@ -2097,6 +2109,10 @@ class AgentDispatcher:
         ``context["learn"]`` false answers the request and keeps nothing it
         teaches: no agent memory, no workflow record, no wiki page.
 
+        A dispatch that is a step of an orchestrator's run names the
+        fallbacks it ran on under ``degradations`` in its reply, for the
+        request the run belongs to.
+
         Raises:
             ValueError: If agent is not found or has no supported execution
                 path, or ``context["learn"]`` is not a boolean.
@@ -2123,6 +2139,9 @@ class AgentDispatcher:
 
         from dspy.utils.exceptions import AdapterParseError
 
+        from cogniverse_agents.orchestrator_agent import (
+            ORCHESTRATION_STEP_CONTEXT_KEY,
+        )
         from cogniverse_foundation.config.lm_output_budget import (
             bound_output_token_budget,
             output_token_budget_from,
@@ -2131,11 +2150,12 @@ class AgentDispatcher:
         from cogniverse_foundation.telemetry.tenant_context import tenant_span_context
 
         output_budget = output_token_budget_from(context)
+        step = bool(context.get(ORCHESTRATION_STEP_CONTEXT_KEY))
         try:
             with (
                 tenant_span_context(canonical_tenant_id(tenant_id)),
                 tier_degradation_context() as degradation,
-                collecting_degradations(),
+                collecting_degradations(apart=step) as degradations,
                 bound_output_token_budget(output_budget),
                 request_learning(learn),
             ):
@@ -2144,13 +2164,14 @@ class AgentDispatcher:
                         agent, agent_name, query, context, tenant_id, top_k
                     )
                 except AdapterParseError as unparsed:
-                    return {
-                        **self._generation_failure_envelope(
-                            agent_name, context, unparsed
-                        ),
-                        **degradation,
-                    }
-                return {**result, **degradation}
+                    result = self._generation_failure_envelope(
+                        agent_name, context, unparsed
+                    )
+                return {
+                    **result,
+                    **degradation,
+                    **(degradations_reply(degradations) if step else {}),
+                }
         finally:
             # The request-scoped tenant bound during this dispatch must not
             # survive into a later caller on the same context.
@@ -3283,7 +3304,7 @@ class AgentDispatcher:
 
         capabilities = set(agent_entry.capabilities)
 
-        if capabilities & {"gateway"}:
+        if self.is_gateway_agent(agent_name):
             from cogniverse_agents.gateway_agent import GatewayInput
 
             gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
@@ -4281,31 +4302,54 @@ class AgentDispatcher:
         top_k: int = 10,
     ) -> Dict[str, Any]:
         """Route query through GatewayAgent for triage (``_triaged_reply``),
-        then record the request on its ``cogniverse.gateway_request`` span
-        with every fallback it ran on (``record_gateway_request``). A reply
-        is returned whether or not that span could be recorded."""
-        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-
+        then record the request with every fallback it ran on
+        (``record_gateway_request``)."""
         started_ns = time.time_ns()
         with collecting_degradations() as degradations:
             final = await self._triaged_reply(query, context, tenant_id, top_k)
-            try:
-                record_gateway_request(
-                    get_telemetry_manager(),
-                    tenant_id=tenant_id,
-                    query=query,
-                    routed_to=(final.get("gateway") or {}).get("routed_to"),
-                    degradations=list(degradations),
-                    started_ns=started_ns,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Gateway request span not recorded for tenant %s: %s: %s",
-                    tenant_id,
-                    type(exc).__name__,
-                    exc,
-                )
+            self.record_gateway_request_span(
+                tenant_id,
+                query,
+                (final.get("gateway") or {}).get("routed_to"),
+                degradations,
+                started_ns,
+            )
         return final
+
+    def is_gateway_agent(self, agent_name: str) -> bool:
+        """Whether a stream of ``agent_name`` is the gateway's own."""
+        agent = self._registry.get_agent(agent_name)
+        return bool(agent and "gateway" in agent.capabilities)
+
+    @staticmethod
+    def record_gateway_request_span(
+        tenant_id: str,
+        query: str,
+        routed_to: Optional[str],
+        degradations: Sequence[Degradation],
+        started_ns: int,
+    ) -> None:
+        """Record a gateway request that got its reply on a
+        ``cogniverse.gateway_request`` span, with the fallbacks it ran on. A
+        span that cannot be recorded is logged and the reply stands."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        try:
+            record_gateway_request(
+                get_telemetry_manager(),
+                tenant_id=tenant_id,
+                query=query,
+                routed_to=routed_to,
+                degradations=list(degradations),
+                started_ns=started_ns,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Gateway request span not recorded for tenant %s: %s: %s",
+                tenant_id,
+                type(exc).__name__,
+                exc,
+            )
 
     async def _triaged_reply(
         self,
@@ -4354,6 +4398,7 @@ class AgentDispatcher:
         from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
+        self._read_served_sources_early(tenant_id)
 
         input_data = GatewayInput(query=query, tenant_id=tenant_id)
         # Front-door rails already run in the dispatcher, so the direct
@@ -4539,10 +4584,7 @@ class AgentDispatcher:
         is written from its search as typed and the wiki's hits beside it,
         with no plan. Further searches are planned only for what that answer
         reports missing, and ``plan`` is in the reply only then."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
             SearchPlanAgent,
@@ -4591,9 +4633,7 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
-            sources = await asyncio.to_thread(
-                served_sources, self._config_manager, tenant_id
-            )
+            sources = await asyncio.to_thread(self._served_sources, tenant_id)
             agent.set_dispatched_artefact(
                 await self._request_overlay(SEARCH_PLAN_AGENT, tenant_id, request_seed)
             )
@@ -4874,6 +4914,29 @@ class AgentDispatcher:
             "missing": answer.missing,
         }
 
+    def _served_sources(self, tenant_id: str) -> Tuple[str, ...]:
+        """The sources ``tenant_id`` can be searched in (``served_sources``),
+        its deployed schemas answered by the dispatcher's
+        ``DeployedSchemaNames``: no registry read while its entry is fresh,
+        and another process's deployment or deletion is seen within
+        ``DEPLOYED_SCHEMAS_MAX_STALENESS_S``. Blocking: config-store reads."""
+        from cogniverse_agents.gateway_agent import served_sources
+
+        return served_sources(
+            self._config_manager, tenant_id, self._deployed_schema_names.names
+        )
+
+    def _read_served_sources_early(self, tenant_id: str) -> None:
+        """Start the tenant's served-sources read without waiting for it.
+
+        The routing decision does not depend on it, so the two run together;
+        the reply's own read then joins this one or is answered from what it
+        read. A failure here is left for that read to raise."""
+        task = asyncio.create_task(asyncio.to_thread(self._served_sources, tenant_id))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
     async def _sources_beside(
         self, modality: str, tenant_id: str, paired: Tuple[str, ...]
     ) -> Tuple[str, ...]:
@@ -4881,16 +4944,11 @@ class AgentDispatcher:
         each of ``paired`` the tenant serves, when it serves ``modality`` too,
         then the wiki when the tenant serves one. Empty for the wiki itself
         and for a modality that is not a search source."""
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            served_sources,
-        )
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
         if modality == "wiki" or modality not in RETRIEVAL_AGENT_OF_SOURCE:
             return ()
-        sources = await asyncio.to_thread(
-            served_sources, self._config_manager, tenant_id
-        )
+        sources = await asyncio.to_thread(self._served_sources, tenant_id)
         if modality not in sources:
             paired = ()
         return tuple(source for source in (*paired, "wiki") if source in sources)
@@ -5443,15 +5501,16 @@ class AgentDispatcher:
         (``image_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        images has no image schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        images has no image schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.image_search_agent import (
             ImageSearchAgent,
             ImageSearchDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5460,12 +5519,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            image_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = image_search_target(backend_config, registered.__contains__)
         if target is None:
             return None
 
@@ -5509,10 +5566,17 @@ class AgentDispatcher:
         import base64
         import binascii
 
+        from cogniverse_agents.image_search_agent import ImageSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._photo_search_agent(tenant_id)
         if agent is None:
             return self._no_photos_reply(tenant_id)
 
+        image_bytes = None
         if image_b64:
             try:
                 image_bytes = base64.b64decode(image_b64, validate=True)
@@ -5520,11 +5584,31 @@ class AgentDispatcher:
                 raise ValueError(
                     f"media_content_b64 is not valid base64: {exc}"
                 ) from exc
-            results = await agent.search_by_image(image_bytes, limit=top_k)
-            message = f"Found {len(results)} images matching the supplied image"
-        else:
-            results = await agent.search_images(query=query, limit=top_k)
-            message = f"Found {len(results)} images for '{query}'"
+        # A photo query searches no text, so its span records none.
+        searched_text = "" if image_bytes is not None else query
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            ImageSearchInput(query=searched_text, limit=top_k, tenant_id=tenant_id)
+        ):
+            if image_bytes is not None:
+                results = await agent.search_by_image(image_bytes, limit=top_k)
+                message = f"Found {len(results)} images matching the supplied image"
+            else:
+                results = await agent.search_images(query=query, limit=top_k)
+                message = f"Found {len(results)} images for '{query}'"
+            record_search_io_on_current_span(
+                searched_text,
+                [
+                    {
+                        "document_id": result.image_id,
+                        "score": result.relevance_score,
+                        "content": result.description or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "image",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
@@ -5550,15 +5634,16 @@ class AgentDispatcher:
         (``audio_search_target``), or None when the tenant has deployed none.
 
         Tenant schemas deploy on first ingest, so a tenant that never ingested
-        audio has no audio schema. That is a no-content answer; a registry
-        lookup failure raises and is not read as one.
+        audio has no audio schema. That is a no-content answer; which schemas
+        have a registry row comes from the dispatcher's
+        ``DeployedSchemaNames``, and a registry that cannot be read raises and
+        is not read as one.
         """
         from cogniverse_agents.audio_analysis_agent import (
             AudioAnalysisAgent,
             AudioAnalysisDeps,
         )
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5567,12 +5652,13 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            audio_search_target,
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
+        )
+        target = audio_search_target(
             backend_config,
             sys_cfg.inference_service_urls or {},
-            lambda schema: backend.schema_exists(schema, tenant_id),
+            registered.__contains__,
         )
         if target is None:
             return None
@@ -5600,11 +5686,34 @@ class AgentDispatcher:
     async def _execute_audio_search_task(
         self, query: str, tenant_id: str, top_k: int
     ) -> Dict[str, Any]:
+        from cogniverse_agents.audio_analysis_agent import AudioSearchInput
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            record_search_io_on_current_span,
+        )
+
         agent = await self._audio_search_agent(tenant_id)
         if agent is None:
             return self._no_audio_reply(tenant_id)
 
-        results = await agent.search_audio(query=query, limit=top_k)
+        agent.telemetry_manager = get_telemetry_manager()
+        with agent.process_span(
+            AudioSearchInput(query=query, limit=top_k, tenant_id=tenant_id)
+        ):
+            results = await agent.search_audio(query=query, limit=top_k)
+            record_search_io_on_current_span(
+                query,
+                [
+                    {
+                        "document_id": result.audio_id,
+                        "score": result.relevance_score,
+                        "content": result.transcript or result.title,
+                        "source_title": result.title,
+                    }
+                    for result in results
+                ],
+                "audio",
+            )
 
         result_list = [r.model_dump() for r in results]
         return {
@@ -5621,13 +5730,13 @@ class AgentDispatcher:
 
         Tenant schemas deploy on first ingest, so a tenant that ingested only
         text documents has no page schema. Querying it makes Vespa reject the
-        whole search; a registry lookup failure raises and is not read as an
-        undeployed schema.
+        whole search, so the target names the schemas whose registry row has
+        landed, from the dispatcher's ``DeployedSchemaNames``; a registry
+        that cannot be read raises and is not read as an undeployed schema.
         """
         from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
         from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-        from cogniverse_runtime.admin.tenant_manager import get_backend
         from cogniverse_vespa.config_utils import calculate_config_port
 
         backend_config = (
@@ -5636,12 +5745,10 @@ class AgentDispatcher:
             )
         ).get("backend", {})
         sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
-        backend = await asyncio.to_thread(get_backend)
-        target = await asyncio.to_thread(
-            document_search_target,
-            backend_config,
-            lambda schema: backend.schema_exists(schema, tenant_id),
+        registered = await asyncio.to_thread(
+            self._deployed_schema_names.registered, tenant_id
         )
+        target = document_search_target(backend_config, registered.__contains__)
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
         agent = DocumentAgent(

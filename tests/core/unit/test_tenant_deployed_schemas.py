@@ -99,6 +99,39 @@ def test_unregistered_schema_stops_being_reported():
     )
 
 
+def test_only_a_schema_whose_row_landed_is_registered():
+    """An activation in flight is deployed for servability and is not yet a
+    schema a query can name."""
+    config_manager = _config_manager()
+    register_deployed_schema(config_manager, TENANT, "document_text")
+    register_deployed_schema(config_manager, OTHER_TENANT, "wiki_pages")
+    SchemaDeploymentIntents(config_manager.store).prepare(
+        {
+            "tenant_id": TENANT,
+            "base_schema_name": "lateon_mv",
+            "full_schema_name": _full("lateon_mv", TENANT),
+            "schema_definition": '{"name": "%s"}' % _full("lateon_mv", TENANT),
+            "config": {},
+            "deployment_time": "2026-09-09T00:00:00+00:00",
+        },
+        grace_s=90,
+    )
+    reader = DeployedSchemaNames(config_manager)
+
+    names = tenant_deployed_schema_names(config_manager, TENANT)
+
+    assert (names, names.registered) == (
+        frozenset({"document_text", "lateon_mv"}),
+        frozenset({"document_text"}),
+    )
+    assert (reader.names(TENANT), reader.registered(TENANT)) == (
+        frozenset({"document_text", "lateon_mv"}),
+        frozenset({"document_text"}),
+    )
+    assert reader.registered(OTHER_TENANT) == frozenset({"wiki_pages"})
+    assert reader.registered("never:used") == frozenset()
+
+
 def test_an_activation_in_flight_owns_its_name_before_the_row_lands():
     """A prepared intent is an activation this tenant owns right now.
 

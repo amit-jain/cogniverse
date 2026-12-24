@@ -1132,15 +1132,17 @@ async def delete_item(
     schema_loader: SchemaLoader = Depends(get_schema_loader_dependency),
 ) -> Dict[str, Any]:
     """Delete one uploaded item of ``tenant_id``: its documents in every
-    profile's schema, the graph edges extracted from it, its idempotency
-    markers and its stored file and keyframes. ``item_id`` is the sha256 of
-    the uploaded bytes, the source id its search results carry.
+    profile's schema, the graph edges extracted from it, its mentions on the
+    graph's nodes, its idempotency markers and its stored file and keyframes.
+    ``item_id`` is the sha256 of the uploaded bytes, the source id its search
+    results carry.
 
     409 while an ingest of the item is in flight. 404 when the tenant stores
     nothing under the id. A store that fails mid-way answers 503 naming the
     step and what was already removed; a repeat of the call removes the rest.
-    Afterwards the same file uploads as new. Graph nodes are kept: a node is
-    shared by every item naming its entity.
+    Afterwards the same file uploads as new. A graph node another item also
+    names is kept without this item's mentions; one only this item named is
+    deleted.
     """
     try:
         tenant = require_tenant_id(tenant_id, source="/ingestion/items")
@@ -1164,6 +1166,8 @@ async def delete_item(
     removed: Dict[str, Any] = {
         "documents": {},
         "graph_edges": 0,
+        "graph_mentions": 0,
+        "graph_nodes": 0,
         "markers": 0,
         "objects": 0,
     }
@@ -1244,6 +1248,13 @@ async def delete_item(
         raise incomplete("graph_edges", exc) from exc
 
     try:
+        unlinked = await asyncio.to_thread(graph.delete_mentions_of, item_id)
+    except Exception as exc:
+        raise incomplete("graph_mentions", exc) from exc
+    removed["graph_mentions"] = unlinked["mentions_removed"]
+    removed["graph_nodes"] = unlinked["nodes_deleted"]
+
+    try:
         removed["markers"] = await idempotency.clear_markers(redis, marker_keys)
     except RedisError as exc:
         raise incomplete("markers", exc) from exc
@@ -1263,6 +1274,7 @@ async def delete_item(
     if not (
         removed["documents"]
         or removed["graph_edges"]
+        or removed["graph_mentions"]
         or removed["markers"]
         or removed["objects"]
     ):

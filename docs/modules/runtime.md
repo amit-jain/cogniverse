@@ -1001,7 +1001,7 @@ Response always includes `ingest_id`, `sha` (the ingest's idempotency key, `<org
 ```bash
 curl -X DELETE "http://localhost:8000/ingestion/items/<sha256 of the file>?tenant_id=acme:production"
 ```
-`item_id` is the sha256 of the uploaded bytes: the `video_id` of a waited upload and the source id its search results carry. The route removes, in order, the item's documents from every deployed schema of the tenant's profiles (`VespaBackend.delete_item_documents`: ids equal to the item id or beginning with it and an underscore), the knowledge-graph edges whose `source_doc_id` is the item (`GraphManager.delete_edges_from`), the `ingest:done` / `ingest:by_sha` / `ingest:submitted` markers of each stored upload under each of the tenant's profiles, and the stored file with its keyframes. Graph nodes stay: a node is shared by every item naming its entity. 200 answers `{tenant_id, item_id, documents: {schema: count}, graph_edges, markers, objects}`; afterwards the same file uploads as new (`existing: false`). **422** for an id that is not 64 lowercase hex characters; **404** for an unknown tenant or when the tenant stores nothing under the id; **409** `item_ingest_in_flight` with `ingest_ids` while an ingest of the item is in flight, nothing removed; **503** `item_delete_incomplete` with `step` (`list_objects`, `check_in_flight`, `documents`, `graph_edges`, `markers`, `objects`) and `removed` (the counts of the steps that finished) when a store fails. Every step is idempotent and the stored file goes last, so a repeat of the call removes the rest.
+`item_id` is the sha256 of the uploaded bytes: the `video_id` of a waited upload and the source id its search results carry. The route removes, in order, the item's documents from every deployed schema of the tenant's profiles (`VespaBackend.delete_item_documents`: ids equal to the item id or beginning with it and an underscore), the knowledge-graph edges whose `source_doc_id` is the item (`GraphManager.delete_edges_from`), the item's mentions on the graph's nodes (`GraphManager.delete_mentions_of`), the `ingest:done` / `ingest:by_sha` / `ingest:submitted` markers of each stored upload under each of the tenant's profiles, and the stored file with its keyframes. A graph node another item also names keeps that item's mentions; a node only this item named is deleted. 200 answers `{tenant_id, item_id, documents: {schema: count}, graph_edges, graph_mentions, graph_nodes, markers, objects}`, `graph_mentions` counting the mentions removed and `graph_nodes` the nodes deleted; afterwards the same file uploads as new (`existing: false`). **422** for an id that is not 64 lowercase hex characters; **404** for an unknown tenant or when the tenant stores nothing under the id; **409** `item_ingest_in_flight` with `ingest_ids` while an ingest of the item is in flight, nothing removed; **503** `item_delete_incomplete` with `step` (`list_objects`, `check_in_flight`, `documents`, `graph_edges`, `graph_mentions`, `markers`, `objects`) and `removed` (the counts of the steps that finished) when a store fails. Every step is idempotent and the stored file goes last, so a repeat of the call removes the rest.
 
 **GET /ingestion/profiles?tenant_id=...** - What an upload can go to
 ```bash
@@ -1143,7 +1143,22 @@ on a `cogniverse.gateway_request` span from its arrival to its reply, with the
 fallbacks it ran on as `degraded` and `degraded_reasons`
 (`request_degradation.record_gateway_request`; the reasons are listed in
 [Telemetry](./telemetry.md)). A span that cannot be recorded is logged as a
-warning and the reply is returned unchanged.
+warning and the reply is returned unchanged
+(`AgentDispatcher.record_gateway_request_span`).
+
+A streamed gateway request (`a2a_executor.stream_agent_events` for an agent
+with the `gateway` capability, reached by `dispatch_stream` and the A2A
+`message/stream`) is recorded the same way: the collection is open from the
+stream's first step, the artefact overlay's resolution included, and the span
+is recorded as the stream's `final` event is delivered. A stream that ends in
+an `error` event or is abandoned records none.
+
+A dispatch that is a step of an orchestrator's run (its context carries
+`orchestration_step`) collects its fallbacks apart from any enclosing request
+and names them in its reply as
+`degradations: [{"reason", "detail"}]`, present only when it ran on one; the
+orchestrator takes the field out and records them for the gateway request the
+run belongs to. Other dispatches' replies carry no such field.
 
 #### Answer grounding
 

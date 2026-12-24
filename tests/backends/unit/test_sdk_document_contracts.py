@@ -20,6 +20,7 @@ from cogniverse_sdk.document import (
     Document,
     ProcessingStatus,
     SearchResult,
+    result_similarity,
     result_source_title_key,
     source_title_key,
 )
@@ -251,6 +252,91 @@ class TestSearchResultToDict:
 
     def test_none_highlights_uses_empty_mapping(self):
         assert SearchResult(Document(), score=0.5, highlights=None).highlights == {}
+
+    def test_a_similarity_is_carried_with_the_feature_that_measured_it(self):
+        document = Document()
+        r = SearchResult(
+            document,
+            score=0.9,
+            similarity=0.61,
+            similarity_measure="closeness(field,embedding)",
+        )
+
+        assert (r.similarity, r.similarity_measure) == (
+            0.61,
+            "closeness(field,embedding)",
+        )
+        assert r.to_dict() == {
+            "document_id": document.id,
+            "score": 0.9,
+            "metadata": {},
+            "highlights": {},
+            "similarity": 0.61,
+            "similarity_measure": "closeness(field,embedding)",
+        }
+        assert result_similarity(r, {"embedding_model": "google/embeddinggemma-2"}) == {
+            "model": "google/embeddinggemma-2",
+            "measure": "closeness(field,embedding)",
+            "value": 0.61,
+        }
+
+    def test_a_result_with_no_similarity_names_no_measure(self):
+        document = Document()
+        r = SearchResult(document, score=0.9)
+
+        assert (r.similarity, r.similarity_measure) == (None, None)
+        assert r.to_dict() == {
+            "document_id": document.id,
+            "score": 0.9,
+            "metadata": {},
+            "highlights": {},
+        }
+        assert result_similarity(r, {"embedding_model": "m"}) is None
+
+    @pytest.mark.parametrize(
+        ("similarity", "measure", "error", "message"),
+        [
+            (
+                0.61,
+                None,
+                ValueError,
+                "similarity and similarity_measure are given together, "
+                "got 0.61 and None",
+            ),
+            (
+                None,
+                "closeness(field,embedding)",
+                ValueError,
+                "similarity and similarity_measure are given together, "
+                "got None and 'closeness(field,embedding)'",
+            ),
+            (
+                0.61,
+                "",
+                TypeError,
+                "similarity_measure must be a non-empty str or None, got ''",
+            ),
+            (
+                0.61,
+                7,
+                TypeError,
+                "similarity_measure must be a non-empty str or None, got 7",
+            ),
+        ],
+        ids=["no_measure", "no_similarity", "empty_measure", "non_str_measure"],
+    )
+    def test_a_similarity_without_its_measure_is_rejected(
+        self, similarity, measure, error, message
+    ):
+        with pytest.raises(error) as refused:
+            SearchResult(
+                Document(),
+                score=0.9,
+                similarity=similarity,
+                similarity_measure=measure,
+            )
+
+        assert str(refused.value) == message
 
     def test_numeric_bounds_include_duration(self):
         r = SearchResult(

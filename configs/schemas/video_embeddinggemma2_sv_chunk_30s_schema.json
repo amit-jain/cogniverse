@@ -146,16 +146,23 @@
         }
       ],
       "first_phase": "closeness(field, embedding_binary)",
+      "summary_features": [
+        "float_binary_similarity"
+      ],
       "timeout": 2.0,
       "inherits": "phased",
       "functions": [
         {
           "name": "unpack_binary_representation",
           "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        },
+        {
+          "name": "float_binary_similarity",
+          "expression": "sum(query(qt) * unpack_binary_representation, v)"
         }
       ],
       "second_phase": {
-        "expression": "sum(query(qt) * unpack_binary_representation, v)",
+        "expression": "float_binary_similarity",
         "rerank_count": 100
       }
     },
@@ -194,9 +201,16 @@
         {
           "name": "unpack_binary_representation",
           "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        },
+        {
+          "name": "float_binary_similarity",
+          "expression": "sum(query(qt) * unpack_binary_representation, v)"
         }
       ],
-      "first_phase": "sum(query(qt) * unpack_binary_representation, v)",
+      "first_phase": "float_binary_similarity",
+      "summary_features": [
+        "float_binary_similarity"
+      ],
       "timeout": 2.0
     },
     {
@@ -215,15 +229,22 @@
         {
           "name": "unpack_binary_representation",
           "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        },
+        {
+          "name": "float_binary_similarity",
+          "expression": "sum(query(qt) * unpack_binary_representation, v)"
         }
       ],
       "first_phase": "closeness(field, embedding_binary)",
       "second_phase": {
-        "expression": "sum(query(qt) * unpack_binary_representation, v)",
+        "expression": "float_binary_similarity",
         "rerank_count": 100
       },
       "match_features": [
         "distance(field, embedding_binary)"
+      ],
+      "summary_features": [
+        "float_binary_similarity"
       ],
       "timeout": 5.0
     },

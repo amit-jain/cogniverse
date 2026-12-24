@@ -632,6 +632,8 @@ operations:
 | `conditional_put_document(document, *, condition, schema_name=None, namespace=None, base_schema_name=None, create=True)` | Test-and-set variant of `put_document`: issues a Document v1 conditional partial update so a read-modify-write only lands while `condition` still holds. Returns `True` when applied, `False` on a 412 condition mismatch (a racing writer advanced the doc), and raises on transport/other errors. `create=True` inserts a missing doc (Vespa ignores the condition when the target is absent) |
 | `conditional_update_document_fields(document_id, fields, *, condition, schema_name=None, namespace=None, create=False)` | Partial update of raw fields that lands only while `condition` holds; `False` on a 412 condition mismatch, raises on every other failure. `create=True` inserts a missing document |
 | `put_document_fields` / `get_document_fields` / `update_document_fields` / `delete_document_fields` | Namespace-aware raw-fields document CRUD (the primitives wiki/graph/ingestion use) |
+| `conditional_delete_document_fields(document_id, *, condition, schema_name=None, namespace=None)` | Delete that lands only while `condition` holds; `False` on a 412 (the condition no longer holds, or the document is already gone), raises on every other failure |
+| `iter_documents_matching(schema_name, field_name, pattern, fields, namespace)` | Document v1 visit yielding the id and `fields` of every document whose string field `field_name` holds a match of the regular expression `pattern`; a page that cannot be read in full raises |
 | `feed(document, schema_name)` | Feed a single document |
 | `ingest_stream(documents, schema_name)` | Stream ingestion for large datasets |
 | `update_document(document_id, document, schema_name)` | Partial or full document update; raises on backend failure or id mismatch (False means the write was rejected, never that the backend was unreachable) |
@@ -1786,11 +1788,20 @@ on source-granularity results. Each matched segment row includes
 `document_id`, `score`, and any temporal keys present in the schema; segment
 granularity omits both fields.
 
-A rank profile that lists `closeness(field, embedding)` under
-`summary_features` gives each hit a `similarity`, that closeness alone, whatever
-else the profile's score adds; listed under `match_features`, only the hits of
-segment granularity carry it, since a grouped search returns no match features. The shipped document, code and wiki rankings that read the query
-vector list it.
+A rank profile that lists one of `SIMILARITY_FEATURES` under
+`summary_features` gives each hit a `similarity`, that feature's value alone,
+whatever else the profile's score adds, and a `similarity_measure`, the
+feature's name; listed under `match_features`, only the hits of segment
+granularity carry it, since a grouped search returns no match features. A hit
+reporting both features raises `ValueError`.
+
+| Feature | Measures | Listed by |
+|---------|----------|-----------|
+| `closeness(field,embedding)` | Closeness of the hit's float embedding to the query vector | The shipped document, code and wiki rankings that read the query vector |
+| `float_binary_similarity` | The query's float vector against the sign bits of the hit's vector (`sum(query(qt) * unpack_binary_representation, v)`) | `default`, `phased` and `float_binary` of `video_embeddinggemma2_sv_chunk_30s`, `video_embeddinggemma2_sv_chunk_6s` and `image_embeddinggemma2_sv`, which rank by it |
+
+Values of two features are on different scales, and so are values of one
+feature from two embedding models.
 
 Source granularity sends one Vespa query that groups the matches by the
 schema's `document_mapping.id` field, which must be an attribute. It returns the

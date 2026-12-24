@@ -27,9 +27,11 @@ from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.request_degradation import (
     Degradation,
     collecting_degradations,
+    degradations_reply,
     degraded_reasons,
     record_degradation,
     record_gateway_request,
+    take_reply_degradations,
 )
 from cogniverse_foundation.telemetry.span_contract import (
     DEGRADED_ATTRIBUTE,
@@ -128,6 +130,99 @@ async def test_concurrent_requests_each_collect_only_their_own():
         ]
         for n in range(requests)
     ]
+
+
+async def test_a_block_apart_collects_its_own_and_hands_them_back_in_a_reply():
+    with collecting_degradations() as request:
+        record_degradation("router_unavailable", "ConnectError: refused")
+        with collecting_degradations(apart=True) as step:
+            await asyncio.to_thread(
+                record_degradation, "query_rewrite_failed", "LM refused"
+            )
+            with collecting_degradations() as joined:
+                record_degradation("profile_timeout", "video_colpali")
+        reply = {"status": "success", **degradations_reply(step)}
+        sent = dict(reply)
+        before = list(request)
+        take_reply_degradations(reply, "search_agent")
+        record_degradation("wiki_search_failed", "after the step")
+
+    assert joined is step
+    assert sent == {
+        "status": "success",
+        "degradations": [
+            {"reason": "query_rewrite_failed", "detail": "LM refused"},
+            {"reason": "profile_timeout", "detail": "video_colpali"},
+        ],
+    }
+    assert reply == {"status": "success"}
+    assert before == [Degradation("router_unavailable", "ConnectError: refused")]
+    assert request == [
+        Degradation("router_unavailable", "ConnectError: refused"),
+        Degradation("query_rewrite_failed", "LM refused"),
+        Degradation("profile_timeout", "video_colpali"),
+        Degradation("wiki_search_failed", "after the step"),
+    ]
+
+
+def test_a_reply_names_no_fallbacks_when_there_were_none():
+    assert degradations_reply([]) == {}
+    untouched = {"status": "success"}
+    emptied = {"status": "success", "degradations": []}
+    with collecting_degradations() as collected:
+        take_reply_degradations(untouched, "search_agent")
+        take_reply_degradations(emptied, "search_agent")
+        take_reply_degradations("not a reply", "search_agent")
+        take_reply_degradations(None, "search_agent")
+    assert (untouched, emptied) == ({"status": "success"}, {"status": "success"})
+    assert collected == []
+
+
+@pytest.mark.parametrize(
+    "named, sent",
+    [
+        ("lots", "'lots'"),
+        (None, "None"),
+        ({"reason": "a", "detail": "b"}, "{'reason': 'a', 'detail': 'b'}"),
+        ([{"reason": "a"}], "[{'reason': 'a'}]"),
+        (
+            [{"reason": "a", "detail": "b"}, ["a", "b"]],
+            "[{'reason': 'a', 'detail': 'b'}, ['a', 'b']]",
+        ),
+        ([{"reason": "a", "detail": 7}], "[{'reason': 'a', 'detail': 7}]"),
+        ("x" * 300, "'" + "x" * 199),
+    ],
+    ids=["text", "null", "one-entry", "no-detail", "mixed", "detail-type", "long"],
+)
+def test_a_reply_whose_fallbacks_cannot_be_read_is_recorded_as_unreadable(named, sent):
+    reply = {"status": "success", "degradations": named}
+    with collecting_degradations() as collected:
+        take_reply_degradations(reply, "search_agent")
+    assert reply == {"status": "success"}
+    assert collected == [
+        Degradation("sub_agent_fallbacks_unreadable", f"search_agent: {sent}")
+    ]
+
+
+async def test_concurrent_blocks_apart_each_hand_back_only_their_own():
+    steps = 8
+    barrier = asyncio.Barrier(steps)
+
+    async def step(n: int):
+        with collecting_degradations(apart=True) as collected:
+            await barrier.wait()
+            await asyncio.to_thread(record_degradation, f"reason_{n}", f"step {n}")
+            await barrier.wait()
+        return degradations_reply(collected)
+
+    with collecting_degradations() as request:
+        replies = await asyncio.gather(*(step(n) for n in range(steps)))
+
+    assert replies == [
+        {"degradations": [{"reason": f"reason_{n}", "detail": f"step {n}"}]}
+        for n in range(steps)
+    ]
+    assert request == []
 
 
 def test_a_degraded_request_span_names_each_fallback():

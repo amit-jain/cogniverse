@@ -860,6 +860,25 @@ class VespaBackend(Backend):
                 max_documents=max_documents,
             )
 
+    def iter_documents_matching(
+        self,
+        schema_name: str,
+        field_name: str,
+        pattern: str,
+        fields: Sequence[str],
+        namespace: str,
+    ) -> Iterator[Dict[str, Any]]:
+        """Yield the id and ``fields`` of every document of ``schema_name``
+        in ``namespace`` whose string field ``field_name`` holds a match of
+        the regular expression ``pattern``, with this instance checked out
+        until the iteration ends or is closed. A page that cannot be read in
+        full raises."""
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            yield from self._initialize_search_backend().iter_documents_matching(
+                schema_name, field_name, pattern, fields, namespace
+            )
+
     def export_embeddings(
         self,
         schema: Optional[str] = None,
@@ -1967,6 +1986,37 @@ class VespaBackend(Backend):
         if getattr(resp, "status_code", None) == 412:
             return False
         self._check_document_response(resp, "conditional update", document_id)
+        return True
+
+    def conditional_delete_document_fields(
+        self,
+        document_id: str,
+        *,
+        condition: str,
+        schema_name: Optional[str] = None,
+        namespace: Optional[str] = None,
+    ) -> bool:
+        """Delete guarded by a Vespa test-and-set ``condition``.
+
+        Returns True when the document was deleted, False on an HTTP 412: the
+        condition no longer holds, or the document is already gone. Raises on
+        transport failure or any other non-2xx status.
+        """
+        schema_name = schema_name or self.config.get("schema_name")
+        try:
+            resp = self._metadata_vespa_app().delete_data(
+                schema=schema_name,
+                data_id=document_id,
+                namespace=namespace,
+                condition=condition,
+            )
+        except Exception as exc:
+            if _http_status_of(exc) == 412:
+                return False
+            raise
+        if getattr(resp, "status_code", None) == 412:
+            return False
+        self._check_document_response(resp, "conditional delete", document_id)
         return True
 
     def put_document_fields(

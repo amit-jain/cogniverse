@@ -57,9 +57,14 @@ libs/foundation/cogniverse_foundation/telemetry/
   (`UNSET`) counts as a success.
 - `request_degradation`: the fallbacks one request ran on.
   `collecting_degradations()` opens a request's collection (a block opened
-  inside another joins it; worker threads and tasks started from the request
-  record into it); `record_degradation(reason, detail)` names one fallback and
-  is a no-op outside a collection. `record_gateway_request(telemetry_manager,
+  inside another joins it, unless opened with `apart=True`; worker threads and
+  tasks started from the request record into it);
+  `record_degradation(reason, detail)` names one fallback and
+  is a no-op outside a collection. `degradations_reply(degradations)` is the
+  reply field (`degradations`, `DEGRADATIONS_REPLY_KEY`) a part of the request
+  answered by another process names its fallbacks in, empty when there are
+  none, and `take_reply_degradations(reply, source)` removes the field from
+  the reply and records them for the request that asked. `record_gateway_request(telemetry_manager,
   tenant_id=, query=, routed_to=, degradations=, started_ns=)` records one
   `cogniverse.gateway_request` span (`GATEWAY_REQUEST_SPAN_NAME`, component
   `search_service`, so it is kept at every level that records requests) from
@@ -67,8 +72,8 @@ libs/foundation/cogniverse_foundation/telemetry/
   `operation` is `gateway_request`, `output.value` is
   `{"routed_to", "degraded": [{"reason", "detail"}]}`, `degraded` is a boolean
   and `degraded_reasons` names each reason once, in the order first recorded.
-  `AgentDispatcher._execute_gateway_task` records one per gateway request; the
-  quality monitor counts them (`QualityMonitor.check_degraded_searches`). The
+  `AgentDispatcher` records one per gateway request, dispatched or streamed;
+  the quality monitor counts them (`QualityMonitor.check_degraded_searches`). The
   reasons recorded on the search path:
 
   | Reason | Recorded by | When |
@@ -85,6 +90,7 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `artefact_store_unavailable`, `artefact_error` | `AgentDispatcher.resolve_artefact_for_request` | the trained prompts could not be loaded; default prompts served |
   | `signature_variant_store_unavailable`, `signature_variant_error` | `AgentDispatcher.resolve_artefact_for_request` | the tenant's variant selection could not be read; the default variant served |
   | `pro_model_unavailable` | `RoutedLM` | the pro model failed and the student answered |
+  | `sub_agent_fallbacks_unreadable` | `take_reply_degradations` | a step's reply named its fallbacks in a form that is not a list of reason and detail; the detail is the agent and what it sent |
 - `span_contract`: the one span I/O shape every operation uses, and the
   result annotation contract: `RESULT_RELEVANCE`, `RELEVANCE_SCORES` and
   `persist_result_relevance(provider, project, span_id, result_id, label,

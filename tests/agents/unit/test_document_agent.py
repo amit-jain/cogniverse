@@ -24,6 +24,7 @@ from cogniverse_agents.search.vespa_query import (
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import RankingUnavailableError
 from cogniverse_sdk.document import ContentType, Document, SearchResult
+from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
@@ -578,7 +579,11 @@ class TestDocumentAgent:
                 "doc_002",
                 content_preview="window",
                 metadata={"full_text": "w"},
-                similarity={"model": "text-model", "value": 0.61},
+                similarity={
+                    "model": "text-model",
+                    "measure": "closeness(field,embedding)",
+                    "value": 0.61,
+                },
             ),
             found("doc_003"),
         ]
@@ -595,7 +600,11 @@ class TestDocumentAgent:
             (4, "", {}),
         ]
         assert [r.similarity for r in fused] == [
-            {"model": "text-model", "value": 0.61},
+            {
+                "model": "text-model",
+                "measure": "closeness(field,embedding)",
+                "value": 0.61,
+            },
             None,
             None,
         ]
@@ -706,7 +715,12 @@ def _window_hit(document_id: str, text: str, score: float) -> SearchResult:
         "section_headings": "Decision",
     }.items():
         document.add_metadata(name, value)
-    return SearchResult(document, score, similarity=score - 0.25)
+    return SearchResult(
+        document,
+        score,
+        similarity=score - 0.25,
+        similarity_measure=EMBEDDING_CLOSENESS_FEATURE,
+    )
 
 
 class TestTextWithOneVectorPerWindow:
@@ -762,6 +776,7 @@ class TestTextWithOneVectorPerWindow:
                 strategy_used="text",
                 similarity={
                     "model": "google/embeddinggemma-2",
+                    "measure": "closeness(field,embedding)",
                     "value": score - 0.25,
                 },
                 metadata={"full_text": text, "section_headings": "Decision"},

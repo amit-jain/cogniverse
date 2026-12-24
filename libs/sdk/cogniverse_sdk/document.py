@@ -612,10 +612,12 @@ class SearchResult:
         matched_segments: Optional[List[Dict[str, Any]]] = None,
         segments_in_window: Optional[int] = None,
         similarity: Optional[float] = None,
+        similarity_measure: Optional[str] = None,
     ):
         """``similarity`` is how close the document's vector is to the
-        query's, whatever else ``score`` adds to it; None when the ranking
-        reports none."""
+        query's, whatever else ``score`` adds to it, and ``similarity_measure``
+        the rank feature that measured it; both None when the ranking reports
+        none."""
         if not isinstance(document, Document):
             raise TypeError(
                 f"document must be a Document, got {type(document).__name__}"
@@ -651,6 +653,18 @@ class SearchResult:
             raise TypeError(
                 f"similarity must be a finite float or None, got {similarity!r}"
             )
+        if similarity_measure is not None and (
+            type(similarity_measure) is not str or not similarity_measure
+        ):
+            raise TypeError(
+                "similarity_measure must be a non-empty str or None, got "
+                f"{similarity_measure!r}"
+            )
+        if (similarity is None) != (similarity_measure is None):
+            raise ValueError(
+                "similarity and similarity_measure are given together, got "
+                f"{similarity!r} and {similarity_measure!r}"
+            )
         self.document = document
         self.score = score
         self.highlights = {} if highlights is None else highlights
@@ -661,6 +675,7 @@ class SearchResult:
         )
         self.segments_in_window = segments_in_window
         self.similarity = similarity
+        self.similarity_measure = similarity_measure
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for API responses."""
@@ -683,6 +698,7 @@ class SearchResult:
             result["segments_in_window"] = self.segments_in_window
         if self.similarity is not None:
             result["similarity"] = self.similarity
+            result["similarity_measure"] = self.similarity_measure
 
         # Add temporal info if present in metadata; duration only when both
         # bounds are numeric — string timecodes previously crashed the
@@ -707,11 +723,16 @@ def result_similarity(
     result: SearchResult, profile_config: Mapping[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """``result``'s similarity to the query with the embedding model of the
-    profile it was found on, which is what makes two of them comparable; None
-    when its ranking reports none."""
+    profile it was found on and the rank feature that measured it; two of
+    them are comparable when both are the same. None when its ranking reports
+    none."""
     if result.similarity is None:
         return None
-    return {"model": profile_config["embedding_model"], "value": result.similarity}
+    return {
+        "model": profile_config["embedding_model"],
+        "measure": result.similarity_measure,
+        "value": result.similarity,
+    }
 
 
 ALLOWED_RESULT_GRANULARITIES = ("source", "segment")

@@ -7,6 +7,7 @@ extract → upsert → query round-trip against real embeddings.
 """
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -176,11 +177,9 @@ def graph_vespa(shared_memory_vespa):
 
 
 @pytest.fixture(scope="module")
-def graph_manager(graph_vespa, served_text_embedder):
-    """GraphManager wired to the test Vespa via the production VespaBackend
-    (BackendRegistry path) and the real PyLate /pooling server."""
-    from pathlib import Path
-
+def graph_backend_resolver(graph_vespa):
+    """The tenant's production VespaBackend on the test Vespa, resolved
+    through BackendRegistry per call."""
     from cogniverse_core.registries.backend_registry import BackendRegistry
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_foundation.config.manager import ConfigManager
@@ -216,16 +215,23 @@ def graph_manager(graph_vespa, served_text_embedder):
             schema_loader=schema_loader,
         )
 
+    try:
+        yield resolve_backend
+    finally:
+        BackendRegistry._backend_instances.clear()
+
+
+@pytest.fixture(scope="module")
+def graph_manager(graph_vespa, graph_backend_resolver, served_text_embedder):
+    """GraphManager wired to the test Vespa via the production VespaBackend
+    (BackendRegistry path) and the real PyLate /pooling server."""
     manager = GraphManager(
-        backend_resolver=resolve_backend,
+        backend_resolver=graph_backend_resolver,
         tenant_id=TENANT_ID,
         schema_name=GRAPH_SCHEMA,
         embedder=served_text_embedder,
     )
-    try:
-        yield manager, http_port
-    finally:
-        BackendRegistry._backend_instances.clear()
+    yield manager, graph_vespa["http_port"]
 
 
 @pytest.mark.integration
@@ -752,8 +758,12 @@ _UNIT_VECTOR = [1.0] + [0.0] * 767
 
 
 class _FixedEncoder:
+    """One fixed vector per text, a single vector for a single string."""
+
     def encode(self, texts, is_query=False, titles=None):
-        return np.asarray(_UNIT_VECTOR, dtype=np.float32)
+        if isinstance(texts, str):
+            return np.asarray(_UNIT_VECTOR, dtype=np.float32)
+        return np.asarray([_UNIT_VECTOR] * len(texts), dtype=np.float32)
 
 
 @pytest.mark.integration
@@ -887,3 +897,319 @@ class TestSearchNodesRealVespa:
         )
         names = [r.get("name") for r in results]
         assert names == ["Ada Lovelace"]
+
+
+def _unserved_embedder():
+    """The deployment's text model at an endpoint nothing listens on."""
+    from cogniverse_foundation.config.text_embedding import (
+        DEFAULT_TEXT_EMBEDDING_MODEL,
+        TextEmbedder,
+        embedding_service_spec,
+    )
+
+    return TextEmbedder(
+        model=DEFAULT_TEXT_EMBEDDING_MODEL,
+        service=embedding_service_spec(DEFAULT_TEXT_EMBEDDING_MODEL).name,
+        url="http://127.0.0.1:1",
+    )
+
+
+@pytest.fixture(scope="module")
+def graph_store(graph_vespa, graph_backend_resolver):
+    """GraphManager on the test Vespa whose nodes carry a fixed vector: the
+    encoder is exercised by the upsert tests, these cover the stored graph."""
+    manager = GraphManager(
+        backend_resolver=graph_backend_resolver,
+        tenant_id=TENANT_ID,
+        schema_name=GRAPH_SCHEMA,
+        embedder=_unserved_embedder(),
+    )
+    manager._encoder = _FixedEncoder()
+    return manager, graph_vespa["http_port"]
+
+
+def _named_by(source: str, *names: str) -> ExtractionResult:
+    """``source`` naming each of ``names`` once."""
+    return ExtractionResult(
+        source_doc_id=source,
+        nodes=[
+            Node(
+                tenant_id=TENANT_ID,
+                name=name,
+                kind="entity",
+                label="Person",
+                description=f"{name} as described",
+                mentions=[
+                    _test_mention(
+                        source_doc_id=source,
+                        segment_id=f"{source}_seg_0",
+                        modality="document",
+                        evidence_span=f"{source} names {name}",
+                    )
+                ],
+            )
+            for name in names
+        ],
+    )
+
+
+def _node_url(port: int, name: str) -> str:
+    return _doc_url(port, f"kg_node_{TENANT_ID}_{normalize_name(name)}")
+
+
+def _stored_node(port: int, name: str):
+    """The node's stored fields, or None when Vespa holds no such node."""
+    response = requests.get(_node_url(port, name), timeout=10)
+    if response.status_code == 404:
+        return None
+    assert response.status_code == 200, response.text
+    return response.json()["fields"]
+
+
+def _mention_sources(port: int, name: str) -> list:
+    return [
+        mention["source_doc_id"]
+        for mention in json.loads(_stored_node(port, name)["mentions"])
+    ]
+
+
+_UPSERTED = {"edges_upserted": 0, "failed_ids": []}
+
+
+@pytest.mark.integration
+class TestGraphVespaSourceDelete:
+    """``delete_mentions_of`` against the stored graph: a deleted source
+    leaves no mention behind and no node that only it named."""
+
+    def test_a_deleted_source_leaves_no_mention_and_no_node_only_it_named(
+        self, graph_store
+    ):
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        gone, kept = f"gone{tag}", f"kept{tag}"
+        # Shares the deleted id as a prefix; its mention text quotes that id.
+        longer = f"{gone}ff"
+        shared, only_gone, only_kept, quoting = (
+            f"Shared Harbour {tag}",
+            f"Gone Pier {tag}",
+            f"Kept Pier {tag}",
+            f"Quoting Pier {tag}",
+        )
+
+        assert manager.upsert(_named_by(gone, shared, only_gone)) == {
+            "nodes_upserted": 2,
+            **_UPSERTED,
+        }
+        assert manager.upsert(_named_by(kept, shared, only_kept)) == {
+            "nodes_upserted": 2,
+            **_UPSERTED,
+        }
+        assert manager.upsert(_named_by(longer, quoting)) == {
+            "nodes_upserted": 1,
+            **_UPSERTED,
+        }
+        before = {
+            name: _stored_node(port, name) for name in (shared, only_kept, quoting)
+        }
+        assert _mention_sources(port, shared) == [gone, kept]
+
+        assert manager.delete_mentions_of(gone) == {
+            "mentions_removed": 2,
+            "nodes_deleted": 1,
+        }
+
+        after = _stored_node(port, shared)
+        assert json.loads(after["mentions"]) == [
+            {
+                "source_doc_id": kept,
+                "segment_id": f"{kept}_seg_0",
+                "ts_start": 0.0,
+                "ts_end": 0.0,
+                "modality": "document",
+                "evidence_span": f"{kept} names {shared}",
+            }
+        ]
+        unchanged = set(after) - {"mentions", "updated_at"}
+        assert {key: after[key] for key in unchanged} == {
+            key: before[shared][key] for key in unchanged
+        }
+        assert sorted(unchanged) == [
+            "created_at",
+            "degree",
+            "description",
+            "doc_id",
+            "doc_type",
+            "kind",
+            "label",
+            "name",
+            "tenant_id",
+            "text_embedding",
+        ]
+        assert after["updated_at"] != before[shared]["updated_at"]
+        assert _stored_node(port, only_gone) is None
+        assert _stored_node(port, only_kept) == before[only_kept]
+        assert _stored_node(port, quoting) == before[quoting]
+
+        assert manager.delete_mentions_of(gone) == {
+            "mentions_removed": 0,
+            "nodes_deleted": 0,
+        }
+        with pytest.raises(ValueError, match="requires a source_doc_id"):
+            manager.delete_mentions_of("")
+
+    @pytest.mark.parametrize("another_source_stays", [True, False])
+    def test_concurrent_deletes_of_sources_sharing_a_node_each_take_their_own(
+        self, graph_store, another_source_stays, monkeypatch
+    ):
+        """Eight sources are deleted together, every delete having read the
+        shared node before any wrote it."""
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        shared = f"Crowded Quay {tag}"
+        leaving = [f"leaving{index}{tag}" for index in range(8)]
+        staying = [f"staying{tag}"] if another_source_stays else []
+        for source in leaving + staying:
+            manager.upsert(_named_by(source, shared))
+        assert _mention_sources(port, shared) == leaving + staying
+
+        backend_type = type(manager.backend_resolver())
+        read = backend_type.get_document_fields
+        together = threading.Barrier(8)
+        waited = threading.local()
+
+        def read_together(self, *args, **kwargs):
+            fields = read(self, *args, **kwargs)
+            if not getattr(waited, "done", False):
+                waited.done = True
+                together.wait(timeout=60)
+            return fields
+
+        monkeypatch.setattr(backend_type, "get_document_fields", read_together)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(manager.delete_mentions_of, leaving))
+
+        assert [result["mentions_removed"] for result in results] == [1] * 8
+        if another_source_stays:
+            assert [result["nodes_deleted"] for result in results] == [0] * 8
+            assert _mention_sources(port, shared) == staying
+        else:
+            assert sorted(result["nodes_deleted"] for result in results) == [0] * 7 + [
+                1
+            ]
+            assert _stored_node(port, shared) is None
+
+    def test_an_upsert_that_read_a_node_since_deleted_does_not_restore_its_mentions(
+        self, graph_store, monkeypatch
+    ):
+        """The node's only source is deleted between another source's read of
+        the node and its write."""
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        gone, arriving = f"gone{tag}", f"arriving{tag}"
+        shared = f"Tidal Lock {tag}"
+        manager.upsert(_named_by(gone, shared))
+
+        backend_type = type(manager.backend_resolver())
+        read = backend_type.get_document_fields
+        deleted = []
+
+        def read_then_delete(self, *args, **kwargs):
+            fields = read(self, *args, **kwargs)
+            if not deleted:
+                deleted.append(None)
+                deleted[0] = manager.delete_mentions_of(gone)
+            return fields
+
+        monkeypatch.setattr(backend_type, "get_document_fields", read_then_delete)
+        upserted = manager.upsert(_named_by(arriving, shared))
+
+        assert deleted == [{"mentions_removed": 1, "nodes_deleted": 1}]
+        assert upserted == {"nodes_upserted": 1, **_UPSERTED}
+        assert _mention_sources(port, shared) == [arriving]
+
+    def test_a_write_failing_midway_raises_and_a_repeat_removes_the_rest(
+        self, graph_store, monkeypatch
+    ):
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        gone, kept = f"gone{tag}", f"kept{tag}"
+        names = [f"Breakwater {index} {tag}" for index in range(3)]
+        manager.upsert(_named_by(gone, *names))
+        manager.upsert(_named_by(kept, *names))
+
+        backend_type = type(manager.backend_resolver())
+        write = backend_type.conditional_update_document_fields
+        writes = []
+
+        def second_write_fails(self, document_id, *args, **kwargs):
+            writes.append(document_id)
+            if len(writes) == 2:
+                raise ConnectionError("vespa went away")
+            return write(self, document_id, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                backend_type, "conditional_update_document_fields", second_write_fails
+            )
+            with pytest.raises(RuntimeError) as failure:
+                manager.delete_mentions_of(gone)
+
+        assert str(failure.value) == (
+            f"Removing the mentions of source {gone!r} stopped at node "
+            f"{writes[1]} with 1 mentions removed and 0 nodes deleted: "
+            "vespa went away"
+        )
+        assert isinstance(failure.value.__cause__, ConnectionError)
+        assert sorted(_mention_sources(port, name) for name in names) == [
+            [gone, kept],
+            [gone, kept],
+            [kept],
+        ]
+
+        assert manager.delete_mentions_of(gone) == {
+            "mentions_removed": 2,
+            "nodes_deleted": 0,
+        }
+        assert [_mention_sources(port, name) for name in names] == [[kept]] * 3
+
+    def test_an_unreachable_backend_raises_instead_of_reporting_nothing_to_remove(
+        self, graph_store, shared_memory_vespa
+    ):
+        from cogniverse_core.factories.backend_factory import BackendFactory
+        from cogniverse_foundation.config.unified_config import BackendConfig
+        from cogniverse_vespa.backend import VespaBackend
+
+        manager, port = graph_store
+        tag = os.urandom(6).hex()
+        gone, shared = f"gone{tag}", f"Dark Mole {tag}"
+        manager.upsert(_named_by(gone, shared))
+
+        dead_port = 9
+        unreachable = BackendFactory.create_backend_with_dependencies(
+            backend_class=VespaBackend,
+            backend_config=BackendConfig(
+                backend_type="vespa",
+                url="http://localhost",
+                port=dead_port,
+                tenant_id=TENANT_ID,
+            ),
+            config_manager=shared_memory_vespa["config_manager"],
+            schema_loader=shared_memory_vespa["schema_loader"],
+            backend_init_config={"config_port": shared_memory_vespa["config_port"]},
+        )
+        cut_off = GraphManager(
+            backend_resolver=lambda: unreachable,
+            tenant_id=TENANT_ID,
+            schema_name=GRAPH_SCHEMA,
+            embedder=_unserved_embedder(),
+        )
+        try:
+            with pytest.raises(RuntimeError) as failure:
+                cut_off.delete_mentions_of(gone)
+        finally:
+            unreachable.close()
+
+        assert f"localhost:{dead_port}/document/v1/graph_content/{GRAPH_SCHEMA}" in str(
+            failure.value
+        )
+        assert _mention_sources(port, shared) == [gone]

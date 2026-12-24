@@ -501,7 +501,7 @@ class GatewayOutput(AgentOutput):
 | 4 | The router judges several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
 | 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
-A query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one from the same embedding model, by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
+A query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
 
 A one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing` (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing.
 
@@ -1694,7 +1694,12 @@ Every dispatch the orchestrator makes for a run carries
 `step_context(tenant_id, session_id)` as its context: the tenant, the session
 and `orchestration_step`, which tells the runtime serving it that the dispatch
 is a step of a run and not an interaction to file in the wiki on its own. A run
-whose request does not learn (`request_learns()`) adds `learn: false`.
+whose request does not learn (`request_learns()`) adds `learn: false`. A
+step's reply names the fallbacks it ran on under `degradations`; the
+orchestrator takes the field out of the reply and records them for its request
+(`request_degradation.take_reply_degradations`) at each of its HTTP calls
+(a plan step, a coverage search, a graph expansion, a deep-synthesis
+question), so the request's `cogniverse.gateway_request` span names them.
 
 ```text
 async def _create_plan(
@@ -2204,12 +2209,15 @@ one profile's backend relevance, `rrf_score` is the fused rank. Sort order
 follows `rrf_score`, so clients that re-sort should use it. A single-profile
 search carries none of the ensemble keys.
 
-A hit whose rank profile reports its vector's closeness to the query also
-carries `similarity`: `{"model": <the profile's embedding_model>, "value":
-<closeness>}`. `score` may add keyword matching to it, so only `similarity`
-compares hits of two profiles, and only under one `model`. A
-`document_agent` hit carries the similarity of its text window, `None` when
-only its pages were found.
+A hit whose rank profile reports its vector's similarity to the query also
+carries `similarity`: `{"model": <the profile's embedding_model>, "measure":
+<the rank feature that measured it>, "value": <its value>}`. `measure` is
+`closeness(field,embedding)` on the text rankings and `float_binary_similarity`
+on the EmbeddingGemma 2 video and photo rankings. `score` may add keyword
+matching to it, so only `similarity` compares hits of two profiles, and only
+under one `model` and one `measure`. A `document_agent` hit carries the
+similarity of its text window, `None` when only its pages were found; an
+`image_search_agent` hit carries `None` on a profile ranked here by MaxSim.
 
 #### Key Methods (New/Enhanced)
 
@@ -2547,7 +2555,7 @@ moves where the request is refused.
 
 **Location:** `libs/agents/cogniverse_agents/document_agent.py`
 
-Document analysis and search with dual strategy support (visual + text). The dispatcher passes the tenant's page profile and text profile (`document_search_target`: the default document profile and the profiles beside it; the one whose segmentation renders pages is the page profile) with the base schemas the tenant has deployed. A one-vector-per-page profile (`document_embeddinggemma2_sv`) is searched through the shared search backend; a patch profile (`document_visual_colpali`) and a band profile (`document_pplx_page_mv`, each band one patch) with MaxSim. A document both legs find keeps its page and takes the text leg's window. With `reranking.enabled`, the first hits are re-ordered by the second pass (see [search-reranking](search-reranking.md)). Dispatched and streamed searches build the agent the same way (`_document_search_agent`, and `_audio_search_agent` for audio).
+Document analysis and search with dual strategy support (visual + text). The dispatcher passes the tenant's page profile and text profile (`document_search_target`: the default document profile and the profiles beside it; the one whose segmentation renders pages is the page profile) with the base schemas the tenant has deployed: those whose registry row has landed, from the dispatcher's `DeployedSchemaNames.registered` (core module), so a schema another process deploys or deletes is searched or dropped within `DEPLOYED_SCHEMAS_MAX_STALENESS_S`. A one-vector-per-page profile (`document_embeddinggemma2_sv`) is searched through the shared search backend; a patch profile (`document_visual_colpali`) and a band profile (`document_pplx_page_mv`, each band one patch) with MaxSim. A document both legs find keeps its page and takes the text leg's window. With `reranking.enabled`, the first hits are re-ordered by the second pass (see [search-reranking](search-reranking.md)). Dispatched and streamed searches build the agent the same way (`_document_search_agent`, and `_audio_search_agent` for audio).
 
 A text hit carries the start of its matched window as `content_preview`, the whole window as `metadata.full_text`, the window's page as `page_number` and its heading chain as `metadata.section_headings`.
 
@@ -2662,7 +2670,7 @@ for doc in result.results:
 
 **Location:** `libs/agents/cogniverse_agents/image_search_agent.py`
 
-Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none.
+Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none. Deployed means a registry row has landed, read from the dispatcher's `DeployedSchemaNames.registered` (core module). A dispatched search runs in an `ImageSearchAgent.process` span that records the query text (empty for a photo query), its hits and `modality` `image` (`record_search_io_on_current_span`).
 
 ```mermaid
 flowchart LR
@@ -2963,6 +2971,10 @@ The dispatcher searches the tenant's deployed audio profile
 (`audio_search_target`): the only audio-type profile whose schema the tenant
 has deployed, else `backend.default_profiles.audio` among several
 (`select_type_profile`); a tenant with none deployed gets a no-content answer.
+Deployed means a registry row has landed, read from the dispatcher's
+`DeployedSchemaNames.registered` (core module). A dispatched search runs in an
+`AudioAnalysisAgent.process` span that records the query, its hits and
+`modality` `audio` (`record_search_io_on_current_span`).
 `AudioAnalysisDeps` carries that `audio_profile`, its
 `audio_schema`, the `acoustic_service` that embeds its `acoustic_embedding`
 field (`clap_embed` or `vllm_omni_embed`) and that service's
@@ -3421,9 +3433,18 @@ conditional write on the version read, repeated when another writer got in
 between, so concurrent uploads naming one entity keep each other's mentions.
 
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
-from one source and returns the count; nodes stay, since a node is shared by
-every source naming its entity. A failed query or delete raises and a repeat
-deletes the rest.
+from one source and returns the count. A failed query or delete raises and a
+repeat deletes the rest.
+
+`GraphManager.delete_mentions_of(source_doc_id)` removes the source's mentions
+from every node and deletes each node left with none, returning
+`{mentions_removed, nodes_deleted}`. The nodes are found by a Document v1 visit
+of the tenant's graph schema; each is a conditional write on the version read,
+repeated when another writer got in between, so sources deleted or indexed
+together keep each other's changes. An upsert only updates a node it read as
+stored, so it never restores the mentions of a node deleted since. A read or
+write that fails raises naming the node it stopped at, and a repeat does the
+rest.
 
 ### Document graph extraction
 

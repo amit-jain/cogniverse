@@ -636,6 +636,25 @@ def _wiki_warnings(caplog) -> list:
     ]
 
 
+# A hit's scores, and how far apart two searches of one query may put them:
+# the served embedder's vector for a text differs in its last digits with the
+# requests it shares a batch with.
+_SCORE_KEYS = ("relevance_score", "score", "value")
+SCORE_REPEATABILITY = 1e-3
+
+
+def _served(expected, key=None):
+    """``expected`` with each score a search computed held to within
+    ``SCORE_REPEATABILITY`` of it; everything else compares exactly."""
+    if isinstance(expected, dict):
+        return {name: _served(value, name) for name, value in expected.items()}
+    if isinstance(expected, list):
+        return [_served(value) for value in expected]
+    if key in _SCORE_KEYS and isinstance(expected, float):
+        return pytest.approx(expected, abs=SCORE_REPEATABILITY)
+    return expected
+
+
 async def test_a_query_routed_to_documents_also_reads_the_wiki(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
@@ -658,11 +677,12 @@ async def test_a_query_routed_to_documents_also_reads_the_wiki(stack):
         "document_agent",
     )
     assert _doc_ids(reply["results"]) == ["alpha_shot_list", "alpha_dredging"]
-    assert reply["downstream_result"] == documents
+    assert reply["downstream_result"] == _served(documents)
+    assert reply["results"] == reply["downstream_result"]["results"]
     assert reply["wiki"] == {
         "agent": "wiki_search_agent",
         "profile": WIKI_PROFILE,
-        "results": wiki["results"],
+        "results": _served(wiki["results"]),
         "results_count": 3,
     }
     # The three slots hold the pages saved on purpose: the filed earlier answer
@@ -714,7 +734,7 @@ async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
     assert set(reply) == WIKI_REPLY_KEYS
     assert reply["gateway"]["routed_to"] == "wiki_search_agent"
     assert dispatcher.searches == [(ALPHA, "wiki", "wiki_search_agent", 10)]
-    assert reply["results"] == wiki["results"]
+    assert reply["results"] == _served(wiki["results"])
     # A query routed to the wiki finds every page: the pages saved on purpose
     # first, then the filed answer, then the index page.
     decision, hives, dredging = stack.pages[ALPHA]
@@ -894,7 +914,7 @@ async def test_the_routed_search_and_the_wiki_search_run_together(stack):
     )
     assert (_doc_ids(reply["results"]), reply["wiki"]) == (
         ["alpha_shot_list", "alpha_dredging"],
-        warm["wiki"],
+        _served(warm["wiki"]),
     )
 
 

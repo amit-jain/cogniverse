@@ -11,12 +11,14 @@ word with the query by vector closeness plus ``nativeRank``
 Upserts are idempotent per node_id / edge_id (deterministic from name
 and relation), so re-indexing the same file is safe. A node is shared by every
 source naming its entity: an upsert replaces the mentions of its own sources
-and keeps those of the others.
+and keeps those of the others, and deleting a source removes its mentions and
+the nodes no other source names.
 """
 
 import json
 import logging
 import random
+import re
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -348,22 +350,19 @@ class GraphManager:
         upserts of one entity each keep the other's mentions."""
         incoming = json.loads(fields["mentions"])
         sources = {mention["source_doc_id"] for mention in incoming}
-        updated_at = f"{self._schema_name}.updated_at"
         for attempt in range(_NODE_MERGE_ATTEMPTS):
             if attempt:
                 time.sleep(random.uniform(0, 0.05))
-            stored = (
-                backend.get_document_fields(
-                    doc_id, schema_name=self._schema_name, namespace=_GRAPH_NAMESPACE
-                )
-                or {}
+            stored = backend.get_document_fields(
+                doc_id, schema_name=self._schema_name, namespace=_GRAPH_NAMESPACE
             )
             kept = [
                 mention
-                for mention in json.loads(stored.get("mentions") or "[]")
+                for mention in json.loads((stored or {}).get("mentions") or "[]")
                 if mention["source_doc_id"] not in sources
             ]
-            read_at = stored.get("updated_at")
+            # A node read as stored is only updated: created anew, it would
+            # carry the mentions of a node deleted since the read.
             if backend.conditional_update_document_fields(
                 doc_id,
                 {
@@ -371,19 +370,24 @@ class GraphManager:
                     "mentions": json.dumps(kept + incoming),
                     "updated_at": _utcnow_iso(),
                 },
-                condition=(
-                    f"{updated_at} == {yql_quote(read_at)}"
-                    if read_at
-                    else f"not {updated_at}"
-                ),
+                condition=self._as_read(stored),
                 schema_name=self._schema_name,
                 namespace=_GRAPH_NAMESPACE,
-                create=True,
+                create=stored is None,
             ):
                 return
         raise RuntimeError(
             f"node {doc_id} was changed by another writer on each of "
             f"{_NODE_MERGE_ATTEMPTS} attempts"
+        )
+
+    def _as_read(self, stored: Optional[Dict[str, Any]]) -> str:
+        """The condition under which a node is still the one read as
+        ``stored``."""
+        updated_at = f"{self._schema_name}.updated_at"
+        read_at = (stored or {}).get("updated_at")
+        return (
+            f"{updated_at} == {yql_quote(read_at)}" if read_at else f"not {updated_at}"
         )
 
     def _feed_with_retry(
@@ -529,9 +533,9 @@ class GraphManager:
         """Delete every edge extracted from ``source_doc_id``. Returns how
         many were deleted.
 
-        Nodes stay: a node is shared by every source naming its entity. A
-        query or delete that fails raises; edges deleted before it stay
-        deleted and a repeat deletes the rest.
+        Nodes are left to ``delete_mentions_of``. A query or delete that
+        fails raises; edges deleted before it stay deleted and a repeat
+        deletes the rest.
         """
         if not source_doc_id:
             raise ValueError("delete_edges_from requires a source_doc_id")
@@ -556,6 +560,95 @@ class GraphManager:
         raise RuntimeError(
             f"Edges of source {source_doc_id!r} were still listed after "
             f"{len(deleted)} deletes in {_EDGE_DELETE_ROUNDS} rounds"
+        )
+
+    def delete_mentions_of(self, source_doc_id: str) -> Dict[str, int]:
+        """Remove every mention of ``source_doc_id`` from this tenant's nodes
+        and delete each node left with none. Returns ``mentions_removed`` and
+        ``nodes_deleted``.
+
+        Each node is a conditional write on the version read, repeated when
+        another writer got in between, so sources deleted or indexed together
+        keep each other's changes. A read or write that fails raises naming
+        the node it stopped at; the nodes before it stay written and a repeat
+        does the rest.
+        """
+        if not source_doc_id:
+            raise ValueError("delete_mentions_of requires a source_doc_id")
+        totals = {"mentions_removed": 0, "nodes_deleted": 0}
+        # Narrows the visit to nodes whose mentions hold the id at all; which
+        # mentions are the source's own is decided on the parsed node.
+        quoted = re.escape(json.dumps(source_doc_id)[1:-1])
+        with leased_backend(self._resolve_backend) as backend:
+            if not backend.schema_exists(_GRAPH_BASE_SCHEMA, tenant_id=self._tenant_id):
+                return totals
+            holders = sorted(
+                document["id"].rsplit("::", 1)[-1]
+                for document in backend.iter_documents_matching(
+                    self._schema_name,
+                    "mentions",
+                    quoted,
+                    ["doc_id"],
+                    namespace=_GRAPH_NAMESPACE,
+                )
+            )
+            for doc_id in holders:
+                try:
+                    removed, deleted = self._drop_mentions(
+                        backend, doc_id, source_doc_id
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Removing the mentions of source {source_doc_id!r} "
+                        f"stopped at node {doc_id} with "
+                        f"{totals['mentions_removed']} mentions removed and "
+                        f"{totals['nodes_deleted']} nodes deleted: {exc}"
+                    ) from exc
+                totals["mentions_removed"] += removed
+                totals["nodes_deleted"] += deleted
+        return totals
+
+    def _drop_mentions(
+        self, backend: Any, doc_id: str, source_doc_id: str
+    ) -> Tuple[int, int]:
+        """Take the mentions of ``source_doc_id`` off one node, deleting the
+        node when they were its last. Returns how many mentions were removed
+        and how many nodes (0 or 1) deleted."""
+        for attempt in range(_NODE_MERGE_ATTEMPTS):
+            if attempt:
+                time.sleep(random.uniform(0, 0.05))
+            stored = backend.get_document_fields(
+                doc_id, schema_name=self._schema_name, namespace=_GRAPH_NAMESPACE
+            )
+            mentions = json.loads((stored or {}).get("mentions") or "[]")
+            kept = [
+                mention
+                for mention in mentions
+                if mention["source_doc_id"] != source_doc_id
+            ]
+            removed = len(mentions) - len(kept)
+            if not removed:
+                return 0, 0
+            if kept:
+                applied = backend.conditional_update_document_fields(
+                    doc_id,
+                    {"mentions": json.dumps(kept), "updated_at": _utcnow_iso()},
+                    condition=self._as_read(stored),
+                    schema_name=self._schema_name,
+                    namespace=_GRAPH_NAMESPACE,
+                )
+            else:
+                applied = backend.conditional_delete_document_fields(
+                    doc_id,
+                    condition=self._as_read(stored),
+                    schema_name=self._schema_name,
+                    namespace=_GRAPH_NAMESPACE,
+                )
+            if applied:
+                return removed, 0 if kept else 1
+        raise RuntimeError(
+            f"node {doc_id} was changed by another writer on each of "
+            f"{_NODE_MERGE_ATTEMPTS} attempts"
         )
 
     def get_edge_by_id(self, edge_id: str) -> Optional[Dict[str, Any]]:

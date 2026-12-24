@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -142,15 +143,22 @@ def sources_of_profiles(profiles: Iterable[Tuple[str, Any]]) -> Tuple[str, ...]:
     return tuple(source for source in ROUTER_SOURCES if source in served_types)
 
 
-def served_sources(config_manager: Any, tenant_id: str) -> Tuple[str, ...]:
+def served_sources(
+    config_manager: Any,
+    tenant_id: str,
+    deployed_names: Optional[Callable[[str], frozenset]] = None,
+) -> Tuple[str, ...]:
     """The sources ``tenant_id`` can be searched in, in ``ROUTER_SOURCES``
     order: the types of its servable profiles. Blocking: it reads the config
-    store."""
+    store. ``deployed_names(tenant_id)``, when given, answers which schemas
+    the tenant has deployed in place of a registry read."""
     from cogniverse_synthetic.utils.profile_servability import (
         servable_tenant_profiles,
     )
 
-    return sources_of_profiles(servable_tenant_profiles(config_manager, tenant_id))
+    return sources_of_profiles(
+        servable_tenant_profiles(config_manager, tenant_id, deployed_names)
+    )
 
 
 RouterDecisionName = Literal[
