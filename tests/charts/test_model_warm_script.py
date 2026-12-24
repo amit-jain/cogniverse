@@ -38,7 +38,7 @@ def _answer_pod_warm() -> tuple[str, dict[str, str]]:
         for d in yaml.safe_load_all(rendered)
         if d
         and d.get("kind") == "Deployment"
-        and d["metadata"]["name"] == "cogniverse-vllm-llm-pro"
+        and d["metadata"]["name"] == "cogniverse-vllm-llm-student"
     ]
     (warm,) = [
         c

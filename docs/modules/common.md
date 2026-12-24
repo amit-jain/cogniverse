@@ -178,7 +178,7 @@ flowchart TB
     end
 
     subgraph External
-        Mem0Lib["<span style='color:#000'>Mem0 Library<br/>• LLM: configurable via llm_model (e.g. google/gemma-4-e4b-it)<br/>• Embedder: google/embeddinggemma-2 (768-dim)<br/>• Vector Store: Vespa</span>"]
+        Mem0Lib["<span style='color:#000'>Mem0 Library<br/>• LLM: configurable via llm_model (e.g. google/gemma-4-12B-it-qat-w4a16-ct)<br/>• Embedder: google/embeddinggemma-2 (768-dim)<br/>• Vector Store: Vespa</span>"]
         VespaDB[("<span style='color:#000'>Vespa<br/>Schema per tenant<br/>agent_memories_acme_acme</span>")]
     end
 
@@ -253,7 +253,7 @@ class SystemConfig:
     application_name: str = "cogniverse"
 
     # LLM configuration
-    llm_model: str = "google/gemma-4-e4b-it"
+    llm_model: str = "google/gemma-4-12B-it-qat-w4a16-ct"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -509,7 +509,7 @@ def initialize(
     Initialize Mem0 with backend using tenant-specific schema.
 
     Configuration:
-    - LLM: Configured via llm_model param (e.g. "openai/google/gemma-4-e4b-it")
+    - LLM: Configured via llm_model param (e.g. "openai/google/gemma-4-12B-it-qat-w4a16-ct")
     - Embedder: Configured via embedding_model + embedder_base_url (EmbeddingGemma 2 on `vllm_omni_embed`)
     - Vector Store: Vespa with schema-per-tenant
 
@@ -1219,7 +1219,7 @@ def initialize_dynamic_dspy(self, config: AgentConfig):
                     agent_url="http://localhost:8000",
                     capabilities=["text_processing"],
                     skills=[],
-                    llm_model="openai/google/gemma-4-e4b-it",
+                    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
                     module_config=ModuleConfig(
                         module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
                         signature="default"
@@ -1338,7 +1338,7 @@ class SmartAgent(DynamicDSPyMixin):
             agent_url="http://localhost:8000",
             capabilities=["query_analysis"],
             skills=[],
-            llm_model="openai/google/gemma-4-e4b-it",
+            llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             llm_base_url="http://localhost:29010/v1",
             module_config=ModuleConfig(
                 module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
@@ -1420,7 +1420,7 @@ from cogniverse_core.memory.manager import Mem0MemoryManager
 # config_manager and schema_loader are runtime dependencies supplied by the
 # application. The endpoint values come from its validated deployment config.
 memory_settings = {
-    "llm_model": "google/gemma-4-e4b-it",
+    "llm_model": "google/gemma-4-12B-it-qat-w4a16-ct",
     "embedding_model": "google/embeddinggemma-2",
     "llm_base_url": "http://llm.internal:8000",
     "embedder_base_url": "http://vllm-omni-embed.internal:8000",
@@ -1723,7 +1723,7 @@ services plus every service a shipped profile using that embedding service
 resolves at pipeline init, derived from `configs/config.json` through the
 production `StrategyFactory` and `ProcessorManager.required_services`:
 `vllm_colpali`, `vllm_omni_embed` and `colbert_pylate` each expand to include
-`vllm_asr` and `clap_embed`, and `vllm_omni_embed` also `vllm_llm_pro`. The
+`vllm_asr` and `clap_embed`, and `vllm_omni_embed` also `vllm_llm_student`. The
 registered automatic
 provider order is:
 

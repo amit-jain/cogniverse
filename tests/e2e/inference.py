@@ -151,7 +151,7 @@ def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
 
 
 # Sidecars the session fixture's own bootstrap exercises: video and image
-# embedding (omni_embed), chunk descriptions (llm_pro), transcription (asr),
+# embedding (omni_embed), chunk descriptions (llm_student), transcription (asr),
 # audio embedding (clap_embed) and graph extraction (gliner); omni_embed embeds
 # text too. Some do not speak OpenAI's
 # /v1/models -- on 2026-09-01 a run proceeded with gliner still starting and the
@@ -160,7 +160,7 @@ def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
 # /health, so all five are gateable.
 _E2E_GATED_INFERENCE_SERVICES = (
     "vllm_omni_embed",
-    "vllm_llm_pro",
+    "vllm_llm_student",
     "vllm_asr",
     "clap_embed",
     "gliner",

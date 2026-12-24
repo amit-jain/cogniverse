@@ -126,7 +126,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig, LLMCo
 
 # Primary (student) LLM — used at runtime by all agents
 primary = LLMEndpointConfig(
-    model="openai/google/gemma-4-e4b-it",
+    model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     api_base="http://localhost:29010/v1",   # vLLM student (k3d host port)
     temperature=0.1,
     max_tokens=1000,
@@ -787,7 +787,7 @@ config = {"llm_model": "gpt-4"}  # No validation
 # (SystemConfig is global — no tenant_id)
 TEMPLATES = {
     "development": SystemConfig(
-        llm_model="openai/google/gemma-4-e4b-it",
+        llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         base_url="http://localhost:29010/v1",
         backend_url="http://localhost",
         backend_port=8080,

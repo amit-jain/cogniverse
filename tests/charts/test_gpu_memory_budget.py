@@ -134,41 +134,39 @@ def test_reserved_ram_leaves_the_expected_pool_share_for_models():
 def test_deployed_rocm_modal_models_fit_the_unified_pool_budget():
     """The configuration this host actually deploys must fit the pool.
 
-    Serving is Modal-backed here, so the student and teacher are not resident;
-    the encoders and the pro answer model reserve from the unified pool. The
-    budget holds with the opt-in text models on too.
+    Serving is Modal-backed here, so no chat model is resident; the encoders
+    reserve from the unified pool. The budget holds with the opt-in text
+    models on too.
     """
     shipped = _rocm_utilizations(*MODAL_LLM_VALUES)
     assert shipped == {
-        "vllm_llm_pro": 0.17,
         "vllm_omni_embed": 0.08,
         "vllm_asr": 0.04,
     }
-    assert round(sum(shipped.values()) * POOL_GIB, 2) == 27.84
+    assert round(sum(shipped.values()) * POOL_GIB, 2) == 11.52
 
     utilizations = _rocm_utilizations(*MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON)
 
     assert utilizations == {
-        "vllm_llm_pro": 0.17,
         "vllm_omni_embed": 0.08,
         "vllm_asr": 0.04,
         "denseon": 0.05,
     }
 
     total = round(sum(utilizations.values()), 4)
-    assert total == 0.34
+    assert total == 0.17
     assert total <= MAX_UTILIZATION_SUM
-    assert round(total * POOL_GIB, 2) == 32.64
+    assert round(total * POOL_GIB, 2) == 16.32
     # Named headroom: what the budget still has after every model reserves.
-    assert round((MAX_UTILIZATION_SUM - total) * POOL_GIB, 2) == 7.68
+    assert round((MAX_UTILIZATION_SUM - total) * POOL_GIB, 2) == 24.0
 
 
 def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default():
     """All-local serving does not fit this host, and the numbers say by how much.
 
     Measured rather than asserted: with the chat models resident the declared
-    fractions, opt-in text models included, sum to 0.78 of a 96 GiB pool -- 74.88 GiB -- against a 40.32 GiB
-    ceiling. Peak GTT during a full run with everything resident measured
+    fractions, opt-in text models included, sum to 0.61 of a 96 GiB pool --
+    58.56 GiB -- against a 40.32 GiB ceiling. Peak GTT during a full run with everything resident measured
     56-59 GiB, and the three hard freezes on this host all began with the
     stack idle at that residency. Modal serving is the resolution; this pins
     the arithmetic so the trade is visible rather than folklore.
@@ -176,7 +174,6 @@ def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default
     utilizations = _rocm_utilizations(*SET_TEXT_MODELS_ON)
 
     assert utilizations == {
-        "vllm_llm_pro": 0.17,
         "vllm_llm_student": 0.22,
         "vllm_llm_teacher": 0.22,
         "vllm_omni_embed": 0.08,
@@ -185,10 +182,10 @@ def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default
     }
 
     total = round(sum(utilizations.values()), 4)
-    assert total == 0.78
+    assert total == 0.61
     assert total > MAX_UTILIZATION_SUM
-    assert round(total * POOL_GIB, 2) == 74.88
-    assert round((total - MAX_UTILIZATION_SUM) * POOL_GIB, 2) == 34.56
+    assert round(total * POOL_GIB, 2) == 58.56
+    assert round((total - MAX_UTILIZATION_SUM) * POOL_GIB, 2) == 18.24
 
 
 def _pool_pods(*extra: str) -> dict[str, dict]:
@@ -232,8 +229,7 @@ def test_pool_pods_declare_a_fraction_or_limit():
     pods = _pool_pods(*SET_TEXT_MODELS_ON)
 
     assert pods == {
-        "vllm_llm_pro": {"fraction": 0.17, "limit_gib": 20.0},
-        "vllm_llm_student": {"fraction": 0.22, "limit_gib": 24.0},
+        "vllm_llm_student": {"fraction": 0.22, "limit_gib": 20.0},
         "vllm_llm_teacher": {"fraction": 0.22, "limit_gib": 24.0},
         "vllm_omni_embed": {"fraction": 0.08, "limit_gib": 8.0},
         "vllm_asr": {"fraction": 0.04, "limit_gib": 6.0},
@@ -397,7 +393,6 @@ def test_a_teacher_run_with_every_text_model_on_overruns_the_budget():
     room_gib = SYSTEM_RAM_GIB - sum(RESERVED_GIB.values()) + freed_gib
 
     assert paused == {
-        "vllm_llm_pro",
         "denseon",
         "vllm_asr",
         "code_colbert_pylate",
@@ -426,7 +421,7 @@ NON_POOL_RESERVED_GIB = (
     [
         (
             (),
-            {"vllm_llm_pro", "vllm_asr", "pplx_page_embed"},
+            {"vllm_asr", "pplx_page_embed"},
             {
                 "vllm_llm_student": 0.22,
                 "vllm_llm_teacher": 0.22,
@@ -439,7 +434,6 @@ NON_POOL_RESERVED_GIB = (
         (
             SET_TEXT_MODELS_ON,
             {
-                "vllm_llm_pro",
                 "denseon",
                 "vllm_asr",
                 "code_colbert_pylate",
@@ -488,3 +482,45 @@ def test_what_a_teacher_run_holds_beside_the_services_it_does_not_pause(
     assert (stopped, held_fractions, held_limits) == (paused, fractions, limits)
     assert round(needed, 3) == needed_gib
     assert round(SYSTEM_RAM_GIB - needed, 3) == spare_gib
+
+
+FAST_READING_VALUES = ("-f", str(CHART_PATH / "values.rocm-fast-reading.yaml"))
+
+
+def test_fast_reading_leaves_no_room_for_a_teacher_beside_the_student():
+    """The fast reading mode keeps an unpacked copy of the weights, so the
+    student holds 0.43 of the pool. The teacher run that fits this host
+    without it is 18.245 GiB over with it: a host that reads fast takes its
+    teacher from outside the cluster."""
+    stopped = _paused_services(*FAST_READING_VALUES)
+    running = {
+        name: pod["fraction"]
+        for name, pod in _pool_pods(*FAST_READING_VALUES).items()
+        if name not in stopped
+    }
+    needed = sum(running.values()) * POOL_GIB + NON_POOL_RESERVED_GIB
+
+    assert running == {
+        "vllm_llm_student": 0.43,
+        "vllm_llm_teacher": 0.22,
+        "vllm_omni_embed": 0.08,
+    }
+    assert round(SYSTEM_RAM_GIB - needed, 3) == -18.245
+
+    external = _pool_pods(
+        *FAST_READING_VALUES,
+        "--set",
+        "inference.vllm_llm_teacher.externalUrl=https://teacher.example",
+    )
+    resident = {
+        name: pod["fraction"]
+        for name, pod in external.items()
+        if pod["fraction"] is not None
+    }
+
+    assert resident == {
+        "vllm_llm_student": 0.43,
+        "vllm_omni_embed": 0.08,
+        "vllm_asr": 0.04,
+    }
+    assert round(sum(resident.values()) * POOL_GIB, 2) == 52.8

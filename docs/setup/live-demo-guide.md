@@ -44,7 +44,7 @@ graph TB
         RUNTIME["<span style='color:#000'>Runtime (FastAPI)<br/>container :8000<br/>host :28000</span>"]
         WEB["<span style='color:#000'>Web client (Node)<br/>container :4000<br/>host :28400</span>"]
         PHOENIX["<span style='color:#000'>Phoenix (Arize)<br/>container :6006, OTLP gRPC :4317<br/>host :26006, :4317</span>"]
-        LLM["<span style='color:#000'>vLLM student (gemma-4-e4b-it)<br/>container :8000<br/>host :29010</span>"]
+        LLM["<span style='color:#000'>vLLM student (gemma-4-12B-it-qat-w4a16-ct)<br/>container :8000<br/>host :29010</span>"]
     end
 
     RUNTIME -->|"Query/Ingest"| VESPA
@@ -82,7 +82,7 @@ All commands below assume the stack is running via `cogniverse up` (k3d) and use
 | **Web client** | 28400 | The Cogniverse UI — container port 4000 | `curl http://localhost:28400/healthz` |
 | **Phoenix** | 26006 | Evaluation & observability UI — container port 6006 | — |
 | **Phoenix** | 4317 | OTLP gRPC span receiver (Runtime sends telemetry here directly) | — |
-| **vLLM student** | 29010 | Chat LLM inference (`google/gemma-4-e4b-it`) — container port 8000 | `curl http://localhost:29010/health` |
+| **vLLM student** | 29010 | Chat LLM inference (`google/gemma-4-12B-it-qat-w4a16-ct`) — container port 8000 | `curl http://localhost:29010/health` |
 | **Argo** | 2746 | Argo Workflows API (optimization CronWorkflows) | — |
 
 Tenant management is not a separate service in the k3d stack — it's
@@ -713,7 +713,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model google/gemma-4-e4b-it \
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
   --once
 
 # Continuous monitoring (production Deployment)
@@ -722,7 +722,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model google/gemma-4-e4b-it \
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
   --golden-interval 7200 \
   --live-interval 14400 \
   --live-sample-count 20
@@ -733,7 +733,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id acme:production \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model google/gemma-4-e4b-it \
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
   --argo-url http://argo-server:2746 \
   --argo-namespace cogniverse
 ```
@@ -748,7 +748,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
 | `--live-interval` | 14400 (4h) | Seconds between live traffic evaluations |
 | `--live-sample-count` | 20 | Spans to sample per agent for live eval |
 | `--golden-dataset-path` | `data/testset/evaluation/sample_videos_retrieval_queries.json` | Path to golden dataset |
-| `--llm-model` | *(required, no default)* | LLM model id for judge evaluations, e.g. `google/gemma-4-e4b-it` |
+| `--llm-model` | *(required, no default)* | LLM model id for judge evaluations, e.g. `google/gemma-4-12B-it-qat-w4a16-ct` |
 | `--once` | false | Single cycle and exit (for Argo CronWorkflows) |
 
 In production, the quality monitor runs as its own Kubernetes Deployment (`runtime.qualityMonitor.enabled: true` in Helm values).

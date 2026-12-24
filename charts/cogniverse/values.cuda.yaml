@@ -101,7 +101,9 @@ inference:
   clap_embed:
     enabled: true
 
-  # The chat model (DSPy, agents, judges) on the GPU.
+  # The chat model on the GPU: plans, answers, chunk descriptions, judges.
+  # Helm replaces lists: this drops the base values' eager mode and
+  # one-request limit, which are for CPU.
   vllm_llm_student:
     device: cuda
     gpuCount: 1
@@ -110,6 +112,15 @@ inference:
         repository: vllm/vllm-openai
         tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
         pullPolicy: IfNotPresent
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      - "--limit-mm-per-prompt"
+      - '{"video":0,"image":4}'
+      - "--mm-processor-cache-gb"
+      - "0"
+      - "--reasoning-parser"
+      - "gemma4"
     resources:
       limits:
         cpu: "4"
@@ -118,11 +129,10 @@ inference:
         cpu: "2"
         memory: "16Gi"
 
-  # The default video profile binds ``inference_services.description`` here:
-  # it describes each 30-second chunk at ingest. It also writes the cited
-  # answers.
+  # Off: the student serves every chat call. Enabled, it writes the answers
+  # and the chunk descriptions.
   vllm_llm_pro:
-    enabled: true
+    enabled: false
     device: cuda
     gpuCount: 1
     imagesByDevice:

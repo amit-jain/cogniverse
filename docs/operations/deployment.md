@@ -15,7 +15,7 @@ This guide covers verified, implemented deployment patterns:
 ### Core Services
 - **Vespa**: Multi-tenant vector database (ports 8080, 19071)
 - **Phoenix**: Telemetry dashboard + OTLP collector (ports 6006, 4317)
-- **vLLM student**: chat model `google/gemma-4-e4b-it` for DSPy, agents and judges (port 8000; host port 29010 on k3d)
+- **vLLM student**: chat model `google/gemma-4-12B-it-qat-w4a16-ct` for DSPy, agents and judges (port 8000; host port 29010 on k3d)
 
 ### Runtime and Agents
 The deployed system runs a single **Runtime** process (port 8000) that
@@ -199,7 +199,7 @@ curl http://localhost:29010/v1/models        # chat LLM
 The chat LLM is the endpoint at `llm_config.primary.api_base` in
 `configs/config.json` (`http://localhost:29010/v1`, the vLLM student of a
 `cogniverse up` cluster); point it at any OpenAI-compatible endpoint
-serving `google/gemma-4-e4b-it`.
+serving `google/gemma-4-12B-it-qat-w4a16-ct`.
 
 ### Service Ports
 

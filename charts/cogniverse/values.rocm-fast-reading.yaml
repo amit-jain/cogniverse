@@ -1,0 +1,47 @@
+# Fast prompt reading for the serving chat model on an AMD host.
+#
+#   helm upgrade ... -f values.k3s.yaml -f values.rocm.yaml -f values.rocm-fast-reading.yaml
+#
+# vLLM keeps a second, unpacked copy of the 4-bit weights on the GPU and reads
+# prompts with it; answers are written with the 4-bit weights and are the same.
+# Measured on gfx1151: 503 -> 918 prompt tokens/s, for 20 GiB more of the pool.
+#
+# That room is what an optimization run gives the in-cluster teacher
+# (inference.vllm_llm_teacher), so compose this only where the teacher runs
+# elsewhere (its externalUrl) or is off.
+inference:
+  vllm_llm_student:
+    # Helm replaces lists, so this repeats values.rocm.yaml's.
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      # 0.43 = 41.3 GiB of the 96 GiB pool: the 4-bit weights and draft model,
+      # their unpacked copy, one 8192-token step's workspace, and 9.9 GiB of
+      # cache, about 63,000 tokens.
+      - "--gpu-memory-utilization"
+      - "0.43"
+      - "--max-num-seqs"
+      - "8"
+      # The unpacked copy pays off on long steps, so a whole prompt goes in one.
+      - "--max-num-batched-tokens"
+      - "8192"
+      - "--kernel-config"
+      - '{"rdna_hybrid_w4a16_prefill_dequant":"enable"}'
+      - "--limit-mm-per-prompt"
+      - '{"video":0,"image":4}'
+      - "--mm-processor-cache-gb"
+      - "0"
+      - "--reasoning-parser"
+      - "gemma4"
+      - "--attention-backend"
+      - "ROCM_RDNA_ATTN"
+      - "--block-size"
+      - "16"
+    # Not measured with this copy; kept above the 13.3 GiB peak without it.
+    resources:
+      limits:
+        cpu: "4"
+        memory: "24Gi"
+      requests:
+        cpu: "4"
+        memory: "24Gi"

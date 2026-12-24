@@ -133,7 +133,7 @@ def worker_config(shared_vespa, tmp_path):
             "video_embeddinggemma2_sv_chunk_30s",
             marks=[
                 pytest.mark.requires_inference("vllm_omni_embed"),
-                pytest.mark.requires_inference("vllm_llm_pro"),
+                pytest.mark.requires_inference("vllm_llm_student"),
             ],
             id="embeddinggemma2",
         ),

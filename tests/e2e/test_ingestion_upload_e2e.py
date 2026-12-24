@@ -10,10 +10,9 @@ worker pod picks it up. The worker runs the full pipeline:
 
   * Real Whisper (``cogniverse-vllm-asr``) transcribes the audio.
   * Real EmbeddingGemma 2 (``cogniverse-vllm-omni-embed``) embeds the chunk.
-  * The vision chat model (``cogniverse-vllm-llm-pro``) describes it.
+  * The chat model (``cogniverse-vllm-llm-student``) describes it.
   * Real GLiNER (``cogniverse-gliner``) extracts entities.
-  * Real ClaimExtractor with real gemma-4-e4b-it
-    (``cogniverse-vllm-llm-student``) produces SPO edges.
+  * Real ClaimExtractor with that chat model produces SPO edges.
   * Real GraphManager.upsert persists into a real Vespa instance
     (``cogniverse-vespa``).
 

@@ -614,7 +614,7 @@ memory_schema = schema_manager.get_tenant_schema_name("acme", "agent_memories")
 deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-e4b-it",
+        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         api_base="http://localhost:29010/v1",
     ),
 )
@@ -734,7 +734,7 @@ from cogniverse_foundation.telemetry import TelemetryConfig
 deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-e4b-it",
+        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         api_base="http://localhost:29010/v1",
     ),
 )
@@ -1758,7 +1758,7 @@ def test_tenant_isolation(config_manager):
     deps = OrchestratorDeps(
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-e4b-it",
+            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             api_base="http://localhost:29010/v1",
         ),
     )
@@ -1923,7 +1923,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-e4b-it",
+        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         api_base="http://localhost:29010/v1",
     ),
 )

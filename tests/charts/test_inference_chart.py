@@ -165,8 +165,8 @@ def test_default_runs_the_services_the_defaults_bind():
     which embeds all text), gliner (zero-shot NER, which the slim runtime
     image excludes) and vllm_asr (Whisper transcription, which every video and
     audio profile needs). The teacher (vllm_llm_teacher) also renders by
-    default, at scale-to-zero, because the semantic router serves pro-reasoning
-    from it. The student (vllm_llm_student) serves the chat model. The opt-in
+    default, at scale-to-zero, for optimization runs. The student
+    (vllm_llm_student) serves the chat model. The opt-in
     text models each render once switched on."""
     deps = _inference_deployments(_render())
     assert set(deps.keys()) == {
@@ -449,15 +449,19 @@ def test_the_router_renders_the_gpu_access_of_its_device(device):
     )
 
 
-def test_rocm_overlay_writes_answers_with_the_pinned_model_and_its_draft():
-    """On ROCm the answer pod speculates with the spec's pinned draft model,
-    and the model-warm step puts both pinned checkpoints in the cache before
-    the server starts."""
-    spec = INFERENCE_SERVICE_SPECS["vllm_llm_pro"]
-    overlay = _values("values.rocm.yaml")["inference"]["vllm_llm_pro"]
+@pytest.mark.parametrize("service", ["vllm_llm_student", "vllm_llm_pro"])
+def test_rocm_overlay_serves_the_pinned_model_and_its_draft(service):
+    """On ROCm a serving chat pod speculates with the spec's pinned draft
+    model, and the model-warm step puts both pinned checkpoints in the cache
+    before the server starts."""
+    spec = INFERENCE_SERVICE_SPECS[service]
+    overlay = _values("values.rocm.yaml")["inference"][service]
     pod = _inference_deployments(
-        _render(values=("values.k3s.yaml", "values.rocm.yaml"))
-    )["vllm_llm_pro"]["spec"]["template"]["spec"]
+        _render(
+            f"inference.{service}.enabled=true",
+            values=("values.k3s.yaml", "values.rocm.yaml"),
+        )
+    )[service]["spec"]["template"]["spec"]
     server = pod["containers"][0]
     args = server["args"]
     warm = next(c for c in pod["initContainers"] if c["name"] == "model-warm")
@@ -862,6 +866,21 @@ def test_vllm_llm_student_allows_keyframe_images():
     assert args[args.index("--limit-mm-per-prompt") + 1] == '{"video":0,"image":4}'
 
 
+_STUDENT_DRAFT_ARGS = [
+    "--speculative-config",
+    json.dumps(
+        {
+            "model": INFERENCE_SERVICE_SPECS["vllm_llm_student"].draft_model_id,
+            "num_speculative_tokens": 4,
+            "revision": INFERENCE_SERVICE_SPECS[
+                "vllm_llm_student"
+            ].draft_model_revision,
+        },
+        separators=(",", ":"),
+    ),
+]
+
+
 @pytest.mark.parametrize(
     ("values", "serving_args"),
     [
@@ -869,7 +888,7 @@ def test_vllm_llm_student_allows_keyframe_images():
             None,
             [
                 "--max-model-len",
-                "8192",
+                "16384",
                 "--enforce-eager",
                 "--max-num-seqs",
                 "1",
@@ -900,22 +919,50 @@ def test_vllm_llm_student_allows_keyframe_images():
                 "ROCM_RDNA_ATTN",
                 "--block-size",
                 "16",
-                "--speculative-config",
-                json.dumps(
-                    {
-                        "model": INFERENCE_SERVICE_SPECS[
-                            "vllm_llm_student"
-                        ].draft_model_id,
-                        "num_speculative_tokens": 4,
-                        "revision": INFERENCE_SERVICE_SPECS[
-                            "vllm_llm_student"
-                        ].draft_model_revision,
-                    },
-                    separators=(",", ":"),
-                ),
+                *_STUDENT_DRAFT_ARGS,
+            ],
+        ),
+        (
+            ("values.k3s.yaml", "values.rocm.yaml", "values.rocm-fast-reading.yaml"),
+            [
+                "--max-model-len",
+                "16384",
+                "--gpu-memory-utilization",
+                "0.43",
+                "--max-num-seqs",
+                "8",
+                "--max-num-batched-tokens",
+                "8192",
+                "--kernel-config",
+                '{"rdna_hybrid_w4a16_prefill_dequant":"enable"}',
+                "--limit-mm-per-prompt",
+                '{"video":0,"image":4}',
+                "--mm-processor-cache-gb",
+                "0",
+                "--reasoning-parser",
+                "gemma4",
+                "--attention-backend",
+                "ROCM_RDNA_ATTN",
+                "--block-size",
+                "16",
+                *_STUDENT_DRAFT_ARGS,
+            ],
+        ),
+        (
+            ("values.k3s.yaml", "values.cuda.yaml"),
+            [
+                "--max-model-len",
+                "16384",
+                "--limit-mm-per-prompt",
+                '{"video":0,"image":4}',
+                "--mm-processor-cache-gb",
+                "0",
+                "--reasoning-parser",
+                "gemma4",
             ],
         ),
     ],
+    ids=["base", "rocm", "rocm-fast-reading", "cuda"],
 )
 def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_args):
     """Every keyframe the student describes is a new image, so vLLM's default
@@ -927,9 +974,9 @@ def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_ar
     ][0]["args"]
     assert args == [
         "serve",
-        "google/gemma-4-e4b-it",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
         "--revision",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         "--host",
         "0.0.0.0",
         "--port",
@@ -1172,13 +1219,9 @@ _DEFAULT_VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 # Keyframes embedded by ColPali, each described by VLMDescriptionStrategy at the
 # student endpoint.
 (_FRAME_VIDEO_PROFILE,) = {p for p in COLPALI_PROFILES if p.endswith("_mv_frame")}
-# On ROCm, ColPali holds the pool share vllm_llm_pro holds by default.
-_COLPALI_IN_PLACE_OF_PRO = (
-    "inference.vllm_colpali.enabled=true",
-    "inference.vllm_llm_pro.enabled=false",
-)
+_COLPALI_ON = "inference.vllm_colpali.enabled=true"
 _FRAME_PROFILE_ON_ROCM = (
-    *_COLPALI_IN_PLACE_OF_PRO,
+    _COLPALI_ON,
     f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE}",
 )
 
@@ -1338,9 +1381,9 @@ _ROCM_MODAL_STACKS = pytest.mark.parametrize(
 def test_rocm_composition_with_the_external_student_serves_its_default_video_profile(
     values: tuple[str, ...],
 ):
-    """The deployed composition: ROCm embedders and the pro model in-cluster,
-    student external. The 30-second default binds only in-cluster pods, and
-    the pro model, not the student, describes its chunks."""
+    """ROCm embedders in-cluster, the one chat model external: it describes
+    the chunks of the 30-second default from its own address, and in-cluster
+    pods serve the rest."""
     docs = _render(*_PROD_SECRETS, values=values)
     config = _chart_config(docs)
     deployments = _inference_deployments(docs)
@@ -1350,7 +1393,7 @@ def test_rocm_composition_with_the_external_student_serves_its_default_video_pro
     assert profile["inference_services"] == {
         "embedding": "vllm_omni_embed",
         "transcription": "vllm_asr",
-        "description": "vllm_llm_pro",
+        "description": "vllm_llm_student",
         "voice_detection": "clap_embed",
     }
     assert {
@@ -1358,24 +1401,24 @@ def test_rocm_composition_with_the_external_student_serves_its_default_video_pro
     } == {
         "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
-        "vllm_llm_pro": "http://cogniverse-vllm-llm-pro:8000",
+        "vllm_llm_student": _values("values.modal-llm.yaml")["runtime"]["primaryLLM"][
+            "apiBase"
+        ].removesuffix("/v1"),
         "clap_embed": "http://cogniverse-clap-embed:8000",
     }
-    # Every service the profile binds is served by a pod of this composition.
+    # Every service the profile binds but the chat model runs a pod here.
     assert sorted(set(deployments) & set(profile["inference_services"].values())) == [
         "clap_embed",
         "vllm_asr",
-        "vllm_llm_pro",
         "vllm_omni_embed",
     ]
     assert _VISUAL_SERVICES & set(deployments) == {"vllm_asr"}
     assert {
         key: _served_model_arg(deployments[key])
-        for key in ("vllm_omni_embed", "vllm_asr", "vllm_llm_pro")
+        for key in ("vllm_omni_embed", "vllm_asr")
     } == {
         "vllm_omni_embed": profile["embedding_model"],
         "vllm_asr": profile["strategies"]["transcription"]["params"]["model"],
-        "vllm_llm_pro": INFERENCE_SERVICE_SPECS["vllm_llm_pro"].model_id,
     }
     assert profile["strategies"]["description"] == {
         "class": "ChunkDescriptionStrategy",
@@ -1502,26 +1545,26 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
     )
     config = _chart_config(docs)
     deployments = _inference_deployments(docs)
-    chunk_services = ("vllm_omni_embed", "vllm_asr", "vllm_llm_pro")
+    chunk_services = ("vllm_omni_embed", "vllm_asr", "vllm_llm_student")
     profile = config["backend"]["profiles"][_DEFAULT_VIDEO_PROFILE]
 
     assert resolve_default_profile(config) == _DEFAULT_VIDEO_PROFILE
     assert profile["inference_services"] == {
         "embedding": "vllm_omni_embed",
         "transcription": "vllm_asr",
-        "description": "vllm_llm_pro",
+        "description": "vllm_llm_student",
         "voice_detection": "clap_embed",
     }
     assert {key: _service_urls(docs)[key] for key in chunk_services} == {
         "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
-        "vllm_llm_pro": "http://cogniverse-vllm-llm-pro:8000",
+        "vllm_llm_student": _STUDENT_API_BASE.removesuffix("/v1"),
     }
     assert "vllm_llm_student" not in deployments
     assert [
         deployments[key]["spec"]["template"]["spec"]["nodeSelector"]
-        for key in chunk_services
-    ] == [{"nvidia.com/gpu.present": "true"}] * 3
+        for key in ("vllm_omni_embed", "vllm_asr")
+    ] == [{"nvidia.com/gpu.present": "true"}] * 2
 
 
 @_CUDA_STACKS
@@ -1589,7 +1632,6 @@ def test_cuda_composition_defaults_to_profiles_served_without_colpali(
             _DEFAULT_VIDEO_PROFILE,
             {
                 "vllm_omni_embed": "https://omni.example.com",
-                "vllm_llm_pro": "https://pro.example.com",
                 "vllm_asr": "https://asr.example.com",
                 "clap_embed": "https://voice.example.com",
             },
@@ -1625,7 +1667,14 @@ def test_fully_external_composition_renders_without_local_model_pods(
     bound = config["backend"]["profiles"][profile]["inference_services"]
 
     assert resolve_default_profile(config) == profile
-    assert {key: _service_urls(docs)[key] for key in bound.values()} == external
+    assert {key: _service_urls(docs)[key] for key in bound.values()} == {
+        **external,
+        **(
+            {"vllm_llm_student": _STUDENT_API_BASE.removesuffix("/v1")}
+            if "vllm_llm_student" in bound.values()
+            else {}
+        ),
+    }
     assert (_VISUAL_SERVICES | set(external)) & set(
         _inference_deployments(docs)
     ) == set()
@@ -1637,18 +1686,13 @@ def test_fully_external_composition_renders_without_local_model_pods(
 @pytest.mark.parametrize(
     ("set_args", "role", "key"),
     [
-        ((), "description", "vllm_llm_pro"),
         (
-            (
-                "inference.vllm_llm_pro.enabled=true",
-                "inference.vllm_omni_embed.enabled=false",
-            ),
+            ("inference.vllm_omni_embed.enabled=false",),
             "embedding",
             "vllm_omni_embed",
         ),
         (
             (
-                "inference.vllm_llm_pro.enabled=true",
                 "inference.vllm_omni_embed.enabled=true",
                 "inference.vllm_asr.enabled=false",
             ),
@@ -1656,16 +1700,12 @@ def test_fully_external_composition_renders_without_local_model_pods(
             "vllm_asr",
         ),
         (
-            (
-                "inference.vllm_llm_pro.enabled=true",
-                "inference.vllm_omni_embed.enabled=true",
-            ),
+            ("inference.vllm_omni_embed.enabled=true",),
             "voice_detection",
             "clap_embed",
         ),
     ],
     ids=[
-        "describer-disabled",
         "embedder-disabled",
         "asr-disabled",
         "voice-detector-disabled",
@@ -2092,7 +2132,7 @@ def test_schema_deployment_job_registers_every_chart_tenant(values: tuple[str, .
         pytest.param(
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             (
-                *_COLPALI_IN_PLACE_OF_PRO,
+                _COLPALI_ON,
                 "config.defaultProfiles.video=video_colqwen_omni_mv_chunk_30s",
             ),
             [("video_colqwen_omni_mv_chunk_30s", "default")],
@@ -2584,12 +2624,11 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     per-service results file inside the persistent model-cache mount. The
     PyLate sidecars opt out explicitly, and CPU sidecars in the same render
     (e.g. gliner) carry none. ColPali, off in the overlay, gets the same
-    wiring when it serves in the pro model's place."""
+    wiring when it serves."""
     deps = _inference_deployments(_render(*TEXT_MODELS_ON, values="values.rocm.yaml"))
     rocm_pods = [k for k, d in deps.items() if _is_rocm(d)]
     assert set(rocm_pods) == {
         "vllm_asr",
-        "vllm_llm_pro",
         "vllm_llm_student",
         "vllm_llm_teacher",
         "denseon",
@@ -2603,7 +2642,6 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     # unseen one stalls the engine for every queued request.
     expected_tuning = {
         "vllm_asr": "1",
-        "vllm_llm_pro": "0",
         "vllm_llm_student": "0",
         "vllm_llm_teacher": "0",
         "denseon": "1",
@@ -2810,9 +2848,9 @@ def test_vllm_chat_serve_args_pin_the_revision():
     ][0]
     assert c["args"][:8] == [
         "serve",
-        "google/gemma-4-e4b-it",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
         "--revision",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         "--host",
         "0.0.0.0",
         "--port",
@@ -3128,6 +3166,7 @@ def test_teacher_endpoint_uses_the_in_cluster_url_when_not_external():
     docs = _render(
         "inference.vllm_llm_teacher.enabled=true",
         "inference.vllm_llm_teacher.replicaCount=1",
+        "inference.vllm_llm_teacher.trainingOnly=false",
     )
 
     assert _service_urls(docs)["vllm_llm_teacher"] == (
@@ -3153,6 +3192,7 @@ def test_teacher_endpoint_uses_the_modal_url_when_external():
     docs = _render(
         "inference.vllm_llm_teacher.enabled=true",
         f"inference.vllm_llm_teacher.externalUrl={modal_url}",
+        "inference.vllm_llm_teacher.trainingOnly=false",
     )
 
     assert _service_urls(docs)["vllm_llm_teacher"] == modal_url
@@ -3418,8 +3458,8 @@ def test_every_engine_the_shipped_values_select_is_one_the_chart_implements():
 
 
 def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
-    """On ROCm the pro pod loads first, gated on no other model, and the
-    student is the one model pod whose start waits on it: serving the pro
+    """Switched on, the pro pod loads first on ROCm, gated on no other model,
+    and the student is the one model pod whose start waits on it: serving the pro
     model off-cluster instead leaves every other model Deployment as it is,
     save the student's startup gate and the progress deadline that covers
     it."""
@@ -3431,7 +3471,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
             values=overlays,
         )
     )
-    docs = _render(values=overlays)
+    docs = _render("inference.vllm_llm_pro.enabled=true", values=overlays)
     deployments = _inference_deployments(docs)
     pro = deployments.pop("vllm_llm_pro")
     pod = pro["spec"]["template"]["spec"]
@@ -3591,7 +3631,6 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "gliner": "gliner",
             "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
-            "vllm_llm_pro": "vllm-chat",
             "vllm_omni_embed": "vllm-embed",
         },
         "rocm": {
@@ -3599,7 +3638,6 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "gliner": "gliner",
             "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
-            "vllm_llm_pro": "vllm-chat",
             "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
             "vllm_omni_embed": "vllm-embed",
@@ -3660,11 +3698,12 @@ def test_every_vllm_service_serves_the_revision_its_spec_pins():
     revision INFERENCE_SERVICE_SPECS pins, so the endpoint the clients
     verify against the spec is the artifact they expect. Rendered with the
     on-demand teacher scaled up, since its pod is what a teacher run starts,
-    and with the opt-in ColPali and DenseOn on."""
+    and with the second serving model and the opt-in ColPali and DenseOn on."""
     from cogniverse_foundation.inference_specs import INFERENCE_SERVICE_SPECS
 
     docs = _render(
         "inference.vllm_llm_teacher.replicaCount=1",
+        "inference.vllm_llm_pro.enabled=true",
         "inference.vllm_colpali.enabled=true",
         "inference.denseon.enabled=true",
         values=("values.k3s.yaml", "values.rocm.yaml"),
@@ -3712,3 +3751,89 @@ def test_chat_llms_return_thinking_apart_from_the_answer(service, parser, values
     assert [
         args[i + 1] for i, arg in enumerate(args) if arg == "--reasoning-parser"
     ] == [parser]
+
+
+def _documented_two_model_values() -> str:
+    """The values block docs/operations/models-and-inference.md gives for two
+    serving models."""
+    guide = (REPO_ROOT / "docs" / "operations" / "models-and-inference.md").read_text()
+    (section,) = re.findall(
+        r"^### Two serving models\n(.*?)^---$", guide, re.DOTALL | re.MULTILINE
+    )
+    (block,) = re.findall(r"^```yaml\n(.*?)^```$", section, re.DOTALL | re.MULTILINE)
+    return block
+
+
+def test_the_documented_values_serve_two_models(tmp_path):
+    """Going back to a small student with a larger answer model takes only the
+    documented values: both pods serve their own model with its draft, the
+    router's pro entry and the chunk descriptions move to the pro pod, and the
+    student keeps the rest."""
+    overlay = tmp_path / "two-models.yaml"
+    overlay.write_text(_documented_two_model_values())
+    docs = _render(
+        "semanticRouter.enabled=true",
+        values=("values.k3s.yaml", "values.rocm.yaml", overlay),
+    )
+    deployments = _inference_deployments(docs)
+    served = {}
+    for name in ("vllm_llm_student", "vllm_llm_pro"):
+        (container,) = deployments[name]["spec"]["template"]["spec"]["containers"]
+        args = container["args"]
+        draft = json.loads(args[args.index("--speculative-config") + 1])
+        served[name] = (
+            args[1],
+            args[args.index("--revision") + 1],
+            args[args.index("--gpu-memory-utilization") + 1],
+            args[args.index("--max-num-seqs") + 1],
+            (draft["model"], draft["revision"]),
+            container["resources"]["limits"],
+            deployments[name]["spec"]["replicas"],
+        )
+    (router,) = [
+        yaml.safe_load(d["data"]["config.yaml"])
+        for d in docs
+        if d["kind"] == "ConfigMap"
+        and d["metadata"]["name"] == "cogniverse-semantic-router-config"
+    ]
+    config = _chart_config(docs)
+    pro = INFERENCE_SERVICE_SPECS["vllm_llm_pro"]
+
+    assert served == {
+        "vllm_llm_student": (
+            "google/gemma-4-e4b-it",
+            "ee0ef6023621cff504d758262d4e04895a5af4a2",
+            "0.22",
+            "8",
+            (
+                "google/gemma-4-E4B-it-assistant",
+                "8d0031ea8c2109e2b1e86bb9368a4539b537f80a",
+            ),
+            {"cpu": "4", "memory": "24Gi"},
+            1,
+        ),
+        "vllm_llm_pro": (
+            pro.model_id,
+            pro.model_revision,
+            "0.17",
+            "4",
+            (pro.draft_model_id, pro.draft_model_revision),
+            {"cpu": "4", "memory": "20Gi"},
+            1,
+        ),
+    }
+    assert {
+        m["name"]: (m["provider_model_id"], m["backend_refs"][0]["endpoint"])
+        for m in router["providers"]["models"]
+    } == {
+        "basic-chat": ("google/gemma-4-e4b-it", "cogniverse-vllm-llm-student:8000"),
+        "pro-reasoning": (pro.model_id, "cogniverse-vllm-llm-pro:8000"),
+    }
+    assert config["llm_config"]["primary"]["model"] == "openai/google/gemma-4-e4b-it"
+    assert config["llm_config"]["pro"]["model"] == f"openai/{pro.model_id}"
+    assert (
+        config["backend"]["profiles"][_DEFAULT_VIDEO_PROFILE]["inference_services"][
+            "description"
+        ]
+        == "vllm_llm_pro"
+    )

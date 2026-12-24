@@ -35,7 +35,7 @@ Every CPU and CUDA vLLM service runs one vLLM build: the official
 `0.32.0rc1.dev190+g3f1bcfd82`, multi-arch), `VLLM_IMAGE_TAG`. Every ROCm one
 runs `vllm/vllm-openai-rocm:v0.35.0`, `VLLM_ROCM_IMAGE_TAG`: it runs Gemma 4's
 256- and 512-wide attention heads on the RDNA kernels (`--attention-backend
-ROCM_RDNA_ATTN`, which the answer pod selects), and its ROCm runtime keeps no
+ROCM_RDNA_ATTN`, which the chat pods select), and its ROCm runtime keeps no
 thread polling an idle GPU. Both constants live in
 `libs/foundation/cogniverse_foundation/inference_specs.py`; `deploy/vllm_audio`
 builds on the same tags, the chart values files and the audio Dockerfile pin
@@ -44,18 +44,25 @@ them diverge.
 
 ## LLM serving
 
+One chat model serves: the student answers every call, and it is the model
+the optimizers train prompts for. The teacher is a larger model that only
+optimization runs call. A second serving model is a values change
+([Two serving models](#two-serving-models)).
+
 ### Student (vLLM chat / generation LLM)
 
 | Field | Value |
 |---|---|
 | Chart key | `inference.vllm_llm_student` |
-| Model | `google/gemma-4-e4b-it`, pinned revision `ee0ef602…` passed to `vllm serve --revision` |
+| Model | `google/gemma-4-12B-it-qat-w4a16-ct` (Google's quantization-aware 4-bit W4A16 build), pinned revision `1d2c2d7f…` passed to `vllm serve --revision` |
 | Image (CPU / CUDA) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29010 |
 | Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
-| ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
-| ROCm serving | compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`; drafts 4 tokens with `google/gemma-4-E4B-it-assistant` (`inference.vllm_llm_student.draft`), which model-warm caches beside the model |
+| `--max-model-len` | 16384 |
+| ROCm GPU memory | `--gpu-memory-utilization 0.22` (21.1 GiB of the 96 GiB unified pool: 9.1 GiB of weights and draft model, 11.1 GiB of KV cache), `--max-num-seqs 8`; pod memory 20Gi |
+| Images | up to 4 per prompt (`--limit-mm-per-prompt '{"video":0,"image":4}'`), the agents' `max_keyframes_to_llm` and the frames of one chunk description |
+| ROCm serving | compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`; drafts 4 tokens with `google/gemma-4-12B-it-assistant` (`inference.vllm_llm_student.draft`), which model-warm caches beside the model |
 | Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
 | Thinking | `--reasoning-parser gemma4`: a reply that thought returns the thinking in `reasoning` and only the answer in `content` |
 
@@ -65,6 +72,21 @@ calls. The Helm template (`cogniverse.primaryLLMModel` in
 `openai/` plus the student's model, verbatim into `config.json`;
 `create_dspy_lm()` passes it through unchanged. The actual destination
 is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
+
+#### Fast prompt reading (`values.rocm-fast-reading.yaml`)
+
+Composed after `values.rocm.yaml`, this overlay has vLLM keep a second,
+unpacked copy of the student's 4-bit weights on the GPU and read prompts with
+it (`--kernel-config '{"rdna_hybrid_w4a16_prefill_dequant":"enable"}'`,
+`--max-num-batched-tokens 8192`). Measured on gfx1151 it reads 918 prompt
+tokens/s instead of 503; answers are written with the 4-bit weights either
+way. The option exists on AMD only.
+
+The student then takes `--gpu-memory-utilization 0.43` (41.3 GiB, 9.9 GiB of
+it KV cache) and 24Gi of pod memory. An optimization run with the in-cluster
+teacher does not fit beside it, 18.2 GiB over the host's memory
+(`tests/charts/test_gpu_memory_budget.py`), so compose it only where
+`inference.vllm_llm_teacher.externalUrl` names a teacher or the teacher is off.
 
 ### Teacher (DSPy optimization only)
 
@@ -76,7 +98,7 @@ is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29011 |
-| Default state | **`enabled: true`, `replicaCount: 0`** — on demand |
+| Default state | **`enabled: true`, `replicaCount: 0`, `trainingOnly: true`** — on demand, for optimization runs only |
 | `--max-model-len` | 262144; 16384 on ROCm |
 | ROCm serving | `--gpu-memory-utilization 0.22` (21.1 GiB of the 96 GiB pool; at 0.20 no KV cache block is left), `--max-num-seqs 1`, and the model's own multi-token-prediction head drafting two tokens (`--speculative-config '{"method":"mtp","num_speculative_tokens":2}'`) |
 
@@ -85,8 +107,8 @@ The teacher is **on demand**: it is needed only while
 model proposes few-shot demos for the optimizer to evaluate), and each such
 run scales it up and back down itself (see the optimization runner in
 [argo-workflows.md](argo-workflows.md#workflow-steps)). An on-demand service is
-left out of `INFERENCE_SERVICE_URLS` and the startup sequence, and the router
-serves the pro tier from the student. To bring it up by hand:
+left out of `INFERENCE_SERVICE_URLS` and the startup sequence, and with
+`trainingOnly: true` the router never sends a served call to it. To bring it up by hand:
 
 ```bash
 kubectl scale deployment/cogniverse-vllm-llm-teacher -n cogniverse --replicas=1
@@ -120,12 +142,12 @@ the router selected (`x-vsr-route-model`): `basic-chat` goes to the same LLM the
 runtime would otherwise call directly — the chart's `srUpstream*` helpers derive
 its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
 `runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the
-backend `srProEndpoint` names, on Envoy's `llm_teacher` cluster. That is the pro
-pod (`inference.vllm_llm_pro`, or its `externalUrl`) when it serves; otherwise
-the teacher (`inference.vllm_llm_teacher`, or its `externalUrl`). With no pro
-pod and no served teacher, or with
-`inference.vllm_llm_teacher.trainingOnly: true`, the router serves
-`pro-reasoning` from the student and the render prints a
+backend `srProEndpoint` names. As shipped that is the student too, so every
+entry and tier below reaches one model. A pro pod (`inference.vllm_llm_pro`, or
+its `externalUrl`) takes `pro-reasoning` when it serves, and without one a
+served teacher does unless it is `trainingOnly`; either is reached on Envoy's
+`llm_teacher` cluster. With `trainingOnly: false`, no pro pod and no served
+teacher, the student serves `pro-reasoning` and the render prints a
 `pro_model_unavailable` warning. Claim
 extraction during ingestion keeps the direct primary LLM endpoint. The division
 of labor:
@@ -152,35 +174,10 @@ one recipe of decisions per entry — lives in the chart at
 | `cogniverse-vision` | `vision` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
 | `cogniverse-answer` | `answer` | `pro-reasoning`, reasoning off | `pro-reasoning`, reasoning off |
 
-`cogniverse-answer` is the entry the cited answer writer takes. It reaches the
-pro pod while one serves (`inference.vllm_llm_pro.enabled` with `replicaCount`
-above 0, or its `externalUrl`). Without one it reaches the
-teacher only while one is served (`inference.vllm_llm_teacher.replicaCount`
-above 0, or its `externalUrl`) and not marked `trainingOnly`; otherwise
-`pro-reasoning` is the student. The
-writer sends every found item it may cite, 1,500 characters of each passage,
-so the model serving it needs a `--max-model-len` that holds them: 16384 was
-measured to.
-
-### Pro model (written answers)
-
-| Field | Value |
-|---|---|
-| Chart key | `inference.vllm_llm_pro` |
-| Model | `google/gemma-4-12B-it-qat-w4a16-ct` (Google's quantization-aware 4-bit W4A16 build) |
-| Draft model | `inference.vllm_llm_pro.draft`, empty by default; `values.rocm.yaml` speculates 4 tokens with `google/gemma-4-12B-it-assistant`, which model-warm caches beside the model |
-| Thinking | `--reasoning-parser gemma4` |
-| Image | same as the student |
-| NodePort | 29013 |
-| Default state | **`enabled: false`**; `values.rocm.yaml` and `values.cuda.yaml` enable it |
-| `--max-model-len` | 16384 |
-| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`, 20Gi; after `vllm_colpali` in `inferenceStartup.sequence` |
-
-Enabled, it serves `pro-reasoning` in place of the teacher, so a training-only
-teacher and a larger answer model run side by side. The chart writes its
-endpoint to `llm_config.pro`, and the runtime budgets answer prompts against
-it. On the ROCm host it holds the pool reservation `vllm_colpali` would: the
-overlay runs it with ColPali off.
+`cogniverse-answer` is the entry the cited answer writer takes. The writer
+sends every found item it may cite, 1,500 characters of each passage, so the
+model serving it needs a `--max-model-len` that holds them: 16384 was measured
+to.
 
 Where thinking is allowed the model decides how much to think. Every decision
 caches responses on the exact request, partitioned by tenant. Extend
@@ -250,6 +247,44 @@ deployed router's `llm_decision_match_total` metric; `tests/charts/test_semantic
 pins the rendered upstream endpoint and served model for the student Service
 and for an off-cluster `runtime.primaryLLM.apiBase`.
 
+### Two serving models
+
+`inference.vllm_llm_pro` is a second chat pod, off in every values file. When it
+serves (`enabled` with `replicaCount` above 0, or an `externalUrl`) it takes
+`pro-reasoning`, so it writes the answers, and it describes video chunks; the
+student keeps the searches, plans and helper steps. The chart then writes its
+endpoint to `llm_config.pro`, and the runtime budgets answer prompts against
+it.
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.vllm_llm_pro` |
+| Model | `google/gemma-4-12B-it-qat-w4a16-ct` |
+| NodePort | 29013 |
+| `--max-model-len` | 16384 |
+| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, the student's draft model, attention kernels and parser, 20Gi; before `vllm_llm_student` in `inferenceStartup.sequence` |
+
+These values, after `values.rocm.yaml`, run Gemma 4 E4B as the student and the
+12B as the pro model:
+
+```yaml
+inference:
+  vllm_llm_student:
+    model: google/gemma-4-e4b-it
+    revision: ee0ef6023621cff504d758262d4e04895a5af4a2
+    draft:
+      model: google/gemma-4-E4B-it-assistant
+      revision: 8d0031ea8c2109e2b1e86bb9368a4539b537f80a
+    resources:
+      limits: {memory: 24Gi}
+      requests: {memory: 24Gi}
+  vllm_llm_pro:
+    enabled: true
+```
+
+Prompts the optimizers trained are for the student that ran at the time; run
+them again after changing it.
+
 ---
 
 ## Visual embeddings
@@ -278,7 +313,7 @@ chart key.
 | Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:v0.35.0` (official), `engine: vllm_token_embed` |
 | Image (CUDA) | `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `replicaCount: 3` |
 | NodePort | 29001 |
-| Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. On ROCm, enabling it means disabling `vllm_llm_pro` |
+| Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. |
 | Batching (ROCm) | `--max-num-seqs 16`: up to sixteen concurrent queries share one forward pass. `--max-num-batched-tokens 1536` and `--max-model-len 1536` keep the vision encoder at one 1024-patch image per step |
 
 The k3s overlay changes neither this service's image nor its enabled state, so
@@ -310,9 +345,11 @@ chunk's frames), the `image_embeddinggemma2_sv` profile (one vector per
 image, from the file's bytes as stored) and the `audio_embeddinggemma2`
 profile (one vector per audio window of at most 10 s).
 
-Ingesting under `video_embeddinggemma2_sv_chunk_30s` also calls `vllm_llm_pro`
-once per chunk, with four frames, for the chunk's description; ingest fails at
-pipeline start when that service is not deployed.
+Ingesting under `video_embeddinggemma2_sv_chunk_30s` also calls the chat model
+once per chunk, with four frames, for the chunk's description: the profile's
+`inference_services.description`, which the chart sets to `vllm_llm_student`, or
+to `vllm_llm_pro` when that serves. Ingest fails at pipeline start when the
+service is not deployed.
 
 ---
 
@@ -762,12 +799,14 @@ from Secret `cogniverse-inference-api-key` (synced by
 `cogniverse inference modal deploy/warm <svc>`.
 
 `externalUrl` is rejected at render time on `vllm_llm_student`: that endpoint
-is overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
+is overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead. With
+the student disabled its `INFERENCE_SERVICE_URLS` entry is that `apiBase`
+without its `/v1`.
 
 On `vllm_llm_teacher`, `externalUrl` names the endpoint training jobs call as
 their teacher (`llm_config.teacher.api_base`) and renders no teacher pod. With
-`trainingOnly: true` that endpoint answers training only: it is left out of
-`INFERENCE_SERVICE_URLS` and every served answer stays on the student. The chat client sends
+`trainingOnly: true`, the default, that endpoint answers training only: it is
+left out of `INFERENCE_SERVICE_URLS` and the router sends it no served call. The chat client sends
 `COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
 endpoint can be `cogniverse teacher-bridge serve` (see
 [CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
@@ -776,8 +815,8 @@ that key and `model` set to the id the bridge serves.
 ### Selected default profiles (`config.defaultProfiles`)
 
 The reference deployment is `values.k3s.yaml` + `values.rocm.yaml` +
-`values.modal-llm.yaml` on an AMD Strix Halo host: EmbeddingGemma 2, ASR and
-the pro model in-cluster, the student and teacher LMs on external endpoints.
+`values.modal-llm.yaml` on an AMD Strix Halo host: EmbeddingGemma 2 and ASR
+in-cluster, the student and teacher LMs on external endpoints.
 
 With the Modal LLM apps undeployed the runtime stays ready and search keeps
 serving. Each worker's first LM call gets Modal's 404; after it, calls to that
@@ -818,19 +857,19 @@ no values file's default. Audio is on `audio_clap_embeddinggemma2`: `clap_embed`
 deployed there as the voice detector of the video and audio profiles, and
 `audio_embeddinggemma2` is deployed beside it without being the default.
 
-The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
-overlays enable. ColPali is opt-in: no values file enables `vllm_colpali` or
+The 30-second profile's chunk descriptions bind the serving chat model
+(`vllm_llm_student`, or `vllm_llm_pro` when that serves). ColPali is opt-in: no values file enables `vllm_colpali` or
 selects one of its profiles (`video_colpali_smol500_mv_frame`,
 `video_colqwen_omni_mv_chunk_30s`, `image_colpali_mv`,
-`document_visual_colpali`). `inference.vllm_colpali.enabled=true` serves it;
-on the ROCm host that takes the pro model's share of the unified pool.
+`document_visual_colpali`). `inference.vllm_colpali.enabled=true` serves it.
 
 For each of `video`, `image`, `audio`, `document` and `code`, and each profile beside
 one of them, the render fails, naming the key, the
 profile and the service, unless the selected profile is of that type, every
 service in its `inference_services` has `enabled: true` or an `externalUrl`,
 and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
-has that service enabled. A beside list that repeats its default
+has that service enabled. A binding to `vllm_llm_student` is also met by
+`runtime.primaryLLM.apiBase`. A beside list that repeats its default
 fails the render too, and so does a `config.embeddingModel` no enabled service
 serves, or one a service in `argo.optimization.teacherRun.pauses` serves.
 

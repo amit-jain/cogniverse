@@ -570,10 +570,10 @@ RLM_SYNTHESIS_FAILED = "rlm_synthesis_failed"
 _MEASURED_REWRITE_OUTPUT_TOKENS_MAX = 30
 QUERY_REWRITE_MAX_OUTPUT_TOKENS = 3 * _MEASURED_REWRITE_OUTPUT_TOKENS_MAX
 
-# Wall-clock the rewrite stage is held to against the endpoint DIRECTLY: the
-# in-cluster student (google/gemma-4-e4b-it), cache off, the fixed evaluation
-# queries x 20, 120 samples: p50 1.106s, p90 1.464s, max 1.496s. The budget
-# carries a 2.2x margin for contention on a shared cluster.
+# Wall-clock the rewrite stage is held to against the endpoint DIRECTLY,
+# measured with google/gemma-4-e4b-it as the in-cluster student, cache off, the
+# fixed evaluation queries x 20, 120 samples: p50 1.106s, p90 1.464s, max
+# 1.496s. The budget carries a 2.2x margin for contention on a shared cluster.
 _MEASURED_REWRITE_P90_S = 1.464
 QUERY_REWRITE_P90_BUDGET_S = round(2.2 * _MEASURED_REWRITE_P90_S, 1)
 

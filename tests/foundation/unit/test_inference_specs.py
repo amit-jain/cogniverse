@@ -39,8 +39,8 @@ EXPECTED_MODELS = {
         None,
     ),
     "vllm_llm_student": (
-        "google/gemma-4-e4b-it",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         None,
     ),
     "vllm_llm_teacher": (
@@ -298,6 +298,6 @@ def test_student_definition_pins_its_draft_model():
     spec = get_inference_service_spec("vllm_llm_student")
 
     assert (spec.draft_model_id, spec.draft_model_revision) == (
-        "google/gemma-4-E4B-it-assistant",
-        "8d0031ea8c2109e2b1e86bb9368a4539b537f80a",
+        "google/gemma-4-12B-it-assistant",
+        "3b0b0a4a3b31b5556516329227fb55f275c23c9f",
     )

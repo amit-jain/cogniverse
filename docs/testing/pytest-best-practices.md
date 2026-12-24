@@ -424,7 +424,7 @@ def test_agents_depends_on_foundation_and_core():
     deps = OrchestratorDeps(
         telemetry_config=telemetry_config,
         llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-e4b-it",
+            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             api_base="http://localhost:29010/v1",
         ),
     )
@@ -569,7 +569,7 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
     memory_a.initialize(
         backend_host="localhost",
         backend_port=8080,
-        llm_model="openai/google/gemma-4-e4b-it",
+        llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         embedding_model="google/embeddinggemma-2",
         llm_base_url="http://localhost:29010",
         embedder_base_url="http://localhost:29006",
@@ -581,7 +581,7 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
     memory_b.initialize(
         backend_host="localhost",
         backend_port=8080,
-        llm_model="openai/google/gemma-4-e4b-it",
+        llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         embedding_model="google/embeddinggemma-2",
         llm_base_url="http://localhost:29010",
         embedder_base_url="http://localhost:29006",
@@ -652,7 +652,7 @@ def tenant_agent():
     deps = OrchestratorDeps(
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-e4b-it",
+            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             api_base="http://localhost:29010/v1",
         ),
     )

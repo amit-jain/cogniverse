@@ -25,10 +25,7 @@ inferenceStartup:
     - pplx_embed
 
 inference:
-  # Off: the default video and photo profiles encode with EmbeddingGemma 2,
-  # and ColPali's pool reservation is the one the answer pod holds. Turning
-  # it on means turning vllm_llm_pro off, and with it the 30-second video
-  # default, whose chunk descriptions the pro model writes.
+  # Off: the default video and photo profiles encode with EmbeddingGemma 2.
   vllm_colpali:
     enabled: false
     model: TomoroAI/tomoro-colqwen3-embed-4b
@@ -127,31 +124,21 @@ inference:
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage
-    # Helm REPLACES list values, so this overlay must repeat every base
-    # extraArg. --max-num-seqs and --limit-mm-per-prompt were silently
-    # dropped when only the ROCm-specific args were listed here, leaving the
-    # student on max-num-seqs=256 + an unbounded multimodal host cache
-    # (gemma-4 is a vision-language model) — the source of the 9->15Gi host
-    # RSS ratchet.
-    #
-    # --max-num-seqs 8: the KV pool reserved by gpu-memory-utilization 0.30
-    # (~12.6 GiB / 353k tokens) profiles at 21.5x concurrency for full
-    # 16k-token requests and far more for typical shorter agent prompts, so
-    # it sits idle at max-num-seqs=1. 8 draws on that already-reserved pool
-    # (zero extra GPU memory) to batch the concurrent multi-tenant agent
-    # load; host-side per-seq state stays bounded (MALLOC_ARENA_MAX caps the
-    # arena ratchet). Do NOT restore the 256 default.
-    # --limit-mm-per-prompt: allow up to 4 still images (the answer agents'
-    # keyframes on the multimodal generation path); video stays 0 — profiling
-    # video encoder cache is what blows memory, still images are bounded. Keep
-    # image >= the agents' max_keyframes_to_llm (default 4).
+    # Helm replaces lists, so this repeats every base extraArg that applies
+    # on the GPU.
+    # --max-num-seqs 8: plans, helper steps and answers share the pod. 121
+    # recorded helper calls take 2,184 tokens at the median and 7,085 at
+    # most, prompt and completion, so eight of them fit the cache below
+    # beside a 16384-token answer prompt.
+    # --limit-mm-per-prompt: 4 still images, the agents'
+    # max_keyframes_to_llm and the frames of one chunk description. Video
+    # stays 0, whose startup profile takes encoder memory.
     extraArgs:
       - "--max-model-len"
       - "16384"
-      # 0.22 = 21.1 GiB: ~16 GiB of weights plus a KV pool sized for the
-      # max-num-seqs 8 x 16384-token working set below, with activation
-      # headroom. The previous 0.30 reserved a KV pool roughly five times
-      # the configured concurrency could consume.
+      # 0.22 = 21.1 GiB against the 96 GiB pool: 9.1 GiB of 4-bit weights and
+      # draft model, and 11.1 GiB of cache, four 16384-token requests (at
+      # 0.17 vLLM reports 6.33 GiB, 40,282 tokens).
       - "--gpu-memory-utilization"
       - "0.22"
       - "--max-num-seqs"
@@ -173,20 +160,21 @@ inference:
     # Must match INFERENCE_SERVICE_SPECS["vllm_llm_student"].draft_model_id
     # and draft_model_revision.
     draft:
-      model: google/gemma-4-E4B-it-assistant
-      revision: 8d0031ea8c2109e2b1e86bb9368a4539b537f80a
+      model: google/gemma-4-12B-it-assistant
+      revision: 3b0b0a4a3b31b5556516329227fb55f275c23c9f
       numSpeculativeTokens: 4
     # Prompt lengths vary per request, so each is a GEMM shape the results
     # file may lack; tuning one stalls decoding (75 s for a 176-token
     # answer). Tuned shapes still apply.
     tunableOpTuning: false
+    # 13.3 GiB container memory peak serving this model at max-num-seqs 4.
     resources:
       limits:
         cpu: "4"
-        memory: "24Gi"
+        memory: "20Gi"
       requests:
         cpu: "4"
-        memory: "24Gi"
+        memory: "20Gi"
 
   # Qwen3.8 27B at INT4 holds 17.98 GiB before any KV cache.
   # On demand: a teacher run (argo.optimization.teacherRun) stops the
@@ -227,11 +215,11 @@ inference:
         cpu: "4"
         memory: "24Gi"
 
-  # Gemma 4 12B at AWQ-INT4: writes answers and describes each 30-second
-  # chunk of the default video profile. It holds the pool reservation
-  # vllm_colpali would (docs/operations/models-and-inference.md).
+  # Off: the student serves every chat call. Enabled beside a smaller student
+  # it writes the answers and the chunk descriptions
+  # (docs/operations/models-and-inference.md).
   vllm_llm_pro:
-    enabled: true
+    enabled: false
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage

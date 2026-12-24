@@ -17,12 +17,13 @@
 # default and short-reasoning serve pro-reasoning with reasoning allowed for
 # the pro tier (the model decides how much to think) and basic-chat with
 # reasoning off for free and base. classification and vision serve basic-chat
-# with reasoning off for every tier: pro-reasoning is a text-only teacher and
+# with reasoning off for every tier: pro-reasoning can be a text-only teacher and
 # bounded calls never cross to it. answer serves pro-reasoning with reasoning
 # off for every tier. basic-chat is the student the runtime's own
-# LLM endpoint serves; pro-reasoning is the pro pod (inference.vllm_llm_pro)
-# when it is enabled, else the teacher (inference.vllm_llm_teacher). Envoy
-# reaches either on the llm_teacher cluster.
+# LLM endpoint serves; pro-reasoning is the student too, unless a second
+# model serves: the pro pod (inference.vllm_llm_pro), else a teacher that is
+# not training only (inference.vllm_llm_teacher). Envoy reaches either of
+# those on the llm_teacher cluster.
 version: v0.5
 
 listeners:

@@ -20,7 +20,7 @@ Asserts on the OUTPUT, not just structural shape:
 
 Profile choice: ``video_embeddinggemma2_sv_chunk_30s``, the shipped default
 video profile, sends each chunk's frames to the EmbeddingGemma 2
-(``vllm_omni_embed``) service, its description request to ``vllm_llm_pro`` and
+(``vllm_omni_embed``) service, its description request to ``vllm_llm_student`` and
 the real audio track to the exact ASR service; no model loads inside the
 ingestion worker. Each 30-second chunk is stored as its own document.
 """
@@ -1590,7 +1590,7 @@ class TestUploadRealStack:
         )
 
     @pytest.mark.requires_inference("vllm_omni_embed")
-    @pytest.mark.requires_inference("vllm_llm_pro")
+    @pytest.mark.requires_inference("vllm_llm_student")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.asyncio
@@ -1878,7 +1878,7 @@ class TestUploadRealStack:
         )
 
     @pytest.mark.requires_inference("vllm_omni_embed")
-    @pytest.mark.requires_inference("vllm_llm_pro")
+    @pytest.mark.requires_inference("vllm_llm_student")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.asyncio
     async def test_resubmit_same_source_url_hits_idempotency(
@@ -1931,7 +1931,7 @@ class TestUploadRealStack:
         # No new ingest_id was minted, no new pipeline run.
 
     @pytest.mark.requires_inference("vllm_omni_embed")
-    @pytest.mark.requires_inference("vllm_llm_pro")
+    @pytest.mark.requires_inference("vllm_llm_student")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.asyncio
@@ -2711,7 +2711,7 @@ class TestDeleteItem:
 
     @pytest.mark.slow
     @pytest.mark.requires_inference("vllm_omni_embed")
-    @pytest.mark.requires_inference("vllm_llm_pro")
+    @pytest.mark.requires_inference("vllm_llm_student")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.requires_inference("gliner")
     @pytest.mark.asyncio

@@ -494,12 +494,10 @@ class TestTeacherRunPlan:
         # The ingestor stops first, while the services it calls still serve.
         assert plan.paused == (
             ScaleStep("cogniverse-ingestor", 2),
-            ScaleStep("cogniverse-vllm-llm-pro", 1),
             ScaleStep("cogniverse-vllm-asr", 1),
             ScaleStep("cogniverse-pplx-page-embed", 1),
         )
         assert plan.services == (
-            "vllm_llm_pro",
             "vllm_asr",
             "pplx_page_embed",
         )
@@ -521,7 +519,6 @@ class TestTeacherRunPlan:
         assert plan.make_room[4] == tuple(
             GoneStep(f"app.kubernetes.io/instance=cogniverse,{component}", 1800)
             for component in (
-                "app.kubernetes.io/component=inference-vllm_llm_pro",
                 "app.kubernetes.io/component=inference-vllm_asr",
                 "app.kubernetes.io/component=inference-pplx_page_embed",
             )

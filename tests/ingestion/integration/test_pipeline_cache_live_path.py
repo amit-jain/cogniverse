@@ -394,7 +394,7 @@ async def test_chunk_descriptions_are_served_from_the_cache_to_a_fresh_pod(
         }
     }
     pss = ProcessingStrategySet()
-    strategy = ChunkDescriptionStrategy(inference_service="vllm_llm_pro")
+    strategy = ChunkDescriptionStrategy(inference_service="vllm_llm_student")
 
     async def describe(pod: str, frames: int):
         pipe = _make_pipeline(cache_dir, tmp_path / pod)
@@ -402,7 +402,7 @@ async def test_chunk_descriptions_are_served_from_the_cache_to_a_fresh_pod(
             chunk_description=ChunkDescriptionProcessor(
                 logging.getLogger("test_pipeline_cache"),
                 endpoint=url,
-                service_name="vllm_llm_pro",
+                service_name="vllm_llm_student",
                 frames=frames,
             )
         )

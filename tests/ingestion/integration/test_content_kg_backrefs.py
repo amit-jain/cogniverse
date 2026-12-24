@@ -287,7 +287,7 @@ def video_env(shared_vespa, remote_inference, monkeypatch, tmp_path):
         profile_name=PROFILE,
         profile=profile,
         services=("clap_embed", "gliner", "vllm_omni_embed"),
-        refused_services=("vllm_asr", "vllm_llm_pro"),
+        refused_services=("vllm_asr", "vllm_llm_student"),
     )
 
 

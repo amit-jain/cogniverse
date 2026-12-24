@@ -69,7 +69,7 @@ def test_the_vllm_services_declare_the_windows_they_are_launched_with():
     } == {
         "vllm_colpali": 4096,
         "denseon": None,
-        "vllm_llm_student": 8192,
+        "vllm_llm_student": 16384,
         "vllm_llm_teacher": 16384,
         "vllm_asr": 448,
     }

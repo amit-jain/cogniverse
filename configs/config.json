@@ -303,7 +303,7 @@
   },
   "llm_config": {
     "primary": {
-      "model": "openai/google/gemma-4-e4b-it",
+      "model": "openai/google/gemma-4-12B-it-qat-w4a16-ct",
       "api_key": null,
       "temperature": 0.1,
       "max_tokens": 1000,
@@ -405,7 +405,7 @@
   "evaluators": {
     "visual_judge": {
       "provider": "vllm",
-      "model": "google/gemma-4-e4b-it",
+      "model": "google/gemma-4-12B-it-qat-w4a16-ct",
       "base_url": "http://localhost:29010/v1",
       "api_key": null,
       "frames_per_video": 30,
@@ -415,7 +415,7 @@
     },
     "llm_judge": {
       "provider": "vllm",
-      "model": "google/gemma-4-e4b-it",
+      "model": "google/gemma-4-12B-it-qat-w4a16-ct",
       "base_url": "http://localhost:29010/v1",
       "api_key": null
     },
@@ -1491,7 +1491,7 @@
       },
       "video_embeddinggemma2_sv_chunk_30s": {
         "type": "video",
-        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Each chunk also stores what is spoken in it and a short description written by the vllm_llm_pro vision chat service. Served by the vllm_omni_embed service.",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Each chunk also stores what is spoken in it and a short description written by the vision chat service bound as inference_services.description. Served by the vllm_omni_embed service.",
         "default_ranking": "default",
         "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "result_granularity": "source",
@@ -1534,7 +1534,7 @@
         "inference_services": {
           "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
-          "description": "vllm_llm_pro",
+          "description": "vllm_llm_student",
           "voice_detection": "clap_embed"
         },
         "model_specific": {

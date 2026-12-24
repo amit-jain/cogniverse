@@ -651,13 +651,14 @@ When `enabled`, `cogniverse_foundation.config.semantic_router` rewrites an `LLME
 
 Each call site names its router entry. `CLASSIFICATION_CALL_SITES` (entity extraction, gateway, orchestrator, profile selection, query enhancement, the search planner, and the search, code search and wiki search agents) produce a bounded output and send `classification_model`, which names the chart router's `cogniverse-classification` entrypoint: its recipe chooses the decision from the tenant tier alone; every tier's bounded call is served by `basic-chat` (it never crosses to the teacher), and the decision's exact response cache still applies. `SHORT_REASONING_CALL_SITES` (deep-research decomposition and evidence evaluation) send `short_reasoning_model`, which names the `cogniverse-short-reasoning` entrypoint: its recipe also tests the tier alone and serves `pro-reasoning` with reasoning on for pro and `basic-chat` with reasoning off for free and base, with the same exact response cache. `ANSWER_CALL_SITES` (the cited answer writer) send `answer_model`, which names the `cogniverse-answer` entrypoint: its recipe tests the tier alone and serves `pro-reasoning` with reasoning off to every tier, with the same exact response cache. `FREE_FORM_CALL_SITES` send `routed_model` (the `auto` alias), whose recipe serves `pro-reasoning` with thinking allowed for pro and `basic-chat` with reasoning off for free and base; a call site in no set takes `auto`. No recipe reads the request content. Every decision in every recipe caches with `mode: exact`.
 
-When the router is enabled, `inference.vllm_llm_pro` is not serving and
-`inference.vllm_llm_teacher` is neither served
-(enabled with `replicaCount` above 0) nor external, the chart serves
-`pro-reasoning` from the student's Envoy
-cluster and provider model. Helm NOTES and the rendered manifest name
-`pro_model_unavailable`, and written answers are then served by the student
-too. A serving pro pod, or without one a served teacher, uses its own cluster and has no warning.
+As shipped one model serves: `inference.vllm_llm_pro` is off and
+`inference.vllm_llm_teacher` is `trainingOnly`, so the chart serves
+`pro-reasoning`, and with it the written answers, from the student's Envoy
+cluster and provider model. A serving pro pod, or without one a served teacher
+that is not `trainingOnly`, uses its own cluster. A teacher that is meant to
+answer but is neither served (enabled with `replicaCount` above 0) nor external
+leaves `pro-reasoning` on the student, and Helm NOTES and the rendered manifest
+name `pro_model_unavailable`.
 
 | Function | Description |
 |----------|-------------|
@@ -705,8 +706,8 @@ A recheck still unanswered after `PROBE_VERDICT_S` (5s, five times the slowest m
 
 A call made under a caller's deadline never outlives it. The caller binds an `LMCallDeadline` (`cogniverse_foundation.config.lm_deadline`, `bound_lm_call_deadline`); `BodyBoundedLM` sends nothing once the deadline has passed or the caller abandoned it and raises `LMCallDeadlineExceeded`, a `TimeoutError` naming the endpoint, the model and the deadline. An OpenAI-compatible request goes through `deadline_bound_openai_client(api_base, api_key)`, whose connects, writes and reads each wait at most the time left at that moment, and a caller joining an identical in-flight call waits no longer than its own deadline. `RoutedLM` starts no retry or student attempt past the deadline, and a failure under a deadline adds `endpoint=` and `deadline_s=` to its message. A request the client hangs up on because the deadline passed or was abandoned raises `LMCallDeadlineExceeded` chained from the provider's timeout: it does not mark the endpoint `failing`, and the response cache names it at INFO, since the caller reports the overrun. A timeout or refused connection with no deadline behind it is the provider's own error, recorded as `failing` and, for a tenant-bound LM, logged at ERROR by the response cache; the "LM rejected the request" error is logged only for a status the endpoint actually answered.
 
-A pro free-form or short-reasoning call whose teacher raises `UpstreamUnavailable` with status
-502, 503, 504, a timeout (408), a transport failure (500 or no status), or
+A pro free-form or short-reasoning call served by a model other than the student that raises
+`UpstreamUnavailable` with status 502, 503, 504, a timeout (408), a transport failure (500 or no status), or
 `UpstreamNotServing` (nothing deployed) gets one attempt on
 `classification_model`, which serves the student. The LM
 completion and current span carry `tier_degraded: pro_model_unavailable`,
@@ -1295,7 +1296,7 @@ sites that need litellm's required `provider/model` form.
 from cogniverse_foundation.dspy.model_format import bare_model_name, ensure_provider_prefix
 
 bare_model_name("hosted_vllm/Qwen/Qwen2.5-7B-Instruct")  # "Qwen/Qwen2.5-7B-Instruct"
-ensure_provider_prefix("google/gemma-4-e4b-it")           # "openai/google/gemma-4-e4b-it"
+ensure_provider_prefix("google/gemma-4-12B-it-qat-w4a16-ct")           # "openai/google/gemma-4-12B-it-qat-w4a16-ct"
 ```
 
 ---

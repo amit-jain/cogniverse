@@ -2044,7 +2044,7 @@ export BACKEND_PORT="8080"
 # Deployment overrides applied to SystemConfig at startup (all optional;
 # absent env leaves the config.json value in place)
 export LLM_ENDPOINT="http://cogniverse-vllm-llm-student:8000/v1"
-export LLM_MODEL="google/gemma-4-e4b-it"         # bare model id; provider prefix attached automatically
+export LLM_MODEL="google/gemma-4-12B-it-qat-w4a16-ct"         # bare model id; provider prefix attached automatically
 export TELEMETRY_HTTP_ENDPOINT="http://phoenix:6006"
 export TELEMETRY_OTLP_ENDPOINT="http://phoenix:4317"
 export TELEMETRY_REQUIRED="false"                # "true" fails startup if Phoenix is unreachable
@@ -2803,7 +2803,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
     --runtime-url http://cogniverse-runtime:28000 \
     --phoenix-url http://cogniverse-phoenix:6006 \
     --llm-base-url http://cogniverse-vllm-llm-student:8000/v1 \
-    --llm-model google/gemma-4-e4b-it \
+    --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
     --argo-url http://argo-server:2746 --argo-namespace cogniverse \
     --golden-interval 7200 --live-interval 14400 --live-sample-count 20
 ```

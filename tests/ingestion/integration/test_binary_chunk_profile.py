@@ -372,7 +372,7 @@ class _Describer:
     text; ``gate``, when set, holds every request until that many wait, and
     ``hold`` keeps each one that many seconds longer."""
 
-    MODEL = get_inference_service_spec("vllm_llm_pro").model_id
+    MODEL = get_inference_service_spec("vllm_llm_student").model_id
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
@@ -486,7 +486,7 @@ def _config_manager(
             "vllm_omni_embed": endpoint,
             "vllm_asr": speech_to_text,
             "clap_embed": voice_detector,
-            "vllm_llm_pro": describer,
+            "vllm_llm_student": describer,
         },
     )
 
@@ -896,7 +896,7 @@ def _chunk_describer(describer) -> ChunkDescriptionProcessor:
     return ChunkDescriptionProcessor(
         logging.getLogger("test_binary_chunk_profile"),
         endpoint=f"{describer.url}/v1",
-        service_name="vllm_llm_pro",
+        service_name="vllm_llm_student",
     )
 
 
@@ -983,7 +983,7 @@ def test_a_chunk_that_is_not_described_fails_the_video_naming_it(shared_vespa, v
         "ContentProcessingError",
         True,
         "Description generation failed: 1 of 2 chunks of market.mp4 were not "
-        "described: segment 1 (29-40s): HTTPError: vllm_llm_pro at "
+        "described: segment 1 (29-40s): HTTPError: vllm_llm_student at "
         f'{describer.url} answered 503: {{"error": "describer overloaded"}}',
     )
     assert (attempts, after_failure) == ([3, 30, 30], {})
@@ -992,7 +992,7 @@ def test_a_chunk_that_is_not_described_fails_the_video_naming_it(shared_vespa, v
         "ContentProcessingError",
         False,
         "Description generation failed: 1 of 2 chunks of market.mp4 were not "
-        "described: segment 0 (0-30s): ChunkDescriptionError: vllm_llm_pro at "
+        "described: segment 0 (0-30s): ChunkDescriptionError: vllm_llm_student at "
         f"{describer.url} wrote no description",
     )
     assert described == _described("market")

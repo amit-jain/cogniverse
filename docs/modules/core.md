@@ -1417,7 +1417,7 @@ from cogniverse_core.memory.schema import build_default_registry
 memory.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint

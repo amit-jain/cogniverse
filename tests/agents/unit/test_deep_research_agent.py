@@ -347,8 +347,16 @@ async def test_every_research_call_resolves_the_deep_research_endpoint(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_pro_short_call_keeps_the_student_fallback(monkeypatch):
-    _routed_config(monkeypatch)
+async def test_a_pro_short_call_falls_back_to_the_student_when_another_model_serves(
+    monkeypatch,
+):
+    from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+
+    cfg = _routed_config(monkeypatch)
+    cfg.inference_service_urls = {"vllm_llm_pro": "http://pro.test"}
+    cfg.get_llm_config.return_value.pro = LLMEndpointConfig(
+        model="openai/pro", api_base="http://pro.test/v1"
+    )
     agent, seen = _recording_agent(object())
 
     await agent._process_impl(DeepResearchInput(query="q", tenant_id="acme:acme"))
@@ -356,6 +364,21 @@ async def test_a_pro_short_call_keeps_the_student_fallback(monkeypatch):
     assert [lm._student.model for _, lm in seen[:2]] == [
         "openai/cogniverse-classification"
     ] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_pro_short_call_is_not_repeated_on_the_one_serving_model(monkeypatch):
+    _routed_config(monkeypatch).inference_service_urls = {
+        "vllm_llm_student": "http://student.test"
+    }
+    agent, seen = _recording_agent(object())
+
+    await agent._process_impl(DeepResearchInput(query="q", tenant_id="acme:acme"))
+
+    assert [lm._student for _, lm in seen] == [None] * 3
+    assert [[e.api_base for e in lm.served_by] for _, lm in seen] == [
+        ["http://student.test/v1"]
+    ] * 3
 
 
 @pytest.mark.asyncio

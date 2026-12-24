@@ -51,8 +51,8 @@ def test_resolved_gemma_runs_exact_concurrent_production_requests(
     ) == (
         "vllm_llm_student",
         "modal",
-        "google/gemma-4-e4b-it",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
     )
     assert secret
     assert secret not in repr(endpoint)

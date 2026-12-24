@@ -389,7 +389,7 @@ class SystemConfig:
     # LLM configuration
     # The runtime sets ``llm_model`` from chart env LLM_MODEL with its litellm
     # provider prefix, and ``base_url`` from LLM_ENDPOINT.
-    llm_model: str = "google/gemma-4-e4b-it"
+    llm_model: str = "google/gemma-4-12B-it-qat-w4a16-ct"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -509,7 +509,7 @@ class SystemConfig:
             backend_url=data.get("backend_url", "http://localhost"),
             backend_port=data.get("backend_port", 8080),
             application_name=data.get("application_name", "cogniverse"),
-            llm_model=data.get("llm_model", "google/gemma-4-e4b-it"),
+            llm_model=data.get("llm_model", "google/gemma-4-12B-it-qat-w4a16-ct"),
             base_url=data.get("base_url", "http://localhost:8101/v1"),
             llm_api_key=data.get("llm_api_key"),
             semantic_router=SemanticRouterConfig.from_dict(

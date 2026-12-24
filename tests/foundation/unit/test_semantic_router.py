@@ -484,6 +484,34 @@ class TestTheAnswerEntry:
             ),
         )
 
+    @pytest.mark.parametrize("call_site", ["summarizer_agent", "deep_research_agent"])
+    def test_a_pro_call_falls_back_only_to_another_model(self, call_site):
+        """With one serving model a failed pro call is not sent to that same
+        model again as a fallback; with a second one it is."""
+
+        def routed(pro_endpoint):
+            return create_routed_lm(
+                endpoint=self.STUDENT,
+                config=_enabled_config(),
+                tenant_id="acme:prod",
+                tier="pro",
+                call_site=call_site,
+                pro_endpoint=pro_endpoint,
+            )
+
+        one_model = pro_tier_endpoint(
+            LLMConfig(primary=self.STUDENT, teacher=self.TEACHER), {}, self.STUDENT
+        )
+        one, two = routed(one_model), routed(self.TEACHER)
+
+        assert one._student is None
+        assert [e.api_base for e in one.served_by] == [DIRECT]
+        assert two._student.model == "openai/cogniverse-classification"
+        assert [e.api_base for e in two.served_by] == [
+            "http://vllm-teacher:8102/v1",
+            DIRECT,
+        ]
+
     @pytest.mark.parametrize("tier", ["pro", "free", "default"])
     def test_no_tier_falls_back_to_the_student(self, tier):
         assert self._lm(tier)._student is None

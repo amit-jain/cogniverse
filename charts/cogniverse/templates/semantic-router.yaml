@@ -1,8 +1,8 @@
 {{- if .Values.semanticRouter.enabled }}
 {{- $fullName := include "cogniverse.fullname" . -}}
 ---
-{{- if include "cogniverse.srTierDegraded" . }}
-# {{ include "cogniverse.srTierWarning" . }}
+{{- with include "cogniverse.srTierWarning" . }}
+# {{ . }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

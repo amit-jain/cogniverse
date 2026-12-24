@@ -25,6 +25,7 @@ from cogniverse_cli.inference_endpoints import ResolvedInferenceEndpoint
 import tests.utils.hermetic_llm as hermetic_llm
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from tests.fixtures.inference import (
+    _STARTED_URLS_KEY,
     InferenceSessionResolver,
     publish_inference_endpoints,
 )
@@ -1340,15 +1341,21 @@ def test_lm_runtime_gate_fails_instead_of_skipping(monkeypatch):
     )
 
 
-def test_ingestion_configure_does_not_start_unrequested_services():
+def test_ingestion_configure_does_not_start_unrequested_services(monkeypatch):
     configured: list[tuple[str, str]] = []
+    started = '{"vllm_asr": "http://127.0.0.1:33905"}'
+    monkeypatch.setenv("INFERENCE_SERVICE_URLS", started)
 
     class Config:
+        stash = pytest.Stash()
+
         def addinivalue_line(self, group, value):
             configured.append((group, value))
 
-    configure_inference_plugin(Config())
+    config = Config()
+    configure_inference_plugin(config)
 
+    assert config.stash[_STARTED_URLS_KEY] == started
     assert configured == [
         (
             "markers",
@@ -1442,11 +1449,11 @@ def test_ingestion_collection_uses_exact_marker_without_mutating_other_markers(
 @pytest.mark.parametrize(
     ("case", "services"),
     [
-        # The 30-second vllm_omni_embed profile also has vllm_llm_pro describe
+        # The 30-second vllm_omni_embed profile also has vllm_llm_student describe
         # each chunk.
         (
             "embeddinggemma2",
-            {"clap_embed", "vllm_asr", "vllm_llm_pro", "vllm_omni_embed"},
+            {"clap_embed", "vllm_asr", "vllm_llm_student", "vllm_omni_embed"},
         ),
         ("colpali", {"clap_embed", "vllm_asr", "vllm_colpali"}),
     ],

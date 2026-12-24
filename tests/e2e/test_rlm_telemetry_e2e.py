@@ -105,7 +105,7 @@ class TestTokensUsedReportedAndMonotone:
         # completion still passes; upper bound rejects a runaway loop.
         assert 1 <= r1.tokens_used <= 50_000, r1.tokens_used
         assert r1.depth_reached >= 1, r1.depth_reached
-        assert r1.metadata.get("model") == "openai/google/gemma-4-e4b-it"
+        assert r1.metadata.get("model") == "openai/google/gemma-4-12B-it-qat-w4a16-ct"
 
         big = RLMInference(
             llm_config=llm_config,

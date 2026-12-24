@@ -1417,9 +1417,9 @@ spec:
           {{- end }}
       {{- else if eq $engine "vllm_chat" }}
       # vLLM serving an OpenAI-compatible chat-completion endpoint.
-      # Used by vllm_llm_student (runtime hot path, Gemma 4 E4B),
-      # vllm_llm_teacher (DSPy compile-time teacher) and vllm_llm_pro (the
-      # router's pro-reasoning backend, which the teacher serves without it).
+      # Used by vllm_llm_student (every chat call), vllm_llm_teacher (DSPy
+      # compile-time teacher) and vllm_llm_pro (a second serving model, for
+      # the router's pro-reasoning entry).
       # Distinguished from the embedding-style ``vllm`` engine by the
       # absence of ``--convert embed`` — chat models serve /v1/chat/completions
       # natively without conversion. ``command: ["vllm"]`` overrides
