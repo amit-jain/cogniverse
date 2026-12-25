@@ -8,9 +8,10 @@ tenant's sources, and whether the person wants the items or a written answer.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
-from typing import Any, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Tuple
 
 import dspy
 from pydantic import BaseModel, Field
@@ -34,6 +35,9 @@ SEARCH_PLAN_SPAN = "cogniverse.search_plan"
 
 # Further searches one plan may run.
 MAX_PLANNED_SEARCHES = 4
+
+# Agents one plan may have take a step on the found items.
+MAX_PLANNED_STEPS = 2
 
 # Characters of an item's text the planner reads.
 FOUND_ITEM_TEXT_CHARS = 200
@@ -135,31 +139,71 @@ class SearchPlanSignature(dspy.Signature):
     )
 
 
+STEPS_INSTRUCTION = (
+    " ``agents`` lists agents that can each take one more step on the found "
+    "items. Leave ``steps`` empty unless the request asks, beyond finding and "
+    "answering, for the specific work one agent's line names. Comparing, "
+    "explaining, summarising or answering from the items is done by the "
+    "answer written from them and is never a step."
+)
+
+
+def step_agent_lines(agents: Mapping[str, str]) -> str:
+    """The agents that can take a step, one per line with what each does."""
+    return "\n".join(f"{name} = {does}" for name, does in agents.items())
+
+
+@functools.lru_cache(maxsize=64)
+def plan_signature(agents: Tuple[str, ...]) -> type[dspy.Signature]:
+    """``SearchPlanSignature`` for a tenant whose ``agents`` can take a step:
+    with what each does as the ``agents`` input and a ``steps`` output that
+    can name only them. The signature itself when no agent can."""
+    if not agents:
+        return SearchPlanSignature
+    return (
+        SearchPlanSignature.with_instructions(
+            SearchPlanSignature.instructions + STEPS_INSTRUCTION
+        )
+        .insert(
+            -1,
+            "agents",
+            dspy.InputField(desc="The agents that can take a step and what each does"),
+            str,
+        )
+        .append(
+            "steps",
+            dspy.OutputField(
+                desc=(
+                    f"0 to {MAX_PLANNED_STEPS} of the listed agents; empty "
+                    "unless the request asks for the specific work an agent's "
+                    "line names"
+                )
+            ),
+            list[Literal[agents]],
+        )
+    )
+
+
 class SearchPlanModule(dspy.Module):
     """One LM call under ``StructuredJSONAdapter``, so the engine can only
-    answer with a ``wants`` and a list of searches in a known source."""
+    answer with a ``wants``, a list of searches in a known source and, for
+    ``agents`` that can take a step, a list of steps naming only them."""
 
-    def __init__(self) -> None:
+    def __init__(self, agents: Tuple[str, ...] = ()) -> None:
         super().__init__()
         self.dspy_adapter = StructuredJSONAdapter()
-        self.planner = dspy.Predict(SearchPlanSignature)
+        self.planner = dspy.Predict(plan_signature(agents))
 
-    def forward(
-        self,
-        request: str,
-        found: str,
-        collections: str,
-        past_outcomes: str,
-        missing: str,
-    ) -> dspy.Prediction:
+    def forward(self, **inputs: str) -> dspy.Prediction:
         with dspy.context(adapter=self.dspy_adapter):
-            return self.planner(
-                request=request,
-                found=found,
-                collections=collections,
-                past_outcomes=past_outcomes,
-                missing=missing,
-            )
+            return self.planner(**inputs)
+
+
+@functools.lru_cache(maxsize=64)
+def plan_module(agents: Tuple[str, ...]) -> SearchPlanModule:
+    """The module that plans for a tenant whose ``agents`` can take a step,
+    built once for each set of them."""
+    return SearchPlanModule(agents)
 
 
 class SearchPlanInput(AgentInput):
@@ -177,6 +221,10 @@ class SearchPlanInput(AgentInput):
     missing: str = Field(
         "", description="What an answer written from the found items lacked"
     )
+    agents: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Each agent that can take a step, with what it does",
+    )
     budget_s: Optional[float] = Field(
         None, description="Seconds the plan may take; None: no bound"
     )
@@ -190,6 +238,10 @@ class SearchPlanOutput(AgentOutput):
     refused: List[PlannedSearch] = Field(
         default_factory=list,
         description="Planned searches in a source the tenant does not serve",
+    )
+    steps: List[str] = Field(
+        default_factory=list,
+        description="Agents to run on the found items, in plan order",
     )
 
 
@@ -317,6 +369,15 @@ def remember_learned_plans(
     return len(statements)
 
 
+def kept_steps(planned: Iterable[str], agents: Iterable[str]) -> List[str]:
+    """The agents of a plan's steps that run, in plan order: each of
+    ``agents`` once, the first ``MAX_PLANNED_STEPS`` of them."""
+    offered = set(agents)
+    return [name for name in dict.fromkeys(planned) if name in offered][
+        :MAX_PLANNED_STEPS
+    ]
+
+
 class SearchPlanAgent(
     MemoryAwareMixin, A2AAgent[SearchPlanInput, SearchPlanOutput, SearchPlanDeps]
 ):
@@ -345,23 +406,28 @@ class SearchPlanAgent(
             None if input.budget_s is None else LMCallDeadline.after(input.budget_s)
         )
         lines = found_lines(input.found)
+        inputs = {
+            "request": input.query,
+            "found": "\n".join(lines) or NOTHING_FOUND,
+            "collections": collection_lines(tuple(input.sources)),
+            "past_outcomes": input.past_outcomes[:PAST_OUTCOMES_CHARS],
+            "missing": input.missing,
+        }
+        module = self.plan_module
+        if input.agents:
+            module = plan_module(tuple(input.agents))
+            inputs["agents"] = step_agent_lines(input.agents)
         with routed_lm:
             prediction = await asyncio.wait_for(
                 self.call_dspy(
-                    self.plan_module,
-                    output_field="searches",
-                    deadline=deadline,
-                    request=input.query,
-                    found="\n".join(lines) or NOTHING_FOUND,
-                    collections=collection_lines(tuple(input.sources)),
-                    past_outcomes=input.past_outcomes[:PAST_OUTCOMES_CHARS],
-                    missing=input.missing,
+                    module, output_field="searches", deadline=deadline, **inputs
                 ),
                 timeout=input.budget_s,
             )
         kept, refused = kept_searches(
             list(prediction.searches), input.sources, input.searched
         )
+        steps = kept_steps(prediction.steps, input.agents) if input.agents else []
         if refused:
             logger.warning(
                 "Search plan for tenant %s named sources it does not serve: %s",
@@ -369,7 +435,7 @@ class SearchPlanAgent(
                 [search.source for search in refused],
             )
         output = SearchPlanOutput(
-            wants=prediction.wants, searches=kept, refused=refused
+            wants=prediction.wants, searches=kept, refused=refused, steps=steps
         )
         self._record_plan(input, lines, output)
         return output
@@ -419,6 +485,7 @@ class SearchPlanAgent(
                         "sources": list(input.sources),
                         "past_outcomes": input.past_outcomes,
                         "missing": input.missing,
+                        "agents": list(input.agents),
                         **output.model_dump(),
                     },
                     operation=OP_SEARCH_PLAN,

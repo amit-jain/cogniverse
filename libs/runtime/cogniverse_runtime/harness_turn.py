@@ -268,6 +268,21 @@ def _format_searched_with(searched_with: Any) -> Optional[str]:
     return f"Partial results: {'; '.join(reasons)}." if reasons else None
 
 
+def _format_plan_steps(plan: Any) -> Optional[str]:
+    """What each agent a plan had take a step made of the found items:
+    ``<agent>: <its answer>``, or ``<agent>: unavailable (<reason>)``."""
+    steps = plan.get("steps") if isinstance(plan, Mapping) else None
+    if not isinstance(steps, list):
+        return None
+    lines = []
+    for step in steps:
+        if step["status"] == "completed":
+            lines.append(f"{step['agent']}: {extract_answer_text(step['reply'])}")
+        else:
+            lines.append(f"{step['agent']}: unavailable ({step['reason']})")
+    return "\n\n".join(lines) if lines else None
+
+
 def _describe_entities(payload: Mapping[str, Any]) -> str:
     entities = [
         entity
@@ -399,6 +414,7 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         found,
         _format_unwritten(result.get("written")),
         _format_unsynthesized(result.get("deep_synthesis")),
+        _format_plan_steps(result.get("plan")),
         _format_searched_with(result.get("searched_with")),
         _format_wiki(result.get("wiki")),
     )
@@ -472,7 +488,8 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     ``Deep synthesis: unavailable (<reason>)`` or ``Deep synthesis:
     <message>`` when the deep synthesis asked for gave no answer,
     ``Not answered: <what is missing>`` when the hits answered none of it,
-    ``Partial results:
+    ``<agent>: <its answer>`` or ``<agent>: unavailable (<reason>)`` for each
+    agent the plan had take a step, ``Partial results:
     <reason>.`` when the paired source's search did not run, then the reply's
     ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
     ``From the wiki: unavailable (<reason>)``.

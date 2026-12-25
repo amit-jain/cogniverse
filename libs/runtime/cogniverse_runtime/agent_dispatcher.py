@@ -104,6 +104,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
     degradations_reply,
     record_degradation,
     record_gateway_request,
+    take_reply_degradations,
 )
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
@@ -733,6 +734,7 @@ _FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
 SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
 WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
 DETAILED_REPORT_UNAVAILABLE = "detailed_report_unavailable"
+PLANNED_STEP_UNAVAILABLE = "planned_step_unavailable"
 # Deep synthesis asked for could not run, or ended without a submitted answer.
 DEEP_SYNTHESIS_UNAVAILABLE = "deep_synthesis_unavailable"
 DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
@@ -760,18 +762,72 @@ def wants_deep_synthesis(context: Mapping[str, Any]) -> bool:
     return depth == DEEP_SYNTHESIS_DEPTH
 
 
+# What the dispatch of a planned step carries: the request as the agent's
+# query and as its task, the tenant, the session, and the found items as hits,
+# as documents and as text.
+PLANNED_STEP_INPUT_KEYS = frozenset(
+    {
+        "query",
+        "task",
+        "tenant_id",
+        "session_id",
+        "search_results",
+        "documents",
+        "text",
+    }
+)
+
+
+def step_can_fill(agent_name: str) -> bool:
+    """Whether a planned step can give ``agent_name`` every input it
+    requires: the agent has a class to run, and each required field of the
+    input model beside that class, when it has one, is among
+    ``PLANNED_STEP_INPUT_KEYS``."""
+    import importlib
+
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    class_path = ConfigLoader.AGENT_CLASSES.get(agent_name)
+    if not class_path:
+        return False
+    module_path, class_name = class_path.split(":")
+    _, _, input_cls = _resolve_generic_agent_classes(
+        class_path, importlib.import_module(module_path), class_name
+    )
+    return input_cls is None or all(
+        name in PLANNED_STEP_INPUT_KEYS
+        for name, field in input_cls.model_fields.items()
+        if field.is_required()
+    )
+
+
+def evidence_lines(hits: List[Dict[str, Any]]) -> List[str]:
+    """``hits`` as text an agent reads, in order: ``[<source>] <title>:
+    <text>`` for each."""
+    return [f"[{item.source}] {item.title}: {item.text}" for item in found_items(hits)]
+
+
 @dataclasses.dataclass
 class PlannedRun:
     """What one planned request ran, for its workflow record
     (``AgentDispatcher.record_planned_run``): each step's agent, seconds and
     whether it completed, in the order the steps ended, and each search with
-    what it found."""
+    what it found. ``stepping`` holds the agents still taking a step for it."""
 
     planned: bool
     started: float = dataclasses.field(default_factory=time.monotonic)
     started_ns: int = dataclasses.field(default_factory=time.time_ns)
     steps: List[Tuple[str, float, bool]] = dataclasses.field(default_factory=list)
     searches: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+    stepping: Dict[str, "asyncio.Task[Dict[str, Any]]"] = dataclasses.field(
+        default_factory=dict
+    )
+
+    async def stop_stepping(self) -> None:
+        """Cancel every agent step that has not ended and wait for it."""
+        for task in self.stepping.values():
+            task.cancel()
+        await asyncio.gather(*self.stepping.values(), return_exceptions=True)
 
     def step(self, agent: str, since: float, completed: bool) -> None:
         """One step of ``agent`` that began at ``since`` (``time.monotonic()``)."""
@@ -4806,6 +4862,8 @@ class AgentDispatcher:
         except Exception as exc:
             self.record_planned_run(ran, query, tenant_id, error=exc)
             raise
+        finally:
+            await ran.stop_stepping()
         self.record_planned_run(ran, query, tenant_id)
         return reply
 
@@ -4968,7 +5026,12 @@ class AgentDispatcher:
             ran.planned = True
             since, made = time.monotonic(), False
             try:
-                sources = await asyncio.to_thread(self._served_sources, tenant_id)
+                sources, agents = await asyncio.to_thread(
+                    lambda: (
+                        self._served_sources(tenant_id),
+                        self._plan_step_agents(tenant_id),
+                    )
+                )
                 agent.set_dispatched_artefact(
                     await self._request_overlay(
                         SEARCH_PLAN_AGENT, tenant_id, request_seed
@@ -4985,6 +5048,7 @@ class AgentDispatcher:
                                 searched=list(searched),
                                 past_outcomes=outcomes,
                                 missing=missing,
+                                agents=agents,
                                 budget_s=SEARCH_PLAN_BUDGET_S,
                             )
                         )
@@ -5033,6 +5097,16 @@ class AgentDispatcher:
                 top_k + (WIKI_BESIDE_TOP_K if beside else 0),
                 citable_only=written,
             )
+
+        def step_on(hits: List[Dict[str, Any]], agents: List[str]) -> None:
+            """Start each of a plan's ``agents`` on ``hits``, once a request."""
+            for name in agents:
+                if name not in ran.stepping:
+                    ran.stepping[name] = asyncio.create_task(
+                        self._planned_step(
+                            name, asked, hits, tenant_id, session_id, ran
+                        )
+                    )
 
         def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             return {
@@ -5107,6 +5181,7 @@ class AgentDispatcher:
             refused.extend(again.refused)
             if again.searches:
                 more = await run(again.searches, True)
+                step_on(more, again.steps)
                 rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
                     rewritten["status"] == written["status"] == "unanswered"
@@ -5117,6 +5192,7 @@ class AgentDispatcher:
                         "reason", "the further searches gave no better answer"
                     )
                 )
+            step_on(hits, again.steps)
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
@@ -5175,6 +5251,7 @@ class AgentDispatcher:
             was_planned = True
             refused.extend(plan.refused)
             hits = await run(plan.searches, wants == "written")
+            step_on(hits, plan.steps)
             if reported or deep:
                 progress.results(reply_with(hits))
             elif wants == "written":
@@ -5220,8 +5297,109 @@ class AgentDispatcher:
             ],
         )
         if reported or deep:
-            return await composed_from(final)
+            final = await composed_from(final)
+        if ran.stepping:
+            final["plan"] = {
+                **final["plan"],
+                "steps": [await step for step in ran.stepping.values()],
+            }
         return final
+
+    def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
+        """The agents a plan for ``tenant_id`` may have take a step on the
+        found items, each with what the tenant's configuration says it does.
+
+        A registered agent is one of them when the configuration describes
+        it and does not disable it, the router does not route to it itself
+        (``SIMPLE_ROUTE_MAP``: the searches, the summary and the report), it
+        neither routes nor orchestrates requests itself, and a step can give
+        it every input it requires (``step_can_fill``). Blocking:
+        config-store reads."""
+        from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+        from cogniverse_foundation.config.utils import get_config
+
+        described = get_config(
+            tenant_id=tenant_id, config_manager=self._config_manager
+        ).get("agents", {})
+        routed = set(SIMPLE_ROUTE_MAP.values())
+        agents: Dict[str, str] = {}
+        for name in self._registry.list_agents():
+            entry = described.get(name) or {}
+            does = str(entry.get("description") or "").strip()
+            if (
+                does
+                and entry.get("enabled", True)
+                and name not in routed
+                and not {"gateway", "orchestration"}
+                & set(self._registry.get_agent(name).capabilities)
+                and step_can_fill(name)
+            ):
+                agents[name] = does
+        return agents
+
+    async def _planned_step(
+        self,
+        agent_name: str,
+        query: str,
+        hits: List[Dict[str, Any]],
+        tenant_id: str,
+        session_id: Optional[str],
+        ran: PlannedRun,
+    ) -> Dict[str, Any]:
+        """What ``agent_name`` made of ``hits`` as a step of a plan:
+        ``{agent, status: completed, reply}`` with its own reply, or
+        ``{agent, status: unavailable, reason}`` when it fails, answers with
+        an error or does not answer within its registered timeout, recorded
+        as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
+
+        The agent is dispatched in this process with the request as its
+        query and the hits as ``search_results``, as ``documents`` (each a
+        ``label`` and its ``content``) and as ``text``
+        (``evidence_lines``)."""
+        from cogniverse_agents.orchestrator_agent import step_context
+
+        since = time.monotonic()
+        budget = self._registry.get_agent(agent_name).timeout
+        try:
+            reply = await asyncio.wait_for(
+                self.dispatch(
+                    agent_name,
+                    query,
+                    {
+                        **step_context(tenant_id, session_id),
+                        "task": query,
+                        "search_results": hits,
+                        "documents": [
+                            {"label": item.title, "content": item.text}
+                            for item in found_items(hits)
+                        ],
+                        "text": "\n".join(evidence_lines(hits)),
+                    },
+                ),
+                timeout=budget,
+            )
+            take_reply_degradations(reply, agent_name)
+            if reply.get("status") == "error":
+                raise RuntimeError(str(reply.get("error") or "the agent failed"))
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            reason = (
+                past_budget_reason(budget)
+                if isinstance(exc, TimeoutError)
+                else f"{type(exc).__name__}: {exc}"
+            )
+            logger.warning(
+                "Planned step %s unavailable for tenant %s: %s",
+                agent_name,
+                tenant_id,
+                reason,
+            )
+            record_degradation(PLANNED_STEP_UNAVAILABLE, f"{agent_name}: {reason}")
+            ran.step(agent_name, since, False)
+            return {"agent": agent_name, "status": "unavailable", "reason": reason}
+        ran.step(agent_name, since, True)
+        return {"agent": agent_name, "status": "completed", "reply": reply}
 
     async def _report_from(
         self,
@@ -5303,10 +5481,7 @@ class AgentDispatcher:
                 query=query,
                 tenant_id=tenant_id,
                 seed_subagents=[],
-                evidence=[
-                    f"[{item.source}] {item.title}: {item.text}"
-                    for item in found_items(reply["results"])
-                ],
+                evidence=evidence_lines(reply["results"]),
             )
         except TaskCancelled:
             raise
@@ -5944,7 +6119,9 @@ class AgentDispatcher:
             agent = TextAnalysisAgent(
                 tenant_id=tenant_id, config_manager=self._config_manager
             )
-            return agent.analyze_text(text=query, analysis_type=analysis_type)
+            return agent.analyze_text(
+                text=context.get("text") or query, analysis_type=analysis_type
+            )
 
         result = await asyncio.to_thread(build_and_analyze)
 
