@@ -34,20 +34,22 @@ COPY libs/vespa ./libs/vespa
 COPY libs/agents ./libs/agents
 COPY libs/telemetry-phoenix ./libs/telemetry-phoenix
 COPY libs/runtime ./libs/runtime
+COPY libs/messaging ./libs/messaging
 
 # hatch-vcs derives versions from git, but .dockerignore excludes .git, so the
 # host passes the git-derived version in (build_images / release-images.yml).
 ARG SETUPTOOLS_SCM_PRETEND_VERSION
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv sync --package cogniverse-runtime --extra all --no-dev --frozen && \
+    uv sync --package cogniverse-runtime --package cogniverse-messaging \
+        --extra all --no-dev --frozen && \
     uv sync --only-group runtime-models --inexact --frozen && \
     uv export --frozen --no-hashes --no-emit-workspace --all-packages --all-groups \
         -o /tmp/locked.txt && \
     uv pip install pylate --no-deps -c /tmp/locked.txt && \
     uv pip install datasets -c /tmp/locked.txt && \
     uv pip install -e ./libs/telemetry-phoenix -c /tmp/locked.txt && \
-    /app/.venv/bin/python -c "import umap, transformers, datasets" && \
+    /app/.venv/bin/python -c "import umap, transformers, datasets, telegram" && \
     rm -rf /root/.cache/pip
 
 # Runtime stage
@@ -97,6 +99,7 @@ COPY --chown=cogniverse:cogniverse libs/vespa ./libs/vespa
 COPY --chown=cogniverse:cogniverse libs/agents ./libs/agents
 COPY --chown=cogniverse:cogniverse libs/telemetry-phoenix ./libs/telemetry-phoenix
 COPY --chown=cogniverse:cogniverse libs/runtime ./libs/runtime
+COPY --chown=cogniverse:cogniverse libs/messaging ./libs/messaging
 COPY --chown=cogniverse:cogniverse configs/schemas ./configs/schemas
 COPY --chown=cogniverse:cogniverse configs/config.json ./configs/config.json
 COPY --chown=cogniverse:cogniverse configs/agent_policies ./configs/agent_policies

@@ -203,7 +203,7 @@ messaging:
   replicaCount: 1
 ```
 
-Enable it at deploy time with `cogniverse up --messaging` (requires `TELEGRAM_BOT_TOKEN` in the environment).
+Enable it at deploy time with `cogniverse up --messaging` (requires `TELEGRAM_BOT_TOKEN` in the environment). The gateway pod runs the runtime image the deploy builds for the cluster's backend (`runtime.imagesByBackend`), which installs `cogniverse-messaging` beside the runtime, with the command `python -m cogniverse_messaging.gateway`.
 
 | Environment Variable | Purpose |
 |---|---|

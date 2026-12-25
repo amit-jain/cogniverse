@@ -214,6 +214,12 @@ class TestPerImageDevVersion:
             {"runtime", "finetuning"},
         ),
         (
+            "libs/messaging",
+            "libs/messaging/input.py",
+            "VALUE = 'changed'\n",
+            {"runtime"},
+        ),
+        (
             "configs/schemas",
             "configs/schemas/input.json",
             "{}\n",

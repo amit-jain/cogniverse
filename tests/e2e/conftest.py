@@ -2655,6 +2655,13 @@ def assert_telegram_chunks(chunks, response):
     assert all(0 < len(chunk) <= MAX_MESSAGE_LENGTH for chunk in chunks), chunks
 
     joined = "\n\n".join(chunks)
+    written = response.get("written")
+    if isinstance(written, dict) and written.get("status") == "written":
+        # A written answer is sent as the text the runtime stamped: the
+        # answer, the items it cites, then what the hits left unanswered.
+        assert joined == response["answer"], (joined, response["answer"])
+        assert joined.startswith(f"{written['text']}\n\nSources:\n"), joined
+        return
     assert response["message"] in joined, (
         f"the reply must carry the agent's message {response['message']!r}; "
         f"got {joined!r}"
