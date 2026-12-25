@@ -34,7 +34,8 @@ SPACY_MODEL_SHA256 = "1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1
 MODEL_SYNC = "uv sync --only-group runtime-models --inexact --frozen"
 IMAGE_SYNCS = {
     "runtime": [
-        "uv sync --package cogniverse-runtime --extra all --no-dev --frozen",
+        "uv sync --package cogniverse-runtime --package cogniverse-messaging "
+        "--extra all --no-dev --frozen",
         MODEL_SYNC,
     ],
 }

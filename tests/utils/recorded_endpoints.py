@@ -10,7 +10,6 @@ answer.
 from __future__ import annotations
 
 import json
-import socket
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -101,10 +100,10 @@ def _handler(content, requests, hung_up):
     return Handler
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def _bound_server(handler) -> ThreadingHTTPServer:
+    """A server bound to a port the kernel picks at bind time, so servers
+    started at once never contend for one port."""
+    return ThreadingHTTPServer(("127.0.0.1", 0), handler)
 
 
 # One recorded completion no signature's adapter can parse: a refusal, which
@@ -126,15 +125,14 @@ def recorded_completion_lm(
     in the pieces of an answer that is an iterable of strings, each sent as
     the iterable yields it; the body of one whose caller hung up before the
     end is appended to ``hung_up``."""
-    port = _free_port()
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", port),
+    server = _bound_server(
         _handler(
             content,
             [] if requests is None else requests,
             [] if hung_up is None else hung_up,
-        ),
+        )
     )
+    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -192,8 +190,8 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
     )
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities, {}))
+    server = _bound_server(_gliner_handler(entities, {}))
+    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{port}"
@@ -317,9 +315,7 @@ def recorded_gliclass_router(
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []
-    port = _free_port()
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", port),
+    server = _bound_server(
         _gliclass_handler(
             answers,
             requests,
@@ -327,8 +323,9 @@ def recorded_gliclass_router(
             several or {},
             wants or {},
             on_request,
-        ),
+        )
     )
+    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -353,10 +350,8 @@ def recorded_gliner_client(
     each request arrives, before it is read."""
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    port = _free_port()
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", port), _gliner_handler(entities, answers or {}, on_request)
-    )
+    server = _bound_server(_gliner_handler(entities, answers or {}, on_request))
+    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

@@ -63,7 +63,7 @@ def test_runtime_image_pip_installs_resolve_against_the_lock():
 
 def test_runtime_image_build_imports_what_the_installs_can_break():
     assert (
-        '/app/.venv/bin/python -c "import umap, transformers, datasets"'
+        '/app/.venv/bin/python -c "import umap, transformers, datasets, telegram"'
         in _commands(DOCKERFILE.read_text())
     )
 
