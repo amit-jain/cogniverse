@@ -12790,7 +12790,7 @@ class TestModuleOptimization:
             ("gateway-thresholds", "run_gateway_thresholds_optimization"),
             ("entity-extraction", "run_entity_extraction_optimization"),
             ("profile", "run_profile_optimization"),
-            ("workflow", "run_workflow_optimization"),
+            ("workflow", "run_workflow_learning"),
         ):
             monkeypatch.setattr(oc, attr, recorder(step))
         return calls
@@ -12821,6 +12821,7 @@ class TestModuleOptimization:
             ),
             telemetry_otlp_endpoint="phoenix:4317",
             embedder_url="http://embedder.test",
+            schemas_dir=Path("configs/tenant-schemas"),
         )
 
         common = {
@@ -12849,7 +12850,14 @@ class TestModuleOptimization:
                     "run": "unified-run-9",
                 },
             ),
-            ("workflow", {**common, "max_batches": 9}),
+            (
+                "workflow",
+                {
+                    **common,
+                    "max_batches": 9,
+                    "schemas_dir": Path("configs/tenant-schemas"),
+                },
+            ),
         ]
         assert result == {
             "status": "success",
@@ -12869,7 +12877,10 @@ class TestModuleOptimization:
         }
         calls = self._recorders(monkeypatch, results)
         result = await run_module_optimization(
-            module="routing", tenant_id="acme:prod", run="routing-run-3"
+            module="routing",
+            tenant_id="acme:prod",
+            run="routing-run-3",
+            schemas_dir=Path("configs/schemas"),
         )
 
         assert [step for step, _ in calls] == [
@@ -12896,7 +12907,10 @@ class TestModuleOptimization:
             match=r"Unknown module 'search'; known: \['routing', 'unified', 'workflow'\]",
         ):
             await run_module_optimization(
-                module="search", tenant_id="acme:prod", run="search-run-1"
+                module="search",
+                tenant_id="acme:prod",
+                run="search-run-1",
+                schemas_dir=Path("configs/schemas"),
             )
 
     @pytest.mark.asyncio

@@ -95,7 +95,7 @@ def _run_main(monkeypatch, argv):
 # Modes whose branch calls run_*(tenant_id=..., lookback_hours=...) identically.
 _LOOKBACK_MODES = [
     ("simba", "run_simba_optimization"),
-    ("workflow", "run_workflow_optimization"),
+    ("workflow", "run_workflow_learning"),
     ("gateway-thresholds", "run_gateway_thresholds_optimization"),
     ("online-routing-eval", "run_online_routing_evaluation"),
     ("llm-annotate", "run_llm_annotation"),
@@ -133,8 +133,9 @@ def _expected_lookback_kwargs(worker_attr: str, embedder_url: str | None):
         expected["embedder_url"] = embedder_url
     if worker_attr == "run_profile_optimization":
         expected["run"] = _RUN
-    if worker_attr == "run_workflow_optimization":
+    if worker_attr == "run_workflow_learning":
         expected["max_batches"] = None
+        expected["schemas_dir"] = Path("configs/schemas")
     return expected
 
 
@@ -441,7 +442,7 @@ def test_synthetic_options_reach_the_generator(monkeypatch):
 
 def test_workflow_iterations_cap_the_evaluation_batches(monkeypatch):
     rec = _Recorder(_OK)
-    monkeypatch.setattr(oc, "run_workflow_optimization", rec)
+    monkeypatch.setattr(oc, "run_workflow_learning", rec)
     code = _run_main(
         monkeypatch,
         [
@@ -459,6 +460,7 @@ def test_workflow_iterations_cap_the_evaluation_batches(monkeypatch):
         "lookback_hours": 24.0,
         "telemetry_otlp_endpoint": None,
         "max_batches": 7,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -501,6 +503,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
         ),
         "telemetry_otlp_endpoint": None,
         "embedder_url": "http://embedder.test",
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -525,7 +528,7 @@ def test_invalid_options_exit_2_before_dispatch(
         "run_synthetic_generation",
         "run_module_optimization",
         "run_simba_optimization",
-        "run_workflow_optimization",
+        "run_workflow_learning",
         "run_router_adapter_training",
     ):
         monkeypatch.setattr(oc, attr, rec)
@@ -1304,6 +1307,11 @@ _SCHEMAS_DIR_DISPATCH = [
     ),
     ("run_synthetic_generation", ["--mode", "synthetic", "--tenant-id", "acme"]),
     ("run_cleanup", ["--mode", "cleanup"]),
+    ("run_workflow_learning", ["--mode", "workflow", "--tenant-id", "acme"]),
+    (
+        "run_module_optimization",
+        ["--mode", "unified", "--tenant-id", "acme", "--run", _RUN],
+    ),
 ]
 _SCHEMAS_DIR_DISPATCH_IDS = [
     "triggered",
@@ -1312,6 +1320,8 @@ _SCHEMAS_DIR_DISPATCH_IDS = [
     "routing-labels",
     "synthetic",
     "cleanup",
+    "workflow",
+    "unified",
 ]
 
 

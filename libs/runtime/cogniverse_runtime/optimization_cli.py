@@ -1702,6 +1702,45 @@ def _profile_selection_pairs(
     return pairs
 
 
+def _tenant_memory(
+    *,
+    tenant_id: str,
+    system_config,
+    llm_endpoint,
+    config_manager,
+    schemas_dir: Path,
+    purpose: str,
+):
+    """The tenant's memory on the deployment's backend, model and text
+    embedder, initialized when this process has not used it yet. Raises a
+    ``ValueError`` naming ``purpose`` when the deployment configures no
+    backend or no model endpoint."""
+    from cogniverse_core.memory.manager import Mem0MemoryManager
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+    if not system_config.backend_url:
+        raise ValueError(f"SystemConfig.backend_url is required for {purpose}")
+    if not system_config.backend_port:
+        raise ValueError(f"SystemConfig.backend_port is required for {purpose}")
+    if not llm_endpoint.api_base:
+        raise ValueError(f"LLMEndpointConfig.api_base is required for {purpose}")
+    embedder = text_embedder(system_config)
+
+    mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
+    if mem_manager.memory is None:
+        mem_manager.initialize(
+            backend_host=system_config.backend_url,
+            backend_port=system_config.backend_port,
+            llm_model=llm_endpoint.model,
+            embedding_model=embedder.model,
+            llm_base_url=llm_endpoint.api_base,
+            embedder_base_url=embedder.url,
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(schemas_dir),
+        )
+    return mem_manager
+
+
 async def _distill_strategies(
     *,
     tenant_id: str,
@@ -1719,35 +1758,15 @@ async def _distill_strategies(
     """
     try:
         from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
-        from cogniverse_core.memory.manager import Mem0MemoryManager
-        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
-        if not system_config.backend_url:
-            raise ValueError(
-                "SystemConfig.backend_url is required for strategy distillation"
-            )
-        if not system_config.backend_port:
-            raise ValueError(
-                "SystemConfig.backend_port is required for strategy distillation"
-            )
-        if not llm_endpoint.api_base:
-            raise ValueError(
-                "LLMEndpointConfig.api_base is required for strategy distillation"
-            )
-        embedder = text_embedder(system_config)
-
-        mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
-        if mem_manager.memory is None:
-            mem_manager.initialize(
-                backend_host=system_config.backend_url,
-                backend_port=system_config.backend_port,
-                llm_model=llm_endpoint.model,
-                embedding_model=embedder.model,
-                llm_base_url=llm_endpoint.api_base,
-                embedder_base_url=embedder.url,
-                config_manager=config_manager,
-                schema_loader=FilesystemSchemaLoader(schemas_dir),
-            )
+        mem_manager = _tenant_memory(
+            tenant_id=tenant_id,
+            system_config=system_config,
+            llm_endpoint=llm_endpoint,
+            config_manager=config_manager,
+            schemas_dir=schemas_dir,
+            purpose="strategy distillation",
+        )
 
         learner = StrategyLearner(
             memory_manager=mem_manager,
@@ -5228,6 +5247,67 @@ async def run_workflow_optimization(
     }
 
 
+async def remember_workflow_plans(
+    tenant_id: str, *, schemas_dir: Path, config_manager=None
+) -> int:
+    """Write what the tenant's stored workflow templates say of planned
+    searches into the search planner's memory
+    (``search_plan_agent.remember_learned_plans``), where the planner recalls
+    it beside the outcomes of its own requests. Returns how many learned
+    plans the memory holds. Raises when the store or the memory cannot be
+    reached."""
+    from cogniverse_agents.search_plan_agent import remember_learned_plans
+    from cogniverse_core.registries import WorkflowStoreRegistry
+    from cogniverse_foundation.config.utils import get_config
+
+    if config_manager is None:
+        config_manager = _cli_config_manager()
+    templates = await WorkflowStoreRegistry.get(name="telemetry").load_templates(
+        tenant_id
+    )
+    memory = _tenant_memory(
+        tenant_id=tenant_id,
+        system_config=config_manager.get_system_config(),
+        llm_endpoint=get_config(tenant_id=tenant_id, config_manager=config_manager)
+        .get_llm_config()
+        .resolve("optimization"),
+        config_manager=config_manager,
+        schemas_dir=schemas_dir,
+        purpose="the search planner's learned plans",
+    )
+    return await asyncio.to_thread(remember_learned_plans, memory, tenant_id, templates)
+
+
+async def run_workflow_learning(
+    tenant_id: str,
+    lookback_hours: float = 24.0,
+    telemetry_otlp_endpoint: str | None = None,
+    max_batches: int | None = None,
+    *,
+    schemas_dir: Path,
+    config_manager=None,
+) -> dict:
+    """The ``workflow`` mode: workflow optimization
+    (``run_workflow_optimization``), then the templates it stored written to
+    the search planner's memory (``remember_workflow_plans``), counted under
+    ``learned_plans_remembered``. A window with no workflow leaves the
+    memory as it is."""
+    result = await run_workflow_optimization(
+        tenant_id=tenant_id,
+        lookback_hours=lookback_hours,
+        telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+        max_batches=max_batches,
+    )
+    if result["status"] != "success":
+        return result
+    return {
+        **result,
+        "learned_plans_remembered": await remember_workflow_plans(
+            tenant_id, schemas_dir=schemas_dir, config_manager=config_manager
+        ),
+    }
+
+
 GATEWAY_DEFAULT_THRESHOLD = 0.4
 
 
@@ -5944,6 +6024,8 @@ async def run_module_optimization(
     options=None,
     telemetry_otlp_endpoint: str | None = None,
     embedder_url: Optional[str] = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Optimize the routing module, the workflow module, or both (unified).
 
@@ -5985,8 +6067,8 @@ async def run_module_optimization(
                 max_rounds=options.max_iterations,
             )
         else:
-            results[step] = await run_workflow_optimization(
-                **common, max_batches=options.max_iterations
+            results[step] = await run_workflow_learning(
+                **common, max_batches=options.max_iterations, schemas_dir=schemas_dir
             )
     failed = sorted(step for step, result in results.items() if _run_failed(result))
     return {
@@ -8457,11 +8539,12 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             )
         elif args.mode == "workflow":
             result = asyncio.run(
-                run_workflow_optimization(
+                run_workflow_learning(
                     tenant_id=args.tenant_id,
                     lookback_hours=args.lookback_hours,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     max_batches=run_options.max_iterations,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode in ("routing", "unified") and args.stage == "labels":
@@ -8486,6 +8569,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     embedder_url=embedder_url,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode == "router-adapter":

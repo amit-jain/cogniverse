@@ -1,0 +1,485 @@
+"""What the workflow optimizer learns from planned searches reaches the search
+planner through the planner's own memory.
+
+Real Phoenix holds the workflow records, real Mem0 over real Vespa +
+EmbeddingGemma 2 holds the planner's memory. The optimizer's ``workflow`` mode
+reads the records of planned requests, stores the template they share and
+writes it to that memory; a planner built afterwards recalls it for a similar
+request and its prompt carries it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import dspy
+import httpr
+import pytest
+
+import tests.runtime.unit.test_reply_while_it_is_made as planned_search
+from cogniverse_agents.background_memory_writes import drain_background_memory_writes
+from cogniverse_agents.search_plan_agent import (
+    SEARCH_PLAN_AGENT,
+    SearchPlanAgent,
+    SearchPlanDeps,
+    SearchPlanInput,
+    learned_plan_statement,
+    remember_learned_plans,
+)
+from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.registries import WorkflowStoreRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
+from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
+from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.utils.recorded_endpoints import recorded_completion_lm
+from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID, MEMORY_TENANT_ID
+
+pytestmark = [pytest.mark.integration]
+
+TENANT = MEM0_ROUNDTRIP_TENANT_ID
+OTHER_TENANT = MEMORY_TENANT_ID
+SCHEMAS = Path("configs/schemas")
+
+
+def _dead_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _config_manager(shared_memory_vespa, text_embedder_url, backend_port=None):
+    port = backend_port or shared_memory_vespa["http_port"]
+    config_manager = ConfigManager(
+        store=VespaConfigStore(
+            backend_url="http://localhost",
+            backend_port=shared_memory_vespa["http_port"],
+        )
+    )
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=port,
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
+        )
+    )
+    return config_manager
+
+
+def _memory_settings(shared_memory_vespa, text_embedder_url, config_manager) -> dict:
+    return {
+        "backend_host": "http://localhost",
+        "backend_port": shared_memory_vespa["http_port"],
+        "backend_config_port": shared_memory_vespa["config_port"],
+        "llm_model": "learnedplans-unused",
+        "llm_base_url": f"http://127.0.0.1:{_dead_port()}/v1",
+        "llm_api_key": "learnedplans-stub",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedder_base_url": text_embedder_url,
+        "config_manager": config_manager,
+        "schema_loader": FilesystemSchemaLoader(SCHEMAS),
+        "auto_create_schema": False,
+    }
+
+
+def _started_memory(
+    shared_memory_vespa, text_embedder_url, config_manager, tenant_id=TENANT
+):
+    """A tenant's memory as a process that has not used it yet builds it."""
+    Mem0MemoryManager._instances.clear()
+    memory = Mem0MemoryManager(tenant_id=tenant_id)
+    memory.initialize(
+        **_memory_settings(shared_memory_vespa, text_embedder_url, config_manager)
+    )
+    return memory
+
+
+def _started_planner(shared_memory_vespa, text_embedder_url, config_manager):
+    """The search planner as a runtime that has just started builds it."""
+    Mem0MemoryManager._instances.clear()
+    planner = SearchPlanAgent(deps=SearchPlanDeps())
+    planner.bind_config_manager(config_manager)
+    settings = _memory_settings(shared_memory_vespa, text_embedder_url, config_manager)
+    for tenant_id in (TENANT, OTHER_TENANT):
+        assert (
+            planner.initialize_memory(
+                agent_name=SEARCH_PLAN_AGENT, tenant_id=tenant_id, **settings
+            )
+            is True
+        )
+    return planner
+
+
+@pytest.fixture
+def config_manager(shared_memory_vespa, text_embedder_url):
+    return _config_manager(shared_memory_vespa, text_embedder_url)
+
+
+@pytest.fixture
+def memory(shared_memory_vespa, text_embedder_url, config_manager):
+    """The planner's memory for the tenant, holding nothing, as the other
+    tenant's holds nothing."""
+
+    def emptied(tenant_id):
+        started = _started_memory(
+            shared_memory_vespa, text_embedder_url, config_manager, tenant_id
+        )
+        started.clear_agent_memory(tenant_id=tenant_id, agent_name=SEARCH_PLAN_AGENT)
+        return started
+
+    emptied(OTHER_TENANT)
+    try:
+        yield emptied(TENANT)
+    finally:
+        for tenant_id in (TENANT, OTHER_TENANT):
+            emptied(tenant_id)
+        Mem0MemoryManager._instances.clear()
+
+
+@pytest.fixture(scope="module")
+def workflow_records(phoenix_container):
+    """The telemetry manager of a runtime exporting to the real Phoenix."""
+    import cogniverse_foundation.telemetry.manager as telemetry_manager_module
+    from cogniverse_foundation.telemetry.config import (
+        BatchExportConfig,
+        TelemetryConfig,
+    )
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+    from cogniverse_foundation.telemetry.registry import get_telemetry_registry
+
+    TelemetryManager.reset()
+    get_telemetry_registry().clear_cache()
+    manager = TelemetryManager(
+        config=TelemetryConfig(
+            otlp_endpoint=os.getenv(
+                "TELEMETRY_OTLP_ENDPOINT", phoenix_container["otlp_endpoint"]
+            ),
+            provider_config={
+                "http_endpoint": phoenix_container["http_endpoint"],
+                "grpc_endpoint": phoenix_container["grpc_endpoint"],
+            },
+            batch_config=BatchExportConfig(use_sync_export=True),
+        )
+    )
+    telemetry_manager_module._telemetry_manager = manager
+    yield manager
+    TelemetryManager.reset()
+    get_telemetry_registry().clear_cache()
+
+
+def _template(template_id: str, agents: list, query: str) -> WorkflowTemplate:
+    return WorkflowTemplate(
+        template_id=template_id,
+        name="general planned_search workflow",
+        description="Workflow learned from checked orchestration outcomes",
+        query_patterns=[query],
+        task_sequence=[
+            {"agent": agent, "task": "process", "dependencies": []} for agent in agents
+        ],
+        expected_execution_time=2.0,
+        success_rate=1.0,
+    )
+
+
+def _held(memory) -> list:
+    """Every statement the planner's memory holds for the tenant, sorted."""
+    return sorted(
+        row["memory"]
+        for row in memory.get_all_memories(
+            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
+    workflow_records,
+    workflow_state_redis_url,
+    shared_memory_vespa,
+    text_embedder_url,
+    config_manager,
+    memory,
+    monkeypatch,
+):
+    from cogniverse_runtime.optimization_cli import run_workflow_learning
+
+    token = uuid.uuid4().hex[:8]
+    query = f"compare the harbour crane notes with the crane clips {token}"
+    dispatcher = planned_search.serving(monkeypatch)(planned_search.NOTES_AND_CLIPS)
+    plan = planned_search._plan("list", ("crane booking slots", "code"))
+    with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+        for _ in range(3):
+            await dispatcher.dispatch(
+                planned_search.GATEWAY, query, {"tenant_id": TENANT}
+            )
+    workflow_records.force_flush(timeout_millis=10000)
+
+    provider = workflow_records.get_provider(tenant_id=TENANT)
+    project = workflow_records.config.get_project_name(TENANT)
+    deadline = time.monotonic() + 30
+    while True:
+        end_time = datetime.now(timezone.utc)
+        spans = await provider.traces.get_all_spans(
+            project=project,
+            start_time=end_time - timedelta(hours=1),
+            end_time=end_time,
+            filters={"name": SPAN_NAME_ORCHESTRATION},
+        )
+        if len(spans) == 3:
+            break
+        assert time.monotonic() < deadline, f"Phoenix shows {len(spans)} of 3 workflows"
+        await asyncio.sleep(0.25)
+
+    WorkflowStoreRegistry.clear_cache()
+    store = WorkflowStoreRegistry.get(
+        name="telemetry",
+        config={"telemetry_provider": provider, "redis_url": workflow_state_redis_url},
+    )
+    result = await run_workflow_learning(
+        tenant_id=TENANT,
+        lookback_hours=1,
+        schemas_dir=SCHEMAS,
+        config_manager=config_manager,
+    )
+
+    assert result == {
+        "status": "success",
+        "spans_found": 3,
+        "workflows_extracted": 3,
+        "execution_demos_saved": 3,
+        "agent_profiles_saved": 4,
+        "workflow_templates_saved": 1,
+        "learned_plans_remembered": 1,
+    }
+    [template] = await store.load_templates(TENANT)
+    learned = (
+        f"LEARNED PLAN - Requests like '{query}' searched video, document, code: "
+        f"100% completed, {template.expected_execution_time:.1f} s on average."
+    )
+    assert learned_plan_statement(template) == learned
+
+    planner = _started_planner(shared_memory_vespa, text_embedder_url, config_manager)
+    similar = f"compare the crane notes against the crane clips {token}"
+    recalled = await planner.past_outcomes(similar, TENANT)
+    assert recalled == f"1. {learned}"
+    assert await planner.past_outcomes(similar, OTHER_TENANT) == ""
+
+    requests: list = []
+    with recorded_completion_lm(plan, requests) as lm, dspy.context(lm=lm):
+        await planner.process(
+            SearchPlanInput(
+                query=similar,
+                tenant_id=TENANT,
+                sources=["video", "document", "code"],
+                past_outcomes=recalled,
+                budget_s=10.0,
+            )
+        )
+    [request] = requests
+    assert request["messages"][1]["content"].split("[[ ## collections ## ]]")[1].split(
+        "\n\n", 1
+    )[1] == (
+        f"[[ ## past_outcomes ## ]]\n1. {learned}\n\n"
+        "[[ ## missing ## ]]\n\n\n"
+        "Respond with a JSON object in the following order of fields: "
+        "`wants` (must be formatted as a valid Python Literal['list', "
+        "'written']), then `searches` (must be formatted as a valid Python "
+        "list[PlannedSearch])."
+    )
+
+
+def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
+    shared_memory_vespa, text_embedder_url, config_manager, memory
+):
+    token = uuid.uuid4().hex[:8]
+    searched = ["search_agent", "search_plan_agent"]
+    answered = ["document_agent", "search_plan_agent", "cited_answer_agent"]
+    clips = _template("workflow-clips", searched, f"list the crane clips {token}")
+    notes = _template("workflow-notes", answered, f"what do the notes say {token}")
+    older = _template("workflow-older", searched, f"list the tide clips {token}")
+    unplanned = _template(
+        "workflow-unplanned", ["search_agent", "summarizer_agent"], f"sum up {token}"
+    )
+    planner = SearchPlanAgent(deps=SearchPlanDeps())
+    planner.bind_config_manager(config_manager)
+    assert planner.initialize_memory(
+        agent_name=SEARCH_PLAN_AGENT,
+        tenant_id=TENANT,
+        **_memory_settings(shared_memory_vespa, text_embedder_url, config_manager),
+    )
+    planner.remember_plan(
+        f"find the pier notes {token}", TENANT, [("document", "pier notes", 2)]
+    )
+    assert asyncio.run(drain_background_memory_writes(60.0)) is True
+    outcome = (
+        f"SUCCESS - Successfully answered: find the pier notes {token}. The answer "
+        "was: document for 'pier notes' found 2"
+    )
+
+    assert remember_learned_plans(memory, TENANT, [older, clips, unplanned]) == 2
+    first = {
+        row["memory"]: row["id"]
+        for row in memory.get_all_memories(
+            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
+        )
+    }
+    assert sorted(first) == sorted(
+        [
+            outcome,
+            f"LEARNED PLAN - Requests like 'list the tide clips {token}' searched "
+            "video: 100% completed, 2.0 s on average.",
+            f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
+            "video: 100% completed, 2.0 s on average.",
+        ]
+    )
+
+    assert remember_learned_plans(memory, TENANT, [clips, notes]) == 2
+    second = {
+        row["memory"]: row["id"]
+        for row in memory.get_all_memories(
+            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
+        )
+    }
+    kept = (
+        f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
+        "video: 100% completed, 2.0 s on average."
+    )
+    assert sorted(second) == sorted(
+        [
+            outcome,
+            kept,
+            f"LEARNED PLAN - Requests like 'what do the notes say {token}' searched "
+            "document and ran cited_answer_agent: 100% completed, 2.0 s on average.",
+        ]
+    )
+    assert (second[kept], second[outcome]) == (first[kept], first[outcome])
+
+    assert remember_learned_plans(memory, TENANT, []) == 0
+    assert _held(memory) == [outcome]
+
+
+def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(
+    memory,
+):
+    """Three runs that all read the memory before any of them writes: each
+    writes the new statement and deletes the earlier one, so the new one is
+    held three times and the next run leaves it once."""
+    token = uuid.uuid4().hex[:8]
+    steps = ["search_agent", "search_plan_agent"]
+    earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
+    newer = _template("workflow-newer", steps, f"list the crane clips {token}")
+    assert remember_learned_plans(memory, TENANT, [earlier]) == 1
+
+    runs = 3
+    all_read = threading.Barrier(runs, timeout=60)
+    read = memory.get_all_memories
+
+    def read_together(**kwargs):
+        rows = read(**kwargs)
+        all_read.wait()
+        return rows
+
+    memory.get_all_memories = read_together
+    results: list = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                remember_learned_plans(memory, TENANT, [newer])
+            )
+        )
+        for _ in range(runs)
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=120)
+    finally:
+        del memory.get_all_memories
+
+    statement = (
+        f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
+        "video: 100% completed, 2.0 s on average."
+    )
+    assert results == [1, 1, 1]
+    assert _held(memory) == [statement] * runs
+
+    assert remember_learned_plans(memory, TENANT, [newer]) == 1
+    assert _held(memory) == [statement]
+
+
+def test_a_write_that_fails_raises_and_leaves_what_was_learned_before(memory):
+    token = uuid.uuid4().hex[:8]
+    steps = ["search_agent", "search_plan_agent"]
+    earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
+    assert remember_learned_plans(memory, TENANT, [earlier]) == 1
+    add = memory.add_memory
+    added: list = []
+
+    def second_write_fails(**kwargs):
+        if added:
+            raise ConnectionError("memory backend went away")
+        added.append(kwargs["content"])
+        return add(**kwargs)
+
+    memory.add_memory = second_write_fails
+    try:
+        with pytest.raises(ConnectionError, match="^memory backend went away$"):
+            remember_learned_plans(
+                memory,
+                TENANT,
+                [
+                    _template("workflow-a", steps, f"list the crane clips {token}"),
+                    _template("workflow-b", steps, f"list the pier clips {token}"),
+                ],
+            )
+    finally:
+        del memory.add_memory
+
+    assert _held(memory) == sorted(
+        [
+            f"LEARNED PLAN - Requests like 'list the tide clips {token}' searched "
+            "video: 100% completed, 2.0 s on average.",
+            f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
+            "video: 100% completed, 2.0 s on average.",
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_memory_backend_that_is_gone_fails_the_run(
+    workflow_records, workflow_state_redis_url, shared_memory_vespa, text_embedder_url
+):
+    from cogniverse_runtime.optimization_cli import remember_workflow_plans
+
+    provider = workflow_records.get_provider(tenant_id=OTHER_TENANT)
+    WorkflowStoreRegistry.clear_cache()
+    WorkflowStoreRegistry.get(
+        name="telemetry",
+        config={"telemetry_provider": provider, "redis_url": workflow_state_redis_url},
+    )
+    Mem0MemoryManager._instances.clear()
+    port = _dead_port()
+    gone = _config_manager(shared_memory_vespa, text_embedder_url, port)
+    started = time.monotonic()
+    try:
+        with pytest.raises(httpr.ConnectError) as raised:
+            await remember_workflow_plans(
+                OTHER_TENANT, schemas_dir=SCHEMAS, config_manager=gone
+            )
+    finally:
+        Mem0MemoryManager._instances.clear()
+
+    assert str(raised.value) == (
+        f"error sending request for url (http://localhost:{port}/search/)"
+    )
+    assert time.monotonic() - started < 60

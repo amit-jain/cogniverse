@@ -651,7 +651,22 @@ feeds them through `OrchestrationEvaluator.evaluate_orchestration_spans` (backed
 
 Raises `RuntimeError` if the configured-agents set is empty (refuses to guess whether every demo is stale or
 none are). Returns
-`{"status": "success"|"no_data", "spans_found", "workflows_extracted", "execution_demos_saved", "agent_profiles_saved"}`.
+`{"status": "success"|"no_data", "spans_found", "workflows_extracted", "execution_demos_saved", "agent_profiles_saved", "workflow_templates_saved"}`.
+
+The mode runs `run_workflow_learning(tenant_id, lookback_hours, telemetry_otlp_endpoint, max_batches, *, schemas_dir)`:
+`run_workflow_optimization`, then `remember_workflow_plans(tenant_id, *, schemas_dir)`, which reads the stored
+templates back and has the search planner's memory hold one statement for each template a planned search
+produced (`search_plan_agent.remember_learned_plans`): the three latest requests that completed, the collections
+they searched, the other steps they ran, the share that completed and the mean seconds, as in
+`LEARNED PLAN - Requests like 'compare the crane notes with the crane clips' searched video, document, code: 100% completed, 4.2 s on average.`
+(`learned_plan_statement`). The planner recalls these with the outcomes of its own requests
+(`SearchPlanAgent.past_outcomes`) and reads them as its `past_outcomes` input, so a planned request's record
+reaches the planner twice: at once as that request's outcome, and after the next run as the share of requests
+like it that completed. A statement the memory already holds stays; the others learned earlier are deleted once
+every new one is stored, so a failed write leaves what was learned before, and runs that overlap leave copies of
+the new statement that the next run reduces to one. The result gains `learned_plans_remembered`; a window with
+no workflow leaves the memory as it is. The memory is the tenant's `Mem0MemoryManager` on the deployment's
+backend, model endpoint and text embedder (`_tenant_memory`); a deployment without them fails the run.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
@@ -1265,12 +1280,12 @@ uv run python -m cogniverse_runtime.optimization_cli \
 
 ### 18a. **`--mode routing` / `--mode unified` (module optimization)**
 
-`run_module_optimization(module, tenant_id, run, lookback_hours, options)` runs a
+`run_module_optimization(module, tenant_id, run, lookback_hours, options, *, schemas_dir)` runs a
 module's steps in one pod (`optimization_options.MODULE_STEPS`): `routing` runs
 `gateway-thresholds`, `entity-extraction` and `profile`; `unified` runs those, then
 `workflow`. `options` is a `ModuleRunOptions`: `max_iterations` caps each DSPy
 compile's bootstrap rounds (`_create_teleprompter(max_rounds=...)`) and the workflow
-optimizer's 50-span evaluation batches (`run_workflow_optimization(max_batches=...)`,
+optimizer's 50-span evaluation batches (`run_workflow_learning(max_batches=...)`,
 also what `--mode workflow --options` sets); `use_synthetic_data=false` keeps
 approved synthetic examples out of the entity-extraction and profile compiles; and
 `dataset_name` (only without synthetic data) names a telemetry dataset of the
