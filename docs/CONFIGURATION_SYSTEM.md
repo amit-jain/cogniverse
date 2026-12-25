@@ -199,7 +199,7 @@ CLI equivalent:
 uv run python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id default \
   --llm-base-url http://localhost:29010/v1 \
-  --llm-model google/gemma-4-e4b-it \
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
   --golden-interval 7200 \
   --live-interval 14400 \
   --live-sample-count 20 \
@@ -638,7 +638,7 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
 {
   "llm_config": {
     "primary": {
-      "model": "openai/google/gemma-4-e4b-it",
+      "model": "openai/google/gemma-4-12B-it-qat-w4a16-ct",
       "api_base": "http://localhost:29010/v1",
       "api_key": "placeholder-no-auth-needed"
     },
@@ -657,9 +657,9 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
 }
 ```
 
-`llm_config.pro` is optional: the endpoint of the pod that serves the semantic
-router's pro model (`inference.vllm_llm_pro`). The chart writes it when that pod
-serves.
+`llm_config.pro` is optional: the endpoint of a second serving model
+(`inference.vllm_llm_pro`) that takes the semantic router's pro entry. The chart
+writes it when that pod serves; without it the primary model serves every call.
 
 **Key classes and factory**:
 
@@ -682,7 +682,7 @@ with dspy.context(lm=lm):
     result = module(query="machine learning videos")
 ```
 
-- `LLMEndpointConfig`: Dataclass with `model` (required), `api_base`, `api_key`, `temperature` (default `0.1`), `max_tokens` (default `1000`), `adapter_path` (bookkeeping only — LM construction never reads it, vLLM serves adapters server-side by model name), `extra_body` (provider-specific request params, e.g., `{"think": False}` for qwen3), `extra_headers` (static HTTP headers forwarded to litellm as `extra_headers`, used for semantic-router authz), `seed` (vLLM sampling seed, forwarded into `extra_body`), `request_timeout` (default `120.0`), `num_retries` (default `1`). Provider is encoded in the model string using litellm's provider prefix (e.g., `"openai/google/gemma-4-e4b-it"` for vLLM via the OpenAI-compatible wire, `"anthropic/claude-3-5-sonnet-20241022"` for Anthropic SaaS). The chart always emits `openai/` for in-cluster backends; `api_base` selects the actual destination.
+- `LLMEndpointConfig`: Dataclass with `model` (required), `api_base`, `api_key`, `temperature` (default `0.1`), `max_tokens` (default `1000`), `adapter_path` (bookkeeping only — LM construction never reads it, vLLM serves adapters server-side by model name), `extra_body` (provider-specific request params, e.g., `{"think": False}` for qwen3), `extra_headers` (static HTTP headers forwarded to litellm as `extra_headers`, used for semantic-router authz), `seed` (vLLM sampling seed, forwarded into `extra_body`), `request_timeout` (default `120.0`), `num_retries` (default `1`). Provider is encoded in the model string using litellm's provider prefix (e.g., `"openai/google/gemma-4-12B-it-qat-w4a16-ct"` for vLLM via the OpenAI-compatible wire, `"anthropic/claude-3-5-sonnet-20241022"` for Anthropic SaaS). The chart always emits `openai/` for in-cluster backends; `api_base` selects the actual destination.
 - `LLMConfig`: Holds required `primary`, optional `teacher`, and the `overrides` dict. `resolve(component_name)` returns a copy of `primary` with the component's override fields applied on the dataclass (the real `api_key` is preserved — the merge never routes through the masking `to_dict()`). `resolve_teacher()` returns an isolated copy of `teacher`; if that role is absent it raises instead of using `primary`. Teacher-dependent DSPy optimizers pass the resolved endpoint to `BootstrapFewShot(teacher_settings={"lm": ...})` so bootstrap demo generation runs on the separately verified teacher model.
 - `create_dspy_lm(config: LLMEndpointConfig) -> dspy.LM`: Factory that creates a DSPy LM from endpoint config. All DSPy LM creation goes through this factory. When `api_base` is set and `api_key` is `None`, the factory fills the placeholder key `not-required` — the OpenAI client refuses to construct without one, while self-hosted vLLM ignores its value. Endpoints that enforce auth need an explicit `api_key`.
 

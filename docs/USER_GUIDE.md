@@ -87,7 +87,7 @@ curl http://localhost:8080/ApplicationStatus
 # Check Phoenix (should return "ok")
 curl http://localhost:26006/health
 
-# Check the vLLM chat model (should list google/gemma-4-e4b-it)
+# Check the vLLM chat model (should list google/gemma-4-12B-it-qat-w4a16-ct)
 curl http://localhost:29010/v1/models
 ```
 
@@ -328,7 +328,7 @@ memory = Mem0MemoryManager(tenant_id="your_org:production")
 memory.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
@@ -1322,7 +1322,7 @@ memory = Mem0MemoryManager(tenant_id="your_org:production")
 memory.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",

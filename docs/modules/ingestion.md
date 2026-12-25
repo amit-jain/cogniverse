@@ -1303,7 +1303,7 @@ The shipped image profiles `image_colpali_mv` and `image_embeddinggemma2_sv` car
 
 **Parameters**:
 
-- `inference_service`: the vision chat service that writes the descriptions; filled from the profile's `inference_services.description` (the shipped `video_embeddinggemma2_sv_chunk_30s` profile names `vllm_llm_pro`). `ProfileValidator` rejects a profile that uses this strategy without naming one.
+- `inference_service`: the vision chat service that writes the descriptions; filled from the profile's `inference_services.description` (the shipped `video_embeddinggemma2_sv_chunk_30s` profile names `vllm_llm_student`; the chart binds `vllm_llm_pro` when that serves). `ProfileValidator` rejects a profile that uses this strategy without naming one.
 - `frames`: frames sent per chunk (default 4), taken at the middle of that many equal parts of the chunk; a chunk whose sound runs on after the video's last frame is divided up to that frame
 - `in_flight`: chunks of one video described at a time (default 2)
 - `timeout`: seconds allowed per request (default 120)

@@ -36,6 +36,7 @@ from cogniverse_core.memory.trust import (
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.e2e.backend_env import LocalSystemConfig
 from tests.e2e.cluster import RUNTIME
@@ -69,7 +70,7 @@ def _build_manager(tenant_id: str) -> Mem0MemoryManager:
         backend_port=VESPA_HTTP_PORT,
         backend_config_port=VESPA_CONFIG_PORT,
         base_schema_name="agent_memories",
-        llm_model="google/gemma-4-e4b-it",
+        llm_model=get_inference_service_spec("vllm_llm_student").model_id,
         embedding_model="google/embeddinggemma-2",
         llm_base_url="http://cogniverse-vllm-llm-student.cogniverse:8000/v1",
         embedder_base_url=TEXT_EMBEDDER_URL,

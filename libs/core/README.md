@@ -305,7 +305,7 @@ from cogniverse_core.common.tenant_utils import parse_tenant_id, require_tenant_
 
 # Build a SystemConfig from a dict (e.g. loaded from YAML)
 config = SystemConfig.from_dict({
-    "llm_model": "google/gemma-4-e4b-it",
+    "llm_model": "google/gemma-4-12B-it-qat-w4a16-ct",
     "base_url": "http://localhost:29010/v1",
 })
 

@@ -421,7 +421,7 @@ memory_manager = Mem0MemoryManager(tenant_id=tenant_id)
 memory_manager.initialize(
     backend_host="http://localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8001",

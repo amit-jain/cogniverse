@@ -502,18 +502,15 @@ async def test_ingress_serves_runtime_models_docs_and_the_web_client(ingress_sta
         assert health.json() == {"status": "ok"}
         # The web server's own API is outside the runtime's prefix, so the
         # ingress hands it to the web server, which relays the runtime's agent
-        # list. This runtime has no agent registry wired and answers 500; the
-        # web server reports that, where the runtime itself would answer 404.
+        # list, where the runtime itself would answer 404.
         agents = await client.get("/ui-api/agents")
         direct = httpx.get(f"{web_url}/ui-api/agents", timeout=10)
         assert (agents.status_code, agents.json()) == (
             direct.status_code,
             direct.json(),
         )
-        assert agents.status_code == 502
-        assert agents.json() == {
-            "error": "The Cogniverse runtime answered the agent list with HTTP 500."
-        }
+        assert agents.status_code == 200
+        assert agents.json() == {"agents": ["search_agent"]}
 
 
 async def _subscriber_count(client, task, expected):
@@ -620,12 +617,16 @@ async def _serve_runtime(port, a2a_redis_url):
         _build_shared_a2a_protocol,
         app,
     )
+    from cogniverse_runtime.routers import agents as agents_router
     from cogniverse_runtime.routers import events as events_router
     from cogniverse_runtime.routers.openai_compat import set_api_keys, set_model_map
     from cogniverse_runtime.shared_state import connect_shared_state_redis
     from cogniverse_runtime.task_events import WORKFLOW, TaskEventStore
 
     class _Registry:
+        async def refresh(self):
+            pass
+
         def list_agents(self):
             return ["search_agent"]
 
@@ -638,8 +639,10 @@ async def _serve_runtime(port, a2a_redis_url):
 
     set_api_keys({"ingress-test-key": TENANT})
     set_model_map({"cogniverse/search": "search_agent"})
+    registry = _Registry()
+    agents_router.set_agent_registry(registry)
     protocol = await _build_shared_a2a_protocol(
-        agent_registry=_Registry(),
+        agent_registry=registry,
         dispatcher=None,
         redis_url=a2a_redis_url,
         replica_id=f"ingress-test:{port}",

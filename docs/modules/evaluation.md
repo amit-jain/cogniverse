@@ -1476,7 +1476,7 @@ quality means and the 0.8/0.5 example-classification gates.
 from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
 
 judge = LLMJudgeCore(
-    model_name="google/gemma-4-e4b-it",
+    model_name="google/gemma-4-12B-it-qat-w4a16-ct",
     base_url="http://localhost:29010/v1",
 )
 score, explanation = judge._extract_score_from_response("Score: 8/10. Relevant.")
@@ -1577,7 +1577,7 @@ from cogniverse_evaluation.core.inspect_model import inspect_model
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 model = inspect_model(
-    LLMEndpointConfig(model="openai/google/gemma-4-e4b-it", api_base=api_base)
+    LLMEndpointConfig(model="openai/google/gemma-4-12B-it-qat-w4a16-ct", api_base=api_base)
 )
 logs = inspect_eval(task, model=model)
 ```
@@ -1935,7 +1935,7 @@ monitor = QualityMonitor(
     runtime_url="http://localhost:8000",
     phoenix_http_endpoint="http://localhost:6006",
     llm_base_url="http://localhost:29010/v1",
-    llm_model="google/gemma-4-e4b-it",
+    llm_model="google/gemma-4-12B-it-qat-w4a16-ct",
     golden_dataset_path="data/testset/evaluation/video_search_queries.csv",
     thresholds=QualityThresholds(live_score_floor=0.6),
 )

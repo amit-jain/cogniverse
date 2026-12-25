@@ -40,17 +40,17 @@ def test_gemma_service_pins_the_production_chat_contract():
     assert _vllm_command(spec) == (
         "vllm",
         "serve",
-        "google/gemma-4-e4b-it",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
         "--revision",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         "--served-model-name",
-        "google/gemma-4-e4b-it",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
         "--host",
         "127.0.0.1",
         "--port",
         "8001",
         "--max-model-len",
-        "8192",
+        "16384",
         "--limit-mm-per-prompt",
         '{"video":0,"image":4}',
     )
@@ -167,8 +167,8 @@ def test_generation_endpoint_uses_authenticated_canonical_resolution(monkeypatch
         "vllm_llm_student",
         "modal",
         "https://gemma.modal.run",
-        "google/gemma-4-e4b-it",
-        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         {"Authorization": "Bearer generation-secret"},
     )
 
@@ -331,7 +331,7 @@ def test_gemma_fixture_injects_the_exact_authenticated_dspy_contract():
 
     config = agents_conftest._gemma_llm_config(endpoint)
 
-    assert config.model == "openai/google/gemma-4-e4b-it"
+    assert config.model == "openai/google/gemma-4-12B-it-qat-w4a16-ct"
     assert config.api_base == "https://gemma.modal.run/v1"
     assert config.api_key == "generation-secret"
     assert config.extra_headers == {}
@@ -379,7 +379,7 @@ def test_gemma_fixture_publishes_and_restores_the_resolved_endpoint(monkeypatch)
         )
     } == {
         "TEST_LLM_API_BASE": "https://gemma.modal.run/v1",
-        "TEST_LLM_MODEL": "google/gemma-4-e4b-it",
+        "TEST_LLM_MODEL": "google/gemma-4-12B-it-qat-w4a16-ct",
         "TEST_LLM_PROVIDER": "openai",
         "TEST_LLM_API_KEY": "generation-secret",
         "OPENAI_API_KEY": "generation-secret",

@@ -187,7 +187,7 @@ ColPali and ColQwen use the same `vllm_colpali` HTTP service. The collector
 also requests every service a shipped profile using the named embedding service
 resolves at pipeline init, derived from `configs/config.json` (`vllm_asr` and
 `clap_embed` for `vllm_colpali`, `vllm_omni_embed` and `colbert_pylate`;
-`vllm_llm_pro` too for `vllm_omni_embed`). Tests of the opt-in ColPali,
+`vllm_llm_student` too for `vllm_omni_embed`). Tests of the opt-in ColPali,
 DenseOn and LateOn services are deselected unless enabled (`--colpali`,
 `--text-model <service>`; see "Test Markers" in `TESTING_GUIDE.md`). Use
 `@pytest.mark.requires_modal_inference("vllm_llm_student")` only when the test
@@ -427,7 +427,7 @@ def test_agents_depends_on_foundation_and_core():
     deps = OrchestratorDeps(
         telemetry_config=telemetry_config,
         llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-e4b-it",
+            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             api_base="http://localhost:29010/v1",
         ),
     )
@@ -572,7 +572,7 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
     memory_a.initialize(
         backend_host="localhost",
         backend_port=8080,
-        llm_model="openai/google/gemma-4-e4b-it",
+        llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         embedding_model="google/embeddinggemma-2",
         llm_base_url="http://localhost:29010",
         embedder_base_url="http://localhost:29006",
@@ -584,7 +584,7 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
     memory_b.initialize(
         backend_host="localhost",
         backend_port=8080,
-        llm_model="openai/google/gemma-4-e4b-it",
+        llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
         embedding_model="google/embeddinggemma-2",
         llm_base_url="http://localhost:29010",
         embedder_base_url="http://localhost:29006",
@@ -655,7 +655,7 @@ def tenant_agent():
     deps = OrchestratorDeps(
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-e4b-it",
+            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
             api_base="http://localhost:29010/v1",
         ),
     )

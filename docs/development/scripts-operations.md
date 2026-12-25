@@ -794,7 +794,7 @@ python scripts/run_experiments_with_visualization.py \
   --quality-evaluators \
   --llm-evaluators \
   --evaluator visual_judge \
-  --llm-model google/gemma-4-e4b-it
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct
 ```
 
 ---

@@ -37,7 +37,6 @@ TEACHER_MODES = [
 RUNNER = "cogniverse-optimization-runner"
 TEACHER = "cogniverse-vllm-llm-teacher"
 PAUSED = [
-    ("cogniverse-vllm-llm-pro", "1"),
     ("cogniverse-vllm-asr", "1"),
     ("cogniverse-pplx-page-embed", "1"),
     ("cogniverse-ingestor", "2"),
@@ -86,7 +85,6 @@ GOLDEN_STEP = {
 SELECTORS = [
     f"app.kubernetes.io/instance=cogniverse,app.kubernetes.io/component={component}"
     for component in (
-        "inference-vllm_llm_pro",
         "inference-vllm_asr",
         "inference-pplx_page_embed",
         "ingestor",
@@ -429,7 +427,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_llm_pro,vllm_asr,pplx_page_embed",
+            "vllm_asr,pplx_page_embed",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -482,9 +480,11 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
 def test_the_restore_counts_follow_the_chart_replica_counts():
     # A release on the opt-in text models in vllm_omni_embed's place: every
     # default that encodes on it goes with it, and a teacher run keeps
-    # DenseOn, which embeds its text, up.
+    # DenseOn, which embeds its text, up. A pro pod is stopped and started
+    # with the rest.
     docs = _render(
         "ingestor.replicaCount=3",
+        "inference.vllm_llm_pro.enabled=true",
         *TEXT_MODELS_ON,
         "config.embeddingModel=lightonai/DenseOn",
         "argo.optimization.teacherRun.pauses={vllm_colpali,vllm_llm_pro,"
@@ -674,7 +674,7 @@ def test_nothing_routes_to_an_on_demand_teacher():
 
 def test_the_startup_sequence_skips_the_on_demand_teacher():
     docs = _render()
-    head = _one(docs, "Deployment", "cogniverse-vllm-llm-pro")
+    head = _one(docs, "Deployment", "cogniverse-vllm-llm-student")
     init = head["spec"]["template"]["spec"].get("initContainers") or []
     assert [c["name"] for c in init] == ["model-warm"]
 
@@ -682,6 +682,7 @@ def test_the_startup_sequence_skips_the_on_demand_teacher():
 def test_a_resident_teacher_runs_every_mode_directly_and_is_routed_to():
     docs = _render(
         "inference.vllm_llm_teacher.replicaCount=1",
+        "inference.vllm_llm_teacher.trainingOnly=false",
         "argo.optimization.gpuRun.enabled=false",
     )
     spec = _one(docs, "WorkflowTemplate", RUNNER)["spec"]
@@ -721,7 +722,8 @@ def test_a_training_only_teacher_outside_the_cluster_is_called_by_training_alone
     """Training reads the teacher's address from llm_config; the runtime reads
     where pro answers go from the service map, which leaves the teacher out."""
     external = ("inference.vllm_llm_teacher.externalUrl=http://teacher.example:28450",)
-    routed = json.loads(_runtime_env(_render(*external))["INFERENCE_SERVICE_URLS"])
+    answering = _render(*external, "inference.vllm_llm_teacher.trainingOnly=false")
+    routed = json.loads(_runtime_env(answering)["INFERENCE_SERVICE_URLS"])
     resident = _templates(
         _one(
             _render("inference.vllm_llm_teacher.replicaCount=1"),
@@ -729,7 +731,7 @@ def test_a_training_only_teacher_outside_the_cluster_is_called_by_training_alone
             RUNNER,
         )["spec"]
     )
-    docs = _render(*external, "inference.vllm_llm_teacher.trainingOnly=true")
+    docs = _render(*external)
 
     urls = json.loads(_runtime_env(docs)["INFERENCE_SERVICE_URLS"])
     assert routed["vllm_llm_teacher"] == "http://teacher.example:28450"

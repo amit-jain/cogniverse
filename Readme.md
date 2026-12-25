@@ -42,8 +42,8 @@ Multi-agent platform for search and analysis over video, audio, image, and docum
 - PyTorch backend extra: `rocm`, `cuda`, or `cpu` on Linux x86_64; none on Apple Silicon (MPS)
 
 The reference deployment is `values.k3s.yaml` + `values.rocm.yaml` + `values.modal-llm.yaml` (`COGNIVERSE_LLM_SERVING=modal`) on one AMD Ryzen AI Max+ 395 (Strix Halo, gfx1151) machine:
-k3d runs Vespa, Phoenix, the runtime, the EmbeddingGemma 2, page-embedding, Whisper and CLAP services and the pro model (Gemma 4 12B QAT) on ROCm, while the student (`google/gemma-4-e4b-it`) and teacher (`RedHatAI/Qwen3.8-27B-INT4`) run on Modal.
-Without the Modal overlay, `values.rocm.yaml` serves all three chat models locally with vLLM; `values.cuda.yaml` and `values.cpu.yaml` cover NVIDIA and CPU-only hosts.
+k3d runs Vespa, Phoenix, the runtime and the EmbeddingGemma 2, page-embedding, Whisper and CLAP services on ROCm, and the two chat LLMs (`google/gemma-4-12B-it-qat-w4a16-ct`, `RedHatAI/Qwen3.8-27B-INT4`) run on Modal.
+Without the Modal overlay, `values.rocm.yaml` serves the chat LLM locally with vLLM and starts the teacher for optimization runs; `values.cuda.yaml` and `values.cpu.yaml` cover NVIDIA and CPU-only hosts.
 
 ### Installation
 
@@ -83,7 +83,7 @@ curl -X POST http://localhost:28000/admin/tenants \
   -d '{"tenant_id": "default", "created_by": "admin"}'
 
 # Ingest videos into the default video profile
-# (its chunk descriptions need the pro model, served by the ROCm and CUDA overlays)
+# (its chunk descriptions need the chat model)
 uv run python scripts/run_ingestion.py \
     --tenant-id default \
     --video_dir data/testset/evaluation/sample_videos \

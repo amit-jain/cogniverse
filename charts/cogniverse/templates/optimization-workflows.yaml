@@ -644,8 +644,8 @@ spec:
           # Use the BARE model id (no ``openai/`` prefix) because
           # quality_monitor_cli posts directly to /v1/chat/completions
           # via httpx; vLLM matches against the served model name
-          # which is ``google/gemma-4-e4b-it``, NOT the DSPy/litellm
-          # provider-routed form ``openai/google/gemma-4-e4b-it``
+          # which is ``google/gemma-4-12B-it-qat-w4a16-ct``, NOT the DSPy/litellm
+          # provider-routed form ``openai/google/gemma-4-12B-it-qat-w4a16-ct``
           # that the prefixed helper returns.
           - {{ include "cogniverse.primaryLLMModelBare" . | quote }}
           {{- if .Values.runtime.qualityMonitor.goldenDatasetPath }}

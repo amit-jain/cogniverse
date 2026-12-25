@@ -3092,7 +3092,7 @@ memory = Mem0MemoryManager(tenant_id="acme")
 memory.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="google/gemma-4-e4b-it",
+    llm_model="google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
@@ -4882,7 +4882,7 @@ destination. External SaaS providers use their own litellm prefix:
 
 | Provider | Model format | Example |
 |----------|--------------|---------|
-| vLLM (chart) | `openai/{model}` | `openai/google/gemma-4-e4b-it` |
+| vLLM (chart) | `openai/{model}` | `openai/google/gemma-4-12B-it-qat-w4a16-ct` |
 | OpenAI (SaaS) | `openai/{model}` | `openai/gpt-4o` |
 | Anthropic | `anthropic/{model}` | `anthropic/claude-3-5-sonnet-20241022` |
 | Together, Anyscale, etc. | Provider-prefixed | `together/meta-llama/Llama-3-70b` |

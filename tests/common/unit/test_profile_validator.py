@@ -546,9 +546,9 @@ class TestModelLoaderValidation:
             }
 
         assert described == {
-            "config.json": {"video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"},
+            "config.json": {"video_embeddinggemma2_sv_chunk_30s": "vllm_llm_student"},
             "config.example.json": {
-                "video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"
+                "video_embeddinggemma2_sv_chunk_30s": "vllm_llm_student"
             },
         }
 

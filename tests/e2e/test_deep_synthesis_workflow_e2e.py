@@ -35,6 +35,7 @@ from cogniverse_agents.deep_synthesis_workflow import (
     DeepSynthesisWorkflow,
 )
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 from tests.e2e.backend_env import LocalSystemConfig
 from tests.e2e.conftest import StudentLLM, run_async
 from tests.e2e.tenants import unique_id
@@ -166,7 +167,7 @@ class TestDeepSynthesisOverHundredDocuments:
             backend_port=VESPA_HTTP_PORT,
             backend_config_port=VESPA_CONFIG_PORT,
             base_schema_name="agent_memories",
-            llm_model="google/gemma-4-e4b-it",
+            llm_model=get_inference_service_spec("vllm_llm_student").model_id,
             embedding_model="google/embeddinggemma-2",
             llm_base_url=student_llm.api_base,
             llm_api_key=student_llm.api_key,

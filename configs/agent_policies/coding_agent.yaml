@@ -15,7 +15,7 @@ filesystem:
 
 inference:
   allowed_models:
-    - "google/gemma-4-e4b-it"
+    - "google/gemma-4-12B-it-qat-w4a16-ct"
 
 process:
   max_memory_mb: 4096

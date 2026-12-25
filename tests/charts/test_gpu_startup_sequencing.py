@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(
 
 
 MODAL_LLM_VALUES = ("-f", str(CHART_PATH / "values.modal-llm.yaml"))
-"""The serving overlay this host deploys: both chat models move to Modal."""
+"""Both chat models move to Modal."""
 
 
 def _render(*extra: str, rocm: bool = True) -> list[dict]:
@@ -83,12 +83,10 @@ def test_rocm_chain_gates_each_model_on_its_predecessor():
         if _gate(deployment) is not None
     }
 
-    # Both chat models are served from Modal and vllm_colpali is off, so the
-    # sequence re-forms over the pods that run: vllm_omni_embed waits on
-    # vllm_llm_pro, the nearest earlier entry with a pod, and each position
-    # keeps its own budget.
+    # No chat model runs a pod here and vllm_colpali is off, so the sequence
+    # re-forms over the pods that run: vllm_omni_embed heads it, and each
+    # position keeps its own budget.
     assert chain == {
-        "vllm_omni_embed": ("http://cogniverse-vllm-llm-pro:8000/health", "2400"),
         "vllm_asr": ("http://cogniverse-vllm-omni-embed:8000/health", "3000"),
         "denseon": ("http://cogniverse-vllm-asr:8000/health", "3600"),
         "colbert_pylate": ("http://cogniverse-denseon:8000/health", "4200"),
@@ -105,10 +103,10 @@ def test_chain_head_and_non_sequenced_services_start_immediately():
 
     ungated = {name for name, d in deployments.items() if _gate(d) is None}
 
-    # vllm_llm_pro is the first sequenced entry with a pod here (the teacher
-    # is served from Modal, vllm_colpali is off); gliner and clap_embed are
-    # not in the sequence.
-    assert ungated == {"vllm_llm_pro", "gliner", "clap_embed"}
+    # vllm_omni_embed is the first sequenced entry with a pod here (the chat
+    # models are served from Modal, vllm_colpali is off); gliner and
+    # clap_embed are not in the sequence.
+    assert ungated == {"vllm_omni_embed", "gliner", "clap_embed"}
 
 
 def test_gated_deployments_extend_the_rollout_progress_deadline():
@@ -122,8 +120,7 @@ def test_gated_deployments_extend_the_rollout_progress_deadline():
     assert deadlines == {
         "gliner": None,
         "clap_embed": None,
-        "vllm_llm_pro": None,
-        "vllm_omni_embed": 3300,
+        "vllm_omni_embed": None,
         "vllm_asr": 3900,
         "denseon": 4500,
         "colbert_pylate": 5100,
@@ -143,7 +140,7 @@ def test_weight_download_runs_before_the_gate_so_only_gpu_load_serializes():
     )
 
     gated = deployments["denseon"]["spec"]["template"]["spec"]
-    chain_head = deployments["vllm_llm_pro"]["spec"]["template"]["spec"]
+    chain_head = deployments["vllm_omni_embed"]["spec"]["template"]["spec"]
 
     assert [c["name"] for c in gated["initContainers"]] == [
         "model-warm",
@@ -168,7 +165,6 @@ def test_gating_leaves_the_readiness_contract_untouched():
     }
 
     assert probes == {
-        "vllm_llm_pro": (0, 900),
         "vllm_omni_embed": (0, 120),
         "vllm_asr": (0, 600),
         "denseon": (0, 90),
@@ -199,10 +195,9 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
         if _gate(d) is not None
     }
 
-    assert "vllm_colpali" not in deployments
+    assert {"vllm_colpali", "vllm_llm_pro"} & set(deployments) == set()
     assert gated == {
-        "vllm_llm_pro": "http://cogniverse-vllm-llm-teacher:8000/health",
-        "vllm_llm_student": "http://cogniverse-vllm-llm-pro:8000/health",
+        "vllm_llm_student": "http://cogniverse-vllm-llm-teacher:8000/health",
         "vllm_omni_embed": "http://cogniverse-vllm-llm-student:8000/health",
         "vllm_asr": "http://cogniverse-vllm-omni-embed:8000/health",
         "denseon": "http://cogniverse-vllm-asr:8000/health",
@@ -216,7 +211,8 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
 def test_a_resident_teacher_holds_the_chain_head_and_an_on_demand_one_is_skipped():
     """The teacher heads the rocm sequence. Resident, the next model waits on
     it; at replicaCount 0 it has no endpoint while the release starts, so the
-    next running entry heads the chain."""
+    next running entry heads the chain. A pro pod takes the place between
+    the teacher and the student."""
 
     def head_gates(*extra: str) -> dict[str, tuple[int, str | None]]:
         deployments = _inference_deployments(*extra)
@@ -228,14 +224,26 @@ def test_a_resident_teacher_holds_the_chain_head_and_an_on_demand_one_is_skipped
                 else None,
             )
             for name in ("vllm_llm_teacher", "vllm_llm_pro", "vllm_llm_student")
+            if name in deployments
         }
 
-    assert head_gates("--set", "inference.vllm_llm_teacher.replicaCount=1") == {
+    resident = ("--set", "inference.vllm_llm_teacher.replicaCount=1")
+    pro = ("--set", "inference.vllm_llm_pro.enabled=true")
+
+    assert head_gates(*resident) == {
+        "vllm_llm_teacher": (1, None),
+        "vllm_llm_student": (1, "http://cogniverse-vllm-llm-teacher:8000/health"),
+    }
+    assert head_gates() == {
+        "vllm_llm_teacher": (0, None),
+        "vllm_llm_student": (1, None),
+    }
+    assert head_gates(*resident, *pro) == {
         "vllm_llm_teacher": (1, None),
         "vllm_llm_pro": (1, "http://cogniverse-vllm-llm-teacher:8000/health"),
         "vllm_llm_student": (1, "http://cogniverse-vllm-llm-pro:8000/health"),
     }
-    assert head_gates() == {
+    assert head_gates(*pro) == {
         "vllm_llm_teacher": (0, None),
         "vllm_llm_pro": (1, None),
         "vllm_llm_student": (1, "http://cogniverse-vllm-llm-pro:8000/health"),
@@ -263,7 +271,6 @@ def test_consecutive_disabled_entries_are_all_skipped():
     }
 
     assert gated == {
-        "vllm_omni_embed": "http://cogniverse-vllm-llm-pro:8000/health",
         "colbert_pylate": "http://cogniverse-vllm-omni-embed:8000/health",
         "code_colbert_pylate": "http://cogniverse-colbert-pylate:8000/health",
         "pplx_page_embed": "http://cogniverse-code-colbert-pylate:8000/health",
@@ -387,7 +394,6 @@ def test_the_release_check_covers_gated_model_pods():
             "denseon",
             "pplx_page_embed",
             "vllm_asr",
-            "vllm_llm_student",
             "vllm_omni_embed",
         ],
         "k3s+rocm": [
@@ -396,7 +402,6 @@ def test_the_release_check_covers_gated_model_pods():
             "denseon",
             "pplx_page_embed",
             "vllm_asr",
-            "vllm_llm_student",
             "vllm_omni_embed",
         ],
         "k3s+rocm+modal": [
@@ -405,7 +410,6 @@ def test_the_release_check_covers_gated_model_pods():
             "denseon",
             "pplx_page_embed",
             "vllm_asr",
-            "vllm_omni_embed",
         ],
     }
 
@@ -465,9 +469,7 @@ def test_the_gate_runs_from_the_curl_image_the_jobs_already_pull():
     )
     gates = {
         name: (gate["image"], gate["imagePullPolicy"], gate["command"])
-        for name, deployment in _inference_deployments(
-            *MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON
-        ).items()
+        for name, deployment in _inference_deployments(*SET_TEXT_MODELS_ON).items()
         if (gate := _gate(deployment)) is not None
     }
 

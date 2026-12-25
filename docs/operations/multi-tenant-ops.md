@@ -119,7 +119,7 @@ tenant_id = "acme_corp"
 # 1. Ensure global system configuration is set (once for the whole deployment)
 # SystemConfig is NOT per-tenant — it holds deployment-wide infrastructure settings.
 system_config = SystemConfig(
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     base_url="http://localhost:29010/v1",
     backend_url="http://localhost",
     backend_port=8080,
@@ -138,7 +138,7 @@ memory_manager = Mem0MemoryManager(tenant_id=tenant_id)
 memory_manager.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
@@ -791,7 +791,7 @@ memory_acme = Mem0MemoryManager(tenant_id="acme_corp")
 memory_acme.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
@@ -803,7 +803,7 @@ memory_globex = Mem0MemoryManager(tenant_id="globex_inc")
 memory_globex.initialize(
     backend_host="localhost",
     backend_port=8080,
-    llm_model="openai/google/gemma-4-e4b-it",
+    llm_model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     embedding_model="google/embeddinggemma-2",
     llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: text embedder /v1 endpoint
@@ -951,13 +951,13 @@ TENANT_TEMPLATES = {
         "telemetry_url": "http://localhost:26006"
     },
     "startup": {
-        "llm_model": "openai/google/gemma-4-e4b-it",
+        "llm_model": "openai/google/gemma-4-12B-it-qat-w4a16-ct",
         "backend_url": "http://localhost",
         "backend_port": 8080,
         "telemetry_url": "http://localhost:26006"
     },
     "trial": {
-        "llm_model": "openai/google/gemma-4-e4b-it",
+        "llm_model": "openai/google/gemma-4-12B-it-qat-w4a16-ct",
         "backend_url": "http://localhost",
         "backend_port": 8080,
         "telemetry_url": "http://localhost:26006"
@@ -989,7 +989,7 @@ def create_tenant_from_template(
 create_tenant_from_template(
     tenant_id="new_startup",
     template="startup",
-    overrides={"llm_model": "google/gemma-4-e4b-it"}  # Custom override
+    overrides={"llm_model": "google/gemma-4-12B-it-qat-w4a16-ct"}  # Custom override
 )
 ```
 

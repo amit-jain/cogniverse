@@ -42,6 +42,7 @@ def test_the_chart_still_exposes_the_node_ports_the_gate_derives_from():
     ports = _chart_node_ports()
     assert ports["gliner"] == 29007, ports
     assert ports["vllm_omni_embed"] == 29003, ports
+    assert ports["vllm_llm_student"] == 29010, ports
     assert ports["vllm_llm_pro"] == 29013, ports
     assert ports["vllm_asr"] == 29005, ports
 
@@ -67,14 +68,14 @@ def test_every_gated_service_is_probed():
 
 
 def test_the_gated_set_is_exactly_the_sidecars_sample_ingestion_needs():
-    # video, image and text embed (omni_embed), chunk descriptions (llm_pro),
+    # video, image and text embed (omni_embed), chunk descriptions (llm_student),
     # transcription (asr), audio embed (clap_embed) and graph extraction
     # (gliner): the five the session fixture's own ingest exercises.
     assert sorted(dict(inference.e2e_required_health_probes("rocm"))) == [
         "clap_embed",
         "gliner",
         "vllm_asr",
-        "vllm_llm_pro",
+        "vllm_llm_student",
         "vllm_omni_embed",
     ]
 

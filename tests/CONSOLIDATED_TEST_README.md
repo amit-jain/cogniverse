@@ -517,7 +517,7 @@ Search content from 2024-01-15, both, 2024-01-15
 Configure available models in `config.json`:
 ```json
 {
-  "llm_config": {"primary": {"model": "openai/google/gemma-4-e4b-it"}},
+  "llm_config": {"primary": {"model": "openai/google/gemma-4-12B-it-qat-w4a16-ct"}},
   "query_inference_engine": {
     "available_gliner_models": [
       "urchade/gliner_multi-v2.1",

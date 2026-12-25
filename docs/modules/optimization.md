@@ -1542,7 +1542,7 @@ uv run python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id default \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model google/gemma-4-e4b-it
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct
 
 # --once forces a single distillation-only pass (bypasses the quality-drop
 # threshold check) — this is what the daily scheduled-distillation
@@ -2066,7 +2066,7 @@ from cogniverse_foundation.config.llm_factory import create_dspy_lm
 
 # vLLM student (OpenAI-compatible, so the openai/ prefix)
 local_lm = create_dspy_lm(LLMEndpointConfig(
-    model="openai/google/gemma-4-e4b-it",
+    model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     api_base="http://localhost:29010/v1",
 ))
 
@@ -2096,7 +2096,7 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
 {
   "llm_config": {
     "primary": {
-      "model": "openai/google/gemma-4-e4b-it",
+      "model": "openai/google/gemma-4-12B-it-qat-w4a16-ct",
       "api_base": "http://localhost:29010/v1",
       "api_key": "placeholder-no-auth-needed"
     },
@@ -2143,7 +2143,7 @@ optimizer = DSPyAgentPromptOptimizer(config={
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 endpoint_config = LLMEndpointConfig(
-    model="openai/google/gemma-4-e4b-it",
+    model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
     api_base="http://localhost:29010/v1",
 )
 optimizer.initialize_language_model(endpoint_config=endpoint_config)

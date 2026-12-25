@@ -219,8 +219,8 @@ def record_served_model(response: object) -> None:
 
 
 # The inference services the router serves the pro tier's free-form calls and
-# every tier's written answers from: the pro pod when it is deployed, else the
-# teacher when it is, else the student.
+# every tier's written answers from: the pro pod when it is deployed, else a
+# teacher that serves, else the student, the one serving model.
 PRO_SERVICE = "vllm_llm_pro"
 TEACHER_SERVICE = "vllm_llm_teacher"
 
@@ -281,11 +281,11 @@ def create_routed_lm(
     which bound its prompts (``RoutedLM.prompt_allowance``). ``endpoint`` is
     the student: it serves the classification and vision entries on every
     tier and the free-form entries on free and base. On pro the free-form
-    entries are served by ``pro_endpoint``, or by the student when that
-    fails; with no ``pro_endpoint`` those endpoints are not known. The answer
-    entry is served by ``pro_endpoint`` alone on every tier, and a failure
-    there is the call's failure. None are known when ``endpoint`` is the
-    router itself.
+    entries are served by ``pro_endpoint``, or by the student when that fails
+    and is another endpoint; with no ``pro_endpoint`` those endpoints are not
+    known. The answer entry is served by ``pro_endpoint`` alone on every tier,
+    and a failure there is the call's failure. None are known when
+    ``endpoint`` is the router itself.
     """
     routed = apply_semantic_routing(
         endpoint=endpoint,
@@ -325,6 +325,7 @@ def create_routed_lm(
         student_model=(
             config.classification_model
             if routed.model in (config.routed_model, config.short_reasoning_model)
+            and pro_endpoint != endpoint
             else None
         ),
         **dspy_lm_kwargs(routed),

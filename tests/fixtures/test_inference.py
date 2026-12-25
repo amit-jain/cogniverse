@@ -1323,7 +1323,7 @@ def test_service_dependencies_are_derived_from_shipped_profiles():
     assert expected == {
         COLPALI.name: frozenset({ASR.name, CLAP.name}),
         "colbert_pylate": frozenset({ASR.name, CLAP.name}),
-        OMNI_EMBED.name: frozenset({ASR.name, CLAP.name, "vllm_llm_pro"}),
+        OMNI_EMBED.name: frozenset({ASR.name, CLAP.name, "vllm_llm_student"}),
     }
     assert dict(derive_service_dependencies(_SHIPPED_PROFILES)) == expected
     for service, dependencies in expected.items():

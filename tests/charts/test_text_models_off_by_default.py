@@ -248,7 +248,6 @@ def test_the_local_config_defaults_are_served_on_every_gpu_overlay(composition):
 
 def test_the_shipped_startup_chain_skips_the_models_that_are_off():
     assert _gates(_render(LOCAL_ROCM)) == {
-        "vllm_llm_student": "vllm-llm-pro",
         "vllm_omni_embed": "vllm-llm-student",
         "vllm_asr": "vllm-omni-embed",
         "pplx_page_embed": "vllm-asr",

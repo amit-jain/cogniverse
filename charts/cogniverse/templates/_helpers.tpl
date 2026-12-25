@@ -424,7 +424,7 @@ Runtime primary LLM model, the id the runtime hands to ``dspy.LM`` verbatim:
 {{/*
 ``cogniverse.primaryLLMModel`` without the provider prefix, for callers that
 post to ``/v1/chat/completions`` directly: vLLM matches the served model name
-(``google/gemma-4-e4b-it``), not the litellm-routed form.
+(``google/gemma-4-12B-it-qat-w4a16-ct``), not the litellm-routed form.
 */}}
 {{- define "cogniverse.primaryLLMModelBare" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.model -}}
@@ -526,7 +526,7 @@ endpoint. */}}
 {{- include "cogniverse.srEndpointProtocol" (include "cogniverse.primaryLLMEndpoint" .) -}}
 {{- end -}}
 
-{{/* With no pro pod, a teacher that is not serving, or that answers training only, serves pro decisions on the student and names why. */}}
+{{/* Set when the student serves pro decisions: no pro pod, and a teacher that is not serving or answers training only. */}}
 {{- define "cogniverse.srTierDegraded" -}}
 {{- $teacher := .Values.inference.vllm_llm_teacher -}}
 {{- if and .Values.semanticRouter.enabled (not (include "cogniverse.llmProServes" .)) (or $teacher.trainingOnly (and (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)))) -}}
@@ -534,11 +534,10 @@ pro_model_unavailable
 {{- end -}}
 {{- end -}}
 
+{{/* Why the student stands in for a teacher that is meant to serve. A training-only teacher is not, so one serving model warns of nothing. */}}
 {{- define "cogniverse.srTierWarning" -}}
-{{- if include "cogniverse.srTierDegraded" . -}}
-{{- if .Values.inference.vllm_llm_teacher.trainingOnly -}}
-WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher.trainingOnly=true.
-{{- else if .Values.inference.vllm_llm_teacher.enabled -}}
+{{- if and (include "cogniverse.srTierDegraded" .) (not .Values.inference.vllm_llm_teacher.trainingOnly) -}}
+{{- if .Values.inference.vllm_llm_teacher.enabled -}}
 WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
 {{- else -}}
 WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving, inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
@@ -663,12 +662,20 @@ listing on every start and fails to boot when DNS is down.
 {{- end -}}
 
 {{/*
+The service root of a student served off-cluster: ``runtime.primaryLLM.apiBase``
+without its ``/v1``, when no student pod runs. Empty otherwise.
+*/}}
+{{- define "cogniverse.studentExternalUrl" -}}
+{{- if not .Values.inference.vllm_llm_student.enabled -}}
+{{- include "cogniverse.primaryLLMEndpoint" . | trimSuffix "/" | trimSuffix "/v1" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 INFERENCE_SERVICE_URLS JSON body — one {service_key: url} entry per enabled
 inference service. A non-empty ``externalUrl`` (an absolute https URL, e.g. a
 Modal endpoint service root) replaces the cluster-internal Service URL. The
-LLM services use their own helpers: the student is overridden via
-``runtime.primaryLLM``, while the teacher keeps its key in this map and can
-point at Modal.
+student has none: off-cluster its entry is ``cogniverse.studentExternalUrl``.
 */}}
 {{/*
 An in-cluster inference service shipped at replicaCount 0 is on demand: it
@@ -695,6 +702,10 @@ true
 {{- end -}}
 {
 {{- $first := true -}}
+{{- with include "cogniverse.studentExternalUrl" . -}}
+{{- $first = false }}
+  "vllm_llm_student": "{{ . }}"
+{{- end -}}
 {{- range $name, $cfg := .Values.inference -}}
 {{- if and (not $cfg.trainingOnly) (or (and $cfg.enabled (not (include "cogniverse.inferenceOnDemand" $cfg))) $cfg.externalUrl) }}
 {{- if not $first }},{{ end -}}
@@ -710,7 +721,8 @@ Fails the render when config.defaultProfiles.video, .image, .audio, .document
 or .code, or a config.defaultProfilesBeside entry of one of them, selects a
 profile this composition cannot serve. Reads each profile from the rendered config.json:
 it must be a profile of that type, and every inference_services key it binds
-needs an enabled service or an externalUrl. A beside list needs a default to
+needs an enabled service or an externalUrl; the student needs neither when
+runtime.primaryLLM.apiBase serves it. A beside list needs a default to
 sit beside and does not repeat it. config.embeddingModel and, with
 config.secondPass on, the second pass's profile need theirs too.
 */}}
@@ -749,7 +761,8 @@ config.secondPass on, the second pass's profile need theirs too.
 {{- fail (printf "%s=%s binds inference_services.%s to %s, which is not a service under inference" $selection.key $selection.name $role $key) -}}
 {{- end -}}
 {{- $svc := index $.Values.inference $key -}}
-{{- if not (or $svc.enabled $svc.externalUrl) -}}
+{{- $externalStudent := and (eq $key "vllm_llm_student") (include "cogniverse.studentExternalUrl" $) -}}
+{{- if not (or $svc.enabled $svc.externalUrl $externalStudent) -}}
 {{- fail (printf "%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $selection.key $selection.name $role $key $key $key) -}}
 {{- end -}}
 {{- end -}}

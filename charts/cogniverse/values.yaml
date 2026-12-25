@@ -1305,20 +1305,24 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 30
 
-  # vLLM-served LLM student — runtime hot path. Single instance handling
-  # all DSPy / agent / search / judge calls. Gemma 4 E4B (4B effective)
-  # for low-latency. Multimodal (text + image + video + audio) so it
-  # folds in vlm_interface, evaluators.llm_judge, evaluators.visual_judge
-  # in one model. Profiles do not route through this — agents resolve it
-  # via llm_config.primary at the runtime layer. Disabled only when
+  # The serving chat model: every DSPy, agent, search, answer and judge call,
+  # and the descriptions of photos, keyframes and 30-second video chunks,
+  # which bind it as ``inference_services.description``. Agents resolve it
+  # through llm_config.primary. Disabled only when
   # runtime.primaryLLM.apiBase serves the chat model off-cluster.
   vllm_llm_student:
     enabled: true
     engine: vllm_chat
     type: chat
-    model: google/gemma-4-e4b-it
+    # Gemma 4 12B, Google's quantization-aware 4-bit (W4A16) build: plans,
+    # answers, image descriptions and the model the optimizers tune.
+    model: google/gemma-4-12B-it-qat-w4a16-ct
     # Must match INFERENCE_SERVICE_SPECS["vllm_llm_student"].model_revision.
-    revision: ee0ef6023621cff504d758262d4e04895a5af4a2
+    revision: 1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee
+    # Draft model vLLM speculates with ({model, revision,
+    # numSpeculativeTokens}); model-warm caches it beside the model. None
+    # by default.
+    draft: {}
     device: cpu                    # cpu | cuda | rocm
     gpuCount: 1
     nodeSelector: {}
@@ -1329,10 +1333,10 @@ inference:
       pullPolicy: IfNotPresent
     imagesByDevice: {}
     # ``--max-model-len`` is dropped from Gemma 4 native (262144) to
-    # 8192 because the CPU worker pre-allocates KV blocks for the
+    # 16384 because the CPU worker pre-allocates KV blocks for the
     # full context length, and 262144 alone would blow past the cgroup
-    # limit before any cache-fraction math runs. 8192 covers every
-    # in-suite agent prompt comfortably.
+    # limit before any cache-fraction math runs. 16384 holds the cited
+    # answer writer's prompt, the longest an agent sends.
     #
     # ``--enforce-eager`` skips torch.compile / Inductor warmup. On CPU
     # the compilation step allocates large transient buffers that
@@ -1344,7 +1348,7 @@ inference:
     # ``--limit-mm-per-prompt {"video":0,"image":4}`` reserves encoder-cache
     # space for up to 4 still images per prompt — the keyframes the answer
     # agents attach on the multimodal generation path — while keeping video at
-    # 0. gemma-4-e4b-it is a vision-language model; what blows memory is
+    # 0. Gemma 4 is a vision-language model; what blows memory is
     # profiling the largest VIDEO the encoder can ingest (frames × patches ×
     # bf16 — easily 30+ GiB transient), so video stays disabled. A few still
     # images is a bounded cost. Keep image ≥ the agents' ``max_keyframes_to_llm``
@@ -1353,7 +1357,7 @@ inference:
     # buys nothing.
     extraArgs:
       - "--max-model-len"
-      - "8192"
+      - "16384"
       - "--enforce-eager"
       - "--max-num-seqs"
       - "1"
@@ -1366,12 +1370,8 @@ inference:
       - "0"
       - "--reasoning-parser"
       - "gemma4"
-    # See vllm_colpali kvCacheGiB note. Gemma 4 E4B at bfloat16 is
-    # ~9.6 GiB of weights; 4 GiB KV cache + ~6 GiB activations +
-    # ~4 GiB transient buffers (load-time HF cache copies, NCCL/UCX
-    # init, dynamic compilation) = ~24 GiB peak. The 24 GiB limit
-    # was clipping the loading phase intermittently — 32 GiB drops
-    # the OOMKill rate to zero for repeated cold starts.
+    # See vllm_colpali kvCacheGiB note. One 16384-token request takes
+    # 2.6 GiB (measured on ROCm: 40,282 tokens in 6.33 GiB).
     kvCacheGiB: 4
     # Gemma 4 is gated on HuggingFace; create a Secret named hf-token
     # with key HF_TOKEN before deploying.
@@ -1384,20 +1384,10 @@ inference:
     # NodePort (not ClusterIP) so tests / local clients can reach the
     # OAI-compat endpoint at localhost:29010 via the k3d serverlb
     # without a kubectl port-forward bridge.
-    # Guaranteed QoS — see vllm_colpali note. gemma-4-e4b-it is the
-    # runtime's primary LLM and we cannot afford to lose it mid-test.
-    #
-    # Why 64 GiB: gemma-4-e4b-it ships float32 checkpoints
-    # (~14.9 GiB on disk). vLLM holds the float32 buffer AND the
-    # converted bf16 buffer in memory simultaneously during weight
-    # loading (~22 GiB peak). The Gemma 4 model wraps the multimodal
-    # PaliGemma2 architecture which keeps the vision tower resident
-    # alongside the text decoder, adding ~8 GiB. KV cache (4 GiB),
-    # activations of the first full-length request (~12 GiB at max-model-len 8192
-    # × num_layers × hidden_dim × bf16 with no compile fusion), plus
-    # ~4 GiB framework overhead = ~50 GiB peak working set. Earlier
-    # 32 GiB and 48 GiB ceilings OOMKilled mid-warmup; 64 GiB lands
-    # above the observed peak by a safe margin.
+    # Guaranteed QoS — see vllm_colpali note: this is the runtime's only
+    # chat model. 64 GiB is the ceiling measured on CPU for Gemma 4 E4B,
+    # whose float32 checkpoint is converted while loading; the 4-bit
+    # checkpoint loads less.
     resources:
       limits:
         cpu: "4"
@@ -1515,14 +1505,14 @@ inference:
       failureThreshold: 8
 
   # On demand (replicaCount: 0 below): an optimization run in a teacher mode
-  # starts it for the run (argo.optimization.teacherRun). Outside a run the
-  # semantic router serves pro-reasoning from the student, with a warning.
+  # starts it for the run (argo.optimization.teacherRun).
   vllm_llm_teacher:
     enabled: true
     externalUrl: ""
-    # true: the teacher answers training only. The semantic router's pro
-    # entry, and the written answers on it, stay on the student.
-    trainingOnly: false
+    # true: the teacher answers training only, and one model, the student,
+    # serves every router entry. false: with vllm_llm_pro off, a served
+    # teacher takes the router's pro entry and the written answers on it.
+    trainingOnly: true
     engine: vllm_chat
     type: chat
     # Qwen3.8 27B at INT4 (18 GiB resident). INT4 because FP8 weights
@@ -1582,9 +1572,10 @@ inference:
       timeoutSeconds: 10
       failureThreshold: 24
 
-  # The semantic router's pro-reasoning model on its own pod: the pro tier's
-  # free-form calls and every tier's written answers. Disabled, pro-reasoning
-  # is served by a resident teacher, else by the student.
+  # A second chat model on its own pod. Enabled, it takes the semantic
+  # router's pro-reasoning entry (the pro tier's free-form calls and every
+  # tier's written answers) and the 30-second video profile's chunk
+  # descriptions; disabled, the student does.
   vllm_llm_pro:
     enabled: false
     externalUrl: ""

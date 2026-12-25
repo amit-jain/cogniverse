@@ -208,7 +208,7 @@ embedding routing via `inference_services.embedding`. `AudioProcessor`
 
 ### 4. Chat LLM
 
-The chat model `google/gemma-4-e4b-it` is served by vLLM: the
+The chat model `google/gemma-4-12B-it-qat-w4a16-ct` is served by vLLM: the
 `inference.vllm_llm_student` pod of a `cogniverse up` cluster (host port
 29010), or any OpenAI-compatible endpoint set as
 `llm_config.primary.api_base` in `configs/config.json` (default
@@ -443,7 +443,7 @@ TELEMETRY_OTLP_ENDPOINT=localhost:4317
 # Optional pre-existing test LM endpoint; tests accept it only when /v1/models
 # advertises the exact production primary model, otherwise they provision one
 TEST_LLM_API_BASE=http://localhost:29110/v1
-TEST_LLM_MODEL=google/gemma-4-e4b-it
+TEST_LLM_MODEL=google/gemma-4-12B-it-qat-w4a16-ct
 EOF
 ```
 

@@ -345,9 +345,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert total == 86.125, (
+    assert total == 66.125, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 86.125Gi"
+        "not the pinned 66.125Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -357,20 +357,20 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
 
 def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
     """Serving the chat models locally fits this host; the Modal overlay
-    returns the student's 24Gi (the teacher is on demand and holds nothing
+    returns the student's 20Gi (the teacher is on demand and holds nothing
     while idle). values.modal-llm.yaml states that figure in prose; this
     checks it against the render.
     """
     local = _scheduled_memory_gib(_render_as_deployed())
     modal = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(local - modal, 2) == 24.00, (
-        f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
+    assert round(local - modal, 2) == 20.00, (
+        f"the Modal overlay returns {local - modal:.2f}Gi, not the 20Gi its "
         "own header claims"
     )
-    assert local == 110.125, (
+    assert local == 86.125, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 110.125Gi"
+        "not the pinned 86.125Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -538,14 +538,14 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     swap = _teacher_run_swap_gib(documents)
     budget = _host_budget(total, _trainer_gib(documents), step_gib, swap)
 
-    assert (total, _trainer_gib(documents), step_gib) == (110.125, 5813 / 1024, 0.75)
-    # vllm_llm_pro 20Gi, vllm_asr 6Gi, pplx_page_embed 6Gi and two 2Gi
-    # ingestors stop; the 24Gi teacher starts.
-    assert swap == (36.0, 24.0)
+    assert (total, _trainer_gib(documents), step_gib) == (86.125, 5813 / 1024, 0.75)
+    # vllm_asr 6Gi, pplx_page_embed 6Gi and two 2Gi ingestors stop; the 24Gi
+    # teacher starts.
+    assert swap == (16.0, 24.0)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 113.012,
-        "teacher run": 101.012,
-        "router run": 81.938,
+        "serving": 89.012,
+        "teacher run": 97.012,
+        "router run": 77.938,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -553,18 +553,18 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
 @pytest.mark.parametrize(
     ("switched_on", "serving_gib", "fits"),
     [
-        (("denseon",), 119.012, True),
-        (("colbert_pylate",), 116.262, True),
-        (("code_colbert_pylate",), 115.012, True),
-        (OPT_IN_TEXT_MODELS, 124.262, False),
+        (("denseon",), 95.012, True),
+        (("colbert_pylate",), 92.262, True),
+        (("code_colbert_pylate",), 91.012, True),
+        (OPT_IN_TEXT_MODELS, 100.262, True),
     ],
     ids=["denseon", "colbert_pylate", "code_colbert_pylate", "all"],
 )
-def test_this_host_runs_any_one_opt_in_text_model_but_not_all_three(
+def test_this_host_runs_the_opt_in_text_models_beside_the_chat_model(
     switched_on, serving_gib, fits
 ):
-    """With the chat models local, serving plus one workflow step leaves room
-    for one opt-in text model at a time."""
+    """With the chat model local, serving plus one workflow step leaves room
+    for every opt-in text model, one at a time or together."""
     documents = _render_overlays(
         CHART_PATH / "values.k3s.yaml",
         CHART_PATH / "values.rocm.yaml",
@@ -596,7 +596,7 @@ def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
     serving = _scheduled_cores(documents) + K3S_SYSTEM_CORES
     _, step_cores = _step(documents)
 
-    assert (round(serving, 2), step_cores) == (27.7, 1.0)
+    assert (round(serving, 2), step_cores) == (23.7, 1.0)
     assert serving + step_cores <= NODE_CORES
 
 
@@ -629,7 +629,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
         _teacher_run_swap_gib(documents),
     )
 
-    assert round(budget["router run"], 3) == 236.262
+    assert round(budget["router run"], 3) == 232.262
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -640,8 +640,8 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
             {
                 "vespa": {
                     "resources": {
-                        "limits": {"memory": "24Gi"},
-                        "requests": {"memory": "24Gi"},
+                        "limits": {"memory": "48Gi"},
+                        "requests": {"memory": "48Gi"},
                     }
                 }
             }
@@ -658,8 +658,8 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     assert total == 120.625
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
         "serving": 123.512,
-        "teacher run": 111.512,
-        "router run": 98.762,
+        "teacher run": 131.512,
+        "router run": 118.762,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB
 

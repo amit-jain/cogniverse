@@ -33,7 +33,7 @@ export UV_NO_SYNC=1
 
 ```bash
 # Deploy the full stack (Vespa, Phoenix, LLM, Runtime, Web client) via k3d.
-# The LLM is google/gemma-4-e4b-it served by the vLLM student pod.
+# The LLM is google/gemma-4-12B-it-qat-w4a16-ct served by the vLLM student pod.
 cogniverse up
 
 # Wait for services to be ready (~30 seconds). k3d's loadbalancer publishes
@@ -128,7 +128,7 @@ uv run python scripts/run_ingestion.py \
   --profile video_embeddinggemma2_sv_chunk_6s
 
 # Ingest with multiple profiles for richer retrieval (the 30s profile needs
-# the pro model, which the ROCm and CUDA overlays serve)
+# the chat model)
 uv run python scripts/run_ingestion.py \
   --tenant-id quickstart \
   --video_dir data/testset/evaluation/sample_videos \
@@ -262,7 +262,7 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
   --llm-base-url http://localhost:29010/v1 \
-  --llm-model google/gemma-4-e4b-it
+  --llm-model google/gemma-4-12B-it-qat-w4a16-ct
 
 # Enabled by default in Helm (runtime.qualityMonitor.enabled: true)
 ```

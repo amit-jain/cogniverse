@@ -134,12 +134,12 @@ class TestIngestorMinioEnv:
         config_json = _config_json(manifests)
 
         assert ingestor["LLM_ENDPOINT"] == "http://cogniverse-vllm-llm-student:8000/v1"
-        assert ingestor["LLM_MODEL"] == "openai/google/gemma-4-e4b-it"
+        assert ingestor["LLM_MODEL"] == "openai/google/gemma-4-12B-it-qat-w4a16-ct"
         assert config_json["llm_config"]["primary"]["api_base"] == (
             "http://cogniverse-vllm-llm-student:8000/v1"
         )
         assert config_json["llm_config"]["primary"]["model"] == (
-            "openai/google/gemma-4-e4b-it"
+            "openai/google/gemma-4-12B-it-qat-w4a16-ct"
         )
         assert runtime["SEMANTIC_ROUTER_URL"] == (
             "http://cogniverse-semantic-router-envoy:8801/v1"

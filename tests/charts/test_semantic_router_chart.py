@@ -29,14 +29,18 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-# The router serves pro-reasoning from the teacher, so a render with the
-# router on needs a served teacher; the resident in-cluster one is the plain
-# case. At the shipped replicaCount 0 the teacher is on demand and serves
-# nothing outside optimization runs.
+# A teacher that answers beside training: the router serves pro-reasoning
+# from it. The shipped teacher is training-only and on demand, and the student
+# serves every entry.
+TEACHER_ANSWERS = "inference.vllm_llm_teacher.trainingOnly=false"
 TEACHER_SERVED = (
     "inference.vllm_llm_teacher.enabled=true",
     "inference.vllm_llm_teacher.replicaCount=1",
+    TEACHER_ANSWERS,
 )
+
+STUDENT_MODEL = "google/gemma-4-12B-it-qat-w4a16-ct"
+STUDENT_IN_CLUSTER = "cogniverse-vllm-llm-student:8000"
 
 
 def _helm_template(*set_args: str) -> subprocess.CompletedProcess:
@@ -79,7 +83,9 @@ def _deep_merge(into: dict, overlay: dict) -> None:
             into[key] = value
 
 
-def _render_with_values(*values_files: str) -> list[dict]:
+def _render_with_values(
+    *values_files: str, set_args: tuple[str, ...] = ()
+) -> list[dict]:
     cmd = [
         "helm",
         "template",
@@ -92,6 +98,8 @@ def _render_with_values(*values_files: str) -> list[dict]:
     ]
     for values_file in values_files:
         cmd.extend(["-f", str(CHART_PATH / values_file)])
+    for arg in set_args:
+        cmd.extend(["--set", arg])
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise AssertionError(
@@ -305,7 +313,9 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         )
 
     def test_modal_teacher_gets_tls_sni_and_a_host_rewrite(self):
-        docs = _render_with_values("values.k3s.yaml", "values.modal-llm.yaml")
+        docs = _render_with_values(
+            "values.k3s.yaml", "values.modal-llm.yaml", set_args=(TEACHER_ANSWERS,)
+        )
         values = _chart_values("values.k3s.yaml", "values.modal-llm.yaml")
         teacher_host = values["inference"]["vllm_llm_teacher"]["externalUrl"].split(
             "://", 1
@@ -373,6 +383,7 @@ class TestTheAgentLmTimeoutCoversATeacherColdStart:
 
 class TestAnUnservedTeacherUsesTheStudentWithAWarning:
     UNSERVED = (
+        TEACHER_ANSWERS,
         "inference.vllm_llm_teacher.enabled=false",
         "inference.vllm_llm_teacher.externalUrl=",
     )
@@ -432,10 +443,10 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         ]
 
     def test_an_on_demand_teacher_names_the_student_substitution(self):
-        """The shipped teacher is enabled at replicaCount 0: it runs only while
-        an optimization run scales it up, so the router serves pro decisions
-        from the student and names why."""
-        result = _helm_template()
+        """A teacher meant to answer but enabled at replicaCount 0 runs only
+        while an optimization run scales it up, so the router serves pro
+        decisions from the student and names why."""
+        result = _helm_template(TEACHER_ANSWERS)
         assert result.returncode == 0, result.stderr
         docs = list(filter(None, yaml.safe_load_all(result.stdout)))
         cfg = _sr_config(docs)
@@ -448,8 +459,8 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             "pro-reasoning": "cogniverse-vllm-llm-student:8000",
         }
         assert _provider_model_ids(cfg) == {
-            "basic-chat": "google/gemma-4-e4b-it",
-            "pro-reasoning": "google/gemma-4-e4b-it",
+            "basic-chat": STUDENT_MODEL,
+            "pro-reasoning": STUDENT_MODEL,
         }
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
             "# " + self.ON_DEMAND_WARNING
@@ -461,6 +472,7 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             TEACHER_SERVED,
             (
                 "inference.vllm_llm_teacher.externalUrl=https://teacher.example.modal.run",
+                TEACHER_ANSWERS,
             ),
         ],
         ids=["resident", "external"],
@@ -488,16 +500,12 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         "inference.vllm_llm_teacher.trainingOnly=true",
         "inference.vllm_llm_teacher.model=sonnet",
     )
-    TRAINING_ONLY_WARNING = (
-        "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
-        "inference.vllm_llm_pro is not serving and "
-        "inference.vllm_llm_teacher.trainingOnly=true."
-    )
 
     def test_a_training_only_teacher_keeps_every_answer_on_the_student(self):
         """An outside teacher marked training-only is what training jobs call;
         the router's pro entry, and the written answers on it, stay on the
-        student."""
+        student. That is one serving model by choice, so it warns of
+        nothing."""
         result = _helm_template(*self.TRAINING_ONLY)
         assert result.returncode == 0, result.stderr
         docs = list(filter(None, yaml.safe_load_all(result.stdout)))
@@ -511,12 +519,10 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             "pro-reasoning": "cogniverse-vllm-llm-student:8000",
         }
         assert _provider_model_ids(cfg) == {
-            "basic-chat": "google/gemma-4-e4b-it",
-            "pro-reasoning": "google/gemma-4-e4b-it",
+            "basic-chat": STUDENT_MODEL,
+            "pro-reasoning": STUDENT_MODEL,
         }
-        assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
-            "# " + self.TRAINING_ONLY_WARNING
-        ]
+        assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == []
         teacher = _rendered_config_json(docs)["llm_config"]["teacher"]
         assert (teacher["model"], teacher["api_base"]) == (
             "openai/sonnet",
@@ -533,6 +539,79 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         result = _helm_template(*self.UNSERVED, "semanticRouter.enabled=false")
         assert result.returncode == 0, result.stderr
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == []
+
+
+def _served_by(docs: list[dict]) -> dict[str, dict[str, set[str]]]:
+    """Router entry -> decision -> the backends its models are served from."""
+    cfg = _sr_config(docs)
+    endpoints = _backend_endpoints(cfg)
+    return {
+        recipe["name"]: {
+            decision["name"]: {endpoints[ref["model"]] for ref in decision["modelRefs"]}
+            for decision in recipe["decisions"]
+        }
+        for recipe in cfg["recipes"]
+    }
+
+
+def _every_entry_and_tier(backend: str) -> dict[str, dict[str, set[str]]]:
+    return {
+        "default": {f"{tier}-default": {backend} for tier in ("pro", "free", "base")},
+        **{
+            entry: {f"{entry}-{tier}": {backend} for tier in ("pro", "free", "base")}
+            for entry in ("classification", "vision", "short-reasoning", "answer")
+        },
+    }
+
+
+class TestOneModelServesEveryEntry:
+    """The shipped release serves one chat model, the student the optimizers
+    train: every router entry, for every tier, reaches it."""
+
+    @pytest.mark.parametrize(
+        "overlays",
+        [
+            ("values.k3s.yaml",),
+            ("values.k3s.yaml", "values.rocm.yaml"),
+            ("values.k3s.yaml", "values.rocm.yaml", "values.rocm-fast-reading.yaml"),
+        ],
+        ids=["k3s", "rocm", "rocm-fast-reading"],
+    )
+    def test_every_entry_and_tier_reaches_the_student(self, overlays):
+        docs = _render_with_values(*overlays)
+
+        assert _served_by(docs) == _every_entry_and_tier(STUDENT_IN_CLUSTER)
+        assert _provider_model_ids(_sr_config(docs)) == {
+            "basic-chat": STUDENT_MODEL,
+            "pro-reasoning": STUDENT_MODEL,
+        }
+        assert _envoy_upstream(docs) == STUDENT_IN_CLUSTER
+        assert [route["route"]["cluster"] for route in _envoy_routes(docs)] == [
+            "llm_upstream",
+            "llm_upstream",
+        ]
+        assert _pro_and_teacher_workloads(docs) == [
+            ("Deployment", "cogniverse-vllm-llm-teacher"),
+            ("Service", "cogniverse-vllm-llm-teacher"),
+        ]
+        llm_config = _rendered_config_json(docs)["llm_config"]
+        assert (list(llm_config), llm_config["primary"]["model"]) == (
+            ["primary", "teacher", "overrides"],
+            f"openai/{STUDENT_MODEL}",
+        )
+        assert _chat_urls(docs) == {"vllm_llm_student": f"http://{STUDENT_IN_CLUSTER}"}
+
+    def test_a_student_served_off_cluster_serves_every_entry(self):
+        docs = _render_with_values(
+            "values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"
+        )
+        values = _chart_values("values.modal-llm.yaml")
+        root = values["runtime"]["primaryLLM"]["apiBase"].removesuffix("/v1")
+        backend = root.removeprefix("https://") + ":443"
+
+        assert _served_by(docs) == _every_entry_and_tier(backend)
+        assert _pro_and_teacher_workloads(docs) == []
+        assert _chat_urls(docs) == {"vllm_llm_student": root}
 
 
 PRO_MODEL = get_inference_service_spec("vllm_llm_pro").model_id
@@ -560,6 +639,14 @@ def _service_urls(docs: list[dict]) -> dict:
     return json.loads(entry["value"])
 
 
+def _chat_urls(docs: list[dict]) -> dict[str, str]:
+    return {
+        name: url
+        for name, url in _service_urls(docs).items()
+        if name.startswith("vllm_llm_")
+    }
+
+
 def _pro_and_teacher_workloads(docs: list[dict]) -> list[tuple[str, str]]:
     return sorted(
         (doc["kind"], doc["metadata"]["name"])
@@ -570,7 +657,13 @@ def _pro_and_teacher_workloads(docs: list[dict]) -> list[tuple[str, str]]:
 
 
 class TestAProPodServesProReasoning:
-    PRO = ("inference.vllm_llm_pro.enabled=true",)
+    """Two serving models: a small student and the pro pod's larger one."""
+
+    SMALL_STUDENT = "google/gemma-4-e4b-it"
+    PRO = (
+        "inference.vllm_llm_pro.enabled=true",
+        "inference.vllm_llm_student.model=google/gemma-4-e4b-it",
+    )
     TRAINING_ONLY = TestAnUnservedTeacherUsesTheStudentWithAWarning.TRAINING_ONLY
 
     def _docs(self, *set_args: str) -> tuple[subprocess.CompletedProcess, list[dict]]:
@@ -597,7 +690,7 @@ class TestAProPodServesProReasoning:
             "pro-reasoning": "cogniverse-vllm-llm-pro:8000",
         }
         assert _provider_model_ids(cfg) == {
-            "basic-chat": "google/gemma-4-e4b-it",
+            "basic-chat": self.SMALL_STUDENT,
             "pro-reasoning": PRO_MODEL,
         }
         assert _warnings(result) == []
@@ -620,9 +713,7 @@ class TestAProPodServesProReasoning:
         ]
 
     def test_the_pro_pod_takes_pro_reasoning_from_a_resident_teacher(self):
-        result, docs = self._docs(
-            *self.PRO, "inference.vllm_llm_teacher.replicaCount=1"
-        )
+        result, docs = self._docs(*self.PRO, *TEACHER_SERVED)
         cfg = _sr_config(docs)
 
         assert _cluster_address(_envoy_cluster(docs, "llm_teacher")) == (
@@ -659,10 +750,8 @@ class TestAProPodServesProReasoning:
         assert _backend_endpoints(cfg)["pro-reasoning"] == (
             "cogniverse-vllm-llm-student:8000"
         )
-        assert _provider_model_ids(cfg)["pro-reasoning"] == "google/gemma-4-e4b-it"
-        assert _warnings(result) == [
-            "# " + TestAnUnservedTeacherUsesTheStudentWithAWarning.TRAINING_ONLY_WARNING
-        ]
+        assert _provider_model_ids(cfg)["pro-reasoning"] == self.SMALL_STUDENT
+        assert _warnings(result) == []
         assert list(_rendered_config_json(docs)["llm_config"]) == [
             "primary",
             "teacher",
@@ -702,11 +791,11 @@ class TestAProPodServesProReasoning:
                 (f"openai/{PRO_MODEL}", "http://cogniverse-vllm-llm-pro:8000/v1"),
             ),
             (
-                PRO + ("inference.vllm_llm_teacher.replicaCount=1",),
+                PRO + TEACHER_SERVED,
                 (f"openai/{PRO_MODEL}", "http://cogniverse-vllm-llm-pro:8000/v1"),
             ),
             (
-                ("inference.vllm_llm_teacher.replicaCount=1",),
+                TEACHER_SERVED,
                 (
                     "openai/RedHatAI/Qwen3.8-27B-INT4",
                     "http://cogniverse-vllm-llm-teacher:8000/v1",
@@ -715,7 +804,7 @@ class TestAProPodServesProReasoning:
             (
                 TRAINING_ONLY,
                 (
-                    "openai/google/gemma-4-e4b-it",
+                    f"openai/{STUDENT_MODEL}",
                     "http://cogniverse-vllm-llm-student:8000/v1",
                 ),
             ),
@@ -1476,7 +1565,9 @@ class TestModalUpstreamsShareOneConnection:
     }
 
     def test_a_modal_upstream_is_one_logical_host_negotiating_http2(self):
-        docs = _render_with_values("values.k3s.yaml", "values.modal-llm.yaml")
+        docs = _render_with_values(
+            "values.k3s.yaml", "values.modal-llm.yaml", set_args=(TEACHER_ANSWERS,)
+        )
         for name in ("llm_upstream", "llm_teacher"):
             cluster = _envoy_cluster(docs, name)
             assert cluster["type"] == "LOGICAL_DNS"

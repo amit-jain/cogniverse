@@ -602,11 +602,13 @@ services (31.5 GiB of memory limits), desktop and daemons, the e2e suite's
 own containers, the page embedder and the opt-in pylate pods that allocate from the pool without
 declaring a fraction (11.25 GiB), GLiNER (6 GiB), GLiClass (4.1 GiB), and
 page-cache slack — leaves 40.6 GiB; the enabled fractions are capped at **0.42**
-(40.32 GiB). With Modal serving the chat models, the encoders and the pro model
-sum to 0.29 as shipped, 0.34 with DenseOn on; serving the chat models locally
-adds 0.22 for the student and 0.22 for a running teacher. The teacher is on
-demand: a teacher run stops the pro model, transcription, the page embedder and
-the ingestors, and DenseOn and LateOn-Code when they are on.
+(40.32 GiB). The encoders and the chat model sum to 0.34 as shipped, 0.39 with
+DenseOn on. The teacher is on demand: a teacher run stops transcription, the
+page embedder and the ingestors, and DenseOn and LateOn-Code when they are on. The student, the
+teacher and the EmbeddingGemma 2 encoder it leaves resident take 121.5 GiB of
+the 123.46 GiB host with the other reservations as shipped, and 124.8 GiB, more
+than the host has, with every opt-in text model on
+(`test_what_a_teacher_run_holds_beside_the_services_it_does_not_pause`).
 
 Size each fraction from need, not from habit: the weights at their served
 precision plus a KV allowance for the configured `--max-model-len` x
@@ -622,16 +624,16 @@ service's rendered form escapes its parser, so a service cannot drop out of
 the budget silently.
 
 Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
-110.1 GiB with the teacher idle, sized from measured cgroup peaks (Vespa under
+86.1 GiB with the teacher idle, sized from measured cgroup peaks (Vespa under
 13.5Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25 under 2Gi, the
 code encoder 1.70 under 2Gi, the quality monitor 0.59 under 1Gi). Serving plus
-the e2e cluster's face service and one 0.75 GiB workflow step is 113.0 GiB of
-the 123.46 GiB node. A teacher run stops 36 GiB and starts 24 GiB (101.0 GiB);
-a GPU run stops the same 36 GiB and runs a 5.7 GiB trainer in place of the
-teacher and the workflow step (81.9 GiB)
+the e2e cluster's face service and one 0.75 GiB workflow step is 89.0 GiB of
+the 123.46 GiB node. A teacher run stops 16 GiB and starts 24 GiB (97.0 GiB);
+a GPU run stops the same 16 GiB and runs a 5.7 GiB trainer in place of the
+teacher and the workflow step (77.9 GiB)
 (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`). Of the
 opt-in text models DenseOn adds 6 GiB, LateOn 3.25 GiB and LateOn-Code 2 GiB:
-any one of them fits, all three with both chat models local do not.
+all three fit beside the chat model.
 
 #### Pods that allocate without a fraction
 
@@ -677,25 +679,23 @@ without those mounts and is CPU-only.
 Nothing above is confirmed by rendering alone. On the first deploy of these
 values, check in this order and stop at the first failure:
 
-1. **`vllm_llm_pro` loads at 0.17.** Failure signal: the pod never reaches
-   ready and its log carries a vLLM memory or KV-cache startup error.
-2. **`vllm_llm_student` loads at 0.22.** Its ~16 GiB weight figure is
-   inferred, not measured. Failure signal: an out-of-memory abort during
-   weight load, or a KV-cache-too-small startup error.
-3. **`vllm_asr` loads at 0.04** and serves a transcription.
-4. **Residency matches the fractions.** Read
+1. **`vllm_llm_student` loads at its fraction.** Failure signal: an
+   out-of-memory abort during weight load, or a KV-cache-too-small startup
+   error.
+2. **`vllm_asr` loads at 0.04** and serves a transcription.
+3. **Residency matches the fractions.** Read
    `/sys/class/drm/card1/device/mem_info_gtt_used` with all models ready and
    again under sweep traffic. Sustained readings above the enabled fractions
    of 96 GiB mean a fraction is under-declared relative to what the model
    actually takes.
-5. **The startup chain completes inside its deadlines.** Each gated pod
+4. **The startup chain completes inside its deadlines.** Each gated pod
    should leave Init when its predecessor turns ready, not when its pacing
    deadline elapses. Failure signal: a pod's `startup-gate` log ends with
    the deadline line rather than the serving line, which means the chain is
    pacing on timeouts instead of on readiness.
-6. **The host stays responsive** during a full sweep — no
+5. **The host stays responsive** during a full sweep — no
    `svm_range_restore` workers saturating CPU.
-7. **The pylate request bounds hold in practice**, where a pylate service is
+6. **The pylate request bounds hold in practice**, where a pylate service is
    enabled. With ingest running, watch each pylate pod against its memory limit
    and watch `mem_info_gtt_used` while it encodes. Failure signal: pool usage
    climbing with ingest batch size.
