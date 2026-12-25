@@ -3684,6 +3684,29 @@ def _vacuum_config_metadata(*, keep_versions: int) -> dict:
     return {"dropped": dropped, "keep_versions": keep_versions}
 
 
+async def _forget_deleted_tenants(config_manager, *, retention_days: float) -> dict:
+    """Remove the marks and leases of tenants deleted ``retention_days`` ago,
+    through the Redis the runtime's system config names."""
+    from cogniverse_agents.routing.annotation_queue import AnnotationQueue
+    from cogniverse_runtime.admin import tenant_manager
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    redis = await connect_shared_state_redis(
+        config_manager.get_system_config().redis_url,
+        client_name="cogniverse-daily-cleanup",
+    )
+    try:
+        tenant_manager.set_annotation_queue(AnnotationQueue(redis))
+        tenant_manager.set_ingestion_redis(redis)
+        return await tenant_manager.forget_deleted_tenants(
+            config_manager, older_than=timedelta(days=retention_days)
+        )
+    finally:
+        tenant_manager.set_annotation_queue(None)
+        tenant_manager.set_ingestion_redis(None)
+        await redis.aclose()
+
+
 class CleanupRootError(ValueError):
     """A cleanup root is missing or unsafe to sweep."""
 
@@ -3728,8 +3751,10 @@ async def run_cleanup(
     temp_retention_days: float,
     schemas_dir: str | Path,
     config_keep_versions: int,
+    deleted_tenant_retention_days: float,
 ) -> dict:
-    """Daily-cleanup workflow body: memory + logs + temp + config vacuum.
+    """Daily-cleanup workflow body: memory + logs + temp + config vacuum +
+    deleted tenants.
 
     Per-tenant Mem0 cleanup is schema-driven (per-kind TTLs in the
     KnowledgeRegistry), skips every pinned target, and touches only tenants
@@ -3739,13 +3764,16 @@ async def run_cleanup(
     ``{"status": "skipped", "reason": ...}`` or
     ``{"status": "failed", "error": ...}``; ``memory_cleanup_summary``
     carries the three counts and a non-zero ``failed`` fails the run.
-    The other three steps:
+    The other four steps:
 
       * Log rotation under the explicit ``log_dir`` removes files older
         than ``log_retention_days``.
       * Temp cleanup under the explicit ``temp_dir`` removes files older
         than ``temp_retention_days``.
       * Config metadata retains the latest ``config_keep_versions`` versions.
+      * A global sweep (no ``tenant_id``) removes the deletion marks and
+        operation leases of tenants deleted ``deleted_tenant_retention_days``
+        ago or earlier.
 
     Both roots must be existing dedicated directories. ``CleanupRootError``
     names an invalid parameter before any backend or filesystem cleanup.
@@ -3835,6 +3863,15 @@ async def run_cleanup(
         )
     except Exception as exc:  # noqa: BLE001 — best-effort vacuum
         results["config_vacuum"] = {"failed": str(exc)}
+
+    if tenant_id is None:
+        try:
+            results["deleted_tenants"] = await _forget_deleted_tenants(
+                config_manager, retention_days=deleted_tenant_retention_days
+            )
+        except Exception as exc:
+            logger.exception("Deleted tenants were not forgotten")
+            results["deleted_tenants"] = {"failed": f"{type(exc).__name__}: {exc}"}
 
     return results
 
@@ -8353,6 +8390,9 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             memory_retention_days = int(os.environ.get("MEMORY_RETENTION_DAYS", "30"))
             temp_retention_days = float(os.environ.get("TEMP_RETENTION_DAYS", "1"))
             config_keep_versions = int(os.environ.get("CONFIG_KEEP_VERSIONS", "10"))
+            deleted_tenant_retention_days = float(
+                os.environ.get("DELETED_TENANT_RETENTION_DAYS", "7")
+            )
             result = asyncio.run(
                 run_cleanup(
                     args.tenant_id,
@@ -8367,6 +8407,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     temp_retention_days=temp_retention_days,
                     schemas_dir=schemas_dir,
                     config_keep_versions=config_keep_versions,
+                    deleted_tenant_retention_days=deleted_tenant_retention_days,
                 )
             )
         elif args.mode == "monthly-reports":

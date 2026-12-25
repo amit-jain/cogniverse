@@ -393,15 +393,18 @@ flowchart TD
 
     Vacuum["<span style='color:#000'>4) Config vacuum<br/>CONFIG_KEEP_VERSIONS (env, default 10)<br/>VespaConfigStore.prune_all_configs(<br/>keep=keep_versions)</span>"]
 
-    Result["<span style='color:#000'>results dict:<br/>memory_cleanup, memory_cleanup_summary,<br/>tenants_processed, log_cleanup, temp_cleanup, config_vacuum</span>"]
+    Forget["<span style='color:#000'>5) Deleted tenants (global sweep)<br/>DELETED_TENANT_RETENTION_DAYS (env, default 7)<br/>tenant_manager.forget_deleted_tenants(<br/>older_than=retention)</span>"]
 
-    Cron --> Mem --> Logs --> Temp --> Vacuum --> Result
+    Result["<span style='color:#000'>results dict:<br/>memory_cleanup, memory_cleanup_summary,<br/>tenants_processed, log_cleanup, temp_cleanup, config_vacuum,<br/>deleted_tenants</span>"]
+
+    Cron --> Mem --> Logs --> Temp --> Vacuum --> Forget --> Result
 
     style Cron fill:#90caf9,stroke:#1565c0,color:#000
     style Mem fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Logs fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Temp fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Vacuum fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Forget fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Result fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 

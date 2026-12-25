@@ -1693,7 +1693,8 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the
    event, answers 503 with the tenant marked and nothing dropped: its writes
    are already refused everywhere, and the retry completes the delete. The
-   marker stays until `POST /admin/tenants` creates the tenant again; a create
+   marker stays until `POST /admin/tenants` creates the tenant again or the
+   daily cleanup forgets the tenant (7 days by default); a create
    of a tenant whose delete is still pending finishes that delete first, and
    answers 503 `tenant_delete_incomplete` while it cannot. Creates and deletes
    of one tenant hold the tenant's lease in the config store and run one at a

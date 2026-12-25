@@ -1190,6 +1190,7 @@ and `TEMP_DIR=/tmp/cogniverse-cleanup`; its scratch `emptyDir` is also `TMPDIR`.
 | `log_cleanup` | `_prune_aged_files(LOG_DIR, older_than_days=log_retention_days)` | `LOG_DIR` required existing directory; `--log-retention-days` overrides `LOG_RETENTION_DAYS` (7) |
 | `temp_cleanup` | `_prune_aged_files(TEMP_DIR, older_than_days=TEMP_RETENTION_DAYS)` | `TEMP_DIR` required existing directory; `TEMP_RETENTION_DAYS` (1) |
 | `config_vacuum` | `VespaConfigStore.prune_all_configs(keep=CONFIG_KEEP_VERSIONS)` | `CONFIG_KEEP_VERSIONS` env (default 10) |
+| `deleted_tenants` (global sweep only) | `tenant_manager.forget_deleted_tenants(older_than=DELETED_TENANT_RETENTION_DAYS)` removes the deletion marks (config store, annotation queue, ingestion Redis) and the operation lease of tenants whose delete completed that long ago, through the Redis the system config's `redis_url` names. Reports `forgotten`, the ids still `pending` and the `failed` ones, which fail the run | `DELETED_TENANT_RETENTION_DAYS` env (default 7, at least 1) |
 
 Both roots must exist before cleanup starts. `_vacuum_config_metadata` reports a skip when the backing store is not `VespaConfigStore`. File reports include the resolved root, `scanned`, `deleted`, and `errors`; config vacuum reports `dropped`.
 

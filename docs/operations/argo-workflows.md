@@ -531,12 +531,13 @@ argo submit --from cronwf/cogniverse-scheduled-distillation -n cogniverse
 
 ### Daily Cleanup (`cogniverse-daily-cleanup`, 4 AM UTC)
 
-Chart `CronWorkflow` (`argo.maintenance.cleanup`, schedule `0 4 * * *`) running `python -m cogniverse_runtime.optimization_cli --mode cleanup`. Four sections run in one pod:
+Chart `CronWorkflow` (`argo.maintenance.cleanup`, schedule `0 4 * * *`) running `python -m cogniverse_runtime.optimization_cli --mode cleanup`. Five sections run in one pod:
 
 - **Memory cleanup** — per-tenant `Mem0MemoryManager.cleanup_with_schema(build_default_registry())` (schema-driven TTLs from `KnowledgeRegistry`); sweeps every org / tenant from `organization_metadata` + `tenant_metadata`.
 - **Log rotation** — required `LOG_DIR=/logs`, the container image's writable log directory; files older than `--log-retention-days` (chart `argo.maintenance.cleanup.logRetentionDays`, default 7) are removed.
 - **Temp file cleanup** — required `TEMP_DIR=/tmp/cogniverse-cleanup`, an `emptyDir` mounted in the cleanup pod; files older than `TEMP_RETENTION_DAYS` (default 1) are removed. `TMPDIR` points to the same directory for Python temporary files.
 - **Config metadata vacuum** — `VespaConfigStore.prune_all_configs(keep=CONFIG_KEEP_VERSIONS)` (default 10) — drains legacy `config_metadata` row bloat down to the latest N per `config_id`.
+- **Deleted tenants** — `tenant_manager.forget_deleted_tenants` removes the deletion marks and the operation lease of tenants whose delete completed `DELETED_TENANT_RETENTION_DAYS` ago or earlier (chart `argo.maintenance.cleanup.deletedTenantRetentionDays`, default 7, at least 1). The marks refuse writes by work that began before the delete; a tenant whose delete never completed keeps them and is listed as `pending`.
 
 Each section reports exact counts in the result dict — see [optimization.md `--mode cleanup`](../modules/optimization.md#17-mode-cleanup-memory-logs-temp-config-vacuum).
 

@@ -163,6 +163,9 @@ argo:
       schedule: "0 4 * * *"  # Daily 4 AM UTC
       logRetentionDays: 7
       memoryRetentionDays: 30
+      # How long a deleted tenant's marks keep refusing work that began before
+      # the delete; at least 1.
+      deletedTenantRetentionDays: 7
 
 # Image configuration
 image:
