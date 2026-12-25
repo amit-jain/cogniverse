@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 from contextlib import aclosing, contextmanager
@@ -38,8 +39,17 @@ from cogniverse_core.agents.rails import RailsConfig
 from cogniverse_core.agents.rlm_options import RLMOptions
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.events import TaskCancelled
+from cogniverse_core.messaging import (
+    get_inbound_queue_registry,
+    reset_inbound_queue_registry_for_testing,
+)
+from cogniverse_core.messaging_redis import (
+    reset_redis_inbound_queue_registry_for_testing,
+)
+from cogniverse_core.redis_client import close_redis
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_foundation.config.utils import ConfigUtils, get_config
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
 from cogniverse_foundation.telemetry.config import (
@@ -55,7 +65,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     PLANNED_SEARCH_PATTERN,
 )
-from cogniverse_runtime import agent_dispatcher
+from cogniverse_runtime import agent_dispatcher, request_steering
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
 from cogniverse_runtime.agent_dispatcher import (
     ORCHESTRATION_STEP_CONTEXT_KEY,
@@ -2680,3 +2690,399 @@ class TestLargeHitsAreReadThroughRlm:
         assert typed.rlm == RLMOptions(
             enabled=True, auto_detect=True, context_threshold=50_000
         )
+
+
+SESSION = "sess-a"
+STOPPED = {"exit_reason": "user_stop", "applied": []}
+
+
+async def _tell(session: str, *tags: str, content: str = "", tenant: str = TENANT):
+    """Send ``session`` a message through the route; its status code."""
+    app = FastAPI()
+    app.include_router(agents_router.router, prefix="/agents")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://runtime.test"
+    ) as client:
+        posted = await client.post(
+            f"/agents/{GATEWAY}/message",
+            json={
+                "session_id": session,
+                "tenant_id": tenant,
+                "role": "user",
+                "content": content,
+                "tags": list(tags),
+            },
+        )
+    return posted.status_code
+
+
+def _told_while_searching(dispatcher, *messages) -> list:
+    """``dispatcher`` whose notes search sends its request's session each of
+    ``messages`` (session, tags, content) before it returns; the status code
+    of each."""
+    codes: list = []
+    searched = dispatcher._execute_document_search_task
+
+    async def search(query, tenant_id, top_k):
+        for session, tags, content in messages:
+            codes.append(await _tell(session, *tags, content=content))
+        return await searched(query, tenant_id, top_k)
+
+    dispatcher._execute_document_search_task = search
+    return codes
+
+
+def _missing_read(request: dict) -> str:
+    """What a planner call was told the answer lacked."""
+    return (
+        request["messages"][-1]["content"]
+        .split("[[ ## missing ## ]]\n")[1]
+        .split("\n\n")[0]
+    )
+
+
+@pytest.fixture
+async def no_session_store():
+    """No session store is resolved or connected to before or after."""
+
+    async def forget():
+        reset_inbound_queue_registry_for_testing()
+        reset_redis_inbound_queue_registry_for_testing()
+        await close_redis()
+
+    await forget()
+    yield
+    await forget()
+
+
+@pytest.fixture
+def sessions(no_session_store, monkeypatch):
+    """The process's own session queues, which the message route resolves
+    as the dispatcher does: from a configuration naming no Redis."""
+    monkeypatch.setattr(agents_router, "_config_manager", None)
+    return get_inbound_queue_registry()
+
+
+class TestARunningRequestIsSteered:
+    async def test_a_stop_before_the_plan_replies_with_the_first_search(
+        self, served, sessions, kept
+    ):
+        requests: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        codes = _told_while_searching(dispatcher, (SESSION, ["stop"], ""))
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher, session_id=SESSION)
+
+        assert codes == [202]
+        assert requests == []
+        assert reply["steering"] == {**STOPPED, "stopped_before": "search_plan"}
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert sorted(set(reply) & {"plan", "written", "deep_synthesis"}) == []
+        assert reply["answer"].endswith(
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            "Stopped as asked, before the search plan."
+        )
+        assert collected == []
+        assert kept.workflows() == [
+            _recorded(
+                ["search_agent", "document_agent"],
+                [_found("video"), _found("document")],
+            )
+        ]
+        assert await _tell(SESSION, "stop") == 404
+        assert await sessions.list_active_queues() == []
+
+    async def test_a_stop_before_the_answer_keeps_the_plan_and_its_hits(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        asked: list = []
+
+        def lanes(request):
+            asked.append("writer" if _is_writer(request) else "planner")
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return _plan("written", ("serve port", "code"))
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert asked == ["planner"]
+        assert reply["steering"] == {**STOPPED, "stopped_before": "written_answer"}
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert "written" not in reply
+
+    async def test_a_stop_before_the_second_round_keeps_the_first_answer(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        asked: list = []
+
+        def lanes(request):
+            asked.append("writer" if _is_writer(request) else "planner")
+            if not _is_writer(request):
+                return _plan("written")
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return _answer(PORT, missing=MISSING)
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert asked == ["planner", "writer"]
+        assert reply["steering"] == {**STOPPED, "stopped_before": "search_plan"}
+        assert (reply["written"]["status"], reply["written"]["missing"]) == (
+            "written",
+            MISSING,
+        )
+        assert reply["plan"]["searches"] == []
+
+    async def test_what_the_session_asks_for_reaches_the_plan_and_is_listed(
+        self, served, sessions
+    ):
+        requests: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        codes = _told_while_searching(
+            dispatcher,
+            (SESSION, ["constraint"], "only the 2023 notes"),
+            (SESSION, ["constraint"], ""),
+            (SESSION, ["note"], "not steering"),
+            (SESSION, ["interrupt"], "skip the videos"),
+        )
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm):
+                reply = await _dispatched(dispatcher, session_id=SESSION)
+
+        assert codes == [202, 202, 202, 202]
+        assert [_missing_read(request) for request in requests] == [
+            "only the 2023 notes; skip the videos"
+        ]
+        assert reply["steering"] == {
+            "applied": ["only the 2023 notes", "skip the videos"]
+        }
+        assert reply["plan"]["status"] == "planned"
+
+    async def test_what_the_session_asks_for_leads_what_the_answer_is_missing(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        requests: list = []
+        code = {"text": "The code binds port 8090.", "cites": [2]}
+        answers = iter([_answer(PORT, missing=MISSING), _answer(PORT, code)])
+        plans = iter([_plan("written"), _plan("written", ("serve port", "code"))])
+
+        def lanes(request):
+            if not _is_writer(request):
+                return next(plans)
+            if not requests:
+                told = asyncio.run_coroutine_threadsafe(
+                    _tell(SESSION, "constraint", content="prefer the code"), loop
+                )
+                assert told.result(timeout=20) == 202
+            requests.append(request)
+            return next(answers)
+
+        planned: list = []
+        with recorded_completion_lm(lanes, planned) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert [
+            _missing_read(request) for request in planned if not _is_writer(request)
+        ] == ["", f"prefer the code; {MISSING}"]
+        assert reply["steering"] == {"applied": ["prefer the code"]}
+        assert reply["written"]["status"] == "written"
+
+    async def test_a_message_for_one_session_never_reaches_another(
+        self, served, sessions
+    ):
+        """Two requests in two sessions, both at their first search when one
+        session is told what it wants and to stop the other's would-be
+        answer: each plan reads only its own session."""
+        both = asyncio.Barrier(2)
+        dispatcher = served(NOTES_AND_CLIPS)
+        searched = dispatcher._execute_document_search_task
+        codes: list = []
+
+        async def search(query, tenant_id, top_k):
+            await asyncio.wait_for(both.wait(), 20)
+            if query == "question a":
+                codes.append(
+                    await _tell("sess-a", "constraint", content="only for session a")
+                )
+                codes.append(
+                    await _tell(
+                        "sess-a",
+                        "constraint",
+                        content="from another tenant",
+                        tenant="other:tenant",
+                    )
+                )
+            return await searched(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = search
+        requests: list = []
+        with recorded_completion_lm(_plan("list"), requests) as lm:
+            with dspy.context(lm=lm):
+                reply_a, reply_b = await asyncio.gather(
+                    _dispatched(dispatcher, "question a", session_id="sess-a"),
+                    _dispatched(dispatcher, "question b", session_id="sess-b"),
+                )
+
+        assert codes == [202, 404]
+        assert sorted(
+            (
+                request["messages"][-1]["content"]
+                .split("[[ ## request ## ]]\n")[1]
+                .split("\n")[0],
+                _missing_read(request),
+            )
+            for request in requests
+        ) == [("question a", "only for session a"), ("question b", "")]
+        assert reply_a["steering"] == {"applied": ["only for session a"]}
+        assert "steering" not in reply_b
+
+    async def test_a_session_another_tenant_holds_is_left_to_that_tenant(
+        self, served, sessions
+    ):
+        theirs = await sessions.get_or_create_queue(SESSION, "other:tenant")
+        assert await _tell(SESSION, "stop", tenant="other:tenant") == 202
+        requests: list = []
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert collected == [
+            Degradation(
+                "steering_unavailable",
+                f"open session {SESSION}: ValueError: session_id '{SESSION}' "
+                "already registered under tenant 'other:tenant', cannot rebind "
+                f"to tenant '{TENANT}'",
+            )
+        ]
+        assert len(requests) == 1
+        assert reply["plan"]["status"] == "planned"
+        assert "steering" not in reply
+        assert [(told.tags, told.content) for told in await theirs.drain()] == [
+            (("stop",), "")
+        ]
+        assert await theirs.is_closed is False
+
+    @pytest.mark.parametrize("store", ["refuses", "hangs"])
+    async def test_a_session_store_that_is_down_leaves_the_request_unsteered(
+        self, served, monkeypatch, no_session_store, store
+    ):
+        """The session store is a Redis nothing listens for, or one that
+        accepts the connection and never answers."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        if store == "hangs":
+            listener.listen(8)
+        else:
+            listener.close()
+        monkeypatch.setattr(request_steering, "STEERING_CALL_BUDGET_S", 0.5)
+        dispatcher = served(NOTES_AND_CLIPS)
+        dispatcher._config_manager.set_system_config(
+            SystemConfig(redis_url=f"redis://127.0.0.1:{port}/0")
+        )
+        requests: list = []
+        started = time.monotonic()
+        try:
+            with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+                with dspy.context(lm=lm), collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher, session_id=SESSION)
+        finally:
+            listener.close()
+        elapsed = time.monotonic() - started
+
+        assert collected == [
+            Degradation(
+                "steering_unavailable",
+                {
+                    "refuses": (
+                        f"open session {SESSION}: ConnectionError: Error 111 "
+                        f"connecting to 127.0.0.1:{port}. Connect call failed "
+                        f"('127.0.0.1', {port})."
+                    ),
+                    "hangs": f"open session {SESSION}: TimeoutError: ",
+                }[store],
+            )
+        ]
+        assert len(requests) == 1
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert "steering" not in reply
+        assert elapsed < 10
+
+    async def test_a_request_that_fails_ends_its_session(self, served, sessions):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), "video", "document")
+        with pytest.raises(ConnectionError, match="^document index gone$"):
+            await _dispatched(dispatcher, session_id=SESSION)
+
+        assert await _tell(SESSION, "stop") == 404
+        assert await sessions.list_active_queues() == []
+
+    async def test_a_request_with_no_session_registers_none(self, served, sessions):
+        seen: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        searched = dispatcher._execute_document_search_task
+
+        async def search(query, tenant_id, top_k):
+            seen.append(await sessions.list_active_queues())
+            return await searched(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = search
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert seen == [[]]
+        assert "steering" not in reply
+
+    async def test_a_stop_during_deep_synthesis_ends_it_before_its_next_step(
+        self, served, sessions, rlm
+    ):
+        loop = asyncio.get_running_loop()
+
+        def asks_again(query, context):
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return "ASK(document_agent: heap size)"
+
+        rlm.answer = asks_again
+        with collecting_degradations() as collected:
+            reply = await _deep(served(), session_id=SESSION)
+
+        assert len(rlm.calls) == 1
+        assert reply["deep_synthesis"] == {
+            "status": "stopped",
+            "answer": "",
+            "iterations_used": 1,
+            "subagent_calls_made": 1,
+            "llm_calls_used": 1,
+            "was_capped": False,
+            "was_submitted": False,
+            "was_rate_limited": False,
+        }
+        assert reply["steering"] == {**STOPPED, "stopped_before": "deep_synthesis"}
+        assert collected == []
+        assert reply["answer"].endswith("Stopped as asked, before the deep synthesis.")

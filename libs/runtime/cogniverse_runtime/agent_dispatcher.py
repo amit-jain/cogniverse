@@ -75,6 +75,7 @@ from cogniverse_runtime.reply_progress import (
     ReplyProgress,
     answer_setting,
 )
+from cogniverse_runtime.request_steering import RequestSteering, RequestStopped
 from cogniverse_runtime.session_state import (
     ConversationLedger,
     ConversationPersistFailed,
@@ -4862,8 +4863,17 @@ class AgentDispatcher:
         """The reply for a query that gets more than its routed search
         (``_planned_search_reply``), recorded as one workflow when a plan was
         asked for (``record_planned_run``): with the error that failed it,
-        unless the request was cancelled."""
+        unless the request was cancelled.
+
+        A request in a session accepts messages for that session while it
+        runs (``RequestSteering``); what they did is under the reply's
+        ``steering``."""
         ran = PlannedRun(planned=not answer_first)
+        steering = await RequestSteering.open(
+            context.get("session_id"),
+            tenant_id,
+            lambda: self._config_manager.get_system_config().redis_url,
+        )
         try:
             reply = await self._planned_search_reply(
                 result,
@@ -4876,6 +4886,7 @@ class AgentDispatcher:
                 always_written,
                 deep,
                 ran,
+                steering,
             )
         except TaskCancelled:
             raise
@@ -4884,8 +4895,9 @@ class AgentDispatcher:
             raise
         finally:
             await ran.stop_stepping()
+            await steering.close()
         self.record_planned_run(ran, query, tenant_id)
-        return reply
+        return {**reply, **steering.reply()}
 
     @staticmethod
     def record_planned_run(
@@ -4960,6 +4972,7 @@ class AgentDispatcher:
         always_written: bool,
         deep: bool,
         ran: PlannedRun,
+        steering: RequestSteering,
     ) -> Dict[str, Any]:
         """The reply for a query that gets more than its routed search.
 
@@ -4982,7 +4995,14 @@ class AgentDispatcher:
 
         ``progress`` is shown each round's hits before the planner or the
         writer reads them, and the answer as it is written. Every step is
-        noted on ``ran``."""
+        noted on ``ran``.
+
+        ``steering`` is read before each plan, each answer, the report and
+        the deep synthesis, and before each deep synthesis iteration. A
+        session told to stop gets the reply as it stands before the step not
+        taken: the hits fused so far, the answer written from them, the plan
+        made, and the steps that ended. What the session asked for is handed
+        to the next plan ahead of what its answer is missing."""
         from cogniverse_agents.search_plan_agent import (
             SearchPlanAgent,
             SearchPlanDeps,
@@ -5045,6 +5065,8 @@ class AgentDispatcher:
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
             ran.planned = True
             since, made = time.monotonic(), False
+            asked_for = steering.constraints()
+            missing = "; ".join([*asked_for, *([missing] if missing else [])])
             try:
                 sources, agents = await asyncio.to_thread(
                     lambda: (
@@ -5073,10 +5095,13 @@ class AgentDispatcher:
                             )
                         )
                 made = True
+                plans.append(plan)
+                steering.mark_applied(asked_for)
                 return plan
             finally:
                 ran.step(SEARCH_PLAN_AGENT, since, made)
 
+        plans: List[Any] = []
         planned: List[Tuple[Any, Dict[str, Any]]] = []
         refused: List[Any] = []
 
@@ -5140,6 +5165,7 @@ class AgentDispatcher:
 
         async def answered_from(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             """The answer written from ``hits``, both shown as they are ready."""
+            await steering.check("written_answer")
             progress.results(reply_with(hits))
             since = time.monotonic()
             written = await self._cited_answer(
@@ -5152,10 +5178,13 @@ class AgentDispatcher:
         async def composed_from(reply: Dict[str, Any]) -> Dict[str, Any]:
             """``reply`` with deep synthesis's answer, or the report, from
             its hits."""
+            await steering.check("deep_synthesis" if deep else "detailed_report")
             since = time.monotonic()
             if deep:
                 progress.synthesizing()
-                composed = await self._deep_synthesis_from(reply, asked, tenant_id)
+                composed = await self._deep_synthesis_from(
+                    reply, asked, tenant_id, steering
+                )
                 ran.step(
                     DEEP_SYNTHESIS_STEP,
                     since,
@@ -5214,73 +5243,83 @@ class AgentDispatcher:
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
-        if answer_first:
-            wants, was_planned = "written", False
-            hits = await run([], True)
-            written = await answered_from(hits)
-            progress.answered(written)
-            if written.get("missing"):
-                hits, written, was_planned = await rewritten_for_missing(
-                    hits, written, agent.past_outcomes(query, tenant_id)
-                )
-        else:
-            progress.results(final)
-            try:
-                plan = await plan_from(
-                    found_items(
-                        fuse_hits(
-                            [*typed, *wiki_beside],
-                            top_k + WIKI_BESIDE_TOP_K,
-                            citable_only=True,
-                        )
-                    ),
-                    "",
-                    await remembered,
-                )
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                remembered.cancel()
-                await asyncio.gather(remembered, return_exceptions=True)
-                reason = plan_failure_reason(exc)
-                logger.warning(
-                    "Search plan unavailable for tenant %s; replying with the "
-                    "first search: %s",
-                    tenant_id,
-                    reason,
-                )
-                record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
-                final["plan"] = {"status": "unavailable", "reason": reason}
-                if reported or deep:
-                    hits = await run([], True)
-                    progress.results(reply_with(hits))
-                    return await composed_from(reply_with(hits))
-                if always_written:
-                    hits = await run([], True)
-                    written = await answered_from(hits)
-                    progress.answered(written)
-                    return {**reply_with(hits), "written": written}
-                return final
-            finally:
-                if not remembered.done():
-                    remembered.cancel()
-
-            wants = "written" if always_written or reported or deep else plan.wants
-            was_planned = True
-            refused.extend(plan.refused)
-            hits = await run(plan.searches, wants == "written")
-            step_on(hits, plan.steps)
-            if reported or deep:
-                progress.results(reply_with(hits))
-            elif wants == "written":
+        hits: Optional[List[Dict[str, Any]]] = None
+        wants, was_planned = "written", False
+        try:
+            if answer_first:
+                hits = await run([], True)
                 written = await answered_from(hits)
                 progress.answered(written)
                 if written.get("missing"):
-                    hits, written, _ = await rewritten_for_missing(
-                        hits, written, remembered
+                    await steering.check("search_plan")
+                    hits, written, was_planned = await rewritten_for_missing(
+                        hits, written, agent.past_outcomes(query, tenant_id)
                     )
+            else:
+                progress.results(final)
+                await steering.check("search_plan")
+                try:
+                    plan = await plan_from(
+                        found_items(
+                            fuse_hits(
+                                [*typed, *wiki_beside],
+                                top_k + WIKI_BESIDE_TOP_K,
+                                citable_only=True,
+                            )
+                        ),
+                        "",
+                        await remembered,
+                    )
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    remembered.cancel()
+                    await asyncio.gather(remembered, return_exceptions=True)
+                    reason = plan_failure_reason(exc)
+                    logger.warning(
+                        "Search plan unavailable for tenant %s; replying with the "
+                        "first search: %s",
+                        tenant_id,
+                        reason,
+                    )
+                    record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
+                    final["plan"] = {"status": "unavailable", "reason": reason}
+                    if reported or deep:
+                        hits = await run([], True)
+                        progress.results(reply_with(hits))
+                        return await composed_from(reply_with(hits))
+                    if always_written:
+                        hits = await run([], True)
+                        written = await answered_from(hits)
+                        progress.answered(written)
+                        return {**reply_with(hits), "written": written}
+                    return final
+                finally:
+                    if not remembered.done():
+                        remembered.cancel()
 
-        final = reply_with(hits)
+                wants = "written" if always_written or reported or deep else plan.wants
+                was_planned = True
+                refused.extend(plan.refused)
+                hits = await run(plan.searches, wants == "written")
+                step_on(hits, plan.steps)
+                if reported or deep:
+                    progress.results(reply_with(hits))
+                elif wants == "written":
+                    written = await answered_from(hits)
+                    progress.answered(written)
+                    if written.get("missing"):
+                        await steering.check("search_plan")
+                        hits, written, _ = await rewritten_for_missing(
+                            hits, written, remembered
+                        )
+        except RequestStopped:
+            was_planned = bool(plans)
+            if remembered is not None and not remembered.done():
+                remembered.cancel()
+
+        if hits is not None:
+            final = reply_with(hits)
         if written is not None:
             final["written"] = written
         if not was_planned:
@@ -5302,25 +5341,32 @@ class AgentDispatcher:
             ],
             "refused": [search.model_dump() for search in refused],
         }
-        agent.remember_plan(
-            query,
-            tenant_id,
-            [
-                *((source, asked, len(reply["results"])) for source, reply in first),
-                *(
-                    (search.source, search.query, reply["results_count"])
-                    for search, reply in planned
-                    if "degraded" not in reply
-                ),
-            ],
-        )
-        if reported or deep:
-            final = await composed_from(final)
-        if ran.stepping:
-            final["plan"] = {
-                **final["plan"],
-                "steps": [await step for step in ran.stepping.values()],
-            }
+        if steering.stopped_before is None:
+            agent.remember_plan(
+                query,
+                tenant_id,
+                [
+                    *(
+                        (source, asked, len(reply["results"]))
+                        for source, reply in first
+                    ),
+                    *(
+                        (search.source, search.query, reply["results_count"])
+                        for search, reply in planned
+                        if "degraded" not in reply
+                    ),
+                ],
+            )
+            if reported or deep:
+                try:
+                    final = await composed_from(final)
+                except RequestStopped:
+                    pass
+        if steering.stopped_before is not None:
+            await ran.stop_stepping()
+        steps = [await step for step in ran.stepping.values() if not step.cancelled()]
+        if steps:
+            final["plan"] = {**final["plan"], "steps": steps}
         return final
 
     def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
@@ -5465,7 +5511,11 @@ class AgentDispatcher:
         }
 
     async def _deep_synthesis_from(
-        self, reply: Dict[str, Any], query: str, tenant_id: str
+        self,
+        reply: Dict[str, Any],
+        query: str,
+        tenant_id: str,
+        steering: RequestSteering,
     ) -> Dict[str, Any]:
         """``reply`` with what deep synthesis made of its hits under
         ``deep_synthesis``.
@@ -5481,8 +5531,9 @@ class AgentDispatcher:
         that was not submitted is recorded as degraded
         (``DEEP_SYNTHESIS_NOT_SUBMITTED``). When the workflow cannot be built
         or fails, the block is ``{status: unavailable, reason}``, recorded as
-        degraded (``DEEP_SYNTHESIS_UNAVAILABLE``). The hits stand either
-        way."""
+        degraded (``DEEP_SYNTHESIS_UNAVAILABLE``). A run the session stopped
+        (``steering``, read before each iteration) is ``status: stopped``
+        with no answer and is not degraded. The hits stand either way."""
         from cogniverse_agents.deep_synthesis_workflow import (
             build_deep_synthesis_workflow,
         )
@@ -5505,6 +5556,7 @@ class AgentDispatcher:
                 tenant_id=tenant_id,
                 seed_subagents=[],
                 evidence=evidence_lines(reply["results"]),
+                should_stop=lambda: steering.stopped("deep_synthesis"),
             )
         except TaskCancelled:
             raise
@@ -5522,7 +5574,13 @@ class AgentDispatcher:
             }
         submitted = outcome.was_submitted and bool(outcome.answer.strip())
         block: Dict[str, Any] = {
-            "status": "success" if submitted else "failed",
+            "status": (
+                "success"
+                if submitted
+                else "stopped"
+                if outcome.was_stopped
+                else "failed"
+            ),
             "answer": outcome.answer if submitted else "",
             "iterations_used": outcome.iterations_used,
             "subagent_calls_made": outcome.subagent_calls_made,
@@ -5531,7 +5589,7 @@ class AgentDispatcher:
             "was_submitted": outcome.was_submitted,
             "was_rate_limited": outcome.was_rate_limited,
         }
-        if not submitted:
+        if not submitted and not outcome.was_stopped:
             block["message"] = DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE
             record_degradation(
                 DEEP_SYNTHESIS_NOT_SUBMITTED,

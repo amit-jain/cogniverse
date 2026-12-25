@@ -235,7 +235,18 @@ def _format_unsynthesized(deep: Any) -> Optional[str]:
         return None
     if deep.get("status") == "unavailable":
         return f"Deep synthesis: unavailable ({deep.get('reason')})"
+    if deep.get("status") == "stopped":
+        return None
     return f"Deep synthesis: {deep.get('message')}"
+
+
+def _format_steering(steering: Any) -> Optional[str]:
+    """The section a reply adds when its session told the request to stop:
+    the step it did not take."""
+    if not isinstance(steering, Mapping) or "stopped_before" not in steering:
+        return None
+    step = str(steering["stopped_before"]).replace("_", " ")
+    return f"Stopped as asked, before the {step}."
 
 
 def _format_wiki(wiki: Any) -> Optional[str]:
@@ -415,6 +426,7 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         _format_unwritten(result.get("written")),
         _format_unsynthesized(result.get("deep_synthesis")),
         _format_plan_steps(result.get("plan")),
+        _format_steering(result.get("steering")),
         _format_searched_with(result.get("searched_with")),
         _format_wiki(result.get("wiki")),
     )
@@ -489,7 +501,8 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     <message>`` when the deep synthesis asked for gave no answer,
     ``Not answered: <what is missing>`` when the hits answered none of it,
     ``<agent>: <its answer>`` or ``<agent>: unavailable (<reason>)`` for each
-    agent the plan had take a step, ``Partial results:
+    agent the plan had take a step, ``Stopped as asked, before the <step>.``
+    when the session stopped the request, ``Partial results:
     <reason>.`` when the paired source's search did not run, then the reply's
     ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
     ``From the wiki: unavailable (<reason>)``.

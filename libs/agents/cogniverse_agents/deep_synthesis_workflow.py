@@ -80,6 +80,7 @@ class DeepSynthesisResult:
     was_capped: bool = False
     was_submitted: bool = False
     was_rate_limited: bool = False
+    was_stopped: bool = False
     trajectory: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -164,6 +165,7 @@ class DeepSynthesisWorkflow:
         tenant_id: str,
         seed_subagents: List[str],
         evidence: Sequence[str] = (),
+        should_stop: Optional[Callable[[], Awaitable[bool]]] = None,
     ) -> DeepSynthesisResult:
         """Execute a single deep-synthesis invocation under the configured bounds.
 
@@ -176,6 +178,8 @@ class DeepSynthesisWorkflow:
                 in its iteration text.
             evidence: Snippets already found for the query; the RLM reads
                 them before any sub-agent's.
+            should_stop: Asked before each iteration; when it answers true
+                the run ends there with ``was_stopped`` and no answer.
         """
         if not await self._rate.try_acquire(tenant_id):
             logger.warning(
@@ -214,6 +218,16 @@ class DeepSynthesisWorkflow:
 
         # Iteration loop: ask the RLM whether to submit or request more.
         for it in range(1, self._config.max_iterations + 1):
+            if should_stop is not None and await should_stop():
+                trajectory.append({"iter": it, "kind": "stopped"})
+                return DeepSynthesisResult(
+                    answer="",
+                    iterations_used=iterations_used,
+                    subagent_calls_made=subagent_calls_made,
+                    llm_calls_used=llm_calls_used,
+                    was_stopped=True,
+                    trajectory=trajectory,
+                )
             iterations_used = it
 
             if subagent_calls_made + llm_calls_used >= self._config.hard_call_cap:

@@ -64,6 +64,7 @@ cogniverse_runtime/
 ├── config_loader.py                 # Dynamic backend/agent loading
 ├── agent_dispatcher.py              # Dispatch agent invocations + egress allow-list
 ├── reply_progress.py                # Hits and answer sentences shown while a gateway reply is made
+├── request_steering.py              # Session messages read between the steps of a planned request
 ├── harness_turn.py                  # Answer text, request seed, tool-call shape for a turn
 ├── harness_keys.py                  # Hashed harness credentials and revocations
 ├── llm_dependency.py                # HTTP answer for a request that failed on the chat LLM
@@ -1132,6 +1133,13 @@ curl -X POST http://localhost:8000/agents/routing_agent/message \
   }'
 ```
 `agent_name` is accepted for URL symmetry with `/process` but is not used for routing — the registry is keyed by `session_id` alone. Returns 404 when the session isn't active, or when `tenant_id` doesn't match the session's registered tenant (cross-tenant probes can't distinguish "wrong tenant" from "no such session").
+
+A gateway request that plans (`_execute_planned_search`) and carries a `session_id` in its context is such a session from its first search until it replies or fails (`RequestSteering` in `cogniverse_runtime/request_steering.py`). It reads the session's messages before each plan, each written answer, the report, the deep synthesis and each deep synthesis iteration:
+
+- a message tagged `stop` ends the request before that step. The reply keeps `status: "success"` and what was made so far (the fused hits, the answer already written, the plan and the plan steps that ended) and adds `steering: {"exit_reason": "user_stop", "stopped_before": "<step>", "applied": [...]}`, where the step is `search_plan`, `written_answer`, `detailed_report` or `deep_synthesis`; a deep synthesis stopped between iterations is `deep_synthesis.status: "stopped"`. The answer text ends with `Stopped as asked, before the <step>.` A stopped request is not remembered as a plan outcome.
+- the content of a message tagged `constraint` or `interrupt` leads the next plan's `missing` input, joined by `; ` ahead of what the answer lacked, and is listed under `steering.applied` once that plan was made.
+
+A session another tenant holds, or a queue store that fails or does not answer within `STEERING_CALL_BUDGET_S` on open, read or close, leaves the request running unsteered and is recorded as `steering_unavailable`; a store that failed a read is not read again by that request.
 
 **GET /agents/{agent_name}/sessions/{session_id}** - Poll whether a session is active (used by clients and the e2e harness)
 ```bash
