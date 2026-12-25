@@ -182,7 +182,7 @@ A request with `synthesis_depth: "deep"` takes this path whatever its complexity
 | 2 | Multiple modalities | GatewayAgent classified the query as modality `"both"` |
 | 3 | Detailed report requested | `generation_type == "detailed_report"` (the report is written from the hits of the planned search) |
 | 4 | Several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
-| 5 | Fast path off | `enable_fast_path` is False for the tenant; the query goes to `orchestrator_agent` |
+| 5 | The router names a step agent | `step_agent` is set: asked `STEP_AGENT_INSTRUCTION` about the query as typed, the router's base model gives one of the tenant's step agents a probability of at least `STEP_AGENT_FLOOR` and above `none`'s |
 
 Confidence below the threshold does not make a raw-results query complex: it is one search of the best-ranked source with the next-ranked one (`next_source`) beside it.
 

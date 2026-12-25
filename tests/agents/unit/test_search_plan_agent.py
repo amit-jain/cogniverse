@@ -15,10 +15,8 @@ from dspy.utils.exceptions import AdapterParseError, LMTransportError
 from cogniverse_agents.search_plan_agent import (
     FOUND_ITEM_TEXT_CHARS,
     MAX_PLANNED_SEARCHES,
-    MAX_PLANNED_STEPS,
     PAST_OUTCOMES_CHARS,
     SEARCH_PLAN_SPAN,
-    STEPS_INSTRUCTION,
     FoundItem,
     PlannedSearch,
     SearchPlanAgent,
@@ -28,7 +26,6 @@ from cogniverse_agents.search_plan_agent import (
     collection_lines,
     found_lines,
     kept_searches,
-    kept_steps,
     learned_plan_statement,
 )
 from cogniverse_foundation.telemetry.span_contract import OP_SEARCH_PLAN
@@ -198,11 +195,9 @@ class TestThePlan:
             "sources": SOURCES,
             "past_outcomes": "1. SUCCESS - a snow comparison searched video twice",
             "missing": "",
-            "agents": [],
             "wants": "written",
             "searches": [{"query": "snow plough clearing a road", "source": "video"}],
             "refused": [{"query": "sirens", "source": "audio"}],
-            "steps": [],
         }
 
     async def test_a_plan_with_no_further_search_is_an_empty_list(self):
@@ -464,140 +459,3 @@ class TestTheLearnedPlanStatement:
             f"LEARNED PLAN - Requests like 'list the snow clips' searched video: "
             f"{outcome}."
         )
-
-
-STEP_AGENTS = {
-    "text_analysis_agent": "Analyses a given text for sentiment and category.",
-    "coding_agent": "Plans and writes code.",
-    "deep_research_agent": "Answers open research questions in several rounds.",
-}
-
-
-def _stepped(wants: str, searches: list, steps: list) -> str:
-    return json.dumps(
-        {
-            "wants": wants,
-            "searches": [{"query": q, "source": s} for q, s in searches],
-            "steps": steps,
-        }
-    )
-
-
-class TestPlannedSteps:
-    async def test_the_planner_reads_the_agents_and_can_name_only_them(self):
-        requests: list = []
-        answer = _stepped(
-            "written",
-            [("snow plough clearing a road", "video")],
-            ["coding_agent", "text_analysis_agent", "coding_agent"],
-        )
-        telemetry = RecordingTelemetryManager()
-        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
-            out = await _agent(telemetry).process(_input(agents=STEP_AGENTS))
-
-        assert out == SearchPlanOutput(
-            wants="written",
-            searches=[_search("snow plough clearing a road", "video")],
-            steps=["coding_agent", "text_analysis_agent"],
-        )
-        [request] = requests
-        system, user = request["messages"]
-        assert system["content"].count(STEPS_INSTRUCTION.strip()) == 1
-        assert user["content"] == (
-            f"[[ ## request ## ]]\n{QUERY}\n\n"
-            f"[[ ## found ## ]]\n{FOUND_TEXT}\n\n"
-            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
-            "[[ ## past_outcomes ## ]]\n"
-            "1. SUCCESS - a snow comparison searched video twice\n\n"
-            "[[ ## missing ## ]]\n\n\n"
-            "[[ ## agents ## ]]\n"
-            "text_analysis_agent = Analyses a given text for sentiment and "
-            "category.\n"
-            "coding_agent = Plans and writes code.\n"
-            "deep_research_agent = Answers open research questions in several "
-            "rounds.\n\n"
-            "Respond with a JSON object in the following order of fields: "
-            "`wants` (must be formatted as a valid Python Literal['list', "
-            "'written']), then `searches` (must be formatted as a valid Python "
-            "list[PlannedSearch]), then `steps` (must be formatted as a valid "
-            "Python list[Literal['text_analysis_agent', 'coding_agent', "
-            "'deep_research_agent']])."
-        )
-        schema = request["response_format"]["json_schema"]["schema"]
-        assert schema["required"] == ["wants", "searches", "steps"]
-        assert schema["properties"]["steps"] == {
-            "items": {
-                "enum": ["text_analysis_agent", "coding_agent", "deep_research_agent"],
-                "type": "string",
-            },
-            "title": "Steps",
-            "type": "array",
-        }
-        recorded = json.loads(telemetry.spans[1].attributes["output.value"])
-        assert (recorded["agents"], recorded["steps"]) == (
-            ["text_analysis_agent", "coding_agent", "deep_research_agent"],
-            ["coding_agent", "text_analysis_agent"],
-        )
-
-    def test_a_plan_runs_each_named_agent_once_up_to_the_limit(self):
-        assert MAX_PLANNED_STEPS == 2
-        assert kept_steps(
-            ["coding_agent", "coding_agent", "text_analysis_agent", "b", "a"],
-            ["a", "b", "coding_agent", "text_analysis_agent"],
-        ) == ["coding_agent", "text_analysis_agent"]
-        assert kept_steps(["a", "gateway_agent"], ["a"]) == ["a"]
-        assert kept_steps([], ["a"]) == []
-
-    async def test_a_step_for_an_agent_that_was_not_offered_fails_the_plan(self):
-        answer = _stepped("list", [], ["gateway_agent"])
-        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
-            with pytest.raises(AdapterParseError) as raised:
-                await _agent().process(_input(agents=STEP_AGENTS))
-
-        assert str(raised.value).split("\n")[2] == (
-            "  Input should be 'text_analysis_agent', 'coding_agent' or "
-            "'deep_research_agent' [type=literal_error, "
-            "input_value='gateway_agent', input_type=str]"
-        )
-
-    async def test_concurrent_plans_are_each_bound_to_their_own_tenants_agents(
-        self,
-    ):
-        """Six requests of tenants with different agents, all at the LM
-        together: each request's schema names only its tenant's agents, and
-        each plan keeps the step it named."""
-        count = 6
-        barrier = asyncio.Barrier(count)
-        loop = asyncio.get_running_loop()
-
-        def offered(n: int) -> dict:
-            return {f"agent_{n % 3}": f"does thing {n % 3}", "shared_agent": "helps"}
-
-        def answer(request):
-            asyncio.run_coroutine_threadsafe(barrier.wait(), loop).result(timeout=20)
-            number = int(
-                request["messages"][1]["content"]
-                .split("[[ ## request ## ]]\nrequest ")[1]
-                .split("\n")[0]
-            )
-            schema = request["response_format"]["json_schema"]["schema"]
-            assert schema["properties"]["steps"]["items"]["enum"] == list(
-                offered(number)
-            )
-            return _stepped("list", [], [f"agent_{number % 3}"])
-
-        agent = _agent()
-        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
-            outs = await asyncio.gather(
-                *(
-                    agent.process(
-                        _input(query=f"request {n}", searched=[], agents=offered(n))
-                    )
-                    for n in range(count)
-                )
-            )
-
-        assert outs == [
-            SearchPlanOutput(wants="list", steps=[f"agent_{n % 3}"])
-            for n in range(count)
-        ]

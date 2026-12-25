@@ -2240,26 +2240,18 @@ def _stepping(dispatcher, analysed, timeout: int = 30):
     return dispatcher
 
 
-def _stepped_plan(wants: str, searches: list, steps: list) -> str:
-    return json.dumps(
-        {
-            "wants": wants,
-            "searches": [{"query": query, "source": src} for query, src in searches],
-            "steps": steps,
-        }
-    )
+def _asking_for(agent: str) -> dict:
+    """The router's decision for a request it judged to ask for ``agent``'s
+    work beside its notes and clips."""
+    return {
+        **NOTES_AND_CLIPS,
+        "step_decision": "agent",
+        "step_agent": agent,
+        "step_agent_probability": 0.97,
+    }
 
 
-def _agents_read(request: dict) -> str:
-    """The agents a planner call was told can take a step."""
-    return (
-        request["messages"][-1]["content"]
-        .split("[[ ## agents ## ]]\n")[1]
-        .split("\n\n")[0]
-    )
-
-
-class TestAPlanHasAnAgentTakeAStep:
+class TestTheRouterHasAnAgentTakeAStep:
     async def test_the_agent_runs_on_the_fused_hits_and_its_reply_is_under_the_plan(
         self, served, kept
     ):
@@ -2270,21 +2262,17 @@ class TestAPlanHasAnAgentTakeAStep:
             return dict(ANALYSIS)
 
         requests: list = []
-        dispatcher = _stepping(served(NOTES_AND_CLIPS), analysed)
-        plan = _stepped_plan("list", [("serve port", "code")], [ANALYSER, ANALYSER])
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+        plan = _plan("list", ("serve port", "code"))
         with recorded_completion_lm(plan, requests) as lm, dspy.context(lm=lm):
             with collecting_degradations() as collected:
                 reply = await _dispatched(dispatcher, session_id="sess-7")
 
         [planned] = requests
-        assert _agents_read(planned) == (
-            f"{ANALYSER} = {DESCRIBED[ANALYSER]['description']}"
-        )
-        schema = planned["response_format"]["json_schema"]["schema"]
-        assert schema["properties"]["steps"]["items"] == {
-            "const": ANALYSER,
-            "type": "string",
-        }
+        assert "[[ ## agents ## ]]" not in planned["messages"][-1]["content"]
+        assert sorted(
+            planned["response_format"]["json_schema"]["schema"]["properties"]
+        ) == ["searches", "wants"]
 
         hits = reply["results"]
         assert [hit["document_id"] for hit in hits] == [
@@ -2378,8 +2366,8 @@ class TestAPlanHasAnAgentTakeAStep:
                 raise failure
             return failure
 
-        dispatcher = _stepping(served(NOTES_AND_CLIPS), analysed, timeout=1)
-        plan = _stepped_plan("list", [], [ANALYSER])
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=1)
+        plan = _plan("list")
         with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
             with collecting_degradations() as collected:
                 reply = await _dispatched(dispatcher)
@@ -2412,7 +2400,7 @@ class TestAPlanHasAnAgentTakeAStep:
             )
         ]
 
-    async def test_only_agents_a_step_can_run_are_offered_and_none_need_be_named(
+    async def test_only_agents_a_step_can_run_are_named_to_the_router_and_none_need_run(
         self, served, monkeypatch, tmp_path
     ):
         """Registered beside the analyser and the coder: the gateway and the
@@ -2445,16 +2433,14 @@ class TestAPlanHasAnAgentTakeAStep:
             "Explains, from recorded provenance"
         )
 
-        requests: list = []
-        plan = _stepped_plan("list", [], [])
-        with recorded_completion_lm(plan, requests) as lm, dspy.context(lm=lm):
+        assert dispatcher._plan_step_agents(TENANT) == {
+            CODER: DESCRIBED[CODER]["description"],
+            ANALYSER: DESCRIBED[ANALYSER]["description"],
+        }
+
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
             reply = await _dispatched(dispatcher)
 
-        [planned] = requests
-        assert _agents_read(planned) == (
-            f"{CODER} = {DESCRIBED[CODER]['description']}\n"
-            f"{ANALYSER} = {DESCRIBED[ANALYSER]['description']}"
-        )
         assert reply["plan"] == {
             "status": "planned",
             "wants": "list",
@@ -2474,11 +2460,11 @@ class TestAPlanHasAnAgentTakeAStep:
 
         def lanes(request):
             if not _is_writer(request):
-                return _stepped_plan("written", [], [ANALYSER])
+                return _plan("written")
             asyncio.run_coroutine_threadsafe(both.wait(), loop).result(timeout=20)
             return _answer(PORT)
 
-        dispatcher = _stepping(served(NOTES_AND_CLIPS), analysed)
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
         with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
             reply = await _dispatched(dispatcher)
 
@@ -2496,8 +2482,8 @@ class TestAPlanHasAnAgentTakeAStep:
             assert {hit["tenant"] for hit in context["search_results"]} == {query}
             return {**ANALYSIS, "result": {"result": f"analysed {query}"}}
 
-        dispatcher = _stepping(served(NOTES_AND_CLIPS), analysed)
-        plan = _stepped_plan("list", [], [ANALYSER])
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+        plan = _plan("list")
         with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
             replies = await asyncio.gather(
                 *(_dispatched(dispatcher, f"question {n}") for n in range(count))
@@ -2520,10 +2506,10 @@ class TestAPlanHasAnAgentTakeAStep:
 
         def lanes(request):
             if not _is_writer(request):
-                return _stepped_plan("written", [], [ANALYSER])
+                return _plan("written")
             raise ConnectionError("unused")
 
-        dispatcher = _stepping(served(NOTES_AND_CLIPS), analysed)
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
 
         async def writer_fails(*args, **kwargs):
             await asyncio.wait_for(started.wait(), 20)
@@ -2621,7 +2607,7 @@ class TestLargeHitsAreReadThroughRlm:
         self, served, cutoff, fraction, request_context, named
     ):
         cutoff(fraction)
-        dispatcher = served(NOTES_AND_CLIPS)
+        dispatcher = served(_asking_for(CODER))
         dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
         handed: list = []
 
@@ -2630,7 +2616,7 @@ class TestLargeHitsAreReadThroughRlm:
             return {"status": "success", "agent": CODER, "message": "done"}
 
         dispatcher._execute_coding_task = coded
-        plan = _stepped_plan("list", [], [CODER])
+        plan = _plan("list")
         with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
             await _dispatched(dispatcher, **request_context)
 

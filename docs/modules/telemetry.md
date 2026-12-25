@@ -81,12 +81,13 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `entity_extraction_failed` | `GatewayAgent` | GLiNER could not predict; the source was chosen by keyword |
   | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source and the generation type |
   | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source and the generation type |
+  | `step_decision_unavailable` | `GatewayAgent._ask_step_agent` | the router could not be asked which agent takes a step; none takes one |
   | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
   | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
   | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
   | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned; the first search's reply stands |
-  | `planned_step_unavailable` | `AgentDispatcher._planned_step` | an agent a plan had take a step failed, answered with an error or overran its timeout; the hits and the answer stand; the detail is the agent and why |
+  | `planned_step_unavailable` | `AgentDispatcher._planned_step` | the agent the router named for a step failed, answered with an error or overran its timeout; the hits and the answer stand; the detail is the agent and why |
   | `steering_unavailable` | `RequestSteering` | the session's message queue could not be opened, read or closed (a session another tenant holds, a store that is down or does not answer in time); the request runs unsteered; the detail is the call, the session and the error |
   | `written_answer_unavailable` | `AgentDispatcher._cited_answer` | the answer could not be written; the hits stand |
   | `deep_synthesis_unavailable`, `deep_synthesis_not_submitted` | `AgentDispatcher._deep_synthesis_from` | deep synthesis could not run, or ended without a submitted answer (capped, stalled or over the tenant's hourly limit); the hits stand |

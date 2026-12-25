@@ -70,6 +70,20 @@ FORM_CRITERIA: dict[RouterForm, str] = {
     "neither": "Neither: asks a question, or describes items to find",
 }
 
+# Asked of the router's base model about the query as typed. The labels are
+# the tenant's step agents, each with what its configuration says it does,
+# and ``STEP_AGENT_NONE``.
+STEP_AGENT_INSTRUCTION = (
+    "Beyond finding items and answering from them, which agent's work does "
+    "this request ask for?"
+)
+STEP_AGENT_NONE = "none"
+STEP_AGENT_NONE_CRITERION = (
+    "None: find items, or answer, explain, compare or summarise from what is found"
+)
+# The least probability at which the router names an agent for a step.
+STEP_AGENT_FLOOR = 0.8
+
 AnswerSupport = Literal["supported", "unsupported"]
 
 # Asked of a sentence of a written answer with a source it cites, as

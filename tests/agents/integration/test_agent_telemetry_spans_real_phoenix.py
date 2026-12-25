@@ -479,7 +479,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "_classify_generation_type",
                 return_value=("raw_results", 0.88),
             ),
-            patch.object(agent, "_is_complex", return_value=False),
+            patch.object(agent, "_plan_reasons", return_value=[]),
         ):
             result = await agent.process(
                 GatewayInput(
@@ -510,6 +510,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "form_decision": None,
             "form_report_probability": None,
             "form_summary_probability": None,
+            "step_decision": None,
+            "step_agent": None,
+            "step_agent_probability": None,
             "next_source": None,
         }
 
@@ -598,6 +601,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "form_decision": None,
                 "form_report_probability": None,
                 "form_summary_probability": None,
+                "step_decision": None,
+                "step_agent": None,
+                "step_agent_probability": None,
             },
             "operation": OP_ROUTING,
             "modality": None,

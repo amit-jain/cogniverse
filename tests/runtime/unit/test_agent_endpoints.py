@@ -321,6 +321,8 @@ class TestGatewayOrchestrationHandoff:
             "steps_decision": "one",
             "wants_decision": None,
             "form_decision": "neither",
+            "step_decision": None,
+            "step_agent": None,
         }
         assert result["gateway"]["confidence"] == 0.9
         # Assert on the SHAPE the dispatcher must build, not on the literal
@@ -440,6 +442,8 @@ class TestGatewayOrchestrationHandoff:
             "steps_decision": None,
             "wants_decision": None,
             "form_decision": None,
+            "step_decision": None,
+            "step_agent": None,
         }
         assert result["results_count"] == 3
         assert result["results"] == downstream_answer["results"]

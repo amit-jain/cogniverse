@@ -1366,7 +1366,9 @@ class AgentDispatcher:
         adapter (its base model for either when none is active) and, with
         the calibrated
         ``gateway_router`` adapter (the tenant's, else ``__system__``'s),
-        chooses the source. The router is off when the tenant turned it off
+        chooses the source. Its base model names which of the tenant's step
+        agents (``_plan_step_agents``), if any, a query asks for. The router
+        is off when the tenant turned it off
         or the deployment runs no gliclass service. It does not choose the
         source of a tenant with one source or when neither tenant has a
         calibrated adapter; GLiNER then decides among the tenant's sources.
@@ -1404,6 +1406,7 @@ class AgentDispatcher:
             None,
             _adapter_ref(steps) if steps else None,
             _adapter_ref(wants) if wants else None,
+            self._plan_step_agents(tenant_id),
         )
         if len(labels) == 1:
             return unrouted
@@ -1428,6 +1431,7 @@ class AgentDispatcher:
             thresholds["top2_floor"],
             unrouted.steps_adapter,
             unrouted.wants_adapter,
+            unrouted.step_agents,
         )
 
     def _refresh_router(self, agent: Any) -> None:
@@ -4447,6 +4451,8 @@ class AgentDispatcher:
             "steps_decision": result.steps_decision,
             "wants_decision": result.wants_decision,
             "form_decision": result.form_decision,
+            "step_decision": result.step_decision,
+            "step_agent": result.step_agent,
         }
 
         # Output rails on the final user-facing response (front-door exit).
@@ -4851,12 +4857,7 @@ class AgentDispatcher:
             asked_for = steering.constraints()
             missing = "; ".join([*asked_for, *([missing] if missing else [])])
             try:
-                sources, agents = await asyncio.to_thread(
-                    lambda: (
-                        self._served_sources(tenant_id),
-                        self._plan_step_agents(tenant_id),
-                    )
-                )
+                sources = await asyncio.to_thread(self._served_sources, tenant_id)
                 agent.set_dispatched_artefact(
                     await self._request_overlay(
                         SEARCH_PLAN_AGENT, tenant_id, request_seed
@@ -4873,7 +4874,6 @@ class AgentDispatcher:
                                 searched=list(searched),
                                 past_outcomes=outcomes,
                                 missing=missing,
-                                agents=agents,
                                 budget_s=SEARCH_PLAN_BUDGET_S,
                             )
                         )
@@ -4926,13 +4926,13 @@ class AgentDispatcher:
                 citable_only=written,
             )
 
-        def step_on(hits: List[Dict[str, Any]], agents: List[str]) -> None:
-            """Start each of a plan's ``agents`` on ``hits``, once a request."""
-            for name in agents:
-                if name not in ran.stepping:
-                    ran.stepping[name] = asyncio.create_task(
-                        self._planned_step(name, asked, hits, tenant_id, context, ran)
-                    )
+        def step_on(hits: List[Dict[str, Any]]) -> None:
+            """Start the agent the router named for a step on ``hits``."""
+            name = result.step_agent
+            if name is not None:
+                ran.stepping[name] = asyncio.create_task(
+                    self._planned_step(name, asked, hits, tenant_id, context, ran)
+                )
 
         def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             return {
@@ -5011,7 +5011,6 @@ class AgentDispatcher:
             refused.extend(again.refused)
             if again.searches:
                 more = await run(again.searches, True)
-                step_on(more, again.steps)
                 rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
                     rewritten["status"] == written["status"] == "unanswered"
@@ -5022,7 +5021,6 @@ class AgentDispatcher:
                         "reason", "the further searches gave no better answer"
                     )
                 )
-            step_on(hits, again.steps)
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
@@ -5085,7 +5083,7 @@ class AgentDispatcher:
                 was_planned = True
                 refused.extend(plan.refused)
                 hits = await run(plan.searches, wants == "written")
-                step_on(hits, plan.steps)
+                step_on(hits)
                 if reported or deep:
                     progress.results(reply_with(hits))
                 elif wants == "written":
@@ -5153,8 +5151,9 @@ class AgentDispatcher:
         return final
 
     def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
-        """The agents a plan for ``tenant_id`` may have take a step on the
-        found items, each with what the tenant's configuration says it does.
+        """The agents the router may name to take a step on what a planned
+        request of ``tenant_id`` finds, each with what the tenant's
+        configuration says it does.
 
         A registered agent is one of them when the configuration describes
         it and does not disable it, the router does not route to it itself

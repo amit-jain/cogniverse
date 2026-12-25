@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Callable,
@@ -42,6 +42,10 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
     ROUTER_SOURCES,
+    STEP_AGENT_FLOOR,
+    STEP_AGENT_INSTRUCTION,
+    STEP_AGENT_NONE,
+    STEP_AGENT_NONE_CRITERION,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
     WANTS_CRITERIA,
@@ -66,6 +70,8 @@ logger = logging.getLogger(__name__)
 ENTITY_EXTRACTION_FAILED = "entity_extraction_failed"
 ROUTER_UNAVAILABLE = "router_unavailable"
 ROUTER_ADAPTER_UNAVAILABLE = "router_adapter_unavailable"
+# The router could not be asked which agent takes a step; none takes one.
+STEP_DECISION_UNAVAILABLE = "step_decision_unavailable"
 
 # ---------------------------------------------------------------------------
 # GLiNER label mappings
@@ -182,7 +188,9 @@ class RouterBinding:
     ``(id, uri)`` with the thresholds calibrated with it (None when the
     router does not choose the tenant's source), and the adapters ``(id,
     uri)`` for the one-search or several-steps question and for the
-    answer-or-items question (None: the router's base model answers it)."""
+    answer-or-items question (None: the router's base model answers it).
+    ``step_agents`` are the agents the router may name to take a step on the
+    found items, each with what the tenant's configuration says it does."""
 
     client: Any
     labels: Mapping[str, str]
@@ -191,6 +199,7 @@ class RouterBinding:
     top2_floor: Optional[float]
     steps_adapter: Optional[Tuple[str, str]]
     wants_adapter: Optional[Tuple[str, str]]
+    step_agents: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -270,6 +279,37 @@ def decide_form(probabilities: Mapping[str, float]) -> FormDecisionName:
     if probabilities["summary"] >= FORM_FLOOR:
         return "summary"
     return "neither"
+
+
+StepAgentDecisionName = Literal["agent", "none", "router_off", "router_unavailable"]
+
+
+@dataclass(frozen=True)
+class StepAgentDecision:
+    """Which agent, if any, takes a step on what a query's searches find;
+    ``agent`` is named only by an ``agent`` decision, and ``probability`` is
+    the likeliest agent's, None when the router was not asked or did not
+    answer."""
+
+    decision: StepAgentDecisionName
+    agent: Optional[str] = None
+    probability: Optional[float] = None
+
+
+def decide_step_agent(
+    probabilities: Mapping[str, float], floor: float = STEP_AGENT_FLOOR
+) -> StepAgentDecision:
+    """The step decision for the router's ``probabilities`` over a tenant's
+    step agents and ``STEP_AGENT_NONE``: the likeliest agent when its
+    probability is at least ``floor`` and above none's, else none."""
+    agent = max(
+        (label for label in probabilities if label != STEP_AGENT_NONE),
+        key=probabilities.__getitem__,
+    )
+    probability = probabilities[agent]
+    if probability >= floor and probability > probabilities[STEP_AGENT_NONE]:
+        return StepAgentDecision("agent", agent, probability)
+    return StepAgentDecision("none", None, probability)
 
 
 def decide_source(
@@ -520,6 +560,20 @@ class GatewayOutput(AgentOutput):
         None,
         description="The router's probability that the query asks for a summary",
     )
+    step_decision: Optional[StepAgentDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router named an agent to take a step on the found "
+            "items; None when the tenant serves no source"
+        ),
+    )
+    step_agent: Optional[str] = Field(
+        None, description="The agent the router named to take a step"
+    )
+    step_agent_probability: Optional[float] = Field(
+        None,
+        description="The router's probability for the likeliest step agent",
+    )
 
 
 class GatewayDeps(AgentDeps):
@@ -587,6 +641,11 @@ def _validate_threshold(value: Any) -> Optional[float]:
 async def _no_router_decisions() -> Tuple[None, None, None, None]:
     """The router's decisions for a gateway built without a router."""
     return None, None, None, None
+
+
+async def _no_step_decision() -> None:
+    """The router's step decision for a gateway built without a router."""
+    return None
 
 
 class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
@@ -715,6 +774,30 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             ),
             FormDecision(decide_form(form), form["report"], form["summary"]),
         )
+
+    def _ask_step_agent(self, binding: RouterBinding, query: str) -> StepAgentDecision:
+        """Which of the tenant's step agents, if any, ``query`` asks for.
+        Blocking: one HTTP call asking the router's base model about the
+        query as typed. No call when the router is off or the tenant has no
+        step agent. A call that fails names no agent and is recorded as
+        degraded (``STEP_DECISION_UNAVAILABLE``)."""
+        if binding.client is None:
+            return StepAgentDecision("router_off")
+        if not binding.step_agents:
+            return StepAgentDecision("none")
+        question = GliclassQuestion(
+            STEP_AGENT_INSTRUCTION,
+            {**binding.step_agents, STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION},
+        )
+        try:
+            ((probabilities,),) = binding.client.classify_questions([query], [question])
+        except Exception as exc:
+            logger.error("Router unavailable; no agent takes a step: %s", exc)
+            record_degradation(
+                STEP_DECISION_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
+            )
+            return StepAgentDecision("router_unavailable")
+        return decide_step_agent(probabilities)
 
     def _load_artifact(self) -> None:
         """Load optimized thresholds from artifact store (if available).
@@ -984,6 +1067,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         confidence: float,
         several_steps: bool,
         fast_path_threshold: Optional[float] = None,
+        step_agent: Optional[str] = None,
     ) -> bool:
         """Whether a query is searched as typed first and its further searches
         planned from what that finds: it gives a reason to
@@ -995,6 +1079,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 confidence,
                 several_steps,
                 fast_path_threshold,
+                step_agent,
             )
         )
 
@@ -1005,11 +1090,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         confidence: float,
         several_steps: bool,
         fast_path_threshold: Optional[float] = None,
+        step_agent: Optional[str] = None,
     ) -> List[str]:
         """Why one search does not serve a query: several media named
         (``modality == "both"``), a detailed report asked for, a summary asked
         for with ``confidence`` below the fast-path threshold, several steps
-        judged by the router. A low confidence alone is no reason: the hits
+        judged by the router, ``step_agent`` named by the router to take a
+        step. A low confidence alone is no reason: the hits
         are then searched for in the next-ranked source too.
 
         ``fast_path_threshold`` is the value from the request's threshold
@@ -1032,6 +1119,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
         if several_steps:
             reasons.append("the router judged it to need several steps")
+        if step_agent is not None:
+            reasons.append(f"the router judged it to ask for {step_agent}'s work")
         return reasons
 
     # ------------------------------------------------------------------
@@ -1103,6 +1192,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         steps: Optional[StepsDecision] = None,
         wants: Optional[WantsDecision] = None,
         form: Optional[FormDecision] = None,
+        step: Optional[StepAgentDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -1164,6 +1254,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "form_decision": form.decision if form else None,
                         "form_report_probability": form.report if form else None,
                         "form_summary_probability": form.summary if form else None,
+                        "step_decision": step.decision if step else None,
+                        "step_agent": step.agent if step else None,
+                        "step_agent_probability": (step.probability if step else None),
                     },
                     operation=OP_ROUTING,
                 )
@@ -1193,13 +1286,18 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         (
             (entities, entity_extraction_failed),
             (routed, steps, wants, form),
+            step,
         ) = await asyncio.gather(
             asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
             asyncio.to_thread(self._ask_router, router, input.query)
             if router is not None
             else _no_router_decisions(),
+            asyncio.to_thread(self._ask_step_agent, router, input.query)
+            if router is not None
+            else _no_step_decision(),
         )
         several_steps = steps is not None and steps.decision == "several"
+        step_agent = step.agent if step is not None else None
         if routed is not None and routed.modality is not None:
             modality, modality_confidence = routed.modality, routed.confidence
             detected_modalities = list(routed.detected)
@@ -1232,11 +1330,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 router.labels if router is not None else (),
             )
 
-        if self._is_planned_search(*decided_on, thresholds.fast_path_confidence):
+        reasons = self._plan_reasons(
+            *decided_on, thresholds.fast_path_confidence, step_agent
+        )
+        if reasons:
             complexity = "complex"
             routed_to = SEARCH_PLAN_AGENT
             searched = detected_modalities if modality == "both" else [modality]
-            reasons = self._plan_reasons(*decided_on, thresholds.fast_path_confidence)
             reasoning = (
                 f"Searched in {' and '.join(searched)} first, then planned from "
                 f"what it finds: {'; '.join(reasons)}"
@@ -1284,6 +1384,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             steps=steps,
             wants=wants,
             form=form,
+            step=step,
         )
 
         return GatewayOutput(
@@ -1308,4 +1409,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             form_decision=form.decision if form is not None else None,
             form_report_probability=form.report if form is not None else None,
             form_summary_probability=form.summary if form is not None else None,
+            step_decision=step.decision if step is not None else None,
+            step_agent=step_agent,
+            step_agent_probability=step.probability if step is not None else None,
         )
