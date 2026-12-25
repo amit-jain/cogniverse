@@ -182,6 +182,7 @@ class TestTheWriterReadsAndAnswers:
         assert schema["$defs"]["CitedSentence"]["required"] == ["text", "cites"]
         assert schema["$defs"]["CitedSentence"]["properties"]["cites"] == {
             "items": {"type": "integer"},
+            "minItems": 1,
             "title": "Cites",
             "type": "array",
         }

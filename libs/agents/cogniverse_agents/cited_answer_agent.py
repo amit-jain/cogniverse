@@ -53,10 +53,13 @@ def past_budget_reason(budget_s: float) -> str:
 
 
 class CitedSentence(BaseModel):
-    """One sentence of an answer and the numbers of the items it rests on."""
+    """One sentence of an answer and the numbers of the items it rests on.
+
+    The schema the engine writes under asks for at least one number; a
+    sentence read back from a record may still hold none."""
 
     text: str
-    cites: List[int]
+    cites: List[int] = Field(json_schema_extra={"minItems": 1})
 
 
 class UncitedAnswerError(ValueError):
@@ -93,7 +96,7 @@ class CitedAnswerSignature(dspy.Signature):
 
 class CitedAnswerModule(dspy.Module):
     """One LM call under ``StructuredJSONAdapter``, so the engine can only
-    answer with sentences that each carry a list of item numbers."""
+    answer with sentences that each carry at least one item number."""
 
     def __init__(self) -> None:
         super().__init__()
