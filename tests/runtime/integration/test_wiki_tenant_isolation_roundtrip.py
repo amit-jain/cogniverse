@@ -278,7 +278,7 @@ class TestARunNeverRetrievesItsOwnPages:
         import asyncio
         import uuid
 
-        from cogniverse_agents.orchestrator_agent import step_context
+        from cogniverse_runtime.agent_dispatcher import step_context
 
         _, managers = per_tenant_wiki_app
         tenant = f"wikirun{uuid.uuid4().hex[:8]}:t1"

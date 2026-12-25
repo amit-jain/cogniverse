@@ -527,7 +527,7 @@ class TestAnOrchestratedRunIsFiledOnce:
     ):
         """The context is the one the orchestrator sends with every step, over
         the route its steps are posted to."""
-        from cogniverse_agents.orchestrator_agent import step_context
+        from cogniverse_runtime.agent_dispatcher import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = self._report_dispatcher(monkeypatch, support_service)
@@ -687,7 +687,7 @@ class TestAnOrchestratedRunIsFiledOnce:
         """Eight step dispatches and the run that owns them finish together,
         each carrying the same written answer: the wiki holds the run's
         session and no step's, and only the run's answer is checked."""
-        from cogniverse_agents.orchestrator_agent import step_context
+        from cogniverse_runtime.agent_dispatcher import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()

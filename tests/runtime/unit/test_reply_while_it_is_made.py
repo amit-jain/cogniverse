@@ -23,18 +23,19 @@ from a2a.server.agent_execution import RequestContext
 from a2a.types import Message, MessageSendParams, TaskState, TextPart
 from fastapi import FastAPI
 
-from cogniverse_agents import deep_synthesis_workflow
+from cogniverse_agents import _rlm_promotion, deep_synthesis_workflow
+from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import CitedAnswerAgent, CitedAnswerDeps
+from cogniverse_agents.coding_agent import CodingInput
+from cogniverse_agents.deep_research_agent import DeepResearchInput
 from cogniverse_agents.deep_synthesis_workflow import SUBMIT_TOKEN
+from cogniverse_agents.detailed_report_agent import DetailedReportInput
 from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_agents.inference.rlm_inference import RLMResult
-from cogniverse_agents.orchestrator_agent import (
-    ORCHESTRATION_STEP_CONTEXT_KEY,
-    step_context,
-)
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.agents.rails import RailsConfig
+from cogniverse_core.agents.rlm_options import RLMOptions
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.events import TaskCancelled
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -56,7 +57,12 @@ from cogniverse_foundation.telemetry.span_contract import (
 )
 from cogniverse_runtime import agent_dispatcher
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
-from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.agent_dispatcher import (
+    ORCHESTRATION_STEP_CONTEXT_KEY,
+    AgentDispatcher,
+    step_context,
+    typed_input_from_context,
+)
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_runtime.routers import ag_ui, openai_compat
 from cogniverse_runtime.routers import agents as agents_router
@@ -2544,3 +2550,133 @@ class TestAPlanHasAnAgentTakeAStep:
             for task in asyncio.all_tasks()
             if task is not asyncio.current_task() and not task.done()
         ] == []
+
+
+RLM_PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
+
+
+class TestLargeHitsAreReadThroughRlm:
+    """The hits of the harness are a few hundred characters: under the
+    shipped cutoff of 37,500, over one of 250."""
+
+    @pytest.fixture
+    def cutoff(self, monkeypatch):
+        def set_to(fraction: float) -> None:
+            monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", True)
+            monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", fraction)
+
+        return set_to
+
+    @staticmethod
+    def _reporting(dispatcher) -> list:
+        """The contexts the report agent is dispatched with."""
+        contexts: list = []
+        downstream = dispatcher._execute_downstream_agent
+
+        async def recorded(*, agent_name, context, **rest):
+            if agent_name == "detailed_report_agent":
+                contexts.append(context)
+            return await downstream(agent_name=agent_name, context=context, **rest)
+
+        dispatcher._execute_downstream_agent = recorded
+        return contexts
+
+    @pytest.mark.parametrize(
+        "fraction, named", [(0.005, {"rlm": RLM_PROMOTED}), (0.75, {})]
+    )
+    async def test_the_report_agent_reads_large_hits_through_its_rlm(
+        self, served, cutoff, fraction, named
+    ):
+        cutoff(fraction)
+        dispatcher = served(REPORT)
+        contexts = self._reporting(dispatcher)
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert contexts == [
+            {
+                "tenant_id": TENANT,
+                "detected_modalities": ["document"],
+                "search_results": reply["results"],
+                **named,
+            }
+        ]
+
+    async def test_a_request_that_names_its_own_rlm_keeps_it(self, served, cutoff):
+        cutoff(0.005)
+        dispatcher = served(REPORT)
+        contexts = self._reporting(dispatcher)
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher, rlm=None)
+
+        assert contexts == [
+            {
+                "tenant_id": TENANT,
+                "rlm": None,
+                "detected_modalities": ["document"],
+                "search_results": reply["results"],
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        "fraction, request_context, named",
+        [
+            (0.005, {}, {"rlm": RLM_PROMOTED}),
+            (0.75, {}, {}),
+            (0.005, {"rlm": {"enabled": False}}, {"rlm": {"enabled": False}}),
+        ],
+        ids=["large hits", "small hits", "the request's own setting"],
+    )
+    async def test_a_planned_step_reads_large_hits_through_its_rlm(
+        self, served, cutoff, fraction, request_context, named
+    ):
+        cutoff(fraction)
+        dispatcher = served(NOTES_AND_CLIPS)
+        dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
+        handed: list = []
+
+        async def coded(query, tenant_id, context):
+            handed.append(context)
+            return {"status": "success", "agent": CODER, "message": "done"}
+
+        dispatcher._execute_coding_task = coded
+        plan = _stepped_plan("list", [], [CODER])
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher, **request_context)
+
+        [context] = handed
+        assert {key: context[key] for key in context if key == "rlm"} == named
+        assert sorted(set(context) - {"rlm"}) == [
+            "documents",
+            ORCHESTRATION_STEP_CONTEXT_KEY,
+            "search_results",
+            "task",
+            "tenant_id",
+            "text",
+        ]
+
+    @pytest.mark.parametrize(
+        "agent_name, input_cls, overrides",
+        [
+            ("detailed_report_agent", DetailedReportInput, {}),
+            ("deep_research_agent", DeepResearchInput, {}),
+            (CODER, CodingInput, {"task": QUESTION}),
+        ],
+    )
+    def test_the_setting_reaches_the_agents_own_input(
+        self, cutoff, agent_name, input_cls, overrides
+    ):
+        """Each agent a step or the report can promote reads the context's
+        ``rlm`` as its declared ``rlm`` input."""
+        cutoff(0.005)
+        context = promoted_context(
+            agent_name, QUESTION, {"tenant_id": TENANT, "search_results": NOTES}
+        )
+
+        typed = typed_input_from_context(
+            input_cls, query=QUESTION, tenant_id=TENANT, context=context, **overrides
+        )
+
+        assert typed.rlm == RLMOptions(
+            enabled=True, auto_detect=True, context_threshold=50_000
+        )

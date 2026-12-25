@@ -3504,6 +3504,14 @@ Eligible agents (their input schema accepts an `rlm` field):
 Both are resolved once at process start by the runtime entrypoint and applied
 via `configure_rlm_promotion`; the promotion module itself reads no env.
 
+A planned search promotes the same way when it hands the items it found to
+an agent: `promoted_context(agent_name, query, context)` measures the request
+and the hits under `search_results` once and sets `context["rlm"]` at the same
+cutoff. `AgentDispatcher._report_from` applies it to the report agent's
+context and `AgentDispatcher._planned_step` to each agent a plan has take a
+step; a step is also handed the request's own `rlm` setting. The agent reads
+the setting as its declared `rlm` input.
+
 The promotion is **idempotent**: if the caller already supplied an
 `rlm` field (any value, including `None` for explicit opt-out), the
 orchestrator does not touch it.

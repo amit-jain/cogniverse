@@ -35,6 +35,7 @@ from typing import (
     get_args,
 )
 
+from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
     CITED_ANSWER_AGENT,
     CITED_ANSWER_BUDGET_S,
@@ -799,6 +800,31 @@ def step_can_fill(agent_name: str) -> bool:
         for name, field in input_cls.model_fields.items()
         if field.is_required()
     )
+
+
+# Set in the context of every dispatch made as a step of a request that is
+# already running, so the receiver knows the dispatch is part of that request
+# and not an interaction of its own.
+ORCHESTRATION_STEP_CONTEXT_KEY = "orchestration_step"
+
+
+def step_context(tenant_id: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+    """The context of a dispatch made as a step of a running request. A step
+    of a request that does not learn does not either."""
+    from cogniverse_agents.memory_aware_mixin import (
+        LEARN_CONTEXT_KEY,
+        request_learns,
+    )
+
+    context: Dict[str, Any] = {
+        "tenant_id": tenant_id,
+        ORCHESTRATION_STEP_CONTEXT_KEY: True,
+    }
+    if not request_learns():
+        context[LEARN_CONTEXT_KEY] = False
+    if session_id:
+        context["session_id"] = session_id
+    return context
 
 
 def evidence_lines(hits: List[Dict[str, Any]]) -> List[str]:
@@ -2282,9 +2308,6 @@ class AgentDispatcher:
 
         from dspy.utils.exceptions import AdapterParseError
 
-        from cogniverse_agents.orchestrator_agent import (
-            ORCHESTRATION_STEP_CONTEXT_KEY,
-        )
         from cogniverse_foundation.config.lm_output_budget import (
             bound_output_token_budget,
             output_token_budget_from,
@@ -2526,9 +2549,6 @@ class AgentDispatcher:
             )
 
         from cogniverse_agents.memory_aware_mixin import request_learns
-        from cogniverse_agents.orchestrator_agent import (
-            ORCHESTRATION_STEP_CONTEXT_KEY,
-        )
 
         # A run is one interaction: its steps are filed with it, by the
         # dispatch that started it, never one by one while it is running.
@@ -5103,9 +5123,7 @@ class AgentDispatcher:
             for name in agents:
                 if name not in ran.stepping:
                     ran.stepping[name] = asyncio.create_task(
-                        self._planned_step(
-                            name, asked, hits, tenant_id, session_id, ran
-                        )
+                        self._planned_step(name, asked, hits, tenant_id, context, ran)
                     )
 
         def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -5343,7 +5361,7 @@ class AgentDispatcher:
         query: str,
         hits: List[Dict[str, Any]],
         tenant_id: str,
-        session_id: Optional[str],
+        context: Dict[str, Any],
         ran: PlannedRun,
     ) -> Dict[str, Any]:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
@@ -5355,26 +5373,25 @@ class AgentDispatcher:
         The agent is dispatched in this process with the request as its
         query and the hits as ``search_results``, as ``documents`` (each a
         ``label`` and its ``content``) and as ``text``
-        (``evidence_lines``)."""
-        from cogniverse_agents.orchestrator_agent import step_context
-
+        (``evidence_lines``), with the request's ``rlm`` setting, or one set
+        for hits large enough (``promoted_context``)."""
         since = time.monotonic()
         budget = self._registry.get_agent(agent_name).timeout
+        handed = {
+            **step_context(tenant_id, context.get("session_id")),
+            **({"rlm": context["rlm"]} if "rlm" in context else {}),
+            "task": query,
+            "search_results": hits,
+            "documents": [
+                {"label": item.title, "content": item.text}
+                for item in found_items(hits)
+            ],
+            "text": "\n".join(evidence_lines(hits)),
+        }
         try:
             reply = await asyncio.wait_for(
                 self.dispatch(
-                    agent_name,
-                    query,
-                    {
-                        **step_context(tenant_id, session_id),
-                        "task": query,
-                        "search_results": hits,
-                        "documents": [
-                            {"label": item.title, "content": item.text}
-                            for item in found_items(hits)
-                        ],
-                        "text": "\n".join(evidence_lines(hits)),
-                    },
+                    agent_name, query, promoted_context(agent_name, query, handed)
                 ),
                 timeout=budget,
             )
@@ -5412,7 +5429,9 @@ class AgentDispatcher:
         report agent's own reply under ``downstream_result``, its report under
         ``result`` and its ``message``. With no hits there is no report and
         ``written`` is ``not_found``. When the report cannot be written
-        ``written`` is ``unavailable`` with the reason; the hits stand."""
+        ``written`` is ``unavailable`` with the reason; the hits stand. Hits
+        large enough have the report agent read them through its RLM
+        (``promoted_context``)."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:
@@ -5420,7 +5439,11 @@ class AgentDispatcher:
                 agent_name="detailed_report_agent",
                 query=query,
                 tenant_id=tenant_id,
-                context={**context, "search_results": reply["results"]},
+                context=promoted_context(
+                    "detailed_report_agent",
+                    query,
+                    {**context, "search_results": reply["results"]},
+                ),
             )
         except TaskCancelled:
             raise
@@ -5526,7 +5549,6 @@ class AgentDispatcher:
         the run), or a note that it is not registered or that its call
         failed."""
         from cogniverse_agents.deep_synthesis_workflow import reply_snippet
-        from cogniverse_agents.orchestrator_agent import step_context
 
         if self._registry.get_agent(agent_name) is None:
             return f"(sub-agent {agent_name} not registered)"

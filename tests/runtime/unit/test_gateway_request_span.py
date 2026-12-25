@@ -41,7 +41,9 @@ from cogniverse_agents.orchestrator_agent import (
     OrchestrationPlan,
     OrchestratorAgent,
     OrchestratorDeps,
-    step_context,
+)
+from cogniverse_agents.orchestrator_agent import (
+    step_context as orchestrator_step_context,
 )
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -70,6 +72,7 @@ from cogniverse_runtime.agent_dispatcher import (
     WRITTEN_ANSWER_UNAVAILABLE,
     AgentDispatcher,
     _GatewayAgentEntry,
+    step_context,
 )
 from cogniverse_runtime.routers import agents as agents_router
 from tests.utils.memory_store import InMemoryConfigStore
@@ -1441,3 +1444,12 @@ async def test_a_deep_synthesis_question_asked_over_http_hands_back_its_fallback
 
     assert snippet == "found it"
     assert collected == [Degradation("query_rewrite_failed", "LM refused")]
+
+
+def test_the_orchestrator_marks_its_dispatches_as_the_dispatcher_reads_them():
+    assert orchestrator_step_context(TENANT, "sess-1") == step_context(TENANT, "sess-1")
+    assert step_context(TENANT, "sess-1") == {
+        "tenant_id": TENANT,
+        "orchestration_step": True,
+        "session_id": "sess-1",
+    }
