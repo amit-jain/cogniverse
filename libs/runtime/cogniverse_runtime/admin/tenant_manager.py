@@ -293,6 +293,33 @@ def metadata_backend() -> Iterator[Backend]:
         yield instance
 
 
+@asynccontextmanager
+async def metadata_backend_off_loop() -> AsyncIterator[Backend]:
+    """``metadata_backend()`` for the event loop.
+
+    Resolving reads the system config from the store once the held copy is too
+    old, and the exit closes a backend whose eviction waited for it, so both
+    run in a worker thread. A caller cancelled while the thread resolves still
+    gives its checkout back.
+    """
+    held = metadata_backend()
+    entering = asyncio.ensure_future(asyncio.to_thread(held.__enter__))
+
+    def release(entered: asyncio.Future) -> None:
+        if not entered.cancelled() and entered.exception() is None:
+            held.__exit__(None, None, None)
+
+    try:
+        backend = await asyncio.shield(entering)
+    except asyncio.CancelledError:
+        entering.add_done_callback(release)
+        raise
+    try:
+        yield backend
+    finally:
+        await asyncio.shield(asyncio.to_thread(held.__exit__, None, None, None))
+
+
 def _tenant_operation_lease(store, tenant_id: str) -> SchemaDeployLease:
     """The lease one create or delete of ``tenant_id`` holds at a time, on
     every process and replica sharing the config store."""
@@ -515,7 +542,7 @@ async def create_organization(request: CreateOrganizationRequest) -> Organizatio
     try:
         validate_org_id(request.org_id)
 
-        with metadata_backend() as backend:
+        async with metadata_backend_off_loop() as backend:
             # Check if org already exists
             existing = await get_organization_internal(request.org_id)
             if existing:
@@ -535,7 +562,8 @@ async def create_organization(request: CreateOrganizationRequest) -> Organizatio
             )
 
             # Store via Backend
-            success = backend.create_metadata_document(
+            success = await asyncio.to_thread(
+                backend.create_metadata_document,
                 schema="organization_metadata",
                 doc_id=org.org_id,
                 fields={
@@ -584,9 +612,10 @@ async def list_organizations() -> OrganizationListResponse:
         HTTPException 503: The organization or tenant registry did not answer
     """
     try:
-        with metadata_backend() as backend:
+        async with metadata_backend_off_loop() as backend:
             try:
-                documents = backend.query_metadata_documents(
+                documents = await asyncio.to_thread(
+                    backend.query_metadata_documents,
                     schema="organization_metadata",
                     yql="select * from organization_metadata where true",
                     hits=400,
@@ -654,7 +683,7 @@ async def get_organization(org_id: str) -> Organization:
 
 async def get_organization_internal(org_id: str) -> Optional[Organization]:
     """Internal helper to get organization"""
-    with metadata_backend() as backend:
+    async with metadata_backend_off_loop() as backend:
         try:
             # Blocking Vespa GET — off the event loop.
             fields = await asyncio.to_thread(
@@ -717,7 +746,7 @@ async def delete_organization(org_id: str) -> Dict:
                 status_code=404, detail=f"Organization {org_id} not found"
             )
 
-        with metadata_backend() as backend:
+        async with metadata_backend_off_loop() as backend:
             # Delete all tenants for this org
             tenants = await list_tenants_for_org_internal(org_id)
             deleted_tenants = []
@@ -751,12 +780,15 @@ async def delete_organization(org_id: str) -> Dict:
             # before failing: an absent record means the delete is durable, so
             # only a record still present is unconfirmed. Reporting "deleted"
             # for a surviving record leaves an organization no retry reaches.
-            if not bool(
-                backend.delete_metadata_document(
-                    schema="organization_metadata", doc_id=org_id
-                )
-            ) and backend.get_metadata_document(
-                schema="organization_metadata", doc_id=org_id
+            deleted = await asyncio.to_thread(
+                backend.delete_metadata_document,
+                schema="organization_metadata",
+                doc_id=org_id,
+            )
+            if not deleted and await asyncio.to_thread(
+                backend.get_metadata_document,
+                schema="organization_metadata",
+                doc_id=org_id,
             ):
                 raise HTTPException(
                     status_code=502,
@@ -840,7 +872,7 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
             # A delete of this tenant that did not complete is finished first,
             # releasing it on every worker and dropping what it left.
             await _finish_incomplete_delete(config_manager, tenant_full_id)
-            with metadata_backend() as backend:
+            async with metadata_backend_off_loop() as backend:
                 # Check if tenant already exists
                 existing = await get_tenant_internal(tenant_full_id)
                 if existing:
@@ -897,7 +929,8 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                         tenant_count=0,  # Not used, computed dynamically
                     )
 
-                    success = backend.create_metadata_document(
+                    success = await asyncio.to_thread(
+                        backend.create_metadata_document,
                         schema="organization_metadata",
                         doc_id=org.org_id,
                         fields={
@@ -936,7 +969,8 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                     )
 
                     # Store via Backend.
-                    success = backend.create_metadata_document(
+                    success = await asyncio.to_thread(
+                        backend.create_metadata_document,
                         schema="tenant_metadata",
                         doc_id=tenant_full_id,
                         fields={
@@ -1068,9 +1102,10 @@ async def list_organizations_internal() -> List[str]:
     doing nothing (memories never expire). A malformed org document is
     skipped by the ``org_id`` filter, not swallowed as a whole-sweep empty.
     """
-    with metadata_backend() as backend:
+    async with metadata_backend_off_loop() as backend:
         try:
-            documents = backend.query_metadata_documents(
+            documents = await asyncio.to_thread(
+                backend.query_metadata_documents,
                 schema="organization_metadata",
                 yql="select * from organization_metadata where true",
                 hits=400,
@@ -1090,10 +1125,11 @@ async def list_tenants_for_org_internal(org_id: str) -> List[Tenant]:
     read as "no tenants" let the per-org cleanup cron report success while
     processing nothing.
     """
-    with metadata_backend() as backend:
+    async with metadata_backend_off_loop() as backend:
         try:
             # Query tenants for this org using term matching in userQuery
-            documents = backend.query_metadata_documents(
+            documents = await asyncio.to_thread(
+                backend.query_metadata_documents,
                 schema="tenant_metadata",
                 yql="select * from tenant_metadata where userQuery()",
                 query=f"org_id:{org_id}",
@@ -1160,7 +1196,7 @@ async def get_tenant_internal(tenant_full_id: str) -> Optional[Tenant]:
     try:
         # Resolving the backend reads the system config, so an outage surfaces
         # here too — inside the same contract as the read it serves.
-        with metadata_backend() as backend:
+        async with metadata_backend_off_loop() as backend:
             # Blocking Vespa GET — run off the event loop; this sits under
             # assert_tenant_exists on every search/ingestion/graph request.
             fields = await asyncio.to_thread(
@@ -1940,7 +1976,7 @@ async def _delete_tenant(
     # queued ingestion job settles cancelled without running.
     tasks_cancelled, tasks_settled = await _cancel_tenant_tasks(canonical_tid)
 
-    with metadata_backend() as backend:
+    async with metadata_backend_off_loop() as backend:
         schema_manager = backend.schema_manager
 
         # One atomic redeploy drops every schema the tenant has —
@@ -2435,7 +2471,7 @@ async def reconcile_orphans(
 
     deleted: list = []
     if not dry_run and diff["orphan_schemas"]:
-        with metadata_backend() as backend:
+        async with metadata_backend_off_loop() as backend:
             deleted = await asyncio.to_thread(
                 backend.schema_manager.delete_orphan_schemas, diff["orphan_schemas"]
             )

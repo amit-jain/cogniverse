@@ -789,18 +789,12 @@ def test_an_unreadable_pause_record_fails_the_search_naming_the_store(
         )
         with pytest.raises(ConfigStoreUnavailableError) as raised:
             _fan_out(agent, PAUSED_PROFILES)
-    selection = (
-        "config_metadata.tenant_id+%3D%3D+%22__system__%22+and+"
-        "config_metadata.scope+%3D%3D+%22system%22+and+"
-        "config_metadata.service+%3D%3D+%22serving_pause%22+and+"
-        "config_metadata.config_key+%3D%3D+%22optimization%22"
-    )
     assert re.fullmatch(
-        r"Failed to read Vespa config visit after 5 attempts over [0-9.]+s: "
+        r"Failed to read Vespa config document after 5 attempts over [0-9.]+s: "
         r"HTTPError: 503 Server Error: Service Unavailable for url: "
         + re.escape(
-            f"http://localhost:{port}/document/v1/config_metadata/"
-            f"config_metadata/docid/?wantedDocumentCount=1000&selection={selection}"
+            f"http://localhost:{port}/document/v1/config_version_counter/"
+            "config_metadata/docid/__system__%3Asystem%3Aserving_pause%3Aoptimization"
         ),
         str(raised.value),
     ), str(raised.value)

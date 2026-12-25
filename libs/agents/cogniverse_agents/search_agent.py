@@ -1125,9 +1125,11 @@ class SearchAgent(
         )
 
         tenant_id = deps.tenant_id or SYSTEM_TENANT_ID
+        # Every search of this agent uses the service URLs it was built with.
         self.search_config = get_config(
             tenant_id=tenant_id,
             config_manager=config_manager,
+            hold_system_config=True,
         )
 
         # Memory is initialized per-request via MemoryAwareMixin.initialize_memory()

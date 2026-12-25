@@ -201,6 +201,11 @@ flowchart TB
   cannot be overwritten by an older in-flight read. Profile add, update and
   delete read the stored backend config, not the held copy, so they never
   write back over another process's profile change.
+- `ConfigUtils.get(key)` reads only the stored config that holds `key`: system,
+  routing, telemetry, or the tenant's and the system tenant's backend configs.
+  An instance keeps what it read; `get_config(..., hold_system_config=True)`
+  reads the system config at once, so a search agent uses the service URLs in
+  force when it was built
 - `ConfigUtils` parses a discovered `config.json` once per file modification
   across concurrent callers and returns an isolated copy to each instance.
   Invalid JSON and file-access failures propagate with the file path instead

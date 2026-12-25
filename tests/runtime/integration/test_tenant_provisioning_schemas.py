@@ -469,11 +469,12 @@ def _workflow_default_profiles():
         for d in yaml.safe_load_all(WORKFLOW.read_text())
         if d["kind"] == "WorkflowTemplate"
     ]
-    parameters = {
-        entry["name"]: entry["value"]
+    (profiles,) = [
+        entry["value"]
         for entry in document["spec"]["arguments"]["parameters"]
-    }
-    return parameters["profiles"].split(",")
+        if entry["name"] == "profiles"
+    ]
+    return profiles.split(",")
 
 
 def _registry_row(cm, tenant, base_schema_name):

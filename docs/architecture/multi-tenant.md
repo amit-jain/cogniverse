@@ -197,9 +197,10 @@ to the next deploy in the runtime. To get this guarantee:
 - Writes go through Vespa's Document v1 API (`set_config` →
   `feed_data_point`). Document v1 returns success only after the
   document store has accepted the write.
-- Reads go through Vespa's Document v1 **visit** API
+- Reads go through Vespa's Document v1 API: one config's latest version by
+  document id (`get_config`), listings by **visit**
   (`list_all_configs` → `/document/v1/.../docid/?selection=...`).
-  The visit API is consistent with the document store.
+  Both are consistent with the document store.
 - The YQL `/search/` endpoint is **eventually** consistent — a feed
   followed by an immediate search routinely misses the just-written
   document. Reads on the schema-registry path MUST NOT use search.

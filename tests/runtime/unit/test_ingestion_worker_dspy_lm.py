@@ -137,7 +137,7 @@ class TestWorkerDspyLmResolution:
             temperature=0.0,
         )
 
-    def test_unreachable_config_store_falls_back_to_env(
+    def test_an_unreachable_config_store_leaves_the_configured_primary(
         self, tmp_path, monkeypatch, factory_capture
     ):
         _config_json(tmp_path, monkeypatch, {"llm_config": {"primary": PRIMARY}})
@@ -148,6 +148,18 @@ class TestWorkerDspyLmResolution:
         broken.get_system_config.side_effect = RuntimeError("config store down")
 
         _worker_dspy_lm(broken)
+
+        assert factory_capture["config"] == LLMEndpointConfig(**PRIMARY)
+
+    def test_an_unreadable_config_file_falls_back_to_env(
+        self, tmp_path, monkeypatch, factory_capture
+    ):
+        _config_json(tmp_path, monkeypatch, {})
+        (tmp_path / "config.json").write_text("{not json")
+        monkeypatch.setenv("LLM_ENDPOINT", "http://vllm:8000/v1")
+        monkeypatch.setenv("LLM_MODEL", "gemma3:4b")
+
+        _worker_dspy_lm(MagicMock(name="config_manager"))
 
         assert factory_capture["config"] == LLMEndpointConfig(
             model="openai/gemma3:4b",

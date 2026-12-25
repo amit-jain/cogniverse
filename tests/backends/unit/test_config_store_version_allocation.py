@@ -25,7 +25,10 @@ import pytest
 import requests
 
 import cogniverse_vespa.config.config_store as config_store_module
-from cogniverse_sdk.interfaces.config_store import ConfigScope
+from cogniverse_sdk.interfaces.config_store import (
+    ConfigScope,
+    ConfigStoreUnavailableError,
+)
 from cogniverse_vespa.config.config_store import VespaConfigStore
 
 SCHEMA = "config_metadata"
@@ -49,6 +52,7 @@ class FakeVespa:
         self.lock = threading.Lock()
         self.operations: list[tuple[str, str, Optional[str]]] = []
         self.between_match_and_fill: Callable[[], None] = lambda: None
+        self.reads: list[str] = []
 
     @staticmethod
     def _holds(condition: str, fields: dict[str, Any]) -> bool:
@@ -93,6 +97,7 @@ class FakeVespa:
     def http_get(self, path: str, params=None, timeout=None):
         match = re.match(rf"^{URL}/document/v1/([^/]+)/{SCHEMA}/docid/(.*)$", path)
         namespace, doc_id = match.groups()
+        self.reads.append(f"{namespace}/{unquote(doc_id)}")
         with self.lock:
             if not doc_id:
                 body = {
@@ -598,7 +603,7 @@ def test_a_visited_document_without_fields_fails_a_strict_read_by_its_id(
     _strip_fields(monkeypatch, lambda doc_id: doc_id == stripped_id)
 
     with pytest.raises(ValueError) as raised:
-        store.get_config(*COORDINATES)
+        store.get_config(*COORDINATES, version=2)
 
     assert str(raised.value) == (
         f"config_metadata document {stripped_id} came back without fields"
@@ -624,3 +629,69 @@ def test_a_visited_document_without_fields_is_skipped_by_a_tolerant_listing(
         f"Skipping malformed config_metadata doc {stripped_id}: "
         f"config_metadata document {stripped_id} came back without fields"
     ]
+
+
+COUNTER_READ = f"config_version_counter/{CONFIG_ID}"
+VISIT_READ = f"{SCHEMA}/"
+
+
+def _version_read(version: int) -> str:
+    return f"{SCHEMA}/{SCHEMA}::{CONFIG_ID}::{version}"
+
+
+def test_the_latest_version_is_read_by_the_id_its_counter_names(fake):
+    store, _ = _store(fake)
+    for n in (1, 2, 3):
+        written = store.set_config(*COORDINATES, {"n": n})
+    fake.reads.clear()
+
+    assert store.get_config(*COORDINATES) == written
+    assert fake.reads == [COUNTER_READ, _version_read(3)]
+
+
+def test_an_unwritten_reservation_reads_as_the_latest_stored_version(fake):
+    store, app = _store(fake)
+    stored = store.set_config(*COORDINATES, {"n": 1})
+    during_the_write = []
+
+    def read_meanwhile(_data_id: str) -> None:
+        fake.reads.clear()
+        during_the_write.append((store.get_config(*COORDINATES), list(fake.reads)))
+
+    app.before_write = read_meanwhile
+    store.set_config(*COORDINATES, {"n": 2})
+
+    assert during_the_write == [(stored, [COUNTER_READ, _version_read(2), VISIT_READ])]
+    assert store.get_config(*COORDINATES).config_value == {"n": 2}
+
+
+def test_a_config_without_a_counter_is_read_by_visiting(fake):
+    store, _ = _store(fake)
+    for n in (1, 2):
+        written = store.set_config(*COORDINATES, {"n": n})
+    fake.delete("config_version_counter", CONFIG_ID)
+    fake.reads.clear()
+
+    assert store.get_config(*COORDINATES) == written
+    assert fake.reads == [COUNTER_READ, VISIT_READ]
+
+
+@pytest.mark.parametrize(
+    "stripped, message",
+    [
+        (CONFIG_ID, f"Version counter of config {CONFIG_ID} came back without fields"),
+        (f"{CONFIG_ID}::1", f"Config {CONFIG_ID} v1 came back without fields"),
+    ],
+    ids=["counter", "version"],
+)
+def test_a_latest_read_answered_without_fields_raises_unavailable(
+    fake, monkeypatch, stripped, message
+):
+    store, _ = _store(fake)
+    store.set_config(*COORDINATES, {"n": 1})
+    _strip_fields(monkeypatch, lambda path: path.endswith(stripped))
+
+    with pytest.raises(ConfigStoreUnavailableError) as raised:
+        store.get_config(*COORDINATES)
+
+    assert str(raised.value) == f"{message}: {{}}"

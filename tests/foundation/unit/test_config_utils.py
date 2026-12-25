@@ -23,7 +23,7 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     SystemConfig,
 )
-from cogniverse_foundation.config.utils import ConfigUtils
+from cogniverse_foundation.config.utils import ConfigUtils, get_config
 from tests.utils.memory_store import InMemoryConfigStore
 
 
@@ -259,6 +259,70 @@ class TestScopedConfigCache:
             cfg = manager.get_routing_config(tenant_id="acme:acme")
             assert cfg.tenant_id == "acme:acme"
         assert store.get_config.call_count == 1
+
+
+class TestAKeyReadsOnlyItsOwnConfig:
+    """Each stored config is a store read on a serving path, so a key costs the
+    reads of the config that holds it and of no other."""
+
+    @pytest.mark.parametrize(
+        "key, value, reads",
+        [
+            ("backend_port", 41077, [("_system", "system_config")]),
+            (
+                "backend",
+                None,
+                [("__system__", "backend_config"), ("acme:acme", "backend_config")],
+            ),
+            ("routing_mode", "tiered", [("acme:acme", "routing_config")]),
+            ("telemetry_enabled", True, [("acme:acme", "telemetry_config")]),
+            ("no_such_key", "fallback", []),
+        ],
+    )
+    def test_the_stored_configs_a_key_reads(self, key, value, reads):
+        from cogniverse_foundation.config.manager import ConfigManager
+
+        store = InMemoryConfigStore()
+        store.initialize()
+        ConfigManager(store=store).set_system_config(SystemConfig(backend_port=41077))
+        asked = []
+        stored = store.get_config
+
+        def recording(tenant_id, scope, service, config_key, version=None):
+            asked.append((tenant_id, config_key))
+            return stored(tenant_id, scope, service, config_key, version)
+
+        store.get_config = recording
+        utils = ConfigUtils("acme:acme", config_manager=ConfigManager(store=store))
+
+        got = utils.get(key, "fallback")
+
+        assert sorted(asked) == reads
+        if key == "backend":
+            assert got == utils._backend_config.to_dict()
+        else:
+            assert got == value
+
+
+class TestAnInstanceKeepsTheSystemConfigItHeld:
+    def test_a_held_system_config_outlives_a_change(self):
+        from cogniverse_foundation.config.manager import ConfigManager
+
+        store = InMemoryConfigStore()
+        store.initialize()
+        manager = ConfigManager(store=store)
+        manager.set_system_config(
+            SystemConfig(inference_service_urls={"vllm_colpali": "http://first"})
+        )
+        held = get_config("acme:acme", manager, hold_system_config=True)
+        unread = get_config("acme:acme", manager)
+
+        manager.set_system_config(
+            SystemConfig(inference_service_urls={"vllm_colpali": "http://second"})
+        )
+
+        assert held.inference_service_urls == {"vllm_colpali": "http://first"}
+        assert unread.inference_service_urls == {"vllm_colpali": "http://second"}
 
 
 class TestJsonConfigCache:
