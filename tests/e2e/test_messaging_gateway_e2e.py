@@ -115,7 +115,7 @@ def _assert_gateway_response(response: dict, query: str) -> None:
     if gw["complexity"] == "simple":
         assert response["agent"] == "gateway_agent", response
         assert response["downstream_result"]["status"] == "success", response
-        assert gw["confidence"] >= gw["fast_path_confidence_threshold"], gw
+        assert response["downstream_result"]["agent"] == gw["routed_to"], response
     else:
         assert_complex_reply(response, query, gw)
 

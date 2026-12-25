@@ -627,12 +627,15 @@ examples_walked, accepted, bootstrapped_demos, labeled_demos, metric_values}`.
 
 **CLI mode:** `--mode workflow`
 
-`run_workflow_optimization(tenant_id, lookback_hours=24.0)` reads `cogniverse.orchestration` spans,
+`run_workflow_optimization(tenant_id, lookback_hours=24.0)` reads `cogniverse.orchestration` spans
+(planned gateway requests and orchestrator runs),
 feeds them through `OrchestrationEvaluator.evaluate_orchestration_spans` (backed by
 `WorkflowIntelligence`) to extract `WorkflowExecution` records, then:
 
 1. Reads the live `agents` block from `configs/config.json` (not `AgentRegistry`, which starts empty
-   in the optimization CLI's own pod) to build a set of currently-enabled agent names.
+   in the optimization CLI's own pod) to build a set of currently-enabled agent names, and adds the
+   steps of a planned search that run in the runtime's own process
+   (`PLANNED_SEARCH_IN_PROCESS_STEPS`: `search_plan_agent`, `cited_answer_agent`, `deep_synthesis`).
 2. Drops any execution whose `agent_sequence` references an agent not in that live set (stale demos
    from renamed/removed agents can't be replayed).
 3. Replaces the surviving executions, agent performance profiles, query-type patterns, and derived templates via
@@ -646,7 +649,7 @@ feeds them through `OrchestrationEvaluator.evaluate_orchestration_spans` (backed
    entries, never duplicates history, and retains the prior complete snapshot when a Phoenix read fails. Redis is
    required; there is no process-local fallback.
 
-Raises `RuntimeError` if the live-agents set is empty (refuses to guess whether every demo is stale or
+Raises `RuntimeError` if the configured-agents set is empty (refuses to guess whether every demo is stale or
 none are). Returns
 `{"status": "success"|"no_data", "spans_found", "workflows_extracted", "execution_demos_saved", "agent_profiles_saved"}`.
 

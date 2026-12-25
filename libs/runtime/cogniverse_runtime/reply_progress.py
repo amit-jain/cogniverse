@@ -28,6 +28,9 @@ SEARCHING_AGAIN_PHASE = "searching_again"
 # when the round's own hits stand, without an answer.
 ANSWER_WITHDRAWN_PHASE = "answer_withdrawn"
 
+# Deep synthesis is reading the hits: a status beside the reply, no part of it.
+DEEP_SYNTHESIS_PHASE = "deep_synthesis"
+
 REPLY_PHASES = (
     RESULTS_PHASE,
     ANSWER_SENTENCE_PHASE,
@@ -112,6 +115,9 @@ class ReplyProgress:
                 f"Searching again for: {missing}",
                 {"round": self._round + 1, "missing": missing},
             )
+
+    def synthesizing(self) -> None:
+        emit_progress_event(DEEP_SYNTHESIS_PHASE, "Running deep synthesis")
 
     def answered(self, written: Dict[str, Any]) -> None:
         """Withdraw the round's sentences when ``written``, how its answer

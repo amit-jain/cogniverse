@@ -228,6 +228,16 @@ def _format_unwritten(written: Any) -> Optional[str]:
     return None
 
 
+def _format_unsynthesized(deep: Any) -> Optional[str]:
+    """The section a reply adds after its hits when the deep synthesis it was
+    asked for gave no answer."""
+    if not isinstance(deep, Mapping) or deep.get("status") == "success":
+        return None
+    if deep.get("status") == "unavailable":
+        return f"Deep synthesis: unavailable ({deep.get('reason')})"
+    return f"Deep synthesis: {deep.get('message')}"
+
+
 def _format_wiki(wiki: Any) -> Optional[str]:
     """The section a reply's ``wiki`` block adds after its hits: the pages
     the tenant's wiki search found, or why that search did not run."""
@@ -388,6 +398,7 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
     sections = (
         found,
         _format_unwritten(result.get("written")),
+        _format_unsynthesized(result.get("deep_synthesis")),
         _format_searched_with(result.get("searched_with")),
         _format_wiki(result.get("wiki")),
     )
@@ -395,6 +406,10 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
 
 
 def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
+    deep = result.get("deep_synthesis")
+    if isinstance(deep, Mapping) and deep.get("status") == "success":
+        return str(deep["answer"]).strip()
+
     # A gateway reply's own hits are its downstream's, or those merged with
     # the search beside it, so they are rendered from the reply itself.
     downstream = result.get("downstream_result")
@@ -453,8 +468,11 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     merged list tags with its source reads ``[<source>] <title>``. A reply
     carrying a written answer reads as that answer, ``Sources:`` and each
     cited item as ``[n] [<source>] <title>``, in place of the message and
-    hits. Each section that follows comes after a blank line: ``Written
+    hits, and one carrying a submitted deep synthesis reads as its answer.
+    Each section that follows comes after a blank line: ``Written
     answer: unavailable (<reason>)`` when a wanted answer was not written,
+    ``Deep synthesis: unavailable (<reason>)`` or ``Deep synthesis:
+    <message>`` when the deep synthesis asked for gave no answer,
     ``Not answered: <what is missing>`` when the hits answered none of it,
     ``Partial results:
     <reason>.`` when the paired source's search did not run, then the reply's

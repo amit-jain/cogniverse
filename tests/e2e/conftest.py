@@ -114,56 +114,49 @@ pytest_runtest_call = tenants.pytest_runtest_call
 def expected_gateway_routing(gw: dict) -> tuple[str, str]:
     """Return the expected gateway complexity and route for a response, from
     the decision the response's gateway block reports."""
-    confidence = gw["confidence"]
-    threshold = gw["fast_path_confidence_threshold"]
-    if confidence < threshold:
-        complexity = "complex"
-    elif gw["modality"] == "both":
-        complexity = "complex"
-    elif gw["generation_type"] == "detailed_report":
-        complexity = "complex"
-    elif gw["steps_decision"] == "several":
-        complexity = "complex"
-    else:
-        complexity = "simple"
-
+    unsure_summary = (
+        gw["generation_type"] == "summary"
+        and gw["confidence"] < gw["fast_path_confidence_threshold"]
+    )
     if (
-        gw["steps_decision"] == "several"
-        and gw["modality"] in RETRIEVAL_AGENT_OF_SOURCE
-        and gw["generation_type"] != "detailed_report"
+        gw["modality"] == "both"
+        or gw["generation_type"] == "detailed_report"
+        or gw["steps_decision"] == "several"
+        or unsure_summary
     ):
-        routed_to = SEARCH_PLAN_AGENT
-    elif complexity == "complex":
-        routed_to = "orchestrator_agent"
-    else:
-        route_key = (gw["modality"], gw["generation_type"])
-        routed_to = SIMPLE_ROUTE_MAP.get(route_key, "orchestrator_agent")
-    return complexity, routed_to
+        return "complex", SEARCH_PLAN_AGENT
+    return "simple", SIMPLE_ROUTE_MAP[(gw["modality"], gw["generation_type"])]
 
 
 def assert_complex_reply(data: dict, query: str, gw: dict) -> None:
     """The payload the dispatcher builds for a query the gateway judged
-    complex: the planned search's when the router marked it several steps in
-    one source, the orchestrator's otherwise."""
-    if gw["routed_to"] == SEARCH_PLAN_AGENT:
-        assert_planned_search(data, query, gw)
-    else:
-        assert_orchestrated(data, query, gw)
+    complex: it was searched first and planned from what that found, and a
+    detailed report asked for was written from the hits."""
+    assert gw["routed_to"] == SEARCH_PLAN_AGENT, gw
+    assert_planned_search(data, query, gw)
 
 
 def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     """The reply of a query searched first and planned from what that found:
-    the first search's reply shape, the fused hits and the plan that ran."""
+    the first search's reply shape, the fused hits, the plan that ran and the
+    report when one was asked for."""
     assert data["status"] == "success", data
     assert data["agent"] == "gateway_agent", data
-    assert gw["steps_decision"] == "several", gw
+    assert gw["complexity"] == "complex", gw
     hits = data["results"]
     assert data["results_count"] == len(hits), data
-    assert data["message"] == (
-        f"Found {len(hits)} results for '{query}'"
-        if hits
-        else f"No results found for '{query}'"
-    ), data
+    if gw["generation_type"] == "detailed_report" and hits:
+        assert data["message"] == f"Generated detailed report for '{query}'", data
+        report = data["downstream_result"]
+        assert report["agent"] == "detailed_report_agent", report
+        assert data["result"] == report["result"], data
+        assert data["grounding"] == report["grounding"], data
+    else:
+        assert data["message"] == (
+            f"Found {len(hits)} results for '{query}'"
+            if hits
+            else f"No results found for '{query}'"
+        ), data
     plan = data["plan"]
     assert set(plan) == {"status", "wants", "searches", "refused"}, plan
     assert plan["status"] == "planned", plan
@@ -178,6 +171,7 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     assert len(set(planned)) == len(planned), plan
     # The first search merges the routed source with those searched beside
     # it; each planned search adds its own.
+    assert gw["modality"] in RETRIEVAL_AGENT_OF_SOURCE, gw
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
     sources.update(paired["source"] for paired in data.get("searched_with", ()))
     # The wiki searched beside the routed source joins the first search.
@@ -204,32 +198,6 @@ def assert_searched_beside(data: dict, gw: dict, sources: set[str]) -> dict:
     assert routed["status"] == "success", routed
     assert {hit["source"] for hit in data["results"]} <= sources, data["results"]
     return {gw["modality"]: routed["results"], beside["source"]: beside["results"]}
-
-
-def assert_orchestrated(data: dict, query: str, gw: dict) -> None:
-    """The complex-route payload the dispatcher builds for an orchestrated query."""
-    assert data["status"] == "success", data
-    assert data["agent"] == "orchestrator_agent", data
-    assert data["message"] == f"Orchestrated '{query[:50]}' via A2A pipeline", data
-    assert data["gateway_context"] == {
-        "modality": gw["modality"],
-        "generation_type": gw["generation_type"],
-        "confidence": gw["confidence"],
-        "router_decision": gw["router_decision"],
-    }, data
-    orchestration = data["orchestration_result"]
-    assert orchestration["query"] == query, orchestration
-    assert set(orchestration) == {
-        "query",
-        "workflow_id",
-        "plan_steps",
-        "parallel_groups",
-        "plan_reasoning",
-        "agent_results",
-        "final_output",
-        "execution_summary",
-        "metadata",
-    }, sorted(orchestration)
 
 
 # Video queries GLiNER tags video_content at >= 0.44 across the calibrator's

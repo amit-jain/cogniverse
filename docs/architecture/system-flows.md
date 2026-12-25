@@ -48,7 +48,7 @@ flowchart LR
 
     API --> GW
     GW -->|simple query| SA
-    GW -->|complex query| ORC
+    GW -->|fast path off| ORC
     ORC --> SA
     ORC --> SUM
     ORC --> Memory
@@ -182,7 +182,7 @@ flowchart TB
 
 | Agent | Port | Enabled | What it does |
 |---|---|---|---|
-| `gateway_agent` | 8000 | Yes | LLM-free front door: a router model (when bound) or GLiNER with a deterministic keyword fallback classifies modality/complexity, then route simple queries directly or hand off complex ones to the orchestrator. |
+| `gateway_agent` | 8000 | Yes | LLM-free front door: a router model (when bound) or GLiNER with a deterministic keyword fallback classifies modality/complexity, then routes simple queries directly and complex ones to the planned search. |
 | `orchestrator_agent` | 8013 | Yes | Two-phase coordinator — DSPy planning then A2A-HTTP action fan-out to sub-agents, with checkpoint/resume, sufficiency gating, and cross-modal fusion. |
 | `summarizer_agent` | 8004 | Yes | Produces structured summaries (brief/comprehensive/bullet points) via DSPy with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
@@ -224,7 +224,7 @@ The knowledge-tier and multi-tenant/federation agents (ports 8019–8027, mostly
 
 ### Scenario 1: Simple Video Search with Tenant Context
 
-A "simple" query never reaches the orchestrator: `AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, `SIMPLE_ROUTE_MAP` routes straight to `search_agent` — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
+A gateway query does not reach the orchestrator unless the tenant's fast path is off: `AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, `SIMPLE_ROUTE_MAP` routes straight to `search_agent` — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
 
 ```mermaid
 sequenceDiagram
@@ -277,7 +277,7 @@ sequenceDiagram
 
     User->>Runtime: POST /agents/orchestrator_agent/process<br/>{query: "How does photosynthesis work?", tenant_id="startup"}
 
-    Runtime->>Orchestrator: OrchestratorAgent._process_impl(OrchestratorInput)<br/>(in-process, gateway classified this "both"/complex)
+    Runtime->>Orchestrator: OrchestratorAgent._process_impl(OrchestratorInput)<br/>(in-process, the request names orchestrator_agent)
 
     Note over Orchestrator: Planning Phase: DSPy planner<br/>analyzes query and creates<br/>execution plan via OrchestrationSignature
 

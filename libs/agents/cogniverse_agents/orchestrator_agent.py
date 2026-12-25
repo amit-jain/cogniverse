@@ -73,8 +73,8 @@ from cogniverse_foundation.telemetry.request_degradation import (
     take_reply_degradations,
 )
 from cogniverse_foundation.telemetry.span_contract import (
-    OP_ORCHESTRATION,
-    record_span_io,
+    WORKFLOW_ERROR_SUMMARY_MAX_CHARS,
+    record_workflow,
 )
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 
@@ -277,6 +277,13 @@ _ENRICHMENT_AGENTS = frozenset(_ENRICHMENT_FIELD_MAP) | {"profile_selection_agen
 _PINNED_ACROSS_ROUNDS = frozenset(
     {"entity_extraction_agent", "profile_selection_agent"}
 )
+
+
+def _focused_query(query: str, missing_aspects: List[str]) -> str:
+    """``query`` followed by the gaps or constraints to steer toward."""
+    joined = "; ".join(str(a) for a in missing_aspects if a)
+    return f"{query} (focus on: {joined})" if joined else query
+
 
 # The modalities fused answers are grouped by, in the order hierarchical
 # fusion lists them.
@@ -1086,6 +1093,7 @@ class OrchestratorAgent(
                 DeepSynthesisConfig,
                 DeepSynthesisRateLimiter,
                 DeepSynthesisWorkflow,
+                reply_snippet,
             )
             from cogniverse_agents.inference.rlm_inference import (
                 RLMInference,
@@ -1157,16 +1165,7 @@ class OrchestratorAgent(
                 return f"(sub-agent {sub_agent_name} call failed: {type(exc).__name__})"
             take_reply_degradations(payload, sub_agent_name)
 
-            if isinstance(payload, dict):
-                for key in ("answer", "output", "content", "result", "summary"):
-                    val = payload.get(key)
-                    if isinstance(val, str) and val:
-                        return val
-                # No known answer field — surface the JSON so the RLM
-                # step can still extract something, rather than dropping
-                # the response entirely.
-                return json.dumps(payload, default=str)[:2000]
-            return str(payload)[:2000]
+            return reply_snippet(payload)
 
         return DeepSynthesisWorkflow(
             rlm=rlm,
@@ -1436,8 +1435,12 @@ class OrchestratorAgent(
         if input.generation_type:
             gateway_hints.append(f"generation_type={input.generation_type}")
         if self.workflow_intelligence:
+            # A template learned from a planned search names agents the
+            # planner cannot plan with; only one it can run in full is a hint.
             template = self.workflow_intelligence._find_matching_template(query)
-            if template:
+            if template and all(
+                task.get("agent") in planning_agents for task in template.task_sequence
+            ):
                 gateway_hints.append(
                     f"matched_template={template.name} "
                     f"suggested_sequence={json.dumps(template.task_sequence)}"
@@ -2806,12 +2809,7 @@ class OrchestratorAgent(
         extractor that could not answer raises: the loop does not re-run a
         search on a reformulation that never happened.
         """
-        seeded_query = query
-        if missing_aspects:
-            joined = "; ".join(str(a) for a in missing_aspects if a)
-            if joined:
-                seeded_query = f"{query} (focus on: {joined})"
-
+        seeded_query = _focused_query(query, missing_aspects)
         analysis_module = self._get_query_analysis_module()
         prediction = await asyncio.to_thread(
             analysis_module,
@@ -3211,6 +3209,11 @@ class OrchestratorAgent(
             for step in plan.steps
             if _canonical_agent_name(step.agent_name) in _ANSWER_AGENTS_CONSUMING_SEARCH
         )
+        # The plan's own query enhancement step rewrites each round's query.
+        plan_rewrites_query = any(
+            _canonical_agent_name(step.agent_name) == "query_enhancement_agent"
+            for step in plan.steps
+        )
         round_results: Dict[str, Any] = {}
         final_gate: Optional[Awaitable[Dict[str, Any]]] = None
         # Read loop-tuning caps from SystemConfig (set at runtime
@@ -3268,6 +3271,8 @@ class OrchestratorAgent(
             # the query as asked.
             if iter_idx == 0 and not missing_aspects:
                 reformulated_query = query
+            elif plan_rewrites_query:
+                reformulated_query = _focused_query(query, missing_aspects)
             else:
                 reformulated_query, _ = await self._reformulate_query(
                     query, missing_aspects
@@ -3815,43 +3820,29 @@ class OrchestratorAgent(
                 )
         elif not isinstance(error_summary, str) or not error_summary:
             raise ValueError("failed orchestration requires error_summary")
-        elif len(error_summary) > 512:
+        elif len(error_summary) > WORKFLOW_ERROR_SUMMARY_MAX_CHARS:
             raise ValueError("orchestration error_summary cannot exceed 512 characters")
         try:
-            from opentelemetry.trace import Status, StatusCode
-
-            with self.telemetry_manager.span(
-                name="cogniverse.orchestration",
+            record_workflow(
+                self.telemetry_manager,
                 tenant_id=tenant_id,
-            ) as span:
-                output = {
-                    "workflow_id": str(workflow_id),
-                    "agent_sequence": list(agent_sequence) if agent_sequence else [],
-                    "execution_order": list(execution_order),
-                    "pattern": pattern,
-                    "execution_time": float(execution_time),
-                    "success": bool(success),
-                    "tasks_completed": int(tasks_completed),
-                }
-                if agent_observations:
-                    output["agent_observations"] = self._validated_agent_observations(
-                        agent_sequence,
-                        agent_observations,
+                query=query,
+                workflow_id=workflow_id,
+                pattern=pattern,
+                agent_sequence=agent_sequence or [],
+                execution_order=execution_order,
+                execution_time=execution_time,
+                success=success,
+                tasks_completed=tasks_completed,
+                agent_observations=(
+                    self._validated_agent_observations(
+                        agent_sequence, agent_observations
                     )
-                if error_summary is not None:
-                    output["error_summary"] = error_summary
-                record_span_io(
-                    span,
-                    input_value=query,
-                    output=output,
-                    operation=OP_ORCHESTRATION,
-                )
-                span.set_status(
-                    Status(
-                        StatusCode.OK if success else StatusCode.ERROR,
-                        None if success else error_summary,
-                    )
-                )
+                    if agent_observations
+                    else ()
+                ),
+                error_summary=error_summary,
+            )
         except Exception as exc:
             logger.warning(
                 "Failed to emit orchestration telemetry: tenant=%s workflow=%s error=%s",

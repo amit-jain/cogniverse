@@ -192,8 +192,8 @@ flowchart LR
 ## DeepSynthesisWorkflow Loop
 
 `DeepSynthesisWorkflow.run`
-(`libs/agents/cogniverse_agents/deep_synthesis_workflow.py`) wraps the
-orchestrator in an RLM trajectory bounded by three explicit caps: a
+(`libs/agents/cogniverse_agents/deep_synthesis_workflow.py`) runs an RLM over the evidence it is given and the agents it asks, in a
+trajectory bounded by three explicit caps: a
 per-tenant sliding-window rate limit
 (`DeepSynthesisRateLimiter.try_acquire`), a cumulative
 `hard_call_cap` over `subagent_calls_made + llm_calls_used`, and a

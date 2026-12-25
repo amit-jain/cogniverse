@@ -933,7 +933,7 @@ print(f"Compare query → {compare_routing.routed_to}")
 
 - GatewayAgent decides which agent handles a query, using GLiNER entity detection (no LLM call)
 
-- Uses tiered routing: GatewayAgent (GLiNER, fast path) → OrchestratorAgent (DSPy planning, for complex multi-agent workflows)
+- Uses tiered routing: GatewayAgent (router and GLiNER) → one search, or a search planned further from what it found (complex queries)
 
 - Returns GatewayOutput with routed_to + confidence + reasoning
 
@@ -1185,7 +1185,7 @@ print(f"  Reasoning: {decision.reasoning}")
 
 - Returns GatewayOutput with routed_to, confidence, and reasoning
 
-- Complex queries are routed to OrchestratorAgent for multi-step planning
+- Complex queries are searched first, then planned by SearchPlanAgent
 
 ### 8.4 Synthetic Data Endpoints
 
@@ -1497,8 +1497,8 @@ argo get <workflow-name> -n cogniverse -o json | \
 ### Agents
 - [ ] Individual agents (search, summarizer, detailed_report, and others
       from the 25-agent roster in 7.4) working
-- [ ] Gateway agent (fast-path) and orchestrator agent (complex-query
-      planning) making correct routing decisions
+- [ ] Gateway agent (one search or a planned search) making correct
+      routing decisions
 - [ ] Agent memory integration functional
 - [ ] Multi-agent orchestration working
 

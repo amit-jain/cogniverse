@@ -224,20 +224,16 @@ async def test_a_gliner_outage_degrades_the_request_it_still_answers(recorded):
     dispatcher = _dispatcher(
         manager, failure=RuntimeError("GLiNER sidecar unreachable")
     )
-    orchestrated = {"status": "success", "agent": "orchestrator_agent"}
-
-    async def _orchestrate(query, context, tenant_id, gateway_context=None):
-        return dict(orchestrated)
-
-    dispatcher._execute_orchestration_task = _orchestrate
+    dispatcher._execute_downstream_agent = _downstream_search
 
     reply = await dispatcher._execute_gateway_task(
         "please handle this request", {"tenant_id": TENANT}, TENANT
     )
 
-    assert (reply["status"], reply["gateway"]["routed_to"]) == (
+    assert (reply["status"], reply["gateway"]["routed_to"], reply["results"]) == (
         "success",
-        "orchestrator_agent",
+        "search_agent",
+        SEARCH_REPLY["results"],
     )
     (request,) = _request_spans(exporter)
     assert _recorded(request) == {
@@ -245,7 +241,7 @@ async def test_a_gliner_outage_degrades_the_request_it_still_answers(recorded):
         "query": "please handle this request",
         "operation": "gateway_request",
         "output": {
-            "routed_to": "orchestrator_agent",
+            "routed_to": "search_agent",
             "degraded": [
                 {
                     "reason": "entity_extraction_failed",
@@ -609,13 +605,7 @@ async def test_concurrent_requests_each_record_only_their_own_fallbacks(recorded
         await barrier.wait()
         return dict(SEARCH_REPLY)
 
-    async def _held_orchestration(query, context, tenant_id, gateway_context=None):
-        await barrier.wait()
-        await barrier.wait()
-        return {"status": "success", "agent": "orchestrator_agent"}
-
     dispatcher._execute_downstream_agent = _held_search
-    dispatcher._execute_orchestration_task = _held_orchestration
 
     queries = {
         failing: [f"please handle request {n}" for n in range(per_tenant)],
@@ -643,9 +633,10 @@ async def test_concurrent_requests_each_record_only_their_own_fallbacks(recorded
                     {
                         "reason": "entity_extraction_failed",
                         "detail": "RuntimeError: GLiNER sidecar down",
-                    }
+                    },
+                    {"reason": "wiki_search_failed", "detail": query},
                 ],
-                ("entity_extraction_failed",),
+                ("entity_extraction_failed", "wiki_search_failed"),
             )
             for query in queries[failing]
         },
@@ -786,15 +777,10 @@ def _steps(events):
     ]
 
 
-async def _downstream_orchestration(query, context, tenant_id, gateway_context=None):
-    return {"status": "success", "agent": "orchestrator_agent", "message": "done"}
-
-
 def _with_downstream(dispatcher):
     """``dispatcher`` with its downstream agents answered in process and
     nothing filed after the reply."""
     dispatcher._execute_downstream_agent = _downstream_search
-    dispatcher._execute_orchestration_task = _downstream_orchestration
     dispatcher._spawn_background = lambda coro: coro.close()
     return dispatcher
 
@@ -818,7 +804,7 @@ async def test_a_streamed_gateway_request_records_the_fallback_it_ran_on(recorde
     assert _steps(events) == [
         ("status", "classify", None),
         ("status", "routed", None),
-        ("final", None, "orchestrator_agent"),
+        ("final", None, "search_agent"),
     ]
     (request,) = _request_spans(exporter)
     assert _recorded(request) == {
@@ -826,7 +812,7 @@ async def test_a_streamed_gateway_request_records_the_fallback_it_ran_on(recorde
         "query": "please handle this request",
         "operation": "gateway_request",
         "output": {
-            "routed_to": "orchestrator_agent",
+            "routed_to": "search_agent",
             "degraded": [
                 {
                     "reason": "entity_extraction_failed",
@@ -1197,9 +1183,11 @@ def _search_plan(query):
 
 
 def _handing_on_to_a_run(manager, url, client):
-    """A dispatcher whose gateway hands ``HANDED_ON``-like queries to the real
-    orchestrator, which runs a one-search plan by HTTP against ``url``."""
+    """A dispatcher whose gateway, its tenant's fast path off, hands every
+    query to the real orchestrator, which runs a one-search plan by HTTP
+    against ``url``."""
     dispatcher = _dispatcher(manager, entities=[])
+    dispatcher._gateway_agents.get(TENANT).agent.deps.enable_fast_path = False
     orchestrator = _orchestrator(
         dispatcher._config_manager, client, _endpoint(SEARCH_AGENT, url, ["search"])
     )

@@ -25,8 +25,9 @@ default, 8 knowledge/federation agents shipped disabled — see the full
 roster table below) are registered with an in-process `AgentRegistry`
 and dispatched directly by the
 Runtime — they are not separate deployments or A2A services on their
-own ports. `gateway_agent` and `orchestrator_agent` together form the
-routing entry point that plans and hands off to the specialized agents.
+own ports. `gateway_agent` is the routing entry point that hands off
+to the specialized agents; `orchestrator_agent` plans a multi-agent workflow
+for requests that name it.
 
 `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`,
 and `text_analysis_agent.py` each expose their own standalone FastAPI
@@ -64,7 +65,9 @@ flowchart TB
 
     Runtime --> Gateway
     Runtime --> Orchestrator
-    Gateway --> Orchestrator
+    Gateway --> Search
+    Gateway --> DetailedReport
+    Gateway -->|fast path off| Orchestrator
     Orchestrator --> Search
     Orchestrator --> Summarizer
     Orchestrator --> DetailedReport
@@ -111,7 +114,7 @@ federation agents.
 
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
-| `gateway_agent` | yes | LLM-free A2A entry point that classifies queries via GLiNER and routes simple ones directly, complex ones to the orchestrator. |
+| `gateway_agent` | yes | LLM-free A2A entry point that classifies queries via GLiNER and routes simple ones directly, complex ones to the planned search. |
 | `orchestrator_agent` | yes | Autonomous coordinator that plans a multi-agent workflow with DSPy then executes it by calling sub-agents over A2A HTTP. |
 | `summarizer_agent` | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | yes | A2A agent that generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |

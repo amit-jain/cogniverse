@@ -28,11 +28,12 @@ Invariants enforced in V1:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Sequence
 
 from cogniverse_agents.inference.rlm_inference import RLMInference
 
@@ -162,6 +163,7 @@ class DeepSynthesisWorkflow:
         query: str,
         tenant_id: str,
         seed_subagents: List[str],
+        evidence: Sequence[str] = (),
     ) -> DeepSynthesisResult:
         """Execute a single deep-synthesis invocation under the configured bounds.
 
@@ -172,6 +174,8 @@ class DeepSynthesisWorkflow:
                 Subsequent rounds let the RLM request more sub-agent
                 calls by emitting ``ASK(<subagent>: <subquery>)`` tokens
                 in its iteration text.
+            evidence: Snippets already found for the query; the RLM reads
+                them before any sub-agent's.
         """
         if not await self._rate.try_acquire(tenant_id):
             logger.warning(
@@ -191,7 +195,10 @@ class DeepSynthesisWorkflow:
         subagent_calls_made = 0
         llm_calls_used = 0
         iterations_used = 0
-        gathered: List[str] = []
+        gathered: List[str] = list(evidence)
+        trajectory.extend(
+            {"iter": 0, "kind": "evidence", "snippet": snippet} for snippet in evidence
+        )
 
         # Iteration 0 fan-out: dispatch the seed sub-agents in parallel,
         # capped at max_subagent_calls_per_round.
@@ -341,3 +348,49 @@ class DeepSynthesisWorkflow:
                     out.append((name, subq))
             cursor = end + 1
         return out
+
+
+_SNIPPET_KEYS = ("answer", "output", "content", "result", "summary")
+_SNIPPET_JSON_CHARS = 2000
+
+
+def reply_snippet(reply: Any) -> str:
+    """What a sub-agent's reply adds to the evidence: the first text among
+    its ``answer``, ``output``, ``content``, ``result`` and ``summary``, else
+    the first ``_SNIPPET_JSON_CHARS`` characters of the reply as JSON."""
+    if not isinstance(reply, dict):
+        return str(reply)[:_SNIPPET_JSON_CHARS]
+    for key in _SNIPPET_KEYS:
+        value = reply.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return json.dumps(reply, default=str)[:_SNIPPET_JSON_CHARS]
+
+
+def build_deep_synthesis_workflow(
+    config_manager: Any,
+    tenant_id: str,
+    sub_agent_dispatcher: SubAgentDispatcher,
+    rate_limiter: DeepSynthesisRateLimiter,
+) -> DeepSynthesisWorkflow:
+    """The deep-synthesis workflow of ``tenant_id``: its RLM on the tenant's
+    primary LM endpoint, routed as the tenant's RLM calls are
+    (``route_rlm_endpoint``), under the default bounds and ``rate_limiter``.
+    Blocking: it reads the tenant's config."""
+    from cogniverse_agents.inference.rlm_inference import route_rlm_endpoint
+    from cogniverse_foundation.config.utils import get_config
+
+    primary = (
+        get_config(tenant_id=tenant_id, config_manager=config_manager)
+        .get_llm_config()
+        .primary
+    )
+    return DeepSynthesisWorkflow(
+        rlm=RLMInference(
+            llm_config=route_rlm_endpoint(primary, config_manager, tenant_id),
+            tenant_id=tenant_id,
+        ),
+        sub_agent_dispatcher=sub_agent_dispatcher,
+        config=DeepSynthesisConfig(),
+        rate_limiter=rate_limiter,
+    )

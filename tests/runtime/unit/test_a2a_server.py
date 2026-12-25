@@ -367,20 +367,20 @@ class TestA2AMessageSend:
         assert captured["context"]["tenant_id"] == "test_tenant:test_tenant"
 
     @pytest.mark.ci_fast
-    def test_message_send_without_agent_name_defaults_to_orchestrator(
+    def test_message_send_without_agent_name_goes_to_the_gateway(
         self, client, mock_dispatcher
     ):
-        """When no agent_name in metadata, defaults to orchestrator_agent."""
+        """A message that names no agent goes to gateway_agent."""
         mock_dispatcher.dispatch = AsyncMock(
             return_value={
                 "status": "success",
-                "agent": "orchestrator_agent",
-                "recommended_agent": "search_agent",
+                "agent": "gateway_agent",
+                "results": [],
             }
         )
 
         agent_ep = MagicMock()
-        agent_ep.capabilities = ["orchestration"]
+        agent_ep.capabilities = ["gateway", "classification"]
         mock_dispatcher._registry.get_agent.return_value = agent_ep
 
         payload = {
@@ -403,7 +403,8 @@ class TestA2AMessageSend:
         assert response.status_code == 200
 
         call_kwargs = mock_dispatcher.dispatch.call_args
-        assert call_kwargs.kwargs["agent_name"] == "orchestrator_agent"
+        assert call_kwargs.kwargs["agent_name"] == "gateway_agent"
+        assert call_kwargs.kwargs["query"] == "find videos about dogs"
 
     @pytest.mark.ci_fast
     def test_message_send_error_returns_a_failed_task_naming_the_failure(

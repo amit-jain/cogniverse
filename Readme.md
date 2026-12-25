@@ -234,8 +234,8 @@ flowchart TD
     Admin["<span style='color:#000'><b>Knowledge REST routes</b><br/>/admin/tenants/.../knowledge/*</span>"]
 
     User --> Gateway
-    Gateway -->|"simple query"| SA
-    Gateway -.->|"complex query"| Orchestrator
+    Gateway -->|"search, then plan<br/>when one is not enough"| SA
+    Gateway -.->|"fast path off"| Orchestrator
     Orchestrator -->|"HTTP"| SA
     Orchestrator -->|"HTTP"| GR
     Orchestrator -->|"HTTP"| RC
@@ -304,7 +304,7 @@ flowchart TD
     class mt1,mt2 mtStyle
 ```
 
-The Gateway Agent classifies each query with the GLiClass router, or GLiNER zero-shot NER when the router is off, and either routes it directly to the appropriate specialized agent (fast path) or hands it to the Orchestrator Agent for complex, multi-step handling. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the conditional complex-query handoff and the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
+The Gateway Agent classifies each query with the GLiClass router, or GLiNER zero-shot NER when the router is off, and either routes it directly to the appropriate specialized agent (fast path) or, for a complex query, searches it first and plans further searches from what that found. The Orchestrator Agent serves requests that name it and tenants whose fast path is off. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the handoff of a tenant whose fast path is off and the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
 
 ### The 25 Agents
 
@@ -326,7 +326,7 @@ Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed 
 
 | Agent | Port | Status | What it does |
 |---|---|---|---|
-| `gateway_agent` | 8000 | enabled | LLM-free A2A entry point; classifies queries with the router or GLiNER and routes simple ones directly, complex ones to the orchestrator. |
+| `gateway_agent` | 8000 | enabled | LLM-free A2A entry point; classifies queries with the router or GLiNER and routes simple ones directly, complex ones to the planned search. |
 | `orchestrator_agent` | 8013 | enabled | Plans a multi-agent workflow with DSPy, runs it through an iterative retrieval loop that calls sub-agents over HTTP, and fuses results across modalities. |
 | `summarizer_agent` | 8004 | enabled | Turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | enabled | Generates reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |

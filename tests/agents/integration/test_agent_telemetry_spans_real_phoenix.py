@@ -530,6 +530,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "steps_several_probability": None,
             "wants_decision": None,
             "wants_answer_probability": None,
+            "next_source": None,
         }
 
         await asyncio.sleep(2)
@@ -594,12 +595,12 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
         assert span_io == {
             "input": "find the report on q3 revenue",
             "output": {
-                "chosen_agent": "orchestrator_agent",
-                "recommended_agent": "orchestrator_agent",
+                "chosen_agent": "search_agent",
+                "recommended_agent": "search_agent",
                 "confidence": 0.0,
-                "reasoning": "Orchestrator needed: no entities detected; low confidence "
-                "(0.00 < 0.4)",
-                "complexity": "complex",
+                "reasoning": "Single video raw_results query routed to search_agent "
+                "(confidence=0.00)",
+                "complexity": "simple",
                 "modality": "video",
                 "generation_type": "raw_results",
                 "fast_path_confidence_threshold": 0.4,

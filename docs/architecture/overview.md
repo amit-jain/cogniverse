@@ -538,7 +538,7 @@ flowchart TB
 
     Runtime --> Gateway["<span style='color:#000'><b>GatewayAgent</b><br/>in-process triage (port 8000)<br/>GLiNER entities + deterministic modality keywords, no LLM</span>"]
 
-    Gateway --> Orchestrator["<span style='color:#000'><b>OrchestratorAgent</b><br/>cogniverse_agents (port 8013)</span>"]
+    Gateway -.->|"fast path off"| Orchestrator["<span style='color:#000'><b>OrchestratorAgent</b><br/>cogniverse_agents (port 8013)</span>"]
 
     Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| SearchAnalysis
     Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| GenRouting
@@ -596,7 +596,7 @@ that same config.
 
 | Agent | Port | Enabled | Description |
 |-------|------|---------|-------------|
-| `gateway_agent` | 8000 | Yes | LLM-free entry point; GLiNER classification + deterministic modality keywords route simple queries directly and hand complex ones to the orchestrator |
+| `gateway_agent` | 8000 | Yes | LLM-free entry point; GLiNER classification + deterministic modality keywords route simple queries directly and send complex ones to the planned search |
 | `orchestrator_agent` | 8013 | Yes | DSPy-planned multi-agent workflow coordinator; executes the plan by calling sub-agents over A2A HTTP, with checkpoint/resume and cross-modal fusion |
 | `summarizer_agent` | 8004 | Yes | Turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |

@@ -293,7 +293,7 @@ flowchart LR
     Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + router judgement</span>"]
 
     Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
-    Gateway -->|complex| Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]
+    Gateway -->|fast path off| Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]
 
     Orchestrator --> Composable["<span style='color:#000'>ComposableQueryAnalysisModule</span>"]
     Composable -->|GLiNER confidence ≥ threshold| PathA["<span style='color:#000'>Path A<br/>GLiNER entities + LLM reformulation</span>"]

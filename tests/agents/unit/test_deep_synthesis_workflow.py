@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -13,6 +14,7 @@ from cogniverse_agents.deep_synthesis_workflow import (
     DeepSynthesisConfig,
     DeepSynthesisRateLimiter,
     DeepSynthesisWorkflow,
+    reply_snippet,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -292,3 +294,65 @@ class TestParseAsks:
 
     def test_no_marker_returns_empty(self):
         assert DeepSynthesisWorkflow._parse_asks("just text") == []
+
+
+@pytest.mark.asyncio
+class TestEvidenceAlreadyFound:
+    async def test_the_rlm_reads_it_before_any_sub_agents_snippet(self):
+        rlm = _StubRLM(["ASK(search: more)", f"done {SUBMIT_TOKEN}"])
+        wf = DeepSynthesisWorkflow(
+            rlm=rlm, sub_agent_dispatcher=_dispatcher_returning({"search": "a hit"})
+        )
+        out = await wf.run(
+            query="q",
+            tenant_id="acme",
+            seed_subagents=[],
+            evidence=["[document] notes: port 8090", "[code] serve: def serve()"],
+        )
+
+        found = "[document] notes: port 8090\n\n[code] serve: def serve()"
+        assert rlm.calls == [
+            {"query": "q", "context": found},
+            {"query": "q", "context": f"{found}\n\n[search] a hit"},
+        ]
+        # Evidence is no sub-agent call.
+        assert (out.subagent_calls_made, out.llm_calls_used, out.answer) == (
+            1,
+            2,
+            "done",
+        )
+        assert out.trajectory[:2] == [
+            {"iter": 0, "kind": "evidence", "snippet": "[document] notes: port 8090"},
+            {"iter": 0, "kind": "evidence", "snippet": "[code] serve: def serve()"},
+        ]
+
+    async def test_a_run_given_none_starts_from_no_evidence(self):
+        rlm = _StubRLM([f"done {SUBMIT_TOKEN}"])
+        wf = DeepSynthesisWorkflow(
+            rlm=rlm, sub_agent_dispatcher=_dispatcher_returning({})
+        )
+        await wf.run(query="q", tenant_id="acme", seed_subagents=[])
+
+        assert rlm.calls == [{"query": "q", "context": "(no evidence yet)"}]
+
+
+class TestReplySnippet:
+    @pytest.mark.parametrize(
+        "reply, snippet",
+        [
+            ({"answer": "the answer", "summary": "a summary"}, "the answer"),
+            ({"answer": "", "result": "the result"}, "the result"),
+            ({"output": "out", "content": "body"}, "out"),
+            ({"result": {"nested": 1}, "summary": "a summary"}, "a summary"),
+            ({"status": "success", "count": 2}, '{"status": "success", "count": 2}'),
+            (["not", "a", "dict"], "['not', 'a', 'dict']"),
+        ],
+    )
+    def test_the_first_text_field_else_the_reply_as_json(self, reply, snippet):
+        assert reply_snippet(reply) == snippet
+
+    def test_a_reply_without_text_is_cut_at_two_thousand_characters(self):
+        snippet = reply_snippet({"rows": ["x" * 50] * 100})
+
+        assert snippet == json.dumps({"rows": ["x" * 50] * 100})[:2000]
+        assert len(snippet) == 2000

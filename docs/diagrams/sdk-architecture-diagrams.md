@@ -1095,42 +1095,36 @@ sequenceDiagram
 sequenceDiagram
     participant User as User Request
     participant Runtime as cogniverse_runtime
-    participant Gateway as GatewayAgent
-    participant Orchestrator as OrchestratorAgent
+    participant Dispatcher as AgentDispatcher
     participant DSW as DeepSynthesisWorkflow
     participant KAgents as Knowledge Agents
     participant Core as cogniverse_core (Knowledge Subsystem)
     participant Vespa as cogniverse_vespa
 
-    User->>Runtime: POST /agents/gateway_agent/process {"query": "synthesize docs across tenants"}
+    User->>Runtime: POST /agents/gateway_agent/process {"query": "synthesize docs across tenants", "synthesis_depth": "deep"}
 
-    Runtime->>Gateway: Route request
-    Gateway->>Orchestrator: Dispatch to OrchestratorAgent
+    Runtime->>Dispatcher: Dispatch to the gateway
 
-    Note over Orchestrator: synthesis_depth == "deep" — delegates to DeepSynthesisWorkflow
-    Orchestrator->>DSW: DeepSynthesisWorkflow(rlm, sub_agent_dispatcher, config)
-    Orchestrator->>DSW: workflow.run(query, tenant_id, seed_subagents)
-
-    DSW->>KAgents: Fan out the query to the seed sub-agents<br/>(the first six registered agents)
-    KAgents->>Core: Each agent's own reads, e.g. FederatedQueryAgent → FederationService,<br/>CitationTracingAgent → ProvenanceWalker, KnowledgeGraphTraversalAgent → get_all_memories
-    Core->>Vespa: Memory and provenance queries
-    Vespa-->>Core: Rows
-    Core-->>KAgents: Memories
-    KAgents-->>DSW: One text snippet per sub-agent
+    Note over Dispatcher: synthesis_depth == "deep": search as typed, plan further searches, fuse the hits
+    Dispatcher->>DSW: build_deep_synthesis_workflow(config_manager, tenant_id, sub_agent_dispatcher, rate_limiter)
+    Dispatcher->>DSW: workflow.run(query, tenant_id, seed_subagents=[], evidence=the fused hits)
 
     loop iteration (bounded by config.max_iterations and hard_call_cap)
         DSW->>DSW: RLM.process(query, context): submit or ask for more?
         alt SUBMIT()
             DSW->>DSW: Submit answer
         else ASK(sub-agent: sub-query)
-            DSW->>KAgents: Fan out the asked sub-queries
+            DSW->>KAgents: Fan out the asked sub-queries (dispatched in-process)
+            KAgents->>Core: Each agent's own reads, e.g. FederatedQueryAgent → FederationService,<br/>CitationTracingAgent → ProvenanceWalker, KnowledgeGraphTraversalAgent → get_all_memories
+            Core->>Vespa: Memory and provenance queries
+            Vespa-->>Core: Rows
+            Core-->>KAgents: Memories
             KAgents-->>DSW: One text snippet per sub-agent
         end
     end
 
-    DSW-->>Orchestrator: DeepSynthesisResult (answer, trajectory)
-    Orchestrator-->>Gateway: Result
-    Gateway-->>Runtime: Response
+    DSW-->>Dispatcher: DeepSynthesisResult (answer, trajectory)
+    Dispatcher-->>Runtime: Reply with results, plan and deep_synthesis
     Runtime-->>User: Synthesized answer
 ```
 

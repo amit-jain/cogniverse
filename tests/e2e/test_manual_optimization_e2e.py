@@ -183,7 +183,7 @@ def gateway_threshold_tenant() -> str:
         for profile_name in GATEWAY_THRESHOLD_PROFILES:
             _deploy_profile_for_tenant(client, profile_name, tenant_id)
 
-    # A seed query the gateway routes complex runs the orchestrator.
+    # A seed query the gateway judges complex is planned and may be answered.
     with httpx.Client(
         base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
     ) as client:

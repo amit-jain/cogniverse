@@ -154,7 +154,7 @@ Video processing strategy that extracts individual frames. Used with ColPali for
 ## G
 
 ### GatewayAgent
-LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to `OrchestratorAgent`. Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
+LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to the planned search (`search_plan_agent`). Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
 
 ### GEPA (Genetic-Pareto)
 DSPy optimizer that evolves prompts by reflecting on feedback. Used for routing optimization.
@@ -219,7 +219,7 @@ Type of content defined by `ContentType` enum: `video`, `audio`, `image`, `text`
 Evaluation metric: average of 1/rank for first relevant result. Higher is better (max 1.0).
 
 ### Multi-Agent Orchestration
-Coordinating multiple agents to complete complex tasks. Managed by `OrchestratorAgent`, which is invoked by `AgentDispatcher` when `GatewayAgent` classifies a query as complex.
+Coordinating multiple agents to complete complex tasks. Managed by `OrchestratorAgent`, which `AgentDispatcher` invokes for a request that names it and for a tenant whose fast path is off.
 
 ### MultiDocumentSynthesisAgent
 A2A agent (`cogniverse_agents/multi_document_synthesis_agent.py`) that synthesises a coherent answer across N source documents while preserving the citation graph. Registered under `agents.multi_document_synthesis_agent`, disabled by default.
@@ -245,7 +245,7 @@ Standard for distributed tracing and metrics. Cogniverse uses OpenTelemetry for 
 DSPy component that improves module performance via training. Examples: GEPA, MIPROv2.
 
 ### OrchestratorAgent
-A2A agent (`cogniverse_agents/orchestrator_agent.py`) with its own DSPy planning via `OrchestrationModule`. Plans and executes multi-agent workflows independently using `AgentRegistry` for agent discovery and direct A2A HTTP calls. Invoked by `AgentDispatcher` when `GatewayAgent` classifies a query as complex. Emits `cogniverse.orchestration` telemetry spans consumed by the web client's Workflow reviews view.
+A2A agent (`cogniverse_agents/orchestrator_agent.py`) with its own DSPy planning via `OrchestrationModule`. Plans and executes multi-agent workflows independently using `AgentRegistry` for agent discovery and direct A2A HTTP calls. Invoked by `AgentDispatcher` for a request that names it and for a tenant whose fast path is off. Emits `cogniverse.orchestration` telemetry spans consumed by the web client's Workflow reviews view.
 
 ---
 
@@ -308,10 +308,10 @@ Pydantic model (`cogniverse_core/agents/rlm_options.py`) for per-query RLM confi
 Dataclass from `RLMInference.process()`. Fields: `answer`, `depth_reached`, `total_calls`, `tokens_used` (total tokens across all LLM sub-calls), `latency_ms`, `was_fallback` (True when max_iterations exhausted without SUBMIT()), `trajectory` (populated when `include_trajectory=True`), `metadata` (always includes `trajectory_summary` and `trajectory_length`).
 
 ### Routing
-Directing queries to appropriate agents based on modality and content. Entry point is `GatewayAgent` (GLiNER classification, <100ms). Simple queries route directly to a single execution agent; complex queries hand off to `OrchestratorAgent` for multi-step A2A execution.
+Directing queries to appropriate agents based on modality and content. Entry point is `GatewayAgent` (GLiNER classification, <100ms). Simple queries route directly to a single execution agent; complex queries are searched first and planned from what that found.
 
 ### RoutingTier
-Conceptual classification of query-routing decisions within `GatewayAgent`: GLiNER entity detection (<100ms, primary path), a deterministic keyword-based fallback when GLiNER yields no confident entity, and complex-query handoff to `OrchestratorAgent`'s DSPy planning. Not a named enum in the codebase; routing outcomes are expressed as the categorical `complexity` (`simple`/`complex`) and numeric `confidence` fields on `GatewayOutput`.
+Conceptual classification of query-routing decisions within `GatewayAgent`: GLiNER entity detection (<100ms, primary path), a deterministic keyword-based fallback when GLiNER yields no confident entity, and the planned search of a complex query. Not a named enum in the codebase; routing outcomes are expressed as the categorical `complexity` (`simple`/`complex`) and numeric `confidence` fields on `GatewayOutput`.
 
 ---
 

@@ -238,11 +238,9 @@ class TestRoutingPipeline:
         assert gw["modality"] == "video", gw
         assert gw["generation_type"] == "raw_results", gw
         if gw["complexity"] == "simple":
-            # In the new architecture, the response comes from the gateway
-            # pipeline. The agent field will be gateway_agent on simple routes.
             assert data["agent"] == "gateway_agent"
-            assert "downstream_result" in data
-            assert gw["confidence"] >= gw["fast_path_confidence_threshold"]
+            assert data["downstream_result"]["status"] == "success", data
+            assert data["downstream_result"]["agent"] == gw["routed_to"], data
         else:
             assert_complex_reply(data, query, gw)
 
@@ -388,17 +386,14 @@ class TestQueryEnhancementViaGateway:
         data = resp.json()
         assert data["status"] == "success"
         # Gateway should classify and route the query
-        has_routing = (
-            "gateway" in data
-            or "orchestration_result" in data
-            or "downstream_result" in data
-        )
+        has_routing = "gateway" in data or "downstream_result" in data
         assert has_routing, (
             f"Gateway should classify and route, got keys: {list(data.keys())}"
         )
 
     def test_gateway_confidence_in_range(self):
-        """Complex queries stay on the orchestrator with the live thresholds."""
+        """A summary asked for with too little to name its source is searched
+        first and planned from what that found."""
         query = "find me detailed analysis of deep learning architectures"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -415,24 +410,24 @@ class TestQueryEnhancementViaGateway:
         data = resp.json()
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        # "analysis" is a complexity keyword, so this is complex at any threshold.
         assert gw["complexity"] == "complex", gw
         assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
 class TestOrchestration:
-    """Scenarios 4-5: Gateway triggers orchestration for complex queries."""
+    """Scenarios 4-5: a query one search does not serve, and later turns."""
 
-    def test_complex_query_triggers_orchestration_or_downstream(self):
-        """Complex queries route through the gateway to orchestration or
-        direct downstream."""
+    def test_report_request_is_planned_and_reported(self):
+        """A report asked for through the gateway is written from the hits
+        of its planned search."""
+        query = "Find videos about machine learning and write a detailed report"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
                 "/agents/gateway_agent/process",
                 json={
                     "agent_name": "gateway_agent",
-                    "query": "Find videos about machine learning and write a detailed report",
+                    "query": query,
                     "context": {"tenant_id": TENANT_ID},
                     "top_k": 3,
                 },
@@ -441,7 +436,12 @@ class TestOrchestration:
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "success"
-        assert data["agent"] in ("gateway_agent", "orchestrator_agent")
+        gw = data["gateway"]
+        assert (gw["generation_type"], gw["routed_to"]) == (
+            "detailed_report",
+            "search_plan_agent",
+        ), gw
+        assert_complex_reply(data, query, gw)
 
     def test_multi_turn_routing(self):
         """Multi-turn routing preserves conversation context."""

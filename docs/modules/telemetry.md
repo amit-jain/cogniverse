@@ -87,6 +87,7 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
   | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned; the first search's reply stands |
   | `written_answer_unavailable` | `AgentDispatcher._cited_answer` | the answer could not be written; the hits stand |
+  | `deep_synthesis_unavailable`, `deep_synthesis_not_submitted` | `AgentDispatcher._deep_synthesis_from` | deep synthesis could not run, or ended without a submitted answer (capped, stalled or over the tenant's hourly limit); the hits stand |
   | `artefact_store_unavailable`, `artefact_error` | `AgentDispatcher.resolve_artefact_for_request` | the trained prompts could not be loaded; default prompts served |
   | `signature_variant_store_unavailable`, `signature_variant_error` | `AgentDispatcher.resolve_artefact_for_request` | the tenant's variant selection could not be read; the default variant served |
   | `pro_model_unavailable` | `RoutedLM` | the pro model failed and the student answered |
@@ -106,6 +107,12 @@ libs/foundation/cogniverse_foundation/telemetry/
   (`SESSION_OUTCOMES`) as a `SESSION_EVALUATION` annotation on each of its
   spans, after finding every one in `project` the same way, keyed by the
   session so a new verdict replaces it.
+  `record_workflow(telemetry_manager, tenant_id=, query=, workflow_id=, pattern=,
+  agent_sequence=, execution_order=, execution_time=, success=,
+  tasks_completed=, agent_observations=, error_summary=, searches=,
+  start_time=)` writes one `cogniverse.orchestration` span, the workflow record
+  of an orchestrator run or a planned gateway request (`PLANNED_SEARCH_PATTERN`):
+  status OK for a success, ERROR with `error_summary` otherwise.
   `record_span_io(span, input_value=, output=, operation=, modality=)` writes the
   input on `input.value`, the output as JSON on `output.value`, and the type on
   `operation`; `read_span_io(row)` reads `{input, output, operation, modality}` back and

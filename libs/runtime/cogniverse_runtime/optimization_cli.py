@@ -5164,12 +5164,17 @@ async def run_workflow_optimization(
         config_manager=_cli_config_manager(),
     )
     _agents_section = (_cfg or {}).get("agents", {})
-    _live_agents = {
+    from cogniverse_runtime.agent_dispatcher import PLANNED_SEARCH_IN_PROCESS_STEPS
+
+    _configured_agents = {
         name
         for name, body in _agents_section.items()
         if isinstance(body, dict) and body.get("enabled", True)
     }
-    if not _live_agents:
+    # A planned search's planner, writer and deep synthesis run in the
+    # runtime's own process and are in no ``agents`` block.
+    _live_agents = _configured_agents | PLANNED_SEARCH_IN_PROCESS_STEPS
+    if not _configured_agents:
         raise RuntimeError(
             "configs/config.json 'agents' block is empty or unreachable; "
             "cannot filter stale workflow demos. Refusing to save "
@@ -5296,17 +5301,16 @@ def _compute_gateway_thresholds(spans_df) -> dict:
     p25_confidence = float(confidences.quantile(0.25))
 
     # Threshold calibration — if simple routing is failing often, raise the
-    # threshold so more queries go to orchestrator; if complex routing rarely
-    # fails AND mean confidence is high, lower the threshold to keep more
-    # queries on the fast path.
+    # threshold so more queries are searched in a second source and more
+    # summaries are planned; if complex routing rarely fails AND mean
+    # confidence is high, lower the threshold to keep more queries on one
+    # search.
     current = GATEWAY_DEFAULT_THRESHOLD
     if simple_error_rate > 0.2:
         optimized_threshold = min(current + 0.1, 0.95)
     elif complex_error_rate < 0.05 and mean_confidence > 0.8:
-        # Lower the threshold so more queries stay on the fast path. The floor
-        # must sit BELOW the default (0.4) — a 0.5 floor raised the threshold
-        # instead, pushing every query with confidence in [0.4, 0.5) to the
-        # orchestrator, the opposite of the intended calibration.
+        # The floor must sit below the default (0.4), or lowering the
+        # threshold would raise it.
         optimized_threshold = max(current - 0.05, 0.3)
     else:
         optimized_threshold = current
@@ -5500,9 +5504,9 @@ async def run_gateway_thresholds_optimization(
 ) -> dict:
     """Gateway confidence threshold tuning.
 
-    Reads cogniverse.gateway spans, analyzes classification accuracy
-    (was "simple" routing correct? did "complex" queries actually need
-    orchestration?), and updates GLiNER confidence thresholds.
+    Reads cogniverse.gateway spans, analyzes classification accuracy (did
+    "simple" routing or a planned search fail?), and updates GLiNER
+    confidence thresholds.
     Saves the threshold config as an artifact.
     """
     import json as _json

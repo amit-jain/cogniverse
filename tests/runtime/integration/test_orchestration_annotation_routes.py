@@ -1,6 +1,7 @@
 """The orchestration annotation routes against real Phoenix.
 
-Workflow spans are emitted by the orchestrator's own span writer. The runtime
+Workflow spans are emitted by the orchestrator's own span writer, and by the
+gateway's planned search for the requests it serves. The runtime
 reads and annotates them through a forwarding proxy in front of Phoenix's
 HTTP API, so a test can fail or hold the annotation write itself; spans are
 exported to Phoenix directly. Every review is read back from Phoenix.
@@ -16,22 +17,35 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+import dspy
 import httpx
 import pytest
 from fastapi import FastAPI
 
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
+import tests.runtime.unit.test_reply_while_it_is_made as planned_search
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_annotation_storage import (
     OrchestrationAnnotationStorage,
 )
+from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
-from cogniverse_foundation.telemetry.config import BatchExportConfig, TelemetryConfig
+from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ORCHESTRATION,
+    BatchExportConfig,
+    TelemetryConfig,
+)
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.registry import get_telemetry_registry
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_ORCHESTRATION,
+    PLANNED_SEARCH_PATTERN,
+    read_span_io,
+)
 from cogniverse_runtime.routers import orchestration_annotations
 from tests.utils.approval_review import run_in_own_loop
 from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.recorded_endpoints import recorded_completion_lm
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
@@ -411,3 +425,221 @@ async def test_an_unreachable_telemetry_backend_lists_as_an_outage(
             "tenant_id": tenant,
         },
     )
+
+
+PLANNED_AGENTS = [
+    "search_agent",
+    "document_agent",
+    "search_plan_agent",
+    "code_search_agent",
+]
+CODE_SEARCH_SECONDS = 0.4
+
+
+class _Extracted:
+    """Workflow intelligence that keeps each execution it is fed."""
+
+    def __init__(self) -> None:
+        self.executions: list = []
+
+    async def record_execution(self, execution) -> None:
+        self.executions.append(execution)
+
+
+async def _planned_request(monkeypatch, tenant, query=planned_search.QUESTION):
+    """One gateway request of ``tenant`` that names two media and whose plan
+    adds a code search taking ``CODE_SEARCH_SECONDS``."""
+    dispatcher = planned_search.serving(monkeypatch)(planned_search.NOTES_AND_CLIPS)
+    find = dispatcher._execute_search_task
+
+    async def slow_code(query, tenant_id, top_k, *, modality, **kwargs):
+        if modality == "code":
+            await asyncio.sleep(CODE_SEARCH_SECONDS)
+        return await find(query, tenant_id, top_k, modality=modality, **kwargs)
+
+    dispatcher._execute_search_task = slow_code
+    plan = planned_search._plan("list", ("serve port", "code"))
+    lanes = planned_search._lanes([plan], [])
+    with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+        return await dispatcher.dispatch(
+            planned_search.GATEWAY, query, {"tenant_id": tenant}
+        )
+
+
+async def test_a_planned_request_is_listed_reviewed_and_evaluated_as_it_ran(
+    telemetry, app, monkeypatch
+):
+    """The gateway's planned search writes the one record both readers take:
+    the reviews route lists and annotates it, the workflow optimizer's
+    evaluator extracts it."""
+    tenant = _tenant()
+    reply = await _planned_request(monkeypatch, tenant)
+    telemetry.force_flush(timeout_millis=10000)
+
+    async with _client(app) as client:
+        (workflow,) = await _workflows_until(client, tenant, lambda w: len(w) == 1)
+        response = await client.post(
+            f"/admin/tenant/{tenant}/orchestration-workflows/"
+            f"{workflow['span_id']}/annotation",
+            json={**REVIEW, "start_time": workflow["start_time"]},
+        )
+    assert reply["plan"]["searches"] == [
+        {"query": "serve port", "source": "code", "results_count": 1}
+    ]
+    assert {
+        key: value
+        for key, value in workflow.items()
+        if key not in {"span_id", "start_time", "workflow_id", "execution_time"}
+    } == {
+        "query": planned_search.QUESTION,
+        "pattern": PLANNED_SEARCH_PATTERN,
+        "agent_sequence": PLANNED_AGENTS,
+        "execution_order": PLANNED_AGENTS,
+        "tasks_completed": 4,
+        "success": True,
+        "error_summary": None,
+        "review": None,
+    }
+    prefix = f"{PLANNED_SEARCH_PATTERN}_"
+    assert workflow["workflow_id"].startswith(prefix)
+    assert len(workflow["workflow_id"]) == len(prefix) + 32
+    assert CODE_SEARCH_SECONDS <= workflow["execution_time"] < 30.0
+    assert (response.status_code, response.json()) == (
+        200,
+        {
+            **workflow,
+            "review": {
+                "annotator": "reviewer@example.com",
+                "label": "poor",
+                "score": 0.3,
+                "annotation_source": "human",
+                "pattern_is_optimal": False,
+                "agents_are_correct": False,
+                "execution_order_is_optimal": True,
+                "improvement_notes": "use the report agent for reports",
+            },
+        },
+    )
+
+    extracted = _Extracted()
+    evaluator = OrchestrationEvaluator(extracted, tenant_id=tenant)
+    result = await evaluator.evaluate_orchestration_spans(lookback_hours=1)
+    (execution,) = extracted.executions
+    assert (result["spans_processed"], result["workflows_extracted"]) == (1, 1)
+    assert (
+        execution.workflow_id,
+        execution.query,
+        execution.execution_time,
+        execution.success,
+        execution.error_details,
+        execution.agent_sequence,
+        execution.task_count,
+        execution.metadata["orchestration_pattern"],
+        execution.metadata["execution_order"],
+        execution.metadata["tasks_completed"],
+        execution.metadata["span_id"],
+    ) == (
+        workflow["workflow_id"],
+        planned_search.QUESTION,
+        workflow["execution_time"],
+        True,
+        None,
+        PLANNED_AGENTS,
+        4,
+        PLANNED_SEARCH_PATTERN,
+        PLANNED_AGENTS,
+        4,
+        workflow["span_id"],
+    )
+    observed = execution.metadata["agent_observations"]
+    assert [(seen["agent_name"], seen["success"]) for seen in observed] == [
+        (agent, True) for agent in PLANNED_AGENTS
+    ]
+    seconds = {seen["agent_name"]: seen["execution_time"] for seen in observed}
+    assert CODE_SEARCH_SECONDS <= seconds["code_search_agent"] < 30.0
+    assert all(spent <= workflow["execution_time"] for spent in seconds.values())
+
+    provider = telemetry.get_provider(tenant_id=tenant)
+    end = datetime.now(timezone.utc)
+    spans = await provider.traces.get_all_spans(
+        project=telemetry.config.get_project_name(tenant),
+        start_time=end - timedelta(hours=1),
+        end_time=end,
+        filters={"name": SPAN_NAME_ORCHESTRATION},
+    )
+    (row,) = [row for _, row in spans.iterrows()]
+    recorded = read_span_io(row)
+    assert recorded["operation"] == OP_ORCHESTRATION
+    assert recorded["output"]["searches"] == [
+        {"query": planned_search.QUESTION, "source": "video", "results_count": 1},
+        {"query": planned_search.QUESTION, "source": "document", "results_count": 2},
+        {"query": "serve port", "source": "code", "results_count": 1},
+    ]
+
+
+async def test_a_planned_request_that_fails_is_listed_with_its_error(
+    telemetry, app, monkeypatch
+):
+    tenant = _tenant()
+    dispatcher = planned_search._failing(
+        planned_search.serving(monkeypatch)(planned_search.NOTES_AND_CLIPS),
+        "video",
+        "document",
+    )
+    with pytest.raises(ConnectionError, match="^document index gone$"):
+        await dispatcher.dispatch(
+            planned_search.GATEWAY, planned_search.QUESTION, {"tenant_id": tenant}
+        )
+    telemetry.force_flush(timeout_millis=10000)
+
+    async with _client(app) as client:
+        (workflow,) = await _workflows_until(client, tenant, lambda w: len(w) == 1)
+    assert {
+        key: value
+        for key, value in workflow.items()
+        if key not in {"span_id", "start_time", "workflow_id", "execution_time"}
+    } == {
+        "query": planned_search.QUESTION,
+        "pattern": PLANNED_SEARCH_PATTERN,
+        "agent_sequence": [],
+        "execution_order": [],
+        "tasks_completed": 0,
+        "success": False,
+        "error_summary": "ConnectionError: document index gone",
+        "review": None,
+    }
+
+    extracted = _Extracted()
+    await OrchestrationEvaluator(
+        extracted, tenant_id=tenant
+    ).evaluate_orchestration_spans(lookback_hours=1)
+    assert [
+        (execution.success, execution.error_details, execution.agent_sequence)
+        for execution in extracted.executions
+    ] == [(False, "ConnectionError: document index gone", [])]
+
+
+async def test_concurrent_planned_requests_are_each_listed_with_their_own_query(
+    telemetry, app, monkeypatch
+):
+    tenants = [_tenant(), _tenant()]
+    asked = [(f"question {n}", tenants[n % 2]) for n in range(6)]
+    await asyncio.gather(
+        *(_planned_request(monkeypatch, tenant, query) for query, tenant in asked)
+    )
+    telemetry.force_flush(timeout_millis=10000)
+
+    async with _client(app) as client:
+        listed = [
+            await _workflows_until(client, tenant, lambda w: len(w) == 3)
+            for tenant in tenants
+        ]
+    assert [
+        sorted((workflow["query"], workflow["agent_sequence"]) for workflow in found)
+        for found in listed
+    ] == [
+        sorted(
+            (query, PLANNED_AGENTS) for query, asked_by in asked if asked_by == tenant
+        )
+        for tenant in tenants
+    ]

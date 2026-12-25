@@ -21,7 +21,7 @@ from cogniverse_foundation.common.tenant_utils import (
     sanitize_k8s_label_value,
 )
 from cogniverse_runtime.config_loader import get_workflow_settings
-from cogniverse_runtime.job_executor import ORCHESTRATOR_CALL_TIMEOUT_S
+from cogniverse_runtime.job_executor import AGENT_CALL_TIMEOUT_S
 from cogniverse_runtime.memory_init import MEMORY_BASE_SCHEMA
 from cogniverse_runtime.routers.tenant import _cron_workflow_name
 from tests.e2e.cluster import RUNTIME, TENANT_ID
@@ -29,7 +29,6 @@ from tests.e2e.conftest import (
     _kubectl_e2e,
     _kubectl_e2e_command,
     _require_kubectl_success,
-    assert_orchestrated,
     assert_searched_beside,
     expected_gateway_routing,
 )
@@ -811,12 +810,9 @@ class TestJobExecution:
         # either, so the image search runs beside the video one.
         assert gw["modality"] == "video", gw
         assert_searched_beside(data, gw, {"video", "image"})
-        if gw["complexity"] == "simple":
-            assert data["agent"] == "gateway_agent", data
-            assert data["downstream_result"]["status"] == "success", data
-            assert gw["confidence"] >= gw["fast_path_confidence_threshold"], gw
-        else:
-            assert_orchestrated(data, query, gw)
+        assert data["agent"] == "gateway_agent", data
+        assert data["downstream_result"]["status"] == "success", data
+        assert data["downstream_result"]["agent"] == gw["routed_to"], data
 
     def test_wiki_save_and_retrieve(self):
         """Save content to wiki → retrieve the topic by slug → verify content."""
@@ -868,9 +864,9 @@ class TestJobExecution:
                 "update_count": 1,
             }, topic.json()
 
-    def test_a_job_saves_the_orchestrators_answer_to_the_tenants_wiki(self):
-        """The job pod answers the query through the orchestrator and
-        delivers that answer to the tenant's wiki as one session page."""
+    def test_a_job_saves_the_gateways_answer_to_the_tenants_wiki(self):
+        """The job pod answers the query through the gateway and delivers
+        that answer to the tenant's wiki as one session page."""
         tenant_id = _job_tenant()
         query = "summarize the videos about lifting"
 
@@ -878,7 +874,7 @@ class TestJobExecution:
             tenant_id,
             query=query,
             post_actions=["save to wiki"],
-            orchestrator_calls=1,
+            agent_calls=1,
         )
 
         answer_head = _logged_once(logs, f"Job {job_id} main query result: ")
@@ -896,8 +892,8 @@ class TestJobExecution:
         ] == [(f"Session — {query}", answer_head)]
 
     def test_a_job_summarizes_its_answer_and_sends_it_to_the_linked_chat(self):
-        """A processing post-action runs a second orchestrator call over the
-        main answer, and its result is enqueued for the tenant's linked
+        """A processing post-action has the summarizer work on the main
+        answer, and its summary is enqueued for the tenant's linked
         Telegram chat. The Telegram API itself is outside the cluster; the
         outbound queue the messaging gateway drains is the boundary."""
         tenant_id = _job_tenant()
@@ -925,7 +921,7 @@ class TestJobExecution:
             tenant_id,
             query="find papers on ColPali retrieval",
             post_actions=[action],
-            orchestrator_calls=2,
+            agent_calls=2,
         )
 
         _logged_once(logs, f"Job {job_id} main query result: ")
@@ -950,13 +946,13 @@ class TestJobExecution:
         ] == [(chat_id, "telegram", summary_head)]
 
 
-# A job step is its orchestrator calls plus pod start and delivery; a measured
-# job spent 21 s outside its orchestrator call.
+# A job step is its agent calls plus pod start and delivery; a measured job
+# spent 21 s outside its agent call.
 JOB_STEP_OVERHEAD_S = 120.0
 
 
 def _job_tenant() -> str:
-    """A fresh tenant with the video profile deployed, so the orchestrator's
+    """A fresh tenant with the video profile deployed, so the gateway's
     searches answer with zero hits instead of a profile-not-found error."""
     tenant_id = _seed_org_and_tenant()
     with httpx.Client(base_url=RUNTIME, timeout=300.0) as client:
@@ -965,7 +961,7 @@ def _job_tenant() -> str:
 
 
 def _run_tenant_job(
-    tenant_id: str, *, query: str, post_actions: list[str], orchestrator_calls: int
+    tenant_id: str, *, query: str, post_actions: list[str], agent_calls: int
 ) -> tuple[str, str]:
     """Create a job, run its CronWorkflow once on the cluster, and return the
     job id and the job pod's log once the run Succeeded."""
@@ -985,8 +981,7 @@ def _run_tenant_job(
     try:
         status = _wait_for_workflow_terminal(
             workflow,
-            timeout_s=orchestrator_calls * ORCHESTRATOR_CALL_TIMEOUT_S
-            + JOB_STEP_OVERHEAD_S,
+            timeout_s=agent_calls * AGENT_CALL_TIMEOUT_S + JOB_STEP_OVERHEAD_S,
         )
         logs = _workflow_pod_logs(workflow)
         assert status.get("phase") == "Succeeded", (

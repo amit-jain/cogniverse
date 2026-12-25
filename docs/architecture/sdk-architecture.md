@@ -399,7 +399,7 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_
 | Search & Analysis | `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search, semantic/hybrid modes, image-to-image lookup |
 | Search & Analysis | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search (transcript/acoustic/hybrid modes) |
 | Search & Analysis | `document_agent` | 8008 | yes | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
-| Generation & Routing | `gateway_agent` | 8000 | yes | LLM-free A2A entry point; GLiNER-based query classification and direct/orchestrator routing |
+| Generation & Routing | `gateway_agent` | 8000 | yes | LLM-free A2A entry point; GLiNER-based query classification, routed directly or to the planned search |
 | Generation & Routing | `entity_extraction_agent` | 8000 | yes | Tiered NER: fast GLiNER + SpaCy path with a DSPy fallback |
 | Generation & Routing | `query_enhancement_agent` | 8000 | yes | DSPy query expansion, synonyms, and RRF query variants |
 | Generation & Routing | `profile_selection_agent` | 8000 | yes | DSPy-driven backend search profile selection with heuristic fallback |

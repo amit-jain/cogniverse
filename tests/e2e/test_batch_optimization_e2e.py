@@ -964,10 +964,13 @@ def _call_agent(
     body = resp.json()
     assert body["status"] == "success", body
     assert body["agent"] == agent_name, body
-    echo_field = (
-        "original_query" if agent_name == "query_enhancement_agent" else "query"
-    )
-    assert body[echo_field] == query, body
+    if agent_name == "orchestrator_agent":
+        echoed = body["orchestration_result"]["query"]
+    elif agent_name == "query_enhancement_agent":
+        echoed = body["original_query"]
+    else:
+        echoed = body["query"]
+    assert echoed == query, body
     return body
 
 
@@ -976,8 +979,8 @@ def _drive_gateway_decision(
 ) -> dict[str, object]:
     """Route one query through the gateway and return the handled response.
 
-    The served classifier decides fast-path vs orchestration; callers branch
-    on ``body["agent"]`` instead of pinning a handler the calibration owns.
+    The served router decides one search or a planned one; callers branch on
+    ``body["gateway"]["complexity"]`` instead of pinning a verdict it owns.
     """
     resp = httpx.post(
         f"{RUNTIME}/agents/gateway_agent/process",
@@ -995,7 +998,7 @@ def _drive_gateway_decision(
     )
     body = resp.json()
     assert body["status"] == "success", body
-    assert body["agent"] in ("gateway_agent", "orchestrator_agent"), body
+    assert body["agent"] == "gateway_agent", body
     return body
 
 
@@ -1621,7 +1624,7 @@ def generate_spans_for_batch_jobs(_kubectl_cluster_ready):
         emitted_gateway_spans = 0
         for q in GATEWAY_QUERIES:
             body = _drive_gateway_decision(q)
-            if body["agent"] == "gateway_agent":
+            if body["gateway"]["complexity"] == "simple":
                 gateway_pool.append(q)
                 emitted_gateway_spans += 1
         assert len(gateway_pool) >= 3, (
@@ -1631,7 +1634,7 @@ def generate_spans_for_batch_jobs(_kubectl_cluster_ready):
         i = 0
         while emitted_gateway_spans < spans_per_agent:
             body = _drive_gateway_decision(gateway_pool[i % len(gateway_pool)])
-            assert body["agent"] == "gateway_agent", body
+            assert body["gateway"]["complexity"] == "simple", body
             i += 1
             emitted_gateway_spans += 1
 
@@ -1671,13 +1674,12 @@ def generate_spans_for_batch_jobs(_kubectl_cluster_ready):
             q = PROFILE_QUERIES[i % len(PROFILE_QUERIES)]
             _call_agent("profile_selection_agent", q)
 
-        # Orchestration spans (10+ complex queries — each also produces
-        # entity_extraction, routing, and search spans via A2A pipeline)
+        # Orchestration spans: the gateway searches first and plans from the
+        # hits, so the orchestrator is named. Each query also produces
+        # entity_extraction and search spans via the A2A pipeline.
         for q in COMPLEX_QUERIES:
-            body = _drive_gateway_decision(q)
-            assert body["agent"] == "orchestrator_agent", (
-                f"complex query was fast-pathed instead of orchestrated: {body}"
-            )
+            body = _call_agent("orchestrator_agent", q)
+            assert body["orchestration_result"]["plan_steps"] != [], body
 
         # Wait for Phoenix to ingest EVERY seeded span type before any optimizer
         # reads them. Emitters are async best-effort (batch export), so seeded

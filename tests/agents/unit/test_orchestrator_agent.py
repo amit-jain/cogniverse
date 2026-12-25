@@ -3724,12 +3724,16 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
                 "confidence": 0.2,
             }
 
+        reformulations: list[tuple[str, list[str]]] = []
+
         async def reformulate(query, missing_aspects):
+            reformulations.append((query, missing_aspects))
             return f"{query} | {', '.join(missing_aspects)}", ""
 
         orch._run_sufficiency_gate = gate
         orch._reformulate_query = reformulate
         orch.gate_iterations = gate_iterations
+        orch.reformulations = reformulations
         return orch
 
     @staticmethod
@@ -3748,10 +3752,10 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
                 yield server
 
     @staticmethod
-    async def _loop(orch, query, *, sink, order=None, inbound_queue=None):
+    async def _loop(orch, query, *, sink, order=None, inbound_queue=None, plan=None):
         return await orch._iterative_retrieval_loop(
             query=query,
-            plan=_pinned_plan(query),
+            plan=plan or _pinned_plan(query),
             tenant_id="test:unit",
             workflow_id=f"wf-{query}",
             session_id=f"session-{query}",
@@ -3769,10 +3773,11 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
         async with self._agents(orch, _agent_answer) as server:
             result = await self._loop(orch, "red cars", sink=sink, order=order)
 
-        later = "red cars | the gap"
+        later = "red cars (focus on: the gap)"
         assert result.exit_reason == "sufficient"
         assert result.iterations_executed == 2
         assert orch.gate_iterations == [0]
+        assert orch.reformulations == []
         assert [p["query"] for p in server.calls("entity_extraction_agent")] == [
             "red cars"
         ]
@@ -3839,6 +3844,38 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
             "summarizer_agent": {"summary": f"summary of {later}"},
         }
 
+    async def test_a_plan_without_query_enhancement_reformulates_for_the_gap(
+        self, loop_orchestrator
+    ):
+        orch = loop_orchestrator
+        async with self._agents(orch, _agent_answer) as server:
+            await self._loop(orch, "red cars", sink={}, plan=_plan("search_agent"))
+
+        assert orch.reformulations == [("red cars", ["the gap"])]
+        assert [
+            (p["query"], p.get("enhanced_query")) for p in server.calls("search_agent")
+        ] == [("red cars", None), ("red cars | the gap", None)]
+
+    async def test_a_failed_enhancement_searches_for_the_question_and_its_gap(
+        self, loop_orchestrator
+    ):
+        orch = loop_orchestrator
+
+        def answers(payload, call_number):
+            if payload["agent_name"] == "query_enhancement_agent":
+                return 503, {"detail": "busy"}
+            return _agent_answer(payload, call_number)
+
+        sink: dict = {}
+        async with self._agents(orch, answers) as server:
+            await self._loop(orch, "red cars", sink=sink)
+
+        assert orch.reformulations == []
+        assert [
+            (p["query"], p.get("enhanced_query")) for p in server.calls("search_agent")
+        ] == [("red cars", None), ("red cars (focus on: the gap)", None)]
+        assert sink["query_enhancement_agent"]["status"] == "error"
+
     async def test_a_failed_entity_extraction_is_asked_again_next_round(
         self, loop_orchestrator
     ):
@@ -3857,14 +3894,14 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
 
         assert [p["query"] for p in server.calls("entity_extraction_agent")] == [
             "red cars",
-            "red cars | the gap",
+            "red cars (focus on: the gap)",
         ]
         assert [p["query"] for p in server.calls("profile_selection_agent")] == [
             "red cars"
         ]
         assert [p.get("entities") for p in server.calls("search_agent")] == [
             None,
-            [{"text": "red cars | the gap", "label": "topic"}],
+            [{"text": "red cars (focus on: the gap)", "label": "topic"}],
         ]
 
     async def test_a_stopped_loop_answers_from_the_rounds_it_ran(
@@ -3947,7 +3984,7 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
             )
 
         for query in sinks:
-            later = f"{query} | the gap"
+            later = f"{query} (focus on: the gap)"
             searches = [
                 p for p in server.calls("search_agent") if p["query"] in (query, later)
             ]
@@ -3965,7 +4002,7 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
 def _search_finds_nothing_after_the_first_round(payload, call_number):
     """Later rounds' searches return no hits, so the loop never converges
     and runs to its last round."""
-    if payload["agent_name"] == "search_agent" and "| the gap" in payload["query"]:
+    if payload["agent_name"] == "search_agent" and "the gap" in payload["query"]:
         return 200, {"agent": "search_agent", "results": []}
     return _agent_answer(payload, call_number)
 
@@ -4055,8 +4092,10 @@ class TestTheLastRoundsGateRunsAlongsideTheAnswer:
         }
         assert orch.spans == [(1, 0.2, "in_progress"), (2, 0.4, "in_progress")]
         (summary_call,) = server.calls("summarizer_agent")
-        assert summary_call["query"] == "red cars | the gap"
-        assert sink["summarizer_agent"] == {"summary": "summary of red cars | the gap"}
+        assert summary_call["query"] == "red cars (focus on: the gap)"
+        assert sink["summarizer_agent"] == {
+            "summary": "summary of red cars (focus on: the gap)"
+        }
 
     async def test_a_sufficient_last_gate_still_labels_the_exit_sufficient(
         self, two_round_orchestrator
@@ -4084,7 +4123,9 @@ class TestTheLastRoundsGateRunsAlongsideTheAnswer:
             "rationale": "",
         }
         assert orch.spans == [(1, 0.2, "in_progress"), (2, 0.9, "in_progress")]
-        assert sink["summarizer_agent"] == {"summary": "summary of red cars | the gap"}
+        assert sink["summarizer_agent"] == {
+            "summary": "summary of red cars (focus on: the gap)"
+        }
 
     async def test_a_failing_last_gate_raises_after_the_answer_step_finishes(
         self, two_round_orchestrator
@@ -4116,7 +4157,7 @@ class TestTheLastRoundsGateRunsAlongsideTheAnswer:
 
         assert str(raised.value) == "gate LM unreachable at iter=1"
         assert [p["query"] for p in server.calls("summarizer_agent")] == [
-            "red cars | the gap"
+            "red cars (focus on: the gap)"
         ]
         assert pending == []
         assert "summarizer_agent" not in sink
