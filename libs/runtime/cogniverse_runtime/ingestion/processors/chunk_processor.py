@@ -12,13 +12,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from ..processor_base import BaseProcessor
+from cogniverse_core.common.models.model_loaders import FFMPEG_THREADS
 
-# Decoder and encoder threads per chunk. Left to ffmpeg, both size their
-# thread pools from the host's cores rather than the container's CPU limit;
-# on a 32-core node re-encoding one 720p chunk then peaks at 253 MiB
-# resident, against 110 MiB with 4 threads in the same wall time.
-FFMPEG_THREADS = 4
+from ..processor_base import BaseProcessor
 
 
 class ChunkProcessor(BaseProcessor):

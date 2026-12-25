@@ -192,6 +192,12 @@ class ModelLoader(ABC):
 OMNI_VIDEO_FPS = 1
 OMNI_MAX_VIDEO_FRAMES = 32
 
+# Decoder and encoder threads per ffmpeg run. Left to ffmpeg, both size their
+# thread pools from the host's cores rather than the container's CPU limit;
+# on a 32-core node re-encoding one 720p chunk then peaks at 253 MiB
+# resident, against 110 MiB with 4 threads in the same wall time.
+FFMPEG_THREADS = 4
+
 # The single-vector segmenter's chunk length, its overlap, and the shortest
 # remainder it keeps as a chunk of its own, in seconds.
 SEGMENT_SECONDS = 6.0
@@ -230,6 +236,8 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
         subprocess.run(
             [
                 "ffmpeg",
+                "-threads",
+                str(FFMPEG_THREADS),
                 "-ss",
                 str(start_time),
                 "-t",
@@ -246,6 +254,8 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
                 f"setpts=N/({OMNI_VIDEO_FPS}*TB),fps={OMNI_VIDEO_FPS}",
                 "-c:v",
                 "libx264",
+                "-threads",
+                str(FFMPEG_THREADS),
                 "-y",
                 tmp_path,
             ],

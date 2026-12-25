@@ -1041,6 +1041,8 @@ def test_a_down_embedder_fails_the_search_naming_the_service(shared_vespa, corpu
     async def tenant_is_registered(_tenant_id: str) -> None:
         return None
 
+    # The process's search backend reads the config manager it was built with.
+    BackendRegistry._backend_instances.clear()
     try:
         with patch.object(search_router, "assert_tenant_exists", tenant_is_registered):
             with _client(down) as client:
@@ -1049,12 +1051,13 @@ def test_a_down_embedder_fails_the_search_naming_the_service(shared_vespa, corpu
                     json={"query": QUERY, "profile": PROFILE, "tenant_id": tenant},
                 )
     finally:
+        BackendRegistry._backend_instances.clear()
         _config_manager(shared_vespa, corpus["omni"].url)
 
-    assert (response.status_code, response.headers["Retry-After"]) == (
-        503,
-        str(QUERY_ENCODER_RETRY_AFTER_S),
-    )
+    assert (
+        response.status_code,
+        response.headers.get("Retry-After"),
+    ) == (503, str(QUERY_ENCODER_RETRY_AFTER_S)), response.text
     assert response.json() == {
         "detail": {
             "error": QUERY_ENCODER_UNAVAILABLE,

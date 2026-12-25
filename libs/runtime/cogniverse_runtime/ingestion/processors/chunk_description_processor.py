@@ -20,6 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
+from cogniverse_core.common.models.model_loaders import FFMPEG_THREADS
 from cogniverse_core.ingestion.exceptions import is_transient_failure
 from cogniverse_foundation.config.inference_auth import inference_headers
 
@@ -89,6 +90,8 @@ def frame_jpeg(video_path: Path, at: float) -> bytes:
             "ffmpeg",
             "-v",
             "error",
+            "-threads",
+            str(FFMPEG_THREADS),
             "-ss",
             f"{at:.3f}",
             "-i",
@@ -103,6 +106,8 @@ def frame_jpeg(video_path: Path, at: float) -> bytes:
             "mjpeg",
             "-q:v",
             "4",
+            "-threads",
+            str(FFMPEG_THREADS),
             "-",
         ],
         capture_output=True,
