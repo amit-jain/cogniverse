@@ -641,7 +641,7 @@ class MessagingGateway:
         logger.info("Starting Telegram bot in polling mode")
         await app.initialize()
         await app.start()
-        await app.updater.start_polling(drop_pending_updates=True)
+        await app.updater.start_polling(drop_pending_updates=False)
 
         drain_task = asyncio.create_task(self._outbound_drain_loop())
         try:
@@ -672,7 +672,7 @@ class MessagingGateway:
             port=self.webhook_port,
             url_path=self.webhook_path,
             webhook_url=self.webhook_url,
-            drop_pending_updates=True,
+            drop_pending_updates=False,
         )
 
         drain_task = asyncio.create_task(self._outbound_drain_loop())

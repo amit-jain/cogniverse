@@ -209,7 +209,8 @@ async def test_run_polling_starts_updater_and_cleans_up_on_cancel():
 
     app.initialize.assert_awaited_once()
     app.start.assert_awaited_once()
-    app.updater.start_polling.assert_awaited_once()
+    # Messages sent while the gateway was down are answered when it starts.
+    app.updater.start_polling.assert_awaited_once_with(drop_pending_updates=False)
     # The finally block must run the full teardown even though the poll loop
     # was cancelled — otherwise the updater and HTTP client leak.
     app.updater.stop.assert_awaited_once()
@@ -496,6 +497,13 @@ async def test_webhook_shutdown_survives_delete_webhook_failure():
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
+    app.updater.start_webhook.assert_awaited_once_with(
+        listen=gw.webhook_listen,
+        port=gw.webhook_port,
+        url_path=gw.webhook_path,
+        webhook_url=gw.webhook_url,
+        drop_pending_updates=False,
+    )
     app.bot.delete_webhook.assert_awaited_once()
     app.stop.assert_awaited_once()
     app.shutdown.assert_awaited_once()
