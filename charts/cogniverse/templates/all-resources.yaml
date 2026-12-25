@@ -1830,6 +1830,10 @@ spec:
 ---
 # Messaging Gateway Deployment
 {{- if .Values.messaging.enabled }}
+{{- $gatewayImage := .Values.runtime.image }}
+{{- if .Values.runtime.imagesByBackend }}
+{{- $gatewayImage = (index .Values.runtime.imagesByBackend (default "cuda" .Values.runtime.backend)) | default .Values.runtime.image }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1860,8 +1864,8 @@ spec:
         fsGroup: 1000
       containers:
       - name: messaging-gateway
-        image: "{{ .Values.messaging.image.repository }}:{{ .Values.messaging.image.tag }}"
-        imagePullPolicy: {{ .Values.messaging.image.pullPolicy }}
+        image: "{{ $gatewayImage.repository }}:{{ $gatewayImage.tag }}"
+        imagePullPolicy: {{ $gatewayImage.pullPolicy }}
         command: ["python", "-m", "cogniverse_messaging.gateway"]
         env:
         - name: TELEGRAM_BOT_TOKEN

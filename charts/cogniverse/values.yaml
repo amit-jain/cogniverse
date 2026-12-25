@@ -1867,10 +1867,6 @@ inference:
 # ===========================================
 messaging:
   enabled: false
-  image:
-    repository: cogniverse/runtime
-    tag: "0.1.0"
-    pullPolicy: IfNotPresent
   replicaCount: 1
   mode: polling  # polling for dev, webhook for production
   resources:

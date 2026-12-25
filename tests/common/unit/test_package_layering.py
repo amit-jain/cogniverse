@@ -103,3 +103,77 @@ def test_detector_names_an_import_the_image_lacks(tmp_path: Path) -> None:
 
 def test_runtime_image_installs_every_package_it_imports() -> None:
     assert image_import_violations(LIBS, LIBS / "runtime" / "Dockerfile") == []
+
+
+CHART_TEMPLATES = REPO_ROOT / "charts" / "cogniverse" / "templates"
+RUNTIME_DOCKERFILE = LIBS / "runtime" / "Dockerfile"
+
+
+def chart_module_packages(templates: Path) -> dict[str, list[str]]:
+    """Each ``cogniverse_*`` package a chart template runs with ``python -m``,
+    mapped to the sorted template files that run it."""
+    found: dict[str, set[str]] = {}
+    for template in sorted(templates.rglob("*.yaml")):
+        for module in re.findall(
+            r'"-m",\s*"(cogniverse_[a-z_]+)[a-z_.]*"', template.read_text()
+        ):
+            found.setdefault(module, set()).add(template.name)
+    return {module: sorted(files) for module, files in sorted(found.items())}
+
+
+def image_stage_packages(dockerfile: Path) -> list[list[str]]:
+    """The workspace packages each stage of a Dockerfile copies in."""
+    stages = re.split(r"^FROM .*$", dockerfile.read_text(), flags=re.M)[1:]
+    return [
+        [
+            f"cogniverse_{name.replace('-', '_')}"
+            for name in re.findall(r"^COPY (?:--\S+ )*libs/([a-z-]+) ", stage, re.M)
+        ]
+        for stage in stages
+    ]
+
+
+def test_detector_reads_the_modules_a_template_runs(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(
+        'command: ["python", "-m", "cogniverse_alpha.gateway"]\n'
+        'args: ["python", "-m",  "cogniverse_beta.cli.run"]\n'
+        'other: ["python", "-m", "http.server"]\n'
+    )
+    (tmp_path / "b.yaml").write_text('x: ["python", "-m", "cogniverse_alpha.cli"]\n')
+    assert chart_module_packages(tmp_path) == {
+        "cogniverse_alpha": ["a.yaml", "b.yaml"],
+        "cogniverse_beta": ["a.yaml"],
+    }
+
+
+def test_detector_reads_each_stage_of_a_dockerfile(tmp_path: Path) -> None:
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "FROM x AS builder\n"
+        "COPY libs/alpha ./libs/alpha\n"
+        "COPY libs/beta-two ./libs/beta-two\n"
+        "FROM y\n"
+        "COPY --from=builder /app/.venv /app/.venv\n"
+        "COPY --chown=u:u libs/alpha ./libs/alpha\n"
+    )
+    assert image_stage_packages(dockerfile) == [
+        ["cogniverse_alpha", "cogniverse_beta_two"],
+        ["cogniverse_alpha"],
+    ]
+
+
+def test_chart_runs_only_modules_the_runtime_image_holds() -> None:
+    """Every module a chart pod starts with ``python -m`` is in both stages of
+    the runtime image: installed by the builder, present in the image run."""
+    run = chart_module_packages(CHART_TEMPLATES)
+    assert sorted(run) == ["cogniverse_messaging", "cogniverse_runtime"]
+    builder, final = image_stage_packages(RUNTIME_DOCKERFILE)
+    assert {module: (module in builder, module in final) for module in run} == {
+        "cogniverse_messaging": (True, True),
+        "cogniverse_runtime": (True, True),
+    }
+
+
+def test_runtime_image_stages_copy_the_same_packages() -> None:
+    builder, final = image_stage_packages(RUNTIME_DOCKERFILE)
+    assert builder == final

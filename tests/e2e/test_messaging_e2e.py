@@ -1,14 +1,13 @@
 """
 E2E tests for messaging gateway on k3d.
 
-Verifies:
-1. Messaging gateway pod running (when enabled)
-2. Admin invite endpoint works
-3. Health endpoint responds
+The invite route, the bot's own sends to the test chat, and the gateway pod
+the cluster runs.
 
-Requires live k3d stack via `cogniverse up`.
+Requires the live k3d stack deployed with the messaging gateway enabled.
 """
 
+import json
 import re
 import subprocess
 
@@ -256,53 +255,57 @@ class TestTelegramRealFlow:
         asyncio.run(_run_search())
 
 
+POLLING_STARTED = "Starting Telegram bot in polling mode"
+
+
+def _one_item(kind: str, component: str) -> dict:
+    """The single ``kind`` labelled as ``component``; refuses none or many."""
+    items = json.loads(
+        _kubectl(
+            "get",
+            kind,
+            "-l",
+            f"app.kubernetes.io/component={component}",
+            "-o",
+            "json",
+        )
+    )["items"]
+    assert [item["kind"] for item in items] == [kind.capitalize()], (
+        f"expected exactly one {kind} with component={component}; got "
+        f"{[item['metadata']['name'] for item in items]}"
+    )
+    return items[0]
+
+
 @pytest.mark.e2e
 class TestMessagingDeployment:
-    """Test messaging gateway deployment status on k3d."""
+    """The gateway the cluster runs: its own pod, started from the image the
+    runtime runs, polling Telegram with the deployed bot token."""
 
-    def test_messaging_deployment_exists_when_enabled(self):
-        """If messaging is enabled, the Deployment should exist."""
-        output = _kubectl(
-            "get",
-            "deployments",
-            "-o",
-            "jsonpath={.items[*].metadata.name}",
+    def test_the_gateway_runs_the_runtime_image_and_is_available(self):
+        gateway = _one_item("deployment", "messaging")
+        runtime = _one_item("deployment", "runtime")
+        gateway_container = gateway["spec"]["template"]["spec"]["containers"][0]
+        runtime_container = runtime["spec"]["template"]["spec"]["containers"][0]
+        assert gateway["metadata"]["name"] == "cogniverse-messaging"
+        assert gateway_container["command"] == [
+            "python",
+            "-m",
+            "cogniverse_messaging.gateway",
+        ]
+        assert gateway_container["image"] == runtime_container["image"]
+        assert gateway["status"].get("availableReplicas") == 1, gateway["status"]
+
+    def test_the_gateway_pod_is_polling_and_has_not_restarted(self):
+        pod = _one_item("pod", "messaging")
+        statuses = pod["status"]["containerStatuses"]
+        assert [
+            (status["name"], status["ready"], status["restartCount"])
+            for status in statuses
+        ] == [("messaging-gateway", True, 0)], statuses
+        log = _kubectl("logs", pod["metadata"]["name"], "--tail=-1", timeout=30)
+        assert log.count(POLLING_STARTED) == 1, log[-2000:]
+        # Two programs polling one bot token: Telegram answers each with 409.
+        assert (
+            re.findall(r"Conflict|terminated by other getUpdates|Traceback", log) == []
         )
-        deployments = output.split()
-        messaging = [d for d in deployments if "messaging" in d]
-
-        # If messaging not deployed, verify it's intentionally disabled
-        if not messaging:
-            helm_env = None
-            if _KUBECONFIG:
-                import os
-
-                helm_env = {**os.environ, "KUBECONFIG": _KUBECONFIG}
-            helm_output = subprocess.run(
-                [
-                    "helm",
-                    "get",
-                    "values",
-                    "cogniverse",
-                    "-n",
-                    "cogniverse",
-                    "-o",
-                    "json",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                env=helm_env,
-            )
-            assert helm_output.returncode == 0, helm_output.stderr[:500]
-            assert helm_output.stdout.strip(), "helm get values returned no output"
-            import json
-
-            values = json.loads(helm_output.stdout)
-            enabled = values.get("messaging", {}).get("enabled", False)
-            assert enabled is False, (
-                "messaging.enabled=true but no messaging Deployment found"
-            )
-            return  # Disabled — correctly not deployed
-
-        assert messaging == ["cogniverse-messaging"], deployments

@@ -152,6 +152,7 @@ IMAGE_INPUT_PATHS = {
         IMAGE_DOCKERFILES["runtime"],
         *_APP_WORKSPACE_INPUTS,
         "libs/runtime",
+        "libs/messaging",
         "configs/schemas",
         "configs/config.json",
         "configs/agent_policies",

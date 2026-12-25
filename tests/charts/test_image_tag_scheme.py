@@ -74,6 +74,59 @@ def _first_party_images(docs: list[dict]) -> list[tuple[str, str | None]]:
     return found
 
 
+def _container_images(docs: list[dict], name: str) -> list[tuple[str, str | None]]:
+    """(image, pullPolicy) of every rendered container called ``name``."""
+    found: list[tuple[str, str | None]] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if node.get("name") == name and isinstance(node.get("image"), str):
+                found.append((node["image"], node.get("imagePullPolicy")))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for doc in docs:
+        walk(doc)
+    return found
+
+
+@pytest.mark.unit
+class TestMessagingGatewayRunsTheRuntimeImage:
+    """The messaging gateway's code ships in the runtime image, so its pod
+    runs the image the deploy builds for the runtime, whatever the backend."""
+
+    def test_disabled_renders_no_gateway(self) -> None:
+        assert _container_images(_render(), "messaging-gateway") == []
+
+    def test_base_runs_the_release_runtime_image(self) -> None:
+        docs = _render("messaging.enabled=true")
+        assert _container_images(docs, "messaging-gateway") == [
+            (f"cogniverse/runtime-cuda:{APP_VERSION}", "IfNotPresent")
+        ]
+        assert _container_images(docs, "runtime") == [
+            (f"cogniverse/runtime-cuda:{APP_VERSION}", "IfNotPresent")
+        ]
+
+    def test_a_backend_build_runs_that_backends_image_at_the_deployed_tag(
+        self,
+    ) -> None:
+        docs = _render(
+            "messaging.enabled=true",
+            "runtime.backend=rocm",
+            "runtime.imagesByBackend.rocm.tag=0.1.dev7-gabc1234",
+            values="values.k3s.yaml",
+        )
+        assert _container_images(docs, "messaging-gateway") == [
+            ("cogniverse/runtime-rocm:0.1.dev7-gabc1234", "Never")
+        ]
+        assert _container_images(docs, "runtime") == [
+            ("cogniverse/runtime-rocm:0.1.dev7-gabc1234", "Never")
+        ]
+
+
 @pytest.mark.unit
 class TestFirstPartyTagScheme:
     def test_base_ships_release_tag_and_pulls(self) -> None:
