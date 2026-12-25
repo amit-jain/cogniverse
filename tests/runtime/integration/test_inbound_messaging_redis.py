@@ -441,21 +441,6 @@ async def fresh_resolution():
     await close_redis()
 
 
-async def test_route_and_orchestrator_resolve_through_core():
-    from cogniverse_agents import orchestrator_agent
-    from cogniverse_core import messaging_redis
-    from cogniverse_runtime.routers import agents as agents_router
-
-    assert (
-        orchestrator_agent.resolve_inbound_queue_registry
-        is messaging_redis.resolve_inbound_queue_registry
-    )
-    assert (
-        agents_router.resolve_inbound_queue_registry
-        is messaging_redis.resolve_inbound_queue_registry
-    )
-
-
 async def test_empty_redis_url_resolves_the_in_pod_registry(fresh_resolution):
     from cogniverse_core.messaging import (
         InboundQueueRegistry,

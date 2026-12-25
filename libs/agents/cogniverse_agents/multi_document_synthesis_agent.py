@@ -204,13 +204,13 @@ class MultiDocumentSynthesisAgent(
         self._dspy_module = dspy.ChainOfThought(_SynthesisSignature)
 
     def synthesize(self, query: str) -> Dict[str, List[Dict[str, Any]]]:
-        """Group all known claims by source video for the orchestrator to render.
+        """Group all known claims by source video for the caller to render.
 
         Walks every Edge in the graph, then partitions by ``source_doc_id``.
         Each group: ``{video_id, segment_ids (sorted, unique), claims
         (in ``"<relation>:<target>"`` form, in segment order)}``. Groups are
         emitted sorted by ``video_id``. ``query`` is accepted on the signature
-        but not used for filtering at this layer — the orchestrator scopes
+        but not used for filtering at this layer — the caller scopes
         which subjects the synthesis ranges over upstream.
         """
         graph_manager = self._require_graph_manager("synthesize")

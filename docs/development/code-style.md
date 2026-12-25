@@ -423,7 +423,6 @@ def validate_config(config: dict) -> None:
 tests/
 ├── agents/
 │   ├── unit/
-│   │   ├── test_orchestrator_agent.py
 │   │   └── test_search_agent.py
 │   └── integration/
 │       └── test_autonomous_agents_integration.py

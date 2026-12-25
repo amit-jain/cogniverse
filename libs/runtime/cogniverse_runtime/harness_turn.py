@@ -38,8 +38,6 @@ _ANSWER_FIELD_RULES: Tuple[Tuple[str, ...], ...] = (
     ("answer",),
     ("executive_summary", "detailed_findings"),
     ("summary",),
-    ("final_output",),
-    ("aggregated_content",),
     ("response",),
     ("report",),
     ("analysis",),
@@ -61,7 +59,7 @@ _ENVELOPE_KEYS = frozenset(
 )
 
 # Where a dispatch envelope nests an agent's own output.
-_PAYLOAD_KEYS = ("orchestration_result", "result")
+_PAYLOAD_KEY = "result"
 
 # A hit is named by its title: a search hit's own, else its source's.
 _HIT_TITLE_KEYS = (
@@ -395,11 +393,6 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
     if not fields:
         return None
     primary = payload.get(fields[0])
-    if isinstance(primary, Mapping):
-        # The orchestrator's final_output is itself a payload: deep synthesis
-        # writes ``answer``, cross-modal fusion writes ``aggregated_content``.
-        _raise_if_error(primary, f"'{fields[0]}'")
-        return _from_payload(primary)
     if not isinstance(primary, str) or not primary.strip():
         return None
     parts = [primary.strip()]
@@ -447,17 +440,16 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
         if nested is not None:
             return nested
 
-    for key in _PAYLOAD_KEYS:
-        payload = result.get(key)
-        if isinstance(payload, Mapping):
-            _raise_if_error(payload, f"'{key}'")
-            nested = _from_payload(payload)
-            if nested is None:
-                nested = _extract(payload)
-            if nested is not None:
-                return nested
-        elif isinstance(payload, str) and payload.strip():
-            return payload.strip()
+    payload = result.get(_PAYLOAD_KEY)
+    if isinstance(payload, Mapping):
+        _raise_if_error(payload, f"'{_PAYLOAD_KEY}'")
+        nested = _from_payload(payload)
+        if nested is None:
+            nested = _extract(payload)
+        if nested is not None:
+            return nested
+    elif isinstance(payload, str) and payload.strip():
+        return payload.strip()
 
     written = result.get("written")
     if isinstance(written, Mapping) and written.get("status") == "written":
@@ -485,9 +477,9 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
 def extract_answer_text(result: Mapping[str, Any]) -> str:
     """Human-facing text of a dispatch result.
 
-    An agent's own output is read first (nested under ``result`` /
-    ``orchestration_result``, or flat for the generic path), then a gateway
-    wrapper's downstream result, then the envelope's message plus its hits
+    An agent's own output is read first (nested under ``result``, or flat
+    for the generic path), then a gateway wrapper's downstream result, then
+    the envelope's message plus its hits
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
     no text at all renders as structured JSON of its payload. A hit that a

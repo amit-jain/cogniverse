@@ -948,37 +948,3 @@ async def test_audio_search_deployed_schemas_read_offloaded(monkeypatch):
         "results_count": 0,
         "results": [],
     }
-
-
-@pytest.mark.asyncio
-async def test_orchestrator_modality_agents_config_offloaded(monkeypatch):
-    """The orchestrator reads the tenant's agents config off the loop before
-    fanning out to the detected modalities' retrieval agents."""
-    from cogniverse_agents.orchestrator_agent import (
-        ModalityCoverage,
-        OrchestratorAgent,
-    )
-
-    def _slow_get_config(**kwargs):
-        time.sleep(0.3)  # cold ConfigUtils ensure-chain read
-        cfg = MagicMock()
-        cfg.get.return_value = {}
-        return cfg
-
-    monkeypatch.setattr(
-        "cogniverse_foundation.config.utils.get_config", _slow_get_config
-    )
-    agent = object.__new__(OrchestratorAgent)
-    agent._config_manager = MagicMock()
-    collected = []
-
-    async def _run():
-        collected.append(
-            await agent._collect_detected_modality_evidence(
-                query="q", tenant_id="acme:acme", detected_modalities=[]
-            )
-        )
-
-    ticks = await _ticks_during(_run)
-    assert ticks >= 10, f"only {ticks} ticks — the agents-config read ran on the loop"
-    assert collected == [ModalityCoverage()]

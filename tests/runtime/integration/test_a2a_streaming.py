@@ -47,7 +47,6 @@ KNOWN_AGENTS = {
     "summarizer_agent",
     "detailed_report_agent",
     "gateway_agent",
-    "orchestrator_agent",
     "image_search_agent",
     "audio_analysis_agent",
     "document_agent",
@@ -222,7 +221,6 @@ def streaming_registry(config_manager):
         ("summarizer_agent", ["summarization", "text_generation"]),
         ("gateway_agent", ["routing", "classification"]),
         ("search_agent", ["search", "video_search"]),
-        ("orchestrator_agent", ["orchestration", "planning"]),
         ("detailed_report_agent", ["detailed_report"]),
         ("query_enhancement_agent", ["query_enhancement"]),
         ("entity_extraction_agent", ["entity_extraction"]),
@@ -465,104 +463,6 @@ class TestSummarizerAgentStreaming:
         assert isinstance(final_data["confidence_score"], float)
         assert 0.0 <= final_data["confidence_score"] <= 1.0
         assert isinstance(final_data["key_points"], list)
-
-
-@pytest.mark.integration
-@skip_if_no_lm
-class TestOrchestratorAgentStreaming:
-    """OrchestratorAgent streaming against the configured LM + real DSPy planning.
-
-    The registry uses real AgentEndpoint objects (not Mock) so the orchestrator
-    plans against real agent names. Execution will attempt HTTP calls that fail
-    (no agents running) but the planning + streaming phases are fully real.
-    """
-
-    def test_stream_phases_and_plan_output(
-        self,
-        config_manager,
-        streaming_registry,
-        dspy_lm_planning,
-        real_telemetry,
-        gliner_url,
-        video_search_url,
-    ):
-        """The tenant serves video (its ColPali profile's encoder resolves),
-        so the planner is offered the video search agent."""
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorAgent,
-            OrchestratorDeps,
-            OrchestratorInput,
-        )
-        from tests.fixtures.sidecars import inject_gliner_url
-
-        inject_gliner_url(config_manager, gliner_url)
-
-        agent = OrchestratorAgent(
-            deps=OrchestratorDeps(),
-            registry=streaming_registry,
-            config_manager=config_manager,
-        )
-        # AgentDispatcher injects these after construction; the orchestration
-        # outcome span raises without a telemetry manager.
-        agent.telemetry_manager = real_telemetry
-        agent._artifact_tenant_id = STREAM_TENANT
-
-        events = _collect_stream_events(
-            agent,
-            OrchestratorInput(
-                query="find machine learning videos and summarize them",
-                tenant_id="test:unit",
-            ),
-        )
-
-        phases = _get_phases(events)
-        assert "planning" in phases, f"Missing planning phase: {phases}"
-        assert "execution" in phases, f"Missing execution phase: {phases}"
-
-        # Orchestrator catches HTTP failures gracefully — final always exists
-        final_data = _get_final(events, "OrchestratorAgent")
-        assert "plan_steps" in final_data, f"Final should have plan_steps: {final_data}"
-        assert isinstance(final_data["plan_steps"], list)
-        assert len(final_data["plan_steps"]) >= 1, (
-            f"Plan should have ≥1 step for 'find ML videos and summarize': {final_data['plan_steps']}"
-        )
-        # Each step has agent_name (may include _agent suffix from LLM)
-        valid_agents = {
-            "entity_extraction",
-            "entity_extraction_agent",
-            "profile_selection",
-            "profile_selection_agent",
-            "query_enhancement",
-            "query_enhancement_agent",
-            "search",
-            "search_agent",
-            "summarizer",
-            "summarizer_agent",
-            "detailed_report",
-            "detailed_report_agent",
-        }
-        for step in final_data["plan_steps"]:
-            assert "agent_name" in step, f"Plan step missing agent_name: {step}"
-            assert step["agent_name"] in valid_agents, (
-                f"Plan step agent_name '{step['agent_name']}' not in valid agents: {valid_agents}"
-            )
-            assert "reasoning" in step, f"Plan step missing reasoning: {step}"
-        # "find ML videos and summarize" should include a search-related step
-        step_names = {step["agent_name"] for step in final_data["plan_steps"]}
-        has_search = any("search" in n for n in step_names)
-        assert has_search, (
-            f"'find videos and summarize' should include search step, got: {step_names}"
-        )
-        assert "plan_reasoning" in final_data
-        plan_reasoning_lower = final_data["plan_reasoning"].lower()
-        assert any(
-            term in plan_reasoning_lower
-            for term in ["search", "find", "video", "summarize"]
-        ), (
-            f"Plan reasoning should reference the query intent, got: '{final_data['plan_reasoning']}'"
-        )
-        assert "agent_results" in final_data
-        assert isinstance(final_data["agent_results"], dict)
 
 
 @pytest.mark.integration

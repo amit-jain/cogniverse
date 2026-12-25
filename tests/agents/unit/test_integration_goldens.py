@@ -28,7 +28,6 @@ import pytest
 import tests.agents.integration.test_bright_video_probes as bright
 import tests.agents.integration.test_claim_extractor_dspy as claim
 import tests.agents.integration.test_cross_modal_linking as cross_modal
-import tests.agents.integration.test_iterative_retrieval_loop as iter_loop
 import tests.agents.integration.test_kg_consumer_agents_segment_provenance as kg
 from cogniverse_agents.contradiction_reconciliation_agent import (
     ContradictionPolicy,
@@ -40,8 +39,6 @@ from cogniverse_agents.graph.graph_schema import (
     ExtractionResult,
     normalize_name,
 )
-from cogniverse_agents.orchestrator_agent import _retrieval_step_text
-from cogniverse_foundation.config.unified_config import SystemConfig
 
 pytestmark = [pytest.mark.unit]
 
@@ -51,16 +48,7 @@ GOLDEN_ROOT = CONSUMER_DIR / "goldens"
 
 GOLDEN_NAME = re.compile(r"^[A-Za-z0-9_]+\.(json|txt|npy)$")
 
-TRAJECTORY_FIELDS = frozenset(
-    {
-        "final_answer_id",
-        "iterations_executed",
-        "missing_aspects",
-        "query_id",
-        "top1_segment_id",
-        "top1_video_id",
-    }
-)
+FIRST_RESULT_FIELDS = frozenset({"query_id", "top1_in_range", "top1_video_id"})
 BASELINE_FIELDS = frozenset({"correct_at_1", "delta_to_target", "note"})
 EDGE_FIELDS = frozenset(f.name for f in dataclasses.fields(Edge))
 
@@ -455,45 +443,6 @@ def check_cross_modal(root: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Iterative retrieval loop: the recording is what the scripted peer returns.  #
-# --------------------------------------------------------------------------- #
-
-
-def check_iter_loop(root: Path) -> None:
-    seg3 = iter_loop._marie_curie_30s_seg3()
-    seg4 = iter_loop._marie_curie_30s_seg4()
-    sorbonne = iter_loop._curie_sorbonne_60s_seg2()
-
-    def _order(snippet: dict[str, Any]) -> tuple[str, str]:
-        return (snippet["source_doc_id"], snippet["segment_id"])
-
-    _assert_golden_equals(
-        root, "iter_loop_trajectory_iter1.json", sorted([seg3], key=_order)
-    )
-    _assert_golden_equals(
-        root,
-        "iter_loop_trajectory_iter2.json",
-        sorted([seg3, seg4, sorbonne], key=_order),
-    )
-    # The orchestrator's answer for a lone search step is that step's hits
-    # under the question asked.
-    _assert_text_golden_equals(
-        root,
-        "iter_loop_answer.txt",
-        _retrieval_step_text(
-            iter_loop._peer_envelope([seg3, seg4, sorbonne]), iter_loop.CANONICAL_QUERY
-        ),
-    )
-    _assert_text_golden_equals(
-        root,
-        "iter_loop_answer_budget_breach.txt",
-        _retrieval_step_text(
-            iter_loop._peer_envelope([seg3]), iter_loop.CANONICAL_QUERY
-        ),
-    )
-
-
-# --------------------------------------------------------------------------- #
 # BRIGHT probes: the recording is graded against the shipped probe corpus.    #
 # --------------------------------------------------------------------------- #
 
@@ -543,35 +492,25 @@ def check_bright(root: Path) -> None:
         "bright_probes_baseline.json: delta_to_target"
     )
 
-    assert bright.BRIGHT_TRAJECTORY_ITERATIONS <= SystemConfig().iter_retrieval_max_iter
-
     sentinels = sorted(
         name for name in golden_names_read_by_consumers() if name.startswith("bright_q")
     )
-    assert sentinels, "the consumer names no per-query BRIGHT trajectory golden"
+    assert sentinels, "the consumer names no per-query BRIGHT first-result golden"
     for name in sentinels:
         record = _load(root, name)
         query_id = name[: -len(".json")]
-        assert frozenset(record) == TRAJECTORY_FIELDS, (
-            f"{name}: fields {sorted(record)} != {sorted(TRAJECTORY_FIELDS)}"
+        assert frozenset(record) == FIRST_RESULT_FIELDS, (
+            f"{name}: fields {sorted(record)} != {sorted(FIRST_RESULT_FIELDS)}"
         )
         assert record["query_id"] == query_id, f"{name}: query_id"
-        assert query_id in correct, (
-            f"{name}: a sentinel trajectory records a query the recall list "
-            f"does not count as correct"
+        assert record["top1_in_range"] in (True, False), f"{name}: top1_in_range"
+        assert record["top1_video_id"] in rows, (
+            f"{name}: top1_video_id {record['top1_video_id']!r} names no probe video"
         )
-        assert record["top1_video_id"] == query_id, f"{name}: top1_video_id"
-        assert bright._segment_in_range(record["top1_segment_id"], rows[query_id][0]), (
-            f"{name}: top1_segment_id {record['top1_segment_id']!r} outside the "
-            f"corpus ground-truth range {rows[query_id][0]!r}"
-        )
-        assert (
-            record["final_answer_id"]
-            == f"{record['top1_video_id']}::{record['top1_segment_id']}"
-        ), f"{name}: final_answer_id"
-        assert record["missing_aspects"] == [], f"{name}: missing_aspects"
-        assert record["iterations_executed"] == bright.BRIGHT_TRAJECTORY_ITERATIONS, (
-            f"{name}: iterations_executed"
+        found = record["top1_video_id"] == query_id and record["top1_in_range"] is True
+        assert found == (query_id in correct), (
+            f"{name}: first result {record['top1_video_id']!r}, in range "
+            f"{record['top1_in_range']!r}, disagrees with the recall list"
         )
 
 
@@ -628,7 +567,6 @@ PINS: dict[str, Callable[[Path], None]] = {
     "manifest": check_manifest,
     "kg_consumer": check_kg_consumer,
     "cross_modal": check_cross_modal,
-    "iter_loop": check_iter_loop,
     "bright": check_bright,
     "claim_extractor": check_claim_extractor,
 }
@@ -853,44 +791,6 @@ MUTATIONS: list[tuple[str, str, Callable[[Path], None], str]] = [
         r"cross_modal_idempotency.json: recording differs",
     ),
     (
-        "iter1_extra_snippet",
-        "iter_loop",
-        lambda root: _rewrite(root, "iter_loop_trajectory_iter1.json", lambda d: d + d),
-        r"iter_loop_trajectory_iter1.json: recording differs",
-    ),
-    (
-        "iter2_snippet_dropped",
-        "iter_loop",
-        _drop_record("iter_loop_trajectory_iter2.json"),
-        r"iter_loop_trajectory_iter2.json: recording differs",
-    ),
-    (
-        "iter2_score_drifted",
-        "iter_loop",
-        _set("iter_loop_trajectory_iter2.json", (0, "score"), 0.5),
-        r"iter_loop_trajectory_iter2.json: recording differs",
-    ),
-    (
-        "answer_text_paraphrased",
-        "iter_loop",
-        _rewrite_text(
-            "iter_loop_answer.txt",
-            "Marie Curie discovered radium in 1898 at the Sorbonne.",
-            "Marie Curie discovered radium.",
-        ),
-        r"iter_loop_answer.txt: recording differs",
-    ),
-    (
-        "budget_breach_extra_result",
-        "iter_loop",
-        _rewrite_text(
-            "iter_loop_answer_budget_breach.txt",
-            "Found 1 results",
-            "Found 2 results",
-        ),
-        r"iter_loop_answer_budget_breach.txt: recording differs",
-    ),
-    (
         "correct_ids_unsorted",
         "bright",
         lambda root: _rewrite(
@@ -923,28 +823,41 @@ MUTATIONS: list[tuple[str, str, Callable[[Path], None], str]] = [
         r"bright_probes_baseline.json: delta_to_target",
     ),
     (
-        "trajectory_out_of_range_segment",
+        "first_result_out_of_range_chunk",
         "bright",
-        _set("bright_q1.json", ("top1_segment_id",), "9"),
-        r"bright_q1.json: top1_segment_id '9' outside the corpus ground-truth range",
+        _set("bright_q1.json", ("top1_in_range",), False),
+        r"bright_q1.json: first result 'bright_q1', in range False, disagrees "
+        r"with the recall list",
     ),
     (
-        "trajectory_answer_id_detached",
+        "first_result_other_video",
         "bright",
-        _set("bright_q5.json", ("final_answer_id",), "bright_q5::9"),
-        r"bright_q5.json: final_answer_id",
+        _set("bright_q5.json", ("top1_video_id",), "bright_q6"),
+        r"bright_q5.json: first result 'bright_q6', in range True, disagrees",
     ),
     (
-        "trajectory_extra_iteration",
+        "first_result_unknown_video",
         "bright",
-        _set("bright_q12.json", ("iterations_executed",), 3),
-        r"bright_q12.json: iterations_executed",
+        _set("bright_q5.json", ("top1_video_id",), "bright_q0"),
+        r"bright_q5.json: top1_video_id 'bright_q0' names no probe video",
     ),
     (
-        "trajectory_missing_aspect",
+        "first_result_other_query",
         "bright",
-        _set("bright_q24.json", ("missing_aspects",), ["work location"]),
-        r"bright_q24.json: missing_aspects",
+        _set("bright_q12.json", ("query_id",), "bright_q13"),
+        r"bright_q12.json: query_id",
+    ),
+    (
+        "first_result_range_not_a_flag",
+        "bright",
+        _set("bright_q24.json", ("top1_in_range",), "2"),
+        r"bright_q24.json: top1_in_range",
+    ),
+    (
+        "first_result_extra_field",
+        "bright",
+        _set("bright_q24.json", ("iterations_executed",), 2),
+        r"bright_q24.json: fields",
     ),
     (
         "claim_anchor_relation_not_stated",

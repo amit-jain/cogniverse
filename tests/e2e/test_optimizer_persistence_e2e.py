@@ -15,7 +15,7 @@ telemetry or operator-supplied config:
 
   1. *Setup*: drive the inputs the optimizer needs:
      - workflow optimizer: drive
-       ``/agents/orchestrator_agent/process`` traffic so
+       ``/agents/gateway_agent/process`` requests the gateway plans so
        ``cogniverse.orchestration`` spans accumulate, then wait long
        enough for the BatchSpanProcessor + Phoenix ingest to catch up.
      - synthetic generator: run against the chart-shipped
@@ -46,7 +46,7 @@ from tests.e2e.batch_optimization import optimization_cli_document
 from tests.e2e.cluster import (
     IN_POD_TELEMETRY_PRELUDE,
     KUBECTL_CONTEXT,
-    ORCHESTRATOR_PROCESS_TIMEOUT_S,
+    PLANNED_PROCESS_TIMEOUT_S,
     RUNTIME,
     TENANT_ID,
 )
@@ -163,38 +163,39 @@ def optimizer_corpus_ready(optimizer_runtime_ready) -> None:
         )
 
 
-def _drive_orchestrator_traffic(queries: list[str], wait_for_spans_s: int = 8) -> int:
-    """Drive ``len(queries)`` requests through the orchestrator endpoint
-    so ``cogniverse.orchestration`` spans accumulate in Phoenix, then
-    pause for the BatchSpanProcessor to flush. Returns the count of
-    successful (HTTP 200) responses — the caller asserts > 0 before
-    running an optimizer that depends on those spans.
+def _drive_planned_traffic(queries: list[str], wait_for_spans_s: int = 8) -> int:
+    """Drive ``queries`` through the gateway so the ones it plans are
+    recorded as ``cogniverse.orchestration`` spans in Phoenix, then pause
+    for the BatchSpanProcessor to flush. Returns the count of requests the
+    gateway planned — the caller asserts > 0 before running an optimizer
+    that depends on those spans.
 
     The workflow optimizer queries spans by name ==
-    ``cogniverse.orchestration`` (emitted by
-    ``OrchestratorAgent.emit_orchestration_span``). Driving the
-    orchestrator endpoint populates the optimizer's reader with one
-    round of traffic.
+    ``cogniverse.orchestration``, which the dispatcher writes for a planned
+    request (``AgentDispatcher.record_planned_run``).
     """
     success = 0
     failures: list[dict[str, object]] = []
-    endpoint = f"{RUNTIME}/agents/orchestrator_agent/process"
+    endpoint = f"{RUNTIME}/agents/gateway_agent/process"
     # AgentTask schema: agent_name in body, tenant_id under context.
     # The runtime refuses requests without tenant_id in context (no
     # bootstrap-tenant fallback), so omitting it 422s every call.
-    with httpx.Client(timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(timeout=PLANNED_PROCESS_TIMEOUT_S) as client:
         for q in queries:
             try:
                 response = client.post(
                     endpoint,
                     json={
-                        "agent_name": "orchestrator_agent",
+                        "agent_name": "gateway_agent",
                         "query": q,
                         "context": {"tenant_id": TENANT_ID},
                     },
                 )
                 if response.status_code == 200:
-                    success += 1
+                    planned = response.json()["gateway"]["complexity"] == "complex"
+                    success += planned
+                    if not planned:
+                        failures.append({"query": q, "planned": False})
                 else:
                     failures.append(
                         {
@@ -207,9 +208,9 @@ def _drive_orchestrator_traffic(queries: list[str], wait_for_spans_s: int = 8) -
                 failures.append({"query": q, "error": repr(exc)})
     if success == 0:
         pytest.fail(
-            "orchestrator traffic prerequisite produced no successful requests; "
+            "no request was planned, so no workflow span was written; "
             f"method='POST'; url={endpoint!r}; "
-            f"timeout={ORCHESTRATOR_PROCESS_TIMEOUT_S}s; "
+            f"timeout={PLANNED_PROCESS_TIMEOUT_S}s; "
             f"tenant_id={TENANT_ID!r}; attempts={len(queries)}; "
             f"failures={json.dumps(failures, default=str)}",
             pytrace=False,
@@ -229,7 +230,7 @@ class TestWorkflowOptimizationPersistence:
     """
 
     def test_workflow_optimization_persists_query_patterns(self):
-        """End-to-end: drive orchestrator traffic to populate
+        """End-to-end: drive planned requests to populate
         ``cogniverse.orchestration`` spans, run the workflow optimizer,
         and verify it actually produced patterns and persisted them.
 
@@ -239,10 +240,9 @@ class TestWorkflowOptimizationPersistence:
         contract is: optimizer rc == 0, log line confirms save, blob
         loads back as a non-empty JSON dict.
         """
-        # Step 1: drive orchestrator queries so the optimizer has spans
-        # to read. The workflow optimizer extracts WorkflowExecution
-        # records from cogniverse.orchestration spans; one query
-        # produces one orchestration span.
+        # Step 1: drive queries so the optimizer has spans to read. The
+        # workflow optimizer extracts WorkflowExecution records from
+        # cogniverse.orchestration spans; one planned query produces one.
         queries = [
             "machine learning tutorial videos",
             "summarize quantum computing research",
@@ -251,10 +251,10 @@ class TestWorkflowOptimizationPersistence:
             "create a detailed report on renewable energy",
             "search for academic papers on AI ethics",
         ]
-        sent = _drive_orchestrator_traffic(queries)
+        sent = _drive_planned_traffic(queries)
         assert sent > 0, (
-            f"could not drive any orchestrator traffic — runtime not "
-            f"accepting requests at {RUNTIME}/agents/orchestrator_agent/process. "
+            f"the gateway planned none of the queries sent to "
+            f"{RUNTIME}/agents/gateway_agent/process. "
             "Without spans the optimizer has nothing to optimize."
         )
 
@@ -291,7 +291,7 @@ class TestWorkflowOptimizationPersistence:
         if cli_status.get("status") == "no_data":
             pytest.fail(
                 f"workflow optimizer reported no_data even though we drove "
-                f"{sent} successful orchestrator queries. spans_found="
+                f"{sent} planned queries. spans_found="
                 f"{cli_status.get('spans_found')}, workflows_extracted="
                 f"{cli_status.get('workflows_extracted')}. Either spans "
                 f"didn't reach Phoenix in time or extraction failed.\n"

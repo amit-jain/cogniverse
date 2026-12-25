@@ -216,7 +216,7 @@ async def test_drain_logs_what_is_still_pending_at_the_budget(caplog):
     writer.submit(
         functools.partial(held.write, "running"),
         tenant_id="acme:acme",
-        agent_name="orchestrator_agent",
+        agent_name="search_plan_agent",
     )
     writer.submit(
         functools.partial(held.write, "queued"),
@@ -238,7 +238,7 @@ async def test_drain_logs_what_is_still_pending_at_the_budget(caplog):
         if r.name == "cogniverse_agents.background_memory_writes"
     ]
     assert len(report) == 1
-    assert "acme:acme/orchestrator_agent" in report[0]
+    assert "acme:acme/search_plan_agent" in report[0]
     assert "beta:beta/search_agent" in report[0]
     held.release.set()
     assert await writer.drain(5.0) is True

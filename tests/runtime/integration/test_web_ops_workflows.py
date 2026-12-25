@@ -13,7 +13,6 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -21,7 +20,6 @@ import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_annotation_storage import (
     OrchestrationAnnotationStorage,
 )
@@ -29,6 +27,7 @@ from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.telemetry.config import BatchExportConfig, TelemetryConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.registry import get_telemetry_registry
+from cogniverse_foundation.telemetry.span_contract import record_workflow
 from tests.utils.approval_review import review_config_manager, run_in_own_loop
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.web_client import (
@@ -141,13 +140,8 @@ def page(browser):
 def tenant(telemetry):
     """A fresh tenant with LECTURE_REPORT then MISSING_CLIP recorded."""
     tenant_id = canonical_tenant_id(f"webwf{uuid4().hex[:8]}")
-    emitter = SimpleNamespace(telemetry_manager=telemetry)
     for workflow in (LECTURE_REPORT, MISSING_CLIP):
-        run_in_own_loop(
-            OrchestratorAgent._emit_orchestration_span(
-                emitter, tenant_id=tenant_id, **workflow
-            )
-        )
+        record_workflow(telemetry, tenant_id=tenant_id, **workflow)
     telemetry.force_flush(timeout_millis=10000)
     return tenant_id
 
@@ -365,20 +359,11 @@ class TestWorkflowReviewsView:
     ):
         three_hours_ago = time.time_ns() - 3 * 3600 * 10**9
 
-        class Earlier:
-            """The telemetry manager, starting each span three hours ago."""
-
-            def span(self, name, tenant_id):
-                return telemetry.span(
-                    name, tenant_id=tenant_id, start_time=three_hours_ago
-                )
-
-        run_in_own_loop(
-            OrchestratorAgent._emit_orchestration_span(
-                SimpleNamespace(telemetry_manager=Earlier()),
-                tenant_id=tenant,
-                **EARLIER_DIGEST,
-            )
+        record_workflow(
+            telemetry,
+            tenant_id=tenant,
+            start_time=three_hours_ago,
+            **EARLIER_DIGEST,
         )
         telemetry.force_flush(timeout_millis=10000)
         queries = [MISSING_CLIP["query"], LECTURE_REPORT["query"]]

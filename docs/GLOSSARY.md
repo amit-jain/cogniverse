@@ -13,7 +13,7 @@ Google's protocol for inter-agent communication. Defines a standard message form
 The abstract generic base class for all agents: `AgentBase[InputT, OutputT, DepsT]`. Provides type safety for inputs, outputs, and dependencies.
 
 ### AgentDispatcher
-Class (`cogniverse_runtime/agent_dispatcher.py`) that routes agent tasks to the correct in-process agent implementation using `AgentRegistry`, `ConfigManager`, and `SchemaLoader`. Most agents are instantiated fresh, stateless, per request; `GatewayAgent`, `SearchAgent`, and the generic A2A agents (`entity_extraction`, `query_enhancement`, `profile_selection`, etc.) are instead cached per tenant (or per `(tenant, agent_name)`) in a TTL-gated `TenantLRUCache`, with cache hits re-reading only the artifact. Invokes `OrchestratorAgent` when `GatewayAgent` classifies a query as complex.
+Class (`cogniverse_runtime/agent_dispatcher.py`) that routes agent tasks to the correct in-process agent implementation using `AgentRegistry`, `ConfigManager`, and `SchemaLoader`. Most agents are instantiated fresh, stateless, per request; `GatewayAgent`, `SearchAgent`, and the generic A2A agents (`entity_extraction`, `query_enhancement`, `profile_selection`, etc.) are instead cached per tenant (or per `(tenant, agent_name)`) in a TTL-gated `TenantLRUCache`, with cache hits re-reading only the artifact. Runs a planned search when `GatewayAgent` classifies a query as complex.
 
 ### AgentDeps
 Pydantic model for agent dependencies (LLMs, backends, other agents). Injected at runtime to enable testing and configuration.
@@ -219,7 +219,7 @@ Type of content defined by `ContentType` enum: `video`, `audio`, `image`, `text`
 Evaluation metric: average of 1/rank for first relevant result. Higher is better (max 1.0).
 
 ### Multi-Agent Orchestration
-Coordinating multiple agents to complete complex tasks. Managed by `OrchestratorAgent`, which `AgentDispatcher` invokes for a request that names it and for a tenant whose fast path is off.
+Coordinating multiple agents to complete complex tasks. `AgentDispatcher` searches a complex query as typed, has `SearchPlanAgent` plan further searches from what it found, and runs the step agent the router named on the fused hits.
 
 ### MultiDocumentSynthesisAgent
 A2A agent (`cogniverse_agents/multi_document_synthesis_agent.py`) that synthesises a coherent answer across N source documents while preserving the citation graph. Registered under `agents.multi_document_synthesis_agent`, disabled by default.
@@ -243,9 +243,6 @@ Standard for distributed tracing and metrics. Cogniverse uses OpenTelemetry for 
 
 ### Optimizer
 DSPy component that improves module performance via training. Examples: GEPA, MIPROv2.
-
-### OrchestratorAgent
-A2A agent (`cogniverse_agents/orchestrator_agent.py`) with its own DSPy planning via `OrchestrationModule`. Plans and executes multi-agent workflows independently using `AgentRegistry` for agent discovery and direct A2A HTTP calls. Invoked by `AgentDispatcher` for a request that names it and for a tenant whose fast path is off. Emits `cogniverse.orchestration` telemetry spans consumed by the web client's Workflow reviews view.
 
 ---
 
@@ -318,7 +315,7 @@ Conceptual classification of query-routing decisions within `GatewayAgent`: GLiN
 ## S
 
 ### SandboxManager
-Component (`cogniverse_runtime/sandbox_manager.py`) that wraps the OpenShell SDK to create and manage per-agent execution sandboxes. Policy controlled by `SandboxPolicy` enum. Used by `CodingAgent` (code execution) and `OrchestratorAgent` (egress-restricted A2A sub-agent calls). Emits OpenTelemetry spans for every lifecycle event.
+Component (`cogniverse_runtime/sandbox_manager.py`) that wraps the OpenShell SDK to create and manage per-agent execution sandboxes. Policy controlled by `SandboxPolicy` enum. Used by `CodingAgent` (code execution). Emits OpenTelemetry spans for every lifecycle event.
 
 ### SandboxPolicy
 Enum in `cogniverse_runtime/sandbox_manager.py` with three values: `REQUIRED` (refuse to start without gateway), `OPTIONAL` (warn and continue), `DISABLED` (skip entirely). Resolved from `COGNIVERSE_SANDBOX_POLICY` env var → config → `optional` when sandboxing is enabled or a gateway endpoint is set, else `disabled`.
@@ -399,7 +396,7 @@ Model that understands both images and text. Used for generating frame descripti
 ## W
 
 ### Workflow
-Multi-step agent execution plan. Managed by `OrchestratorAgent`.
+A request several agents served, recorded on a `cogniverse.orchestration` span.
 
 ### WorkflowIntelligence
 System for learning and adapting workflows based on performance. Optimizes agent selection and parameters.

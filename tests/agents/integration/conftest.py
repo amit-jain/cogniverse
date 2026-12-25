@@ -370,31 +370,6 @@ def _set_test_backend_env(request):
     original_port = os.environ.get("BACKEND_PORT")
     parsed_base_url = urlsplit(shared_memory_vespa["base_url"])
     backend_url = f"{parsed_base_url.scheme}://{parsed_base_url.hostname}"
-    module = request.module
-    original_live_endpoint = None
-    original_bright_schema = None
-    original_wall_clock_ms = None
-    if module.__name__ == "tests.agents.integration.test_bright_video_probes":
-        from cogniverse_agents import orchestrator_agent
-        from tests.utils.vespa_test_helpers import schema_full_name
-
-        original_live_endpoint = module._live_vespa_endpoint
-        original_bright_schema = module.BRIGHT_FULL_SCHEMA
-        original_wall_clock_ms = orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS
-
-        def test_vespa_endpoint():
-            return (
-                backend_url,
-                shared_memory_vespa["http_port"],
-                shared_memory_vespa["config_port"],
-            )
-
-        module._live_vespa_endpoint = test_vespa_endpoint
-        module.BRIGHT_FULL_SCHEMA = schema_full_name(
-            module.BRIGHT_BASE_SCHEMA,
-            module.BRIGHT_TENANT_ID,
-        )
-        orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS = 600_000
 
     os.environ["BACKEND_URL"] = backend_url
     os.environ["BACKEND_PORT"] = str(shared_memory_vespa["http_port"])
@@ -404,10 +379,6 @@ def _set_test_backend_env(request):
         yield
     finally:
         config_utils._config_manager_singleton = None
-        if original_live_endpoint is not None:
-            module._live_vespa_endpoint = original_live_endpoint
-            module.BRIGHT_FULL_SCHEMA = original_bright_schema
-            orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS = original_wall_clock_ms
         if original_url is not None:
             os.environ["BACKEND_URL"] = original_url
         else:

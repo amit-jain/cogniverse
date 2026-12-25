@@ -326,12 +326,13 @@ class TestGatewayAgentArtifactRoundTrip:
     async def test_gateway_threshold_affects_routing_decision(
         self, real_provider, gliner_url
     ):
-        """Changing fast_path_confidence_threshold changes which queries go to orchestrator.
+        """Changing fast_path_confidence_threshold changes which queries are planned.
 
-        Uses real GLiNER model — no mocks. "cat videos on youtube" produces
-        GLiNER confidence ~0.8 for video_content. With default threshold 0.4,
-        that's "simple" (0.8 > 0.4). With artifact threshold 0.95, that's
-        "complex" (0.8 < 0.95) → routed to orchestrator_agent.
+        Uses real GLiNER model — no mocks. "a short summary of the lecture
+        video" is a summary request GLiNER scores ~0.77. With default
+        threshold 0.4 it goes to the summarizer; with artifact threshold 0.95
+        it is searched first and planned. A request for items ("cat videos on
+        youtube", ~0.81) stays with its search agent under either threshold.
         """
         import json
 
@@ -345,7 +346,7 @@ class TestGatewayAgentArtifactRoundTrip:
         tenant_id = "gateway-routing-test"
         mgr = ArtifactManager(real_provider, tenant_id)
 
-        # Save an upper threshold that pushes borderline queries to orchestrator
+        # Save an upper threshold that has borderline summaries planned
         high_threshold_config = {
             "fast_path_confidence_threshold": 0.95,
             "gliner_threshold": 0.3,
@@ -354,8 +355,8 @@ class TestGatewayAgentArtifactRoundTrip:
             "config", "gateway_thresholds", json.dumps(high_threshold_config)
         )
 
-        # Query that real GLiNER scores ~0.8 for video_content
-        test_query = "cat videos on youtube"
+        test_query = "a short summary of the lecture video"
+        items_query = "cat videos on youtube"
 
         # --- Agent with DEFAULT thresholds (0.4) ---
         agent_default = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
@@ -366,13 +367,13 @@ class TestGatewayAgentArtifactRoundTrip:
         result_default = await agent_default._process_impl(
             GatewayInput(query=test_query, tenant_id="test:unit")
         )
-        # GLiNER scores ~0.8 for this query. With default 0.4 → simple
         assert result_default.complexity == "simple", (
             f"With default 0.4 threshold, '{test_query}' should be simple, "
             f"got {result_default.complexity} (confidence={result_default.confidence:.3f})"
         )
         assert result_default.modality == "video"
-        assert result_default.routed_to == "search_agent"
+        assert result_default.generation_type == "summary"
+        assert result_default.routed_to == "summarizer_agent"
         # Capture the real confidence for diagnostic assertions
         real_confidence = result_default.confidence
         assert real_confidence > 0.4, (
@@ -406,12 +407,26 @@ class TestGatewayAgentArtifactRoundTrip:
             f"With 0.95 threshold, '{test_query}' (confidence={result_optimized.confidence:.3f}) "
             f"should be complex, got {result_optimized.complexity}"
         )
-        assert result_optimized.routed_to == "orchestrator_agent"
+        assert result_optimized.routed_to == "search_plan_agent"
+        assert result_optimized.reasoning == (
+            "Searched in video first, then planned from what it finds: a summary "
+            f"was asked for with low confidence ({real_confidence:.2f} < 0.95)"
+        )
         # Confidence should be identical — same query, same model
         assert abs(result_optimized.confidence - real_confidence) < 0.01, (
             f"Same query should produce same confidence: "
             f"default={real_confidence:.3f}, optimized={result_optimized.confidence:.3f}"
         )
+
+        items = await agent_optimized._process_impl(
+            GatewayInput(query=items_query, tenant_id="test:unit")
+        )
+        assert (items.complexity, items.generation_type, items.routed_to) == (
+            "simple",
+            "raw_results",
+            "search_agent",
+        )
+        assert 0.4 < items.confidence < 0.95
 
 
 class TestDSPyAgentArtifactRoundTrip:
@@ -717,82 +732,6 @@ class TestDSPyAgentArtifactRoundTrip:
 
         loaded_demos = extractor._cot_module.dump_state()[predict_key]["demos"]
         assert loaded_demos == injected_demos
-
-    @pytest.mark.asyncio
-    async def test_orchestrator_loads_workflow_templates(
-        self, real_provider, workflow_state_redis_url
-    ):
-        """Save workflow data → OrchestratorAgent loads via load_historical_data."""
-        from datetime import datetime, timezone
-        from unittest.mock import Mock, patch
-
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorAgent,
-            OrchestratorDeps,
-        )
-        from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
-        from cogniverse_core.registries import WorkflowStoreRegistry
-        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-        from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
-
-        tenant_id = "orchestrator-artifact-roundtrip"
-        template_id = "tmpl_test_001"
-        template = WorkflowTemplate(
-            template_id=template_id,
-            name="video_search_template",
-            description="Search for video content with entity extraction",
-            query_patterns=["find * videos", "search for * content"],
-            task_sequence=[
-                {"agent": "entity_extraction_agent", "timeout": 30},
-                {"agent": "search_agent", "timeout": 60},
-            ],
-            expected_execution_time=5.0,
-            success_rate=0.85,
-            usage_count=10,
-            created_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
-            last_used=None,
-        )
-        WorkflowStoreRegistry.clear_cache()
-        store = WorkflowStoreRegistry.get(
-            name="telemetry",
-            config={
-                "telemetry_provider": real_provider,
-                "redis_url": workflow_state_redis_url,
-            },
-        )
-        await store.save_template(tenant_id, template)
-
-        # Create WorkflowIntelligence with the same provider+tenant
-        wi = WorkflowIntelligence(tenant_id)
-        assert len(wi.workflow_templates) == 0  # nothing loaded yet
-
-        await wi.load_historical_data()
-        assert wi.workflow_templates == {template_id: template}
-
-        # Now test via OrchestratorAgent._load_artifact
-        wi2 = WorkflowIntelligence(tenant_id)
-        mock_registry = Mock()
-        mock_registry.agents = {}
-        mock_registry.list_agents = Mock(return_value=[])
-
-        with patch("dspy.ChainOfThought"):
-            agent = OrchestratorAgent(
-                deps=OrchestratorDeps(),
-                registry=mock_registry,
-                config_manager=Mock(),
-                workflow_intelligence=wi2,
-            )
-
-        assert len(agent.workflow_intelligence.workflow_templates) == 0
-
-        tm = get_telemetry_manager()
-        agent.telemetry_manager = tm
-        agent._artifact_tenant_id = tenant_id
-        agent._load_artifact()
-
-        assert template_id in agent.workflow_intelligence.workflow_templates, (
-            f"OrchestratorAgent._load_artifact did not load template {template_id}"
-        )
 
 
 class TestWorkflowStoreRoundTrip:
@@ -1365,7 +1304,6 @@ class TestDispatcherArtifactWiring:
         import json
 
         import dspy
-        import httpx
         from fastapi import FastAPI
 
         from cogniverse_core.common.agent_models import AgentEndpoint
@@ -1396,9 +1334,6 @@ class TestDispatcherArtifactWiring:
         )
         assert dataset_id, "Failed to save gateway threshold config to Phoenix"
 
-        # Configure DSPy LM via context — the gateway may route to orchestrator
-        # (if GLiNER confidence < 0.72), which needs a configured LM.
-        # Use dspy.context instead of dspy.configure to avoid cross-task conflicts.
         lm = make_dspy_lm()
 
         config_manager = shared_memory_vespa["config_manager"]
@@ -1457,21 +1392,12 @@ class TestDispatcherArtifactWiring:
         app = FastAPI()
         app.include_router(agents_router.router, prefix="/agents")
         monkeypatch.setattr(agents_router, "_dispatcher", dispatcher)
-        orchestrator = await dispatcher._get_or_build_orchestrator(tenant_id)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://artifact-runtime.test",
-        ) as client:
-            orchestrator._http_client_override = client
-            try:
-                with dspy.context(lm=lm):
-                    result = await dispatcher.dispatch(
-                        agent_name="gateway_agent",
-                        query="find cooking videos",
-                        context={"tenant_id": tenant_id},
-                    )
-            finally:
-                orchestrator._http_client_override = None
+        with dspy.context(lm=lm):
+            result = await dispatcher.dispatch(
+                agent_name="gateway_agent",
+                query="find cooking videos",
+                context={"tenant_id": tenant_id},
+            )
 
         assert result["status"] == "success", f"Gateway dispatch failed: {result}"
 
@@ -1845,16 +1771,11 @@ class TestArtifactAffectsBehavior:
         )
 
     @pytest.mark.asyncio
-    async def test_orchestrator_template_affects_planning(
+    async def test_a_saved_workflow_template_is_loaded_as_saved(
         self, real_provider, workflow_state_redis_url
     ):
-        """Loaded workflow template should be matched and injected into plan context.
-
-        Saves a template with query_patterns that match "find cooking videos",
-        then verifies WorkflowIntelligence._find_matching_template returns it
-        with correct task_sequence. This is the function OrchestratorAgent calls
-        at planning time to inject template context into the DSPy planner.
-        """
+        """A template saved to the workflow store is the one a fresh
+        ``WorkflowIntelligence`` loads for the tenant."""
         from datetime import datetime, timezone
 
         from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
@@ -1899,24 +1820,6 @@ class TestArtifactAffectsBehavior:
         await wi.load_historical_data()
 
         assert wi.workflow_templates == {template_id: template}
-
-        # Verify template matching works — "find cooking videos" is an exact pattern
-        matched = wi._find_matching_template("find cooking videos")
-        assert matched is not None, (
-            "Template should match 'find cooking videos' (exact pattern match)"
-        )
-        assert matched.template_id == template_id
-        assert matched.name == "video_search_with_entities"
-        assert len(matched.task_sequence) == 2
-        assert matched.task_sequence[0]["agent"] == "entity_extraction_agent"
-        assert matched.task_sequence[1]["agent"] == "search_agent"
-
-        # Verify non-matching query does NOT match
-        no_match = wi._find_matching_template("explain quantum physics theory")
-        assert no_match is None, (
-            f"'explain quantum physics theory' should NOT match video template, "
-            f"got: {no_match.name if no_match else None}"
-        )
 
 
 class TestStableNameReplaceSemantics:

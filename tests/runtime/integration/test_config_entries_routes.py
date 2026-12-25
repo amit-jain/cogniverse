@@ -164,16 +164,14 @@ class TestReadAndWrite:
         # The manager serving the route reads the write at once.
         assert config_manager.get_routing_config(tenant).routing_mode == "direct"
 
-        second = _put(
-            client, "routing", {"enable_fast_path": False}, 1, tenant_id=tenant
-        )
+        second = _put(client, "routing", {"router_enabled": False}, 1, tenant_id=tenant)
         assert second.status_code == 200, second.text
         stored = reader.get_routing_config(tenant)
         assert (
             stored.tenant_id,
             stored.routing_mode,
             stored.optimizer_floors,
-            stored.enable_fast_path,
+            stored.router_enabled,
             stored.min_samples_for_optimization,
         ) == (
             tenant,

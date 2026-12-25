@@ -447,148 +447,6 @@ class TestGatewayOrchestrationHandoff:
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
-    async def test_complex_query_routes_to_orchestrator(self, dispatcher):
-        """Complex query via GatewayAgent forwards to OrchestratorAgent."""
-        gateway_output = _make_gateway_output(
-            complexity="complex",
-            routed_to="orchestrator_agent",
-            modality="both",
-            confidence=0.4,
-            fast_path_confidence_threshold=0.55,
-            gliner_threshold=0.35,
-            router_decision="top2",
-        )
-
-        gateway_ep = MagicMock()
-        gateway_ep.capabilities = ["gateway"]
-        dispatcher._registry.get_agent.return_value = gateway_ep
-
-        mock_orch_result = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Orchestrated 'find robots' via A2A pipeline",
-            "orchestration_result": {"workflow_id": "wf_test"},
-            "gateway_context": {
-                "modality": "both",
-                "generation_type": "raw_results",
-                "confidence": 0.4,
-            },
-        }
-
-        with (
-            patch(
-                "cogniverse_agents.gateway_agent.GatewayAgent._process_impl",
-                new_callable=AsyncMock,
-                return_value=gateway_output,
-            ),
-            patch(
-                "cogniverse_agents.gateway_agent.GatewayAgent.__init__",
-                new=_gateway_init,
-            ),
-            patch.object(
-                dispatcher,
-                "_execute_orchestration_task",
-                new_callable=AsyncMock,
-                return_value=mock_orch_result,
-            ),
-        ):
-            result = await dispatcher.dispatch(
-                agent_name="gateway_agent",
-                query="find robots then summarize and create report",
-                context={"tenant_id": "test_tenant"},
-            )
-
-        assert result["status"] == "success"
-        assert result["agent"] == "orchestrator_agent"
-        # The gateway triage is stamped identically on both routing paths so a
-        # caller never needs to know which branch answered.
-        assert result["gateway"] == {
-            "complexity": "complex",
-            "modality": "both",
-            "generation_type": "raw_results",
-            "routed_to": "orchestrator_agent",
-            "confidence": 0.4,
-            "fast_path_confidence_threshold": 0.55,
-            "gliner_threshold": 0.35,
-            "router_decision": "top2",
-            "steps_decision": None,
-            "wants_decision": None,
-            "form_decision": None,
-        }
-        assert result["gateway_context"]["modality"] == "both"
-        # Strong shape assertion: the dispatcher must thread through every
-        # field the orchestrator round-trip is contracted to surface.
-        assert result["gateway_context"]["generation_type"] == "raw_results"
-        assert 0.0 <= result["gateway_context"]["confidence"] <= 1.0
-        assert "orchestration_result" in result
-        assert "workflow_id" in result["orchestration_result"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.ci_fast
-    async def test_complex_query_carries_detected_modalities(self, dispatcher):
-        """The dispatcher must keep the gateway's full modality set in the
-        orchestration handoff payload."""
-        gateway_output = _make_gateway_output(
-            complexity="complex",
-            routed_to="orchestrator_agent",
-            modality="both",
-            confidence=0.4,
-            fast_path_confidence_threshold=0.55,
-            gliner_threshold=0.35,
-        )
-        gateway_output.detected_modalities = ["video", "document"]
-        gateway_output.router_decision = "top2"
-
-        gateway_ep = MagicMock()
-        gateway_ep.capabilities = ["gateway"]
-        dispatcher._registry.get_agent.return_value = gateway_ep
-
-        captured = {}
-
-        async def _spy_orchestration(query, context, tenant_id, gateway_context):
-            captured.update(
-                query=query,
-                context=context,
-                tenant_id=tenant_id,
-                gateway_context=gateway_context,
-            )
-            return {
-                "status": "success",
-                "agent": "orchestrator_agent",
-                "answer": "orchestrated",
-            }
-
-        with (
-            patch(
-                "cogniverse_agents.gateway_agent.GatewayAgent._process_impl",
-                new_callable=AsyncMock,
-                return_value=gateway_output,
-            ),
-            patch(
-                "cogniverse_agents.gateway_agent.GatewayAgent.__init__",
-                new=_gateway_init,
-            ),
-        ):
-            dispatcher._execute_orchestration_task = _spy_orchestration
-            await dispatcher._execute_gateway_task(
-                "compare videos and documents about neural networks",
-                {"tenant_id": "acme:prod", "top_k": 10},
-                "acme:prod",
-            )
-
-        assert captured["context"]["detected_modalities"] == [
-            "video",
-            "document",
-        ]
-        assert captured["gateway_context"] == {
-            "modality": "both",
-            "generation_type": "raw_results",
-            "confidence": 0.4,
-            "router_decision": "top2",
-        }
-
-    @pytest.mark.asyncio
-    @pytest.mark.ci_fast
     async def test_routing_capability_triggers_gateway(self, dispatcher):
         """Agent with 'routing' capability also routes through gateway (backward compat)."""
         routing_ep = MagicMock()
@@ -617,37 +475,6 @@ class TestGatewayOrchestrationHandoff:
 
         mock_gw.assert_called_once()
         assert result["status"] == "success"
-
-    @pytest.mark.asyncio
-    @pytest.mark.ci_fast
-    async def test_orchestration_capability_dispatches_directly(self, dispatcher):
-        """Agent with 'orchestration' capability dispatches to orchestration task."""
-        orch_ep = MagicMock()
-        orch_ep.capabilities = ["orchestration"]
-        dispatcher._registry.get_agent.return_value = orch_ep
-
-        mock_orch_result = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Orchestrated 'complex q' via A2A pipeline",
-            "orchestration_result": {},
-            "gateway_context": None,
-        }
-
-        with patch.object(
-            dispatcher,
-            "_execute_orchestration_task",
-            new_callable=AsyncMock,
-            return_value=mock_orch_result,
-        ) as mock_orch:
-            result = await dispatcher.dispatch(
-                agent_name="orchestrator_agent",
-                query="complex q",
-                context={"tenant_id": "t1"},
-            )
-
-        mock_orch.assert_called_once()
-        assert result["agent"] == "orchestrator_agent"
 
 
 @pytest.mark.unit
@@ -749,45 +576,7 @@ class TestAgentDispatcherCapabilityRouting:
 
 
 @pytest.mark.unit
-class TestOrchestrationUsesOrchestratorAgent:
-    """MultiAgentOrchestrator was replaced by OrchestratorAgent. Proven by
-    EXECUTING the orchestration dispatch path — it constructs OrchestratorAgent
-    and initializes that agent's memory under "orchestrator_agent" — and by
-    asserting the removed optimizer-lookup methods are gone. Not by grepping
-    the dispatcher source (which would pass even on a stale, never-run path)."""
-
-    @pytest.mark.ci_fast
-    @pytest.mark.asyncio
-    async def test_orchestration_path_wires_orchestrator_agent(
-        self, dispatcher, monkeypatch
-    ):
-        monkeypatch.setattr(
-            "cogniverse_agents.orchestrator_agent.OrchestratorAgent",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "cogniverse_agents.orchestrator_agent.OrchestratorDeps",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
-            lambda: None,
-        )
-
-        class _StopAfterInit(Exception):
-            pass
-
-        seen = []
-
-        def _spy(agent, name, tenant):
-            seen.append((name, tenant))
-            raise _StopAfterInit
-
-        dispatcher._init_agent_memory = _spy
-        with pytest.raises(_StopAfterInit):
-            await dispatcher._execute_orchestration_task("q", {}, "acme:prod")
-        assert seen == [("orchestrator_agent", "acme:prod")]
-
+class TestDispatcherCarriesNoOptimizerLookup:
     @pytest.mark.ci_fast
     def test_optimizer_lookup_methods_removed(self):
         """Optimizer lookup moved to Argo — the dispatcher must not carry the
@@ -1575,12 +1364,6 @@ class TestStreamingAgentConstruction:
                 "ProfileSelectionAgent",
                 "ProfileSelectionInput",
             ),
-            (
-                "orchestrator_agent",
-                "orchestration",
-                "OrchestratorAgent",
-                "OrchestratorInput",
-            ),
         ],
     )
     @pytest.mark.asyncio
@@ -1588,21 +1371,6 @@ class TestStreamingAgentConstruction:
         self, dispatcher, monkeypatch, agent_name, capability, agent_type, input_type
     ):
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
-        # Orchestration resolves WorkflowIntelligence from the telemetry manager;
-        # None keeps construction env-independent (workflow_intelligence=None). The
-        # orchestrator build also inits memory and loads its artifact (it routes
-        # through the per-tenant cache like dispatch) — stub both so construction
-        # stays env-independent while still building a real OrchestratorAgent.
-        monkeypatch.setattr(
-            "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
-            lambda: None,
-        )
-        monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
-        monkeypatch.setattr(
-            "cogniverse_agents.orchestrator_agent.OrchestratorAgent._load_artifact",
-            lambda self: None,
-            raising=False,
-        )
         _deploy(
             dispatcher,
             "acme:prod",
@@ -2697,42 +2465,3 @@ class TestRlmFieldReachesDispatchContext:
 
         assert resp.status_code == 200
         assert captured["context"]["rlm"] == rlm
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_the_router_decision_reaches_the_orchestrator_input(dispatcher):
-    """The gateway's router decision rides the orchestration handoff into the
-    OrchestratorInput the plan is bound with."""
-    from cogniverse_agents.orchestrator_agent import OrchestratorInput
-
-    seen = []
-
-    class _Stop(Exception):
-        pass
-
-    class _Orchestrator:
-        async def process(self, input_data):
-            seen.append(input_data)
-            raise _Stop
-
-    async def _build(tenant_id):
-        return _Orchestrator()
-
-    dispatcher._get_or_build_orchestrator = _build
-    with pytest.raises(_Stop):
-        await dispatcher._execute_orchestration_task(
-            "what is the man wearing",
-            {"tenant_id": "acme:prod", "detected_modalities": ["video"]},
-            "acme:prod",
-            gateway_context={
-                "modality": "video",
-                "generation_type": "raw_results",
-                "confidence": 0.97,
-                "router_decision": "bound",
-            },
-        )
-
-    assert [
-        (type(i), i.modality, i.detected_modalities, i.router_decision) for i in seen
-    ] == [(OrchestratorInput, "video", ["video"], "bound")]

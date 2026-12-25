@@ -91,7 +91,6 @@ cogniverse/
 │   │   └── cogniverse_agents/
 │   │       ├── routing/          # Routing agents & DSPy optimization
 │   │       ├── search/           # Search service, base classes, rerankers
-│   │       ├── orchestrator/     # Multi-agent orchestrator
 │   │       ├── approval/         # Human-in-the-loop approval
 │   │       ├── graph/            # Knowledge graph extraction and storage
 │   │       ├── inference/        # Recursive Language Model inference
@@ -124,7 +123,7 @@ cogniverse/
 │   │   └── cogniverse_finetuning/
 │   │       ├── training/         # SFT, DPO training loops
 │   │       ├── dataset/          # Trace-to-trajectory conversion
-│   │       └── orchestrator.py   # End-to-end finetuning orchestrator
+│   │       └── gateway.py   # End-to-end finetuning gateway
 │   │
 │   # APPLICATION LAYER
 │   ├── runtime/                  # cogniverse-runtime
@@ -195,7 +194,7 @@ flowchart TB
 
     subgraph Implementation["<span style='color:#000'><b>Implementation Layer</b></span>"]
         direction LR
-        agents["<span style='color:#000'><b>agents</b><br/>Routing · Search · Orchestration</span>"]
+        agents["<span style='color:#000'><b>agents</b><br/>Routing · Search · Planning</span>"]
         vespa["<span style='color:#000'><b>vespa</b><br/>Schema Manager · Backends</span>"]
         finetuning["<span style='color:#000'><b>finetuning</b><br/>SFT · DPO · LoRA</span>"]
         telemetry["<span style='color:#000'><b>telemetry-phoenix</b><br/>Phoenix Provider</span>"]
@@ -269,7 +268,7 @@ flowchart TB
 | **Core** | **cogniverse_core** | Core functionality, base classes, and registries | • `agents/` — Base agent classes, mixins (MemoryAwareMixin, HealthCheckMixin)<br>• `common/` — Shared utilities (tenant utils, caching, VLM interface)<br>• `registries/` — Agent, backend, and DSPy module registries<br>• `memory/` — Memory management (Mem0MemoryManager) | sdk, foundation |
 | **Core** | **cogniverse_evaluation** | Provider-agnostic evaluation framework | • `core/` — Experiment tracking, scorers, solvers<br>• `evaluators/` — LLM judges, visual evaluators<br>• `metrics/` — Provider-agnostic metrics (accuracy, relevance)<br>• `data/` — Dataset handling and storage | sdk, foundation, core |
 | **Implementation** | **cogniverse_telemetry_phoenix** | Phoenix-specific telemetry provider (plugin architecture) | • `provider.py` — Phoenix telemetry provider implementation<br>• `evaluation/` — Evaluation, analytics, and monitoring providers | foundation, core, evaluation |
-| **Implementation** | **cogniverse_agents** | Agent implementations, routing logic, and strategy learning | • `routing/` — Routing agent, strategies, evaluators<br>• `search/` — Search service, base classes, rerankers<br>• `orchestrator/` — Multi-agent orchestrator<br>• `graph/` — Knowledge graph<br>• `approval/` — Human-in-the-loop approval<br>• `memory_aware_mixin.py` — `MemoryAwareMixin` with `get_strategies()`<br>• `optimizer/strategy_learner.py` — `StrategyLearner` (pattern + LLM distillation)<br>• `wiki/` — `WikiManager` (Topic + Session pages in Vespa), `WikiPage`, `WikiIndex` | sdk, foundation, core, synthetic, vespa, evaluation |
+| **Implementation** | **cogniverse_agents** | Agent implementations, routing logic, and strategy learning | • `routing/` — Routing agent, strategies, evaluators<br>• `search/` — Search service, base classes, rerankers<br>• `graph/` — Knowledge graph<br>• `approval/` — Human-in-the-loop approval<br>• `memory_aware_mixin.py` — `MemoryAwareMixin` with `get_strategies()`<br>• `optimizer/strategy_learner.py` — `StrategyLearner` (pattern + LLM distillation)<br>• `wiki/` — `WikiManager` (Topic + Session pages in Vespa), `WikiPage`, `WikiIndex` | sdk, foundation, core, synthetic, vespa, evaluation |
 | **Implementation** | **cogniverse_vespa** | Backend integration and tenant management | • `config/` — Configuration store and profile mapping<br>• `registry/` — Backend registry for Vespa<br>• Core modules: `vespa_schema_manager.py`, `search_backend.py`, `ingestion_client.py` | sdk, core, foundation |
 | **Core** | **cogniverse_synthetic** | Synthetic data generation for optimizer training | • `service.py` — Main SyntheticDataService<br>• `generators/` — Optimizer-specific generators (GEPA, MIPRO, etc.)<br>• `profile_selector.py` — LLM-based profile selection<br>• `backend_querier.py` — Backend content sampling | sdk, foundation, core, vespa |
 | **Implementation** | **cogniverse_finetuning** | LLM fine-tuning infrastructure | • `training/` — SFT, DPO training loops<br>• `dataset/` — Trace-to-trajectory conversion<br>• `orchestrator.py` — End-to-end finetuning orchestrator (registers adapters through `cogniverse_core.adapters`) | core, foundation, agents, synthetic |
@@ -394,7 +393,7 @@ All search clients are tenant-aware:
 
 #### **Telemetry Isolation** (`libs/foundation/cogniverse_foundation/telemetry/manager.py`)
 
-- Telemetry projects per tenant: `cogniverse-{tenant_id}-{service}` (e.g., `cogniverse-acme-orchestrator_agent`)
+- Telemetry projects per tenant: `cogniverse-{tenant_id}-{service}` (e.g., `cogniverse-acme-gateway_agent`)
 - Separate spans and traces per tenant
 - Full observability isolation
 
@@ -538,20 +537,20 @@ flowchart TB
 
     Runtime --> Gateway["<span style='color:#000'><b>GatewayAgent</b><br/>in-process triage (port 8000)<br/>GLiNER entities + deterministic modality keywords, no LLM</span>"]
 
-    Gateway -.->|"fast path off"| Orchestrator["<span style='color:#000'><b>OrchestratorAgent</b><br/>cogniverse_agents (port 8013)</span>"]
+    Gateway -.->|"complex query"| Planner["<span style='color:#000'><b>SearchPlanAgent</b><br/>cogniverse_agents (in-process)</span>"]
 
     Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| SearchAnalysis
     Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| GenRouting
 
-    Orchestrator --> SearchAnalysis["<span style='color:#000'><b>Search &amp; Analysis Agents</b><br/>search · image_search · document ·<br/>text_analysis · audio_analysis (5)</span>"]
-    Orchestrator --> GenRouting["<span style='color:#000'><b>Generation &amp; Routing Helpers</b><br/>summarizer · detailed_report ·<br/>profile_selection · query_enhancement ·<br/>entity_extraction (5, in-process on 8000)</span>"]
-    Orchestrator --> ResearchCoding["<span style='color:#000'><b>Research &amp; Coding Agents</b><br/>deep_research · coding (2)</span>"]
+    Planner --> SearchAnalysis["<span style='color:#000'><b>Search &amp; Analysis Agents</b><br/>search · image_search · document ·<br/>text_analysis · audio_analysis (5)</span>"]
+    Planner --> GenRouting["<span style='color:#000'><b>Generation &amp; Routing Helpers</b><br/>summarizer · detailed_report ·<br/>profile_selection · query_enhancement ·<br/>entity_extraction (5, in-process on 8000)</span>"]
+    Runtime -.->|"named in the request"| ResearchCoding["<span style='color:#000'><b>Research &amp; Coding Agents</b><br/>deep_research · coding (2)</span>"]
 
     Runtime -.->|"/admin/tenants/{id}/knowledge/*"| KnowledgeTier["<span style='color:#000'><b>Knowledge-Graph &amp; Reasoning<br/>+ Multi-Tenant &amp; Federation Agents</b><br/>citation_tracing · contradiction_reconciliation ·<br/>multi_document_synthesis · kg_traversal ·<br/>temporal_reasoning · knowledge_summarization ·<br/>audit_explanation · cross_tenant_comparison ·<br/>federated_query (9, mostly disabled)</span>"]
 
     SearchAnalysis --> Backend["<span style='color:#000'><b>Search Backend</b><br/>• Tenant Schema Manager<br/>• Search Clients<br/>• Embedding Processing</span>"]
 
-    Orchestrator --> Memory["<span style='color:#000'><b>Memory Manager</b><br/>cogniverse_core<br/>• Mem0 Integration<br/>• Tenant Scoped</span>"]
+    Planner --> Memory["<span style='color:#000'><b>Memory Manager</b><br/>cogniverse_core<br/>• Mem0 Integration<br/>• Tenant Scoped</span>"]
 
     KnowledgeTier --> Memory
 
@@ -562,7 +561,7 @@ flowchart TB
     style User fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Gateway fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Planner fill:#ce93d8,stroke:#7b1fa2,color:#000
     style SearchAnalysis fill:#ce93d8,stroke:#7b1fa2,color:#000
     style GenRouting fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ResearchCoding fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -575,7 +574,7 @@ flowchart TB
 
 ### Agent Catalog
 
-Cogniverse ships **25 agents** across five groups. Ports are the operational
+Cogniverse ships **24 agents** across five groups. Ports are the operational
 values from `configs/config.json` `agents.*.url`; several in-process helpers
 share port 8000 with the gateway. "Enabled" reflects `agents.*.enabled` in
 that same config.
@@ -597,7 +596,6 @@ that same config.
 | Agent | Port | Enabled | Description |
 |-------|------|---------|-------------|
 | `gateway_agent` | 8000 | Yes | LLM-free entry point; GLiNER classification + deterministic modality keywords route simple queries directly and send complex ones to the planned search |
-| `orchestrator_agent` | 8013 | Yes | DSPy-planned multi-agent workflow coordinator; executes the plan by calling sub-agents over A2A HTTP, with checkpoint/resume and cross-modal fusion |
 | `summarizer_agent` | 8004 | Yes | Turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 | Yes | DSPy-based selection of the optimal backend search profile, with a keyword/word-count heuristic fallback |
@@ -636,26 +634,24 @@ configuration (`--sandbox in-cluster|external|off`), and a plain-language glossa
 
 The knowledge-tier agents (Knowledge-Graph & Reasoning, Multi-Tenant &
 Federation) are reached via `/admin/tenants/{tenant_id}/knowledge/*` REST
-routes (`routers/knowledge.py`), not through the orchestrator's A2A plan
-execution. All but `audit_explanation_agent` are `enabled: false` in
+routes (`routers/knowledge.py`), not through a planned request. All but `audit_explanation_agent` are `enabled: false` in
 `configs/config.json` today.
 
 ### Agent Communication (A2A Protocol)
 
 ```mermaid
 sequenceDiagram
-    participant Orch as OrchestratorAgent<br/>cogniverse_agents
+    participant Client as A2A client
+    participant Runtime as cogniverse_runtime<br/>/a2a JSON-RPC
     participant Search as SearchAgent<br/>cogniverse_agents
-    participant Summ as SummarizerAgent<br/>cogniverse_agents
 
-    Orch->>Search: A2A Task Message
-    Note over Orch,Search: {<br/> type: "task",<br/> text: "user query",<br/> data: {tenant_id, session_id}<br/>}
-    Search-->>Orch: A2A Response
+    Client->>Runtime: message/send
+    Note over Client,Runtime: {<br/> type: "task",<br/> text: "user query",<br/> data: {tenant_id, session_id}<br/>}
+    Runtime->>Search: AgentDispatcher.dispatch (in-process)
+    Search-->>Runtime: results
+    Runtime-->>Client: A2A Response
 
-    Orch->>Summ: A2A Task Message
-    Summ-->>Orch: Summary Result
-
-    Note over Orch,Summ: Supports text, data,<br/>video, image parts
+    Note over Client,Runtime: Supports text, data,<br/>video, image parts
 ```
 
 ---

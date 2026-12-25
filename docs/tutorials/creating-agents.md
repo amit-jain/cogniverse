@@ -805,7 +805,7 @@ production agents (see [Agents Module](../modules/agents.md) for the full roster
 these show the same patterns with real mixins and dependencies:
 
 - **`MemoryAwareMixin`** — used by `SummarizerAgent`, `SearchAgent`, `DocumentAgent`,
-  `OrchestratorAgent`, `QueryEnhancementAgent`, `EntityExtractionAgent`, and most other
+  `QueryEnhancementAgent`, `EntityExtractionAgent`, and most other
   agents in `libs/agents/cogniverse_agents/` to persist and recall conversation
   context across turns.
 - **`DynamicDSPyMixin`** (`cogniverse_core.common.dynamic_dspy_mixin`) — used by

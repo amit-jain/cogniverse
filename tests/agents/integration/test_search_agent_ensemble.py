@@ -9,7 +9,7 @@ Tests with real Vespa backend, real query encoders, real search:
 - Latency validation
 - Error handling (profile failures, sparse results)
 
-Tests requiring a real LM for ComposableQueryAnalysisModule query variant
+Tests requiring a real LM for query variant
 generation use @skip_if_no_lm and configure DSPy via ``tests/fixtures/llm.py``.
 """
 

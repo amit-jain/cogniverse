@@ -8,7 +8,6 @@ import {
   enhancementsOf,
   foundLine,
   keyPointsOf,
-  orchestrationSummaryOf,
   profileSelectionsOf,
 } from '../src/client/ResultCards';
 import { summarize } from '../src/client/SearchSession';
@@ -113,21 +112,17 @@ describe('ResultPanel: a search', () => {
     );
   });
 
-  it("shows an answer agent's key points and an orchestration's account", () => {
+  it("shows an answer agent's key points", () => {
     const state = {
-      agent: 'orchestrator_agent',
+      agent: 'summarizer_agent',
       tenant_id: 'acme:prod',
       result: {
         key_points: ['Three clips show the tower', '', 7, 'The clearest is at 0:42'],
-        orchestration_result: { execution_summary: 'Ran search_agent then summarizer_agent.' },
       },
     };
     expect(keyPointsOf(state)).toEqual(['Three clips show the tower', 'The clearest is at 0:42']);
-    expect(orchestrationSummaryOf(state)).toBe('Ran search_agent then summarizer_agent.');
     expect(renderToStaticMarkup(<ResultPanel state={state} tenant="acme:prod" />)).toBe(
       '<aside class="results" aria-label="Results">' +
-        '<section class="orchestration-summary" aria-label="Orchestration summary">' +
-        '<h2 class="results-heading">Orchestration</h2><p>Ran search_agent then summarizer_agent.</p></section>' +
         '<section class="key-points" aria-label="Key points"><h2 class="results-heading">Key points</h2>' +
         '<ul><li>Three clips show the tower</li><li>The clearest is at 0:42</li></ul></section>' +
         '</aside>',

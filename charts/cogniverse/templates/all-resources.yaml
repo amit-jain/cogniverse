@@ -321,10 +321,6 @@ spec:
         # own Phoenix project via the tenant-routing tracer provider.
         - name: OPENINFERENCE_DSPY
           value: "1"
-        {{- if .Values.runtime.iterRetrieval.wallClockMs }}
-        - name: ITER_RETRIEVAL_WALL_CLOCK_MS
-          value: {{ .Values.runtime.iterRetrieval.wallClockMs | quote }}
-        {{- end }}
         - name: HF_HOME
           value: "/home/cogniverse/.cache/huggingface"
         - name: TRANSFORMERS_CACHE

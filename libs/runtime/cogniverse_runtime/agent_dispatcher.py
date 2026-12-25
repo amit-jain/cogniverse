@@ -4,8 +4,8 @@ Extracted from routers/agents.py so both the REST endpoint and the A2A
 executor can share the same dispatch logic without duplication.
 
 Multi-turn support: The context dict may carry 'context_id' and
-'conversation_history' (list of {role, content} dicts). Routing,
-orchestration, and search consume history directly; the image, audio,
+'conversation_history' (list of {role, content} dicts). Routing and
+search consume history directly; the image, audio,
 document, and deep-research branches resolve an anaphoric query against it
 via _resolve_history_query before running.
 """
@@ -209,13 +209,6 @@ GENERIC_AGENT_TTL_S = 300.0
 # registered-cache hook.
 GENERIC_AGENT_CACHE_CAPACITY = 64
 
-# Orchestrator caching mirrors the gateway: build the per-tenant
-# OrchestratorAgent (+ its WorkflowIntelligence corpus and policy http client)
-# once and TTL-reload its artifact, instead of rebuilding the agent and
-# re-reading the workflow corpus (4+ Phoenix reads) on every complex query.
-ORCHESTRATOR_ARTIFACT_TTL_S = 300.0
-ORCHESTRATOR_AGENT_CACHE_CAPACITY = 64
-
 # Bounds on cached tenants for the thread-built search-agent and rail-chain
 # caches. A tenant's search agents are a dict of {profile -> SearchAgent};
 # tenant delete evicts both caches' entries via the registered-cache hook.
@@ -240,7 +233,7 @@ CONVERSATION_HISTORY_UNAVAILABLE = "unavailable"
 WORKFLOW_ID_CONTEXT_KEY = "workflow_id"
 
 # Agents whose runs report progress as workflow tasks.
-WORKFLOW_CAPABILITIES = frozenset({"orchestration", "planning", "deep_research"})
+WORKFLOW_CAPABILITIES = frozenset({"deep_research"})
 
 
 @dataclasses.dataclass
@@ -465,14 +458,6 @@ def _new_generic_agent_cache() -> "TenantLRUCache[Dict[str, _GenericAgentEntry]]
     return register_tenant_cache(TenantLRUCache(capacity=GENERIC_AGENT_CACHE_CAPACITY))
 
 
-@dataclasses.dataclass
-class _OrchestratorAgentEntry:
-    """A cached per-tenant OrchestratorAgent with its artifact-load stamp."""
-
-    agent: Any
-    loaded_at: float
-
-
 def _new_search_agent_cache() -> "TenantLRUCache[Dict[str, Any]]":
     return register_tenant_cache(TenantLRUCache(capacity=SEARCH_AGENT_CACHE_CAPACITY))
 
@@ -487,14 +472,6 @@ class _RailChainsEntry:
 
 def _new_rail_chains_cache() -> "TenantLRUCache[_RailChainsEntry]":
     return register_tenant_cache(TenantLRUCache(capacity=RAIL_CHAINS_CACHE_CAPACITY))
-
-
-def _new_orchestrator_agent_cache(
-    on_evict: "Callable[[str, _OrchestratorAgentEntry], None] | None" = None,
-) -> "TenantLRUCache[_OrchestratorAgentEntry]":
-    return register_tenant_cache(
-        TenantLRUCache(capacity=ORCHESTRATOR_AGENT_CACHE_CAPACITY, on_evict=on_evict)
-    )
 
 
 async def _shared_agent_build(inflight, key, build):
@@ -1312,16 +1289,6 @@ class AgentDispatcher:
         self._rail_chains_cache_lock = threading.Lock()
         # Which schemas each tenant has deployed, held for the request path.
         self._deployed_schema_names = DeployedSchemaNames(config_manager)
-        # Per-tenant OrchestratorAgent cache — the orchestration path (dispatch
-        # and streaming) resolves through it so the workflow corpus is read once
-        # per TTL, not per complex query.
-        self._orchestrator_agents: TenantLRUCache[_OrchestratorAgentEntry] = (
-            _new_orchestrator_agent_cache(
-                on_evict=self._close_evicted_orchestrator_client
-            )
-        )
-        self._orchestrator_artifact_ttl_s: float = ORCHESTRATOR_ARTIFACT_TTL_S
-        self._orchestrator_build_inflight: Dict[str, "asyncio.Task[Any]"] = {}
         from cogniverse_agents.deep_synthesis_workflow import DeepSynthesisRateLimiter
 
         # Each tenant's deep synthesis runs of the last hour, whichever
@@ -1491,7 +1458,6 @@ class AgentDispatcher:
         deps.gliner_threshold = routing_cfg.gliner_threshold
         deps.gliner_device = routing_cfg.gliner_device
         deps.fast_path_confidence_threshold = routing_cfg.fast_path_confidence_threshold
-        deps.enable_fast_path = routing_cfg.enable_fast_path
         agent = GatewayAgent(deps=deps)
         agent.telemetry_manager = get_telemetry_manager()
         agent._artifact_tenant_id = tenant_id
@@ -1544,101 +1510,6 @@ class AgentDispatcher:
 
         return await _shared_agent_build(inflight, tenant_id, build)
 
-    def _close_evicted_orchestrator_client(
-        self, tenant_id: str, entry: "_OrchestratorAgentEntry"
-    ) -> None:
-        """Close the evicted orchestrator's pooled http client.
-
-        Wired as the orchestrator cache's ``on_evict``. The cached
-        OrchestratorAgent owns a per-tenant policy-enforcing
-        ``httpx.AsyncClient``; an LRU capacity evict or a same-key
-        set-displace drops the entry, and without closing the client its
-        connection pool and file descriptors leak for the pod's lifetime.
-        ``on_evict`` runs synchronously while ``aclose()`` is async, so
-        schedule the close on the running loop and keep a strong reference to
-        the task so CPython does not GC the coroutine before it runs; fall
-        back to ``asyncio.run`` when no loop is running.
-        """
-        agent = getattr(entry, "agent", None)
-        client = getattr(agent, "_http_client_override", None)
-        aclose = getattr(client, "aclose", None)
-        if not callable(aclose):
-            return
-        coro = aclose()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is None:
-            asyncio.run(coro)
-            return
-        task = loop.create_task(coro)
-        tasks = getattr(self, "_background_tasks", None)
-        if tasks is not None:
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-
-    async def _build_orchestrator_agent(self, tenant_id: str):
-        """Construct the per-tenant OrchestratorAgent with its WorkflowIntelligence
-        corpus, policy-enforcing client, memory wiring, and first artifact read.
-        Cached once per tenant by :meth:`_get_or_build_orchestrator`; the workflow
-        corpus and templates then refresh on the TTL reload, not per request."""
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorAgent,
-            OrchestratorDeps,
-        )
-        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-
-        tm = get_telemetry_manager()
-        # WorkflowIntelligence lets the OrchestratorAgent load workflow templates
-        # from the artifact store; built per tenant and refreshed on TTL reload.
-        workflow_intelligence = None
-        if tm is not None:
-            try:
-                from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
-
-                workflow_intelligence = WorkflowIntelligence(tenant_id)
-            except Exception as exc:
-                logger.debug("WorkflowIntelligence init failed (non-fatal): %s", exc)
-
-        # Policy-enforcing client restricts outbound A2A calls to the endpoints in
-        # configs/agent_policies/orchestrator_agent.yaml. It lives with the cached
-        # agent (one pooled client per tenant) rather than being rebuilt and
-        # closed per request.
-        orch_http_client = None
-        if self._sandbox_manager is not None:
-            try:
-                from cogniverse_runtime.sandbox_http import deployed_endpoint_bindings
-
-                system_config = await asyncio.to_thread(
-                    self._config_manager.get_system_config
-                )
-                orch_http_client = self._sandbox_manager.make_http_client(
-                    "orchestrator_agent",
-                    endpoint_bindings=deployed_endpoint_bindings(system_config),
-                )
-            except Exception as exc:
-                logger.debug(
-                    "Could not build policy-enforcing client for orchestrator: %s",
-                    exc,
-                )
-
-        agent = OrchestratorAgent(
-            deps=OrchestratorDeps(),
-            registry=self._registry,
-            config_manager=self._config_manager,
-            workflow_intelligence=workflow_intelligence,
-            http_client=orch_http_client,
-            source_counter=self._count_sources,
-        )
-        await asyncio.to_thread(
-            self._init_agent_memory, agent, "orchestrator_agent", tenant_id
-        )
-        agent.telemetry_manager = tm
-        agent._artifact_tenant_id = tenant_id
-        await asyncio.to_thread(agent._load_artifact)
-        return agent
-
     def _count_sources(self, profile: str, tenant_id: str) -> int:
         """Distinct sources ``tenant_id`` holds in ``profile``, through the
         shared search backend. Blocking."""
@@ -1652,45 +1523,6 @@ class AgentDispatcher:
             schema_loader=self._schema_loader,
         )
         return backend.count_sources(profile, tenant_id)
-
-    async def _get_or_build_orchestrator(self, tenant_id: str):
-        """Return the OrchestratorAgent for ``tenant_id``, building it once per
-        tenant. Both the dispatch and the streaming path resolve through here, so
-        streaming also loads the workflow templates (it previously planned with
-        none) and a warm pod amortizes the workflow-corpus reads across the TTL
-        instead of paying 4+ Phoenix reads per complex query. Cache hits re-run
-        ``_load_artifact`` past the reload interval; concurrent first-touches for
-        a cold tenant funnel through a single in-flight build.
-        """
-        cache = getattr(self, "_orchestrator_agents", None)
-        if cache is None:
-            cache = _new_orchestrator_agent_cache(
-                on_evict=self._close_evicted_orchestrator_client
-            )
-            self._orchestrator_agents = cache
-        entry = cache.get(tenant_id)
-        if entry is not None:
-            ttl = getattr(
-                self, "_orchestrator_artifact_ttl_s", ORCHESTRATOR_ARTIFACT_TTL_S
-            )
-            if time.monotonic() - entry.loaded_at >= ttl:
-                await self._reload_entry_artifact(entry, ttl)
-            return entry.agent
-
-        inflight = getattr(self, "_orchestrator_build_inflight", None)
-        if inflight is None:
-            inflight = {}
-            self._orchestrator_build_inflight = inflight
-
-        async def build():
-            agent = await self._build_orchestrator_agent(tenant_id)
-            cache.set(
-                tenant_id,
-                _OrchestratorAgentEntry(agent=agent, loaded_at=time.monotonic()),
-            )
-            return agent
-
-        return await _shared_agent_build(inflight, tenant_id, build)
 
     def _bind_graph_manager(self, agent: Any, tenant_id: str) -> None:
         """Bind the tenant's Vespa knowledge-graph manager to a graph-aware
@@ -2277,7 +2109,7 @@ class AgentDispatcher:
         answer (``reply_progress.AnswerSetting``): ``auto``, the default, as
         the router decides, ``always`` or ``never``.
 
-        A dispatch that is a step of an orchestrator's run names the
+        A dispatch that is a step of another request names the
         fallbacks it ran on under ``degradations`` in its reply, for the
         request the run belongs to.
 
@@ -2479,8 +2311,6 @@ class AgentDispatcher:
 
         if capabilities & {"gateway", "routing", "intelligent_routing"}:
             result = await self._execute_gateway_task(query, context, tenant_id, top_k)
-        elif "orchestration" in capabilities:
-            result = await self._execute_orchestration_task(query, context, tenant_id)
         elif capabilities & {"search", "video_search", "retrieval"}:
             from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
 
@@ -3367,18 +3197,14 @@ class AgentDispatcher:
         Handles any registered agent by importing its class from
         ConfigLoader.AGENT_CLASSES, instantiating with default deps,
         and calling process(). This is the path taken by preprocessing
-        agents (entity_extraction, query_enhancement, profile_selection)
-        when the OrchestratorAgent calls them via A2A HTTP.
+        agents (entity_extraction, query_enhancement, profile_selection).
         """
         import importlib
 
         from cogniverse_runtime.config_loader import ConfigLoader
 
-        # AGENT_CLASSES is keyed on the fully-qualified type name (e.g.
-        # "query_enhancement_agent"), but the orchestrator plans steps
-        # with the bare capability name ("query_enhancement"). Accept
-        # both: try the given name first, then the "_agent" suffixed
-        # form.
+        # AGENT_CLASSES is keyed on the agent's name; a bare capability
+        # name ("query_enhancement") resolves to its "_agent" entry.
         class_path = ConfigLoader.AGENT_CLASSES.get(agent_name) or (
             ConfigLoader.AGENT_CLASSES.get(f"{agent_name}_agent")
         )
@@ -3424,7 +3250,7 @@ class AgentDispatcher:
         # Bind the tenant-routed LM for the whole call so a direct dispatch of
         # entity_extraction / query_enhancement / any generic agent honors the
         # tenant's SEMANTIC_ROUTER tier instead of the process-global default —
-        # the same routing the orchestrated path and the answer agents apply.
+        # the same routing the answer agents apply.
         from cogniverse_foundation.config.semantic_router import (
             routed_lm_context_for_async,
         )
@@ -3603,28 +3429,6 @@ class AgentDispatcher:
                 task=query,
             )
             return agent, typed_input
-
-        if capabilities & {"orchestration", "planning"}:
-            from cogniverse_agents.orchestrator_agent import OrchestratorInput
-
-            # Resolve through the per-tenant cache so streaming also loads the
-            # workflow templates (it previously planned with none) and shares the
-            # dispatch path's cached instance instead of building a bare one.
-            agent = await self._get_or_build_orchestrator(tenant_id)
-            ctx = context or {}
-            nested_gateway = ctx.get("gateway_context") or {}
-            return agent, OrchestratorInput(
-                query=query,
-                tenant_id=tenant_id,
-                session_id=ctx.get("session_id"),
-                conversation_history=ctx.get("conversation_history"),
-                modality=nested_gateway.get("modality"),
-                detected_modalities=ctx.get("detected_modalities"),
-                generation_type=nested_gateway.get("generation_type"),
-                synthesis_depth=(
-                    nested_gateway.get("synthesis_depth") or ctx.get("synthesis_depth")
-                ),
-            )
 
         if capabilities & {"image_search", "visual_analysis"}:
             from cogniverse_agents.image_search_agent import ImageSearchInput
@@ -4528,9 +4332,8 @@ class AgentDispatcher:
         A query that names several media, asks for a detailed report, needs
         several steps, or asks for a summary the gateway is unsure of, is
         searched as typed and its further searches planned from what that
-        found. Every query of a tenant whose fast path is off is forwarded to
-        OrchestratorAgent. Content rails run here (the front door): input rails on
-        the incoming query, output rails on the final response.
+        found. Content rails run here (the front door): input rails on the
+        incoming query, output rails on the final response.
 
         ``context["answer"]`` ``never`` replies with the hits of the sources
         the query is about, whatever the router decided, and calls neither the
@@ -4588,7 +4391,7 @@ class AgentDispatcher:
                 result, query, context, tenant_id, top_k
             )
             routed_to = RETRIEVAL_AGENT_OF_SOURCE[source]
-        elif wants_deep_synthesis(context) and result.routed_to != "orchestrator_agent":
+        elif wants_deep_synthesis(context):
             final = await self._execute_planned_search(
                 result, query, context, tenant_id, top_k, progress, deep=True
             )
@@ -4606,26 +4409,6 @@ class AgentDispatcher:
                     result.generation_type == "summary"
                     and result.steps_decision != "several"
                 ),
-            )
-        elif result.complexity == "complex":
-            orchestration_context = dict(context)
-            detected_modalities = getattr(result, "__dict__", {}).get(
-                "detected_modalities"
-            )
-            if isinstance(detected_modalities, (list, tuple)) and detected_modalities:
-                orchestration_context["detected_modalities"] = list(detected_modalities)
-            final = dict(
-                await self._execute_orchestration_task(
-                    query,
-                    orchestration_context,
-                    tenant_id,
-                    gateway_context={
-                        "modality": result.modality,
-                        "generation_type": result.generation_type,
-                        "confidence": result.confidence,
-                        "router_decision": result.router_decision,
-                    },
-                )
             )
         elif (
             answer == "always" or result.wants_decision == "answer"
@@ -5376,8 +5159,8 @@ class AgentDispatcher:
         A registered agent is one of them when the configuration describes
         it and does not disable it, the router does not route to it itself
         (``SIMPLE_ROUTE_MAP``: the searches, the summary and the report), it
-        neither routes nor orchestrates requests itself, and a step can give
-        it every input it requires (``step_can_fill``). Blocking:
+        does not route requests itself, and a step can give it every input
+        it requires (``step_can_fill``). Blocking:
         config-store reads."""
         from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
         from cogniverse_foundation.config.utils import get_config
@@ -5394,8 +5177,7 @@ class AgentDispatcher:
                 does
                 and entry.get("enabled", True)
                 and name not in routed
-                and not {"gateway", "orchestration"}
-                & set(self._registry.get_agent(name).capabilities)
+                and "gateway" not in self._registry.get_agent(name).capabilities
                 and step_can_fill(name)
             ):
                 agents[name] = does
@@ -5896,98 +5678,6 @@ class AgentDispatcher:
                 }
             )
         return final
-
-    async def _execute_orchestration_task(
-        self,
-        query: str,
-        context: Dict[str, Any],
-        tenant_id: str,
-        gateway_context: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Execute full orchestration pipeline via OrchestratorAgent."""
-        await asyncio.to_thread(self.consult_egress_policy, "orchestrator_agent")
-        await asyncio.to_thread(self._verify_egress, "orchestrator_agent", tenant_id)
-
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorInput,
-            orchestration_status,
-        )
-
-        gateway_ctx = gateway_context or {}
-        # Propagate the synthesis_depth opt-in from the caller's context.
-        # Three precedence levels, gateway-trust > admin override > none:
-        #   1. function-arg gateway_context (set by the dispatcher's own
-        #      gateway → orchestration handoff)
-        #   2. context["gateway_context"]["synthesis_depth"] (HTTP callers
-        #      that want to mimic the gateway-classified shape)
-        #   3. context["synthesis_depth"] (plain admin / direct callers)
-        nested_gateway = context.get("gateway_context") or {}
-        synthesis_depth = (
-            gateway_ctx.get("synthesis_depth")
-            or (
-                nested_gateway.get("synthesis_depth")
-                if isinstance(nested_gateway, dict)
-                else None
-            )
-            or context.get("synthesis_depth")
-        )
-        # The planner reads the history, but the agents it runs get only the
-        # query, so a follow-up is resolved before it reaches them.
-        conversation_history = context.get("conversation_history")
-        resolved_query = await self._resolve_history_query(query, conversation_history)
-        input_data = OrchestratorInput(
-            query=resolved_query,
-            tenant_id=tenant_id,
-            session_id=context.get("session_id"),
-            conversation_history=conversation_history,
-            modality=gateway_ctx.get("modality"),
-            detected_modalities=context.get("detected_modalities"),
-            generation_type=gateway_ctx.get("generation_type"),
-            router_decision=gateway_ctx.get("router_decision"),
-            synthesis_depth=synthesis_depth,
-        )
-
-        session_id = context.get("session_id")
-        try:
-            async with self.workflow_run(
-                "orchestrator_agent", context, tenant_id
-            ) as run:
-                # Cached per tenant: the agent, its WorkflowIntelligence corpus,
-                # and its policy http client are built once and TTL-reloaded,
-                # not rebuilt per complex query.
-                agent = await self._get_or_build_orchestrator(tenant_id)
-                # Apply per-request artefact overlay so OrchestratorAgent's
-                # planner DSPy module honors the canary/variant decision.
-                # Task-isolated ContextVar, never the shared cached instance, so
-                # concurrent requests don't bleed.
-                self._apply_artefact_overlay(agent, context)
-                with self._session_context(agent, tenant_id, session_id):
-                    with self._scoped_session(agent, session_id):
-                        result = await agent.process(input_data)
-
-                orchestration_result = (
-                    result.model_dump()
-                    if hasattr(result, "model_dump")
-                    else vars(result)
-                )
-                final_output = orchestration_result.get("final_output") or {}
-                envelope = {
-                    "status": orchestration_status(final_output),
-                    "agent": "orchestrator_agent",
-                    "message": final_output.get("message")
-                    or f"Orchestrated '{resolved_query[:50]}' via A2A pipeline",
-                    "orchestration_result": orchestration_result,
-                    "gateway_context": gateway_context,
-                }
-                if conversation_history:
-                    envelope["original_query"] = query
-                    envelope["rewritten_query"] = resolved_query
-                if run is not None:
-                    run.result = {"status": envelope["status"]}
-                    run.summary = envelope["message"]
-        except TaskCancelled as cancelled:
-            return cancelled_workflow_envelope("orchestrator_agent", cancelled)
-        return envelope
 
     async def _execute_downstream_agent(
         self,

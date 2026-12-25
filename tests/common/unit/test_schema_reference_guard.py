@@ -358,7 +358,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/utils/test_vllm_sidecar.py": (
         "Injected deployment return values for fixture wiring checks",
-        "video_embeddinggemma2_sv_chunk_30s_bright_probe_test video_embeddinggemma2_sv_chunk_30s_bright_probe_test_bright_probe_test video_embeddinggemma2_sv_chunk_30s_test_tenant",
+        "video_embeddinggemma2_sv_chunk_30s_test_tenant",
     ),
 }
 

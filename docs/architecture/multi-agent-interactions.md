@@ -2,11 +2,11 @@
 
 ## Overview
 
-This document describes how agents communicate with each other in the Cogniverse multi-agent system using Google's A2A (Agent-to-Agent) protocol. It provides comprehensive sequence diagrams showing the complete flow of messages between agents, the orchestrator, and the agent registry.
+This document describes how agents communicate with each other in the Cogniverse multi-agent system using Google's A2A (Agent-to-Agent) protocol. It provides comprehensive sequence diagrams showing the complete flow of messages between agents, the dispatcher, and the agent registry.
 
 ## Agent Inventory
 
-Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
+Cogniverse has 24 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
 
 ### Search & Analysis Agents
 
@@ -25,7 +25,6 @@ Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and
 | Agent | Port | Enabled | Description |
 |---|---|---|---|
 | `gateway_agent` | 8000 (code default 8014 standalone) | yes | A2A entry point that classifies each query (router service, GLiNER and modality keywords, no LLM call) and dispatches it: one search directly, a complex query to the planned search |
-| `orchestrator_agent` | 8013 | yes | Autonomous coordinator that plans a multi-agent workflow with DSPy (`_create_plan`), then executes it (`_execute_plan`) by calling sub-agents over A2A HTTP |
 | `summarizer_agent` | 8004 (code default 8003 standalone) | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 (code default 8004 standalone) | yes | Generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 (code default 8011 standalone) | yes | Uses DSPy LLM reasoning to pick the optimal backend search profile for a query, with a heuristic fallback |
@@ -94,12 +93,12 @@ All agents communicate using standardized A2A Task messages:
 
 There are two ways agents are reached, and each exposes a different endpoint surface.
 
-**Standalone agent process**: only 4 of the 25 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 21 have no standalone app in this codebase and are only reachable through the unified runtime.
+**Standalone agent process**: only 4 of the 24 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 21 have no standalone app in this codebase and are only reachable through the unified runtime.
 
 - `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py` each expose: `GET /health`, `GET /agent.json`, `POST /process`
 - `text_analysis_agent.py` exposes: `GET /health`, `GET /agent.json`, `POST /analyze` (not `/process`) — it mixes in `A2AEndpointsMixin` but does not call `setup_a2a_endpoints()`
 
-**Unified runtime** (the common deployment: all 25 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
+**Unified runtime** (the common deployment: all 24 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
 
 1. **`POST /agents/{agent_name}/process`** - Main task processing endpoint
 2. **`GET /agents/{agent_name}/card`** - Agent card with capabilities
@@ -158,15 +157,14 @@ sequenceDiagram
 
 ---
 
-## 2. Complete Query Flow with Orchestrator
+## 2. Complete Query Flow
 
-This diagram shows the full end-to-end flow from user query to final results, including parallel planning and ensemble search execution. In the unified runtime, the Gateway's direct dispatch (simple path), its planned search (complex path) and its handoff to the Orchestrator (tenants whose fast path is off) are **in-process** Python calls inside the shared `AgentDispatcher` — not network hops. Once the Orchestrator plans a workflow, its calls to Profile Selection, Entity Extraction, and Search **are** real HTTP calls (`httpx`) to each agent's `process_endpoint`, which in the unified runtime loops back to `POST /agents/{agent_name}/process` on the same running server.
+This diagram shows the full end-to-end flow from user query to final results. In the unified runtime, the Gateway's direct dispatch (simple path) and its planned search (complex path) are **in-process** Python calls inside the shared `AgentDispatcher` — not network hops.
 
 ```mermaid
 sequenceDiagram
     participant User
     participant Gateway as GatewayAgent
-    participant Orch as OrchestratorAgent
     participant Prof as ProfileSelectionAgent
     participant Entity as EntityExtractionAgent
     participant Search as SearchAgent
@@ -186,49 +184,6 @@ sequenceDiagram
         Gateway->>Search: planned search in-process (search_plan_agent)
         Search-->>Gateway: Results, then the written answer or report
         Gateway-->>User: results + answer or report + gateway
-    else Tenant's fast path is off
-        Gateway->>Orch: in-process handoff with gateway_context<br/>{modality, generation_type, confidence}
-
-        Note over Orch: DSPy OrchestrationSignature plans a<br/>per-query agent_sequence + parallel_steps<br/>from available_agents (never fixed)
-
-        opt Plan includes preprocessing agents
-            par Profile Selection (if planned)
-                Orch->>Prof: POST /agents/profile_selection_agent/process<br/>{query, available_profiles}
-                Note over Prof: LLM Reasoning<br/>(DSPy ChainOfThought)
-                Prof-->>Orch: {selected_profile: "video_embeddinggemma2_sv_chunk_30s",<br/>confidence: 0.85, alternatives: [...], modality: "video"}
-            and Entity Extraction (if planned)
-                Orch->>Entity: POST /agents/entity_extraction_agent/process<br/>{query}
-                Entity->>Entity: Extract entities (GLiNER + DSPy)
-                Entity-->>Orch: {entities: ["robots", "soccer"],<br/>entity_count: 2, dominant_types: ["CONCEPT"]}
-            end
-        end
-
-        Note over Orch: Execute planned execution agent<br/>(search_agent, summarizer_agent, etc.)
-
-        alt Ensemble Mode (profiles specified)
-            Orch->>Search: POST /agents/search_agent/process<br/>{query, profiles: ["video_colpali_smol500_mv_frame",<br/>"video_embeddinggemma2_sv_chunk_30s"]}
-
-            Note over Search: Parallel Profile Execution
-            par Profile 1: ColQwen3
-                Search->>Backend: search(query_dict)<br/>{profile: "video_colpali_smol500_mv_frame", query_embedding}
-                Backend-->>Search: Results 1 (ranked by MaxSim)
-            and Profile 2: EmbeddingGemma 2
-                Search->>Backend: search(query_dict)<br/>{profile: "video_embeddinggemma2_sv_chunk_30s", query_embedding}
-                Backend-->>Search: Results 2 (ranked by EmbeddingGemma 2 similarity)
-            end
-
-            Search->>Search: RRF Fusion<br/>score(doc) = Σ 1/(k+rank)
-            Search-->>Orch: {results: [...fused_results...],<br/>search_mode: "ensemble", profiles, rrf_k, degraded_profiles}
-        else Single Profile Mode (single profile)
-            Orch->>Search: POST /agents/search_agent/process<br/>{query, modality: "video"}
-            Search->>Backend: search(query_dict)
-            Backend-->>Search: Results
-            Search-->>Orch: {results: [...]}
-        end
-
-        Orch->>Orch: _aggregate_results() + metadata
-        Orch-->>Gateway: Orchestration output
-        Gateway-->>User: {agent: "orchestrator_agent", message,<br/>orchestration_result, gateway_context, gateway}
     end
 ```
 
@@ -435,31 +390,21 @@ flowchart TB
 
 ## 7. Error Handling
 
-`OrchestratorAgent._execute_plan()` (`libs/agents/cogniverse_agents/orchestrator_agent.py`) calls each planned step's agent via `httpx` inside a try/except. There is no automatic retry, no marking the agent unhealthy in the registry, and no failover to an alternate instance — a failed step is caught, logged with its exception type and message, and recorded as an error result for that step. The plan continues executing the remaining (independent) steps; `_aggregate_results()` still fuses whatever `agent_results` it has (error entries included), while `_generate_summary()` separately counts `successful_steps` by excluding entries whose result has `status == "error"`.
+A planned request keeps what it has when one of its parts fails. There is no
+automatic retry, no marking the agent unhealthy in the registry, and no
+failover to an alternate instance. Each failure is recorded on the request
+(`record_degradation`) under its own name and the reply stands on the hits it
+has:
 
-```mermaid
-sequenceDiagram
-    participant Orch as OrchestratorAgent
-    participant Agent as Target Agent (e.g. SearchAgent)
+| Part that failed | Recorded as | Reply |
+|---|---|---|
+| The planner (`SearchPlanAgent`) | `search_plan_unavailable` | The hits it has, `plan` is `{status: "unavailable", reason}` |
+| The answer writer (`CitedAnswerAgent`) | `written_answer_unavailable` | The hits, `written` is `{status: "unavailable", reason}` |
+| The report (`DetailedReportAgent`) | `detailed_report_unavailable` | The hits, `written` is `{status: "unavailable", reason}` |
+| A step agent the router named | `planned_step_unavailable` | `plan.steps` holds `{agent, status: "unavailable", reason}` |
 
-    Orch->>Agent: POST {agent_endpoint.url}{process_endpoint}<br/>{agent_name, query, context}
-
-    alt Agent Healthy
-        Agent-->>Orch: 200 OK {results}
-        Orch->>Orch: agent_results[agent_name] = result
-    else Timeout or connection error
-        Agent--xOrch: httpx.ReadTimeout / ConnectError
-        Orch->>Orch: Log "{AgentName}: {exception}"
-        Orch->>Orch: agent_results[agent_name] = {status: "error", message: "..."}
-    else Agent returns HTTP error
-        Agent-->>Orch: 4xx/5xx (response.raise_for_status())
-        Orch->>Orch: Log "{AgentName}: {exception}"
-        Orch->>Orch: agent_results[agent_name] = {status: "error", message: "..."}
-    end
-
-    Note over Orch: Remaining independent steps still execute
-    Orch->>Orch: _aggregate_results() fuses all results<br/>_generate_summary() excludes status == "error"<br/>when counting successful_steps
-```
+A step agent that fails, answers with an error, or does not answer within its
+registered timeout is the last row; the rest of the request is unaffected.
 
 ---
 
@@ -503,7 +448,7 @@ flowchart TD
 
 ## Network Calls
 
-`AgentRegistry` is shared in-process between `AgentDispatcher` and `OrchestratorAgent` (passed as a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. Only the Orchestrator's calls out to specialized agents (`httpx.post` to each `agent_endpoint.url + process_endpoint`) are real HTTP.
+`AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. Only the Orchestrator's calls out to specialized agents (`httpx.post` to each `agent_endpoint.url + process_endpoint`) are real HTTP.
 
 **Simple query** (Gateway routes directly via `SIMPLE_ROUTE_MAP`):
 
@@ -512,18 +457,6 @@ flowchart TD
 **Complex query** (searched first, then planned):
 
 - **Total**: 0 HTTP calls between agents — every search runs in-process
-
-**Orchestrator workflow, single profile** (Orchestrator plans one preprocessing agent + one execution agent):
-
-- 1× Profile selection task (`POST /agents/profile_selection_agent/process`)
-- 1× Search task (`POST /agents/search_agent/process`)
-- **Total**: 2 HTTP calls
-
-**Orchestrator workflow, ensemble with 3 profiles** (Orchestrator plans both preprocessing agents in parallel + one execution agent):
-
-- 2× Planning tasks (profile selection + entity extraction, in parallel)
-- 1× Search task (search agent internally fans out to 3 backend profile queries in-process, not separate HTTP calls)
-- **Total**: 3 HTTP calls (2 parallel)
 
 ---
 

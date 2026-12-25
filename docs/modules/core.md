@@ -47,7 +47,7 @@ The Core package is in the **Core Layer** for all agent implementations in Cogni
 - **Component Registries**: Dynamic registration and discovery of agents, backends, and schemas
 - **Memory System**: Mem0-based persistent agent memory
 
-All concrete agent implementations (OrchestratorAgent, SearchAgent, etc.) inherit from these base classes.
+All concrete agent implementations (GatewayAgent, SearchAgent, etc.) inherit from these base classes.
 
 ---
 
@@ -298,7 +298,7 @@ class MyAgent(A2AAgent[AgentInput, AgentOutput, AgentDeps]):
 # Create agent (deps are tenant-agnostic; tenant_id arrives per-request)
 deps = AgentDeps()
 config = A2AAgentConfig(
-    agent_name="orchestrator_agent",
+    agent_name="search_plan_agent",
     agent_description="Routes queries to appropriate agents",
     capabilities=["intelligent_routing", "query_analysis", "agent_orchestration"],
     port=8001
@@ -2085,7 +2085,7 @@ flowchart TB
     end
 
     subgraph ImplLayer["<span style='color:#000'>Implementation Layer</span>"]
-        Agents["<span style='color:#000'>cogniverse-agents<br/>(OrchestratorAgent, SearchAgent)</span>"]
+        Agents["<span style='color:#000'>cogniverse-agents<br/>(GatewayAgent, SearchAgent)</span>"]
         Vespa["<span style='color:#000'>cogniverse-vespa<br/>(Vespa backend)</span>"]
         Synthetic["<span style='color:#000'>cogniverse-synthetic<br/>(data gen)</span>"]
     end
@@ -2347,7 +2347,7 @@ result = await vlm.analyze_visual_content(
 variants. `await resolve_inbound_queue_registry(redis_url)` returns the
 Redis-backed registry singleton for a non-empty URL and the in-pod singleton
 for an empty one; the runtime's `POST /agents/{name}/message` route and
-`OrchestratorAgent` both resolve through it, so a session the orchestrator
+the dispatcher both resolve through it, so a session the dispatcher
 registers is the one the route enqueues into. Both Redis singletons use the
 process-wide pool from `cogniverse_core/redis_client.py` (`get_redis(url)`,
 `close_redis()`), which the ingestion queue shares. The runtime guide
@@ -2915,7 +2915,7 @@ interchangeable to the backend registry's cache-hit check.
 
 ## Related Documentation
 
-- [Agents Module](./agents.md) - Concrete agent implementations (OrchestratorAgent, SearchAgent, etc.)
+- [Agents Module](./agents.md) - Concrete agent implementations (GatewayAgent, SearchAgent, etc.)
 - [Multi-Agent Interactions](../architecture/multi-agent-interactions.md) - A2A protocol flows
 - [SDK Architecture](../architecture/sdk-architecture.md) - Package structure
 - [Creating Agents Tutorial](../tutorials/creating-agents.md) - Step-by-step agent creation

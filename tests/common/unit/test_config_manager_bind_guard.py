@@ -73,7 +73,6 @@ ACCESSOR_HIERARCHY = frozenset(
         "KnowledgeSummarizationAgent",
         "MemoryAwareMixin",
         "MultiDocumentSynthesisAgent",
-        "OrchestratorAgent",
         "ProfileSelectionAgent",
         "QueryEnhancementAgent",
         "RLMAwareMixin",

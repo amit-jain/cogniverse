@@ -198,8 +198,6 @@ jobs:
         # Test agent module imports
         uv run --no-sync python -c "from cogniverse_agents.gateway_agent import GatewayAgent; print('GatewayAgent import successful')"
 
-        uv run --no-sync python -c "from cogniverse_agents.orchestrator_agent import OrchestratorAgent; print('OrchestratorAgent import successful')"
-
         uv run --no-sync python -c "from cogniverse_agents.entity_extraction_agent import EntityExtractionAgent; print('EntityExtractionAgent import successful')"
 
         uv run --no-sync python -c "from cogniverse_agents.summarizer_agent import SummarizerAgent; print('SummarizerAgent import successful')"

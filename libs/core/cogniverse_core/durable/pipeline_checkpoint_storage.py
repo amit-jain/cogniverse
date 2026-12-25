@@ -1,6 +1,6 @@
 """Telemetry-span persistence for stage-pipeline checkpoints.
 
-Reuses the same Phoenix-span mechanism as the orchestrator's checkpoint
+Reuses the same Phoenix-span mechanism as the workflow checkpoint
 store — save each checkpoint as an immutable ``pipeline_checkpoint`` span,
 find the latest by ``workflow_id`` (with a short retry for span-indexing
 lag), and record status transitions as span annotations. Reads are hardened:

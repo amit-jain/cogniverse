@@ -1,38 +1,23 @@
 """
 E2E tests for the A2A gateway architecture.
 
-Tests the new architecture where:
+Tests the architecture where:
     POST /agents/gateway_agent/process -> GatewayAgent classifies ->
         SIMPLE: dispatches to execution agent (search, summarizer, etc.)
-        COMPLEX: dispatches to OrchestratorAgent -> coordinates A2A agents
+        COMPLEX: searched as typed, then planned by SearchPlanAgent
 
-The gateway_agent is the new primary entry point for all queries.
-Entity extraction, query enhancement, and profile selection are internal
-to the orchestration pipeline and not directly callable via REST.
+The gateway_agent is the primary entry point for all queries. Entity
+extraction, query enhancement and profile selection are agents of their own,
+callable via REST and as a step the router names on a planned request.
 
 Requires live k3d-deployed runtime at http://localhost:33000.
 """
 
 import hashlib
-import json
 
 import httpx
 import pytest
 
-from cogniverse_agents.orchestrator_agent import (
-    FAILED_STATUS,
-    FAILED_STEP_STATUSES,
-    PARTIAL_STATUS,
-    orchestration_status,
-)
-from cogniverse_core.memory.manager import (
-    MEMORY_BASE_SCHEMA,
-    PROVENANCE_BASE_SCHEMA,
-)
-from cogniverse_runtime.harness_turn import (
-    TERMINAL_FAILURE_STATUSES,
-    NoAnswerError,
-)
 from tests.e2e.cluster import RUNTIME, TENANT_ID
 from tests.e2e.conftest import (
     PHOENIX_URL,
@@ -47,9 +32,6 @@ from tests.e2e.conftest import (
 from tests.e2e.loop_probe import LoopProbe, assert_loop_served
 from tests.e2e.sample_corpus import DATA_ROOT
 from tests.e2e.tenants import (
-    _deployed_schema_names_strict,
-    _tenant_schema_name,
-    _tenant_schema_names_in_vespa,
     register_tenant_and_wait,
     unique_id,
 )
@@ -567,46 +549,6 @@ class TestGatewayComplexRouting:
             "document",
         }, data["results"]
 
-    def test_planner_repeating_an_agent_still_orchestrates(self):
-        """The planner LM listed deep_research_agent twice for this exact
-        query and the request came back 400; the plan must instead
-        normalize to one step per agent and execute."""
-        query = "find cooking recipe demonstrations run 15"
-        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
-            resp = client.post(
-                "/agents/orchestrator_agent/process",
-                json={
-                    "agent_name": "orchestrator_agent",
-                    "query": query,
-                    "context": {"tenant_id": TENANT_ID},
-                    "top_k": 3,
-                },
-            )
-
-        assert resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:500]}"
-        data = resp.json()
-        assert (data["status"], data["agent"]) == ("success", "orchestrator_agent")
-        assert data["message"] == f"Orchestrated '{query[:50]}' via A2A pipeline"
-        assert data["orchestration_result"]["query"] == query, data
-        plan_agents = [
-            step["agent_name"] for step in data["orchestration_result"]["plan_steps"]
-        ]
-        assert plan_agents != [], data["orchestration_result"]
-        assert plan_agents == list(dict.fromkeys(plan_agents)), plan_agents
-        coverage_agents = {
-            leg["agent"]
-            for leg in data["orchestration_result"]["metadata"]["modality_coverage"]
-        }
-        assert (
-            set(data["orchestration_result"]["agent_results"])
-            == set(plan_agents) | coverage_agents
-        ), data["orchestration_result"]["agent_results"]
-        n = len(plan_agents)
-        assert data["orchestration_result"]["execution_summary"].startswith(
-            f"Executed {n}/{n} steps ({n} successful). "
-            f"Agents: {', '.join(plan_agents)}. Plan: "
-        ), data["orchestration_result"]["execution_summary"]
-
     def test_analysis_query_is_planned(self):
         """The router judges this query to need several steps, so it is
         searched first and planned from what that found."""
@@ -673,7 +615,7 @@ class TestGatewaySearchPipeline:
 
         Query chosen for GLiNER score 0.693 (well above 0.4 threshold) on the
         deployed 7-label model, ensuring the gateway classifies it as simple
-        and routes to search_agent rather than the orchestrator.
+        and routes to search_agent rather than planning.
         """
         query = "search for video content about AI"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
@@ -793,10 +735,10 @@ class TestGatewaySearchPipeline:
 @pytest.mark.e2e
 class TestGatewayAgentThin:
     """The gateway agent is a thin decision-maker: GLiNER classification +
-    fast-path vs orchestrator routing. POST to gateway_agent/process goes
+    fast path or planned search. POST to gateway_agent/process goes
     through _execute_gateway_task in the dispatcher. The gateway does NOT
     perform entity extraction or query enhancement inline — those are
-    separate agents invoked by the orchestrator when needed."""
+    separate agents."""
 
     def test_gateway_agent_routes_video_to_search(self):
         """'find videos of dogs running on a beach' through routing → gateway classifies as
@@ -1045,9 +987,8 @@ _ENTITY_EXTRACTION_ENVELOPE_KEYS = {
 
 @pytest.mark.e2e
 class TestEntityExtractionAgent:
-    """Entity extraction agent is an internal orchestration agent.
-    It is callable via REST through generic A2A dispatch, and also
-    internally by the OrchestratorAgent via A2A HTTP."""
+    """Entity extraction agent is callable via REST through generic A2A
+    dispatch, and as a step the router names on a planned request."""
 
     def test_entity_extraction_agent_returns_entities(self):
         """POST to entity_extraction_agent/process serves the DSPy path's typed
@@ -1179,7 +1120,7 @@ class TestEntityExtractionAgent:
 
 @pytest.mark.e2e
 class TestQueryEnhancementAgent:
-    """Query enhancement agent — callable via REST and internally by orchestrator."""
+    """Query enhancement agent — callable via REST and as a planned step."""
 
     def test_query_enhancement_agent_returns_enhanced_query(self):
         """POST to query_enhancement_agent/process produces real enhancements.
@@ -1318,7 +1259,7 @@ class TestQueryEnhancementAgent:
 
 @pytest.mark.e2e
 class TestProfileSelectionAgent:
-    """Profile selection agent — callable via REST and internally by orchestrator."""
+    """Profile selection agent — callable via REST and as a planned step."""
 
     def test_profile_selection_agent_returns_profile(self):
         """POST to profile_selection_agent/process selects a real Vespa profile.
@@ -1493,165 +1434,3 @@ class TestTelemetrySpans:
         assert found_span["name"] == SPAN_NAME_GATEWAY, (
             f"Span name should be {SPAN_NAME_GATEWAY!r}, got: {found_span['name']}"
         )
-
-
-# ---------------------------------------------------------------------------
-# 8. Orchestration outcomes
-# ---------------------------------------------------------------------------
-
-
-def _a2a_final_events(request_body: dict) -> list[dict]:
-    """The terminal task one non-streaming A2A call came back with."""
-    with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
-        response = client.post("/a2a/", json=request_body)
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert set(body) >= {"result"}, body
-    return [body["result"]]
-
-
-def _orchestrator_memory_rows(tenant_id: str) -> list[dict]:
-    """Every row the orchestrator's own memory partition holds for a tenant."""
-    with httpx.Client(base_url=RUNTIME, timeout=300.0) as client:
-        response = client.get(
-            f"/admin/tenant/{tenant_id}/memories",
-            params={"agent_name": "orchestrator_agent", "limit": 200},
-        )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["count"] == len(body["memories"]), body
-    return body["memories"]
-
-
-@pytest.mark.e2e
-class TestOrchestrationOutcomeIsTheRecordedOne:
-    """A run that produced no answer is reported as one, on every surface."""
-
-    def test_a_run_with_no_answer_is_terminal_on_dispatch_and_on_a2a(self):
-        org_id = unique_id("orch_none")
-        tenant_id = f"{org_id}:t1"
-        run = org_id.rsplit("_", 1)[1]
-        register_tenant_and_wait(tenant_id, created_by="e2e", timeout_s=600.0)
-
-        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
-            dispatched = client.post(
-                "/agents/orchestrator_agent/process",
-                json={
-                    "agent_name": "orchestrator_agent",
-                    "query": "",
-                    "context": {"tenant_id": tenant_id},
-                    "top_k": 5,
-                },
-            )
-
-        assert dispatched.status_code == 200, dispatched.text
-        data = dispatched.json()
-        final_output = data["orchestration_result"]["final_output"]
-        # The envelope reports the status the run recorded, and a status the
-        # harness treats as terminal leaves no answer to render.
-        assert data["status"] == orchestration_status(final_output), data
-        assert data["status"] in TERMINAL_FAILURE_STATUSES, data
-        assert "answer" not in data, sorted(data)
-        assert data["agent"] == "orchestrator_agent", data
-        assert data["message"] == final_output["message"], data
-
-        # The same turn over A2A ends the task as failed, carrying the agent
-        # and the failure class and no answer text.
-        events = _a2a_final_events(
-            {
-                "jsonrpc": "2.0",
-                "id": f"orch-none-{run}",
-                "method": "message/send",
-                "params": {
-                    "message": {
-                        "role": "user",
-                        "parts": [{"kind": "text", "text": "orchestrate nothing"}],
-                        "messageId": f"orch-none-message-{run}",
-                    },
-                    "configuration": {"acceptedOutputModes": ["text"]},
-                    "metadata": {
-                        "agent_name": "orchestrator_agent",
-                        "query": "",
-                        "tenant_id": tenant_id,
-                    },
-                },
-            }
-        )
-        assert len(events) == 1, events
-        status = events[0]["status"]
-        assert status["state"] == "failed", events[0]
-        parts = status["message"]["parts"]
-        assert [part["kind"] for part in parts] == ["text"], parts
-        assert json.loads(parts[0]["text"]) == {
-            "type": "error",
-            "agent": "orchestrator_agent",
-            "error_type": NoAnswerError.__name__,
-            "message": (
-                f"Agent 'orchestrator_agent' failed with {NoAnswerError.__name__}. "
-                "See runtime logs for detail."
-            ),
-        }, parts[0]["text"]
-
-        # Nothing about a run that answered nothing was remembered.
-        assert _orchestrator_memory_rows(tenant_id) == []
-
-    def test_the_run_status_is_what_the_steps_recorded(self):
-        org_id = unique_id("orch_fail")
-        tenant_id = f"{org_id}:t1"
-        # Registration deploys a video profile schema unless told which bases
-        # to deploy; this tenant gets the memory and provenance schemas only,
-        # so no profile it could ground on is deployed.
-        bases = [MEMORY_BASE_SCHEMA, PROVENANCE_BASE_SCHEMA]
-        register_tenant_and_wait(
-            tenant_id, created_by="e2e", base_schemas=bases, timeout_s=600.0
-        )
-        assert _tenant_schema_names_in_vespa(
-            tenant_id, _deployed_schema_names_strict()
-        ) == {_tenant_schema_name(base, tenant_id) for base in bases}
-        query = (
-            "Find videos about machine learning, compare them with "
-            "the PDF research papers, and write a detailed report"
-        )
-
-        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
-            response = client.post(
-                "/agents/orchestrator_agent/process",
-                json={
-                    "agent_name": "orchestrator_agent",
-                    "query": query,
-                    "context": {"tenant_id": tenant_id},
-                    "top_k": 5,
-                },
-            )
-
-        assert response.status_code == 200, response.text
-        data = response.json()
-        orchestration = data["orchestration_result"]
-        agent_results = orchestration["agent_results"]
-        final_output = orchestration["final_output"]
-
-        failed_steps = {
-            name
-            for name, step in agent_results.items()
-            if step.get("status") in FAILED_STEP_STATUSES
-        }
-        answered_steps = set(agent_results) - failed_steps
-        # The tenant deploys no profile, so this run has failing steps to
-        # aggregate — without one the rest of the assertion proves nothing.
-        assert failed_steps != set(), agent_results
-
-        if not answered_steps:
-            expected_status = FAILED_STATUS
-        elif failed_steps:
-            expected_status = PARTIAL_STATUS
-        else:
-            expected_status = "success"
-        assert final_output["status"] == expected_status, final_output
-        assert orchestration_status(final_output) == expected_status
-        assert data["status"] == expected_status, data
-        # A terminal status renders no answer; a partial run keeps the answer
-        # its answering steps produced.
-        assert ("answer" in data) is (expected_status not in TERMINAL_FAILURE_STATUSES)
-        # A run that is not a success is never remembered as one.
-        assert expected_status != "success", agent_results
-        assert _orchestrator_memory_rows(tenant_id) == []

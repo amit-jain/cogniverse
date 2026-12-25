@@ -135,11 +135,11 @@ class TestMemoryNamespacing:
         search = MockAgent()
         search.initialize_memory("search_agent", tenant_id="acme")
 
-        orchestrator = MockAgent()
-        orchestrator.initialize_memory("orchestrator_agent", tenant_id="acme")
+        planner = MockAgent()
+        planner.initialize_memory("search_plan_agent", tenant_id="acme")
 
         assert search._memory_agent_name == "search_agent"
-        assert orchestrator._memory_agent_name == "orchestrator_agent"
+        assert planner._memory_agent_name == "search_plan_agent"
 
 
 @pytest.mark.unit

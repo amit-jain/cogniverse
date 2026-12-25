@@ -4,10 +4,10 @@ Multi-agent platform for search and analysis over video, audio, image, and docum
 
 ## Features
 
-- **Self-optimizing**: Argo CronWorkflows compile the entity-extraction, query-enhancement, and profile-selection DSPy modules, tune the gateway's routing thresholds, and build orchestrator workflow templates from Phoenix spans and tenant ground truth. When the search, summarizer, or detailed-report agent's quality drops, the quality monitor submits an Argo workflow that recompiles it, using GEPA reflective prompt evolution when it has only failing examples. Agents load the resulting artifacts
+- **Self-optimizing**: Argo CronWorkflows compile the entity-extraction, query-enhancement, and profile-selection DSPy modules, tune the gateway's routing thresholds, and build workflow templates from Phoenix spans and tenant ground truth. When the search, summarizer, or detailed-report agent's quality drops, the quality monitor submits an Argo workflow that recompiles it, using GEPA reflective prompt evolution when it has only failing examples. Agents load the resulting artifacts
 - **Multi-modal**: Ingestion and search profiles for video, images, audio, documents, code, and wiki pages
 - **Multi-agent orchestration**: DSPy 3.4 agents coordinated over the A2A protocol
-- **Cross-modal fusion**: The orchestrator combines results from agents working on different modalities
+- **Cross-modal fusion**: A planned request fuses the results of its searches across modalities
 - **Embedding models**: EmbeddingGemma 2 (`google/embeddinggemma-2`) for video chunks (frames plus audio), images, audio, text, code, and wiki pages; `pplx-embed-v2-context-0.6b` page vectors for documents; CLAP for audio acoustics. ColQwen3, LateOn, LateOn-Code, and pplx-embed text profiles are configured too, with their services off by default
 - **Multi-tenant**: Schema-per-tenant Vespa isolation, per-tenant Phoenix projects, and per-tenant memory
 - **Observability**: Phoenix traces and experiments, plus the Cogniverse web client (chat with every agent and operations views)
@@ -230,15 +230,12 @@ Application Layer:
 flowchart TD
     User(("<span style='color:#000'>User Query</span>"))
     Gateway["<span style='color:#000'><b>Gateway Agent</b><br/>:8000 · router / GLiNER classification<br/>A2A entry point</span>"]
-    Orchestrator["<span style='color:#000'><b>Orchestrator Agent</b><br/>:8013 · DSPy-based planner</span>"]
     Admin["<span style='color:#000'><b>Knowledge REST routes</b><br/>/admin/tenants/.../knowledge/*</span>"]
 
     User --> Gateway
     Gateway -->|"search, then plan<br/>when one is not enough"| SA
-    Gateway -.->|"fast path off"| Orchestrator
-    Orchestrator -->|"HTTP"| SA
-    Orchestrator -->|"HTTP"| GR
-    Orchestrator -->|"HTTP"| RC
+    Gateway -->|"simple query"| GR
+    User -->|"request names the agent"| RC
     Admin -.-> KG
     Admin -.-> MT
 
@@ -286,7 +283,6 @@ flowchart TD
     end
 
     classDef gatewayStyle fill:#a5d6a7,stroke:#388e3c,color:#000
-    classDef orchStyle fill:#ce93d8,stroke:#7b1fa2,color:#000
     classDef adminStyle fill:#81c784,stroke:#388e3c,color:#000
     classDef saStyle fill:#90caf9,stroke:#1565c0,color:#000
     classDef grStyle fill:#ba68c8,stroke:#7b1fa2,color:#000
@@ -295,7 +291,6 @@ flowchart TD
     classDef mtStyle fill:#b0bec5,stroke:#546e7a,color:#000
 
     class Gateway gatewayStyle
-    class Orchestrator orchStyle
     class Admin adminStyle
     class sa1,sa2,sa3,sa4,sa5,sa6,sa7 saStyle
     class gr1,gr2,gr3,gr4,gr5 grStyle
@@ -304,9 +299,9 @@ flowchart TD
     class mt1,mt2 mtStyle
 ```
 
-The Gateway Agent classifies each query with the GLiClass router, or GLiNER zero-shot NER when the router is off, and either routes it directly to the appropriate specialized agent (fast path) or, for a complex query, searches it first and plans further searches from what that found. The Orchestrator Agent serves requests that name it and tenants whose fast path is off. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the handoff of a tenant whose fast path is off and the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
+The Gateway Agent classifies each query with the GLiClass router, or GLiNER zero-shot NER when the router is off, and either routes it directly to the appropriate specialized agent (fast path) or, for a complex query, searches it first and plans further searches from what that found. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
 
-### The 25 Agents
+### The 24 Agents
 
 Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed groups above (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) are mostly `enabled: false` by default and are reached via `/admin/tenants/{tenant_id}/knowledge/*` REST routes rather than the main orchestration path.
 
@@ -327,7 +322,6 @@ Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed 
 | Agent | Port | Status | What it does |
 |---|---|---|---|
 | `gateway_agent` | 8000 | enabled | LLM-free A2A entry point; classifies queries with the router or GLiNER and routes simple ones directly, complex ones to the planned search. |
-| `orchestrator_agent` | 8013 | enabled | Plans a multi-agent workflow with DSPy, runs it through an iterative retrieval loop that calls sub-agents over HTTP, and fuses results across modalities. |
 | `summarizer_agent` | 8004 | enabled | Turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | enabled | Generates reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
 | `profile_selection_agent` | 8000\* | enabled | Picks a backend search profile for a query with DSPy, with a heuristic fallback. |
@@ -539,7 +533,7 @@ Throughput on `video_colpali_smol500_mv_frame` levels off at about 17 requests/s
 
 Ingestion times are in [Scripts & Operations](docs/development/scripts-operations.md#1-performance-optimization).
 
-Not yet measured: LLM token throughput and orchestrated multi-agent latency.
+Not yet measured: LLM token throughput and planned-request latency.
 
 ## Contributing
 

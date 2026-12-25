@@ -1,11 +1,8 @@
 """Unit tests for the runtime Deployment's instrumentation/tuning env vars.
 
-``OPENINFERENCE_DSPY`` and ``ITER_RETRIEVAL_WALL_CLOCK_MS`` were previously
-set only by patching the live Deployment; every redeploy silently dropped
-them, killing DSPy LM span export and shrinking the iterative-retrieval
-wall clock back to the 30s library default. These tests render the chart
-with ``helm template`` and pin both env vars on the runtime container so
-the wiring can only be removed deliberately.
+These tests render the chart with ``helm template`` and pin the env vars
+on the runtime container, ``OPENINFERENCE_DSPY`` among them, so the wiring
+can only be removed deliberately.
 """
 
 import json
@@ -189,21 +186,6 @@ class TestRuntimeInstrumentationEnv:
             "it DSPy LM spans are never instrumented and so never reach the "
             "tenant's Phoenix project"
         )
-
-    def test_iter_retrieval_wall_clock_set_from_values(self):
-        env = _runtime_container_env(_render_chart())
-        assert env.get("ITER_RETRIEVAL_WALL_CLOCK_MS") == "120000", (
-            "ITER_RETRIEVAL_WALL_CLOCK_MS must come from "
-            "runtime.iterRetrieval.wallClockMs (default 120000) — the 30s "
-            "library default hits wall_clock before max_iter on the "
-            "in-cluster LM"
-        )
-
-    def test_iter_retrieval_wall_clock_override(self):
-        env = _runtime_container_env(
-            _render_chart("runtime.iterRetrieval.wallClockMs=45000")
-        )
-        assert env.get("ITER_RETRIEVAL_WALL_CLOCK_MS") == "45000"
 
 
 class TestRuntimeOptimizationGpuModes:

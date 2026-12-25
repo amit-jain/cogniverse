@@ -729,8 +729,6 @@ Key product knobs:
 
 | Symbol | Location | Purpose |
 |---|---|---|
-| `_GATE_PROMPT_SCAFFOLDING_CHARS = 2400` | `orchestrator_agent.py` | Folded into `_evidence_token_estimate` so the iterative-retrieval-loop token budget guard accounts for DSPy `ChatAdapter` wrapping (otherwise the estimate undercounts by ~30×). |
-| `_ITER_GATE_RLM_PROMOTION_CHARS = 30_000` | `orchestrator_agent.py` | Sufficient-context gate promotes from one `Predict` call to `InstrumentedRLM` above this evidence size. |
 | `RLM_PROMOTION_CHARS = 3000` | `graph/claim_extractor.py` | Claim extraction promotes to RLM above this segment-text size. |
 | `PREDICATE_VOCABULARY` (16 items) | `graph/claim_extractor.py` | Locked SPO predicate set; edges with relations outside the set are dropped after normalization. |
 | `RLM_TRANSCRIPT_TURNS = 4` | `graph/claim_extractor.py` | REPL turns the promoted module may take, and the number of tool outputs the transcript budget is divided across. |
@@ -757,7 +755,6 @@ single-prompt `ChainOfThought` path emits no run span.
 User-facing detail with diagrams: [`docs/user/knowledge-graph.md`](../user/knowledge-graph.md).
 
 Operational scripts:
-- `scripts/seed_bright_corpus.py` — one-shot ingest of the 30-row BRIGHT probe corpus into the test tenant's content schema.
 - `scripts/setup_local_tests.sh` — bring up the four `kubectl port-forward`s the live integration tests depend on (vLLM, Phoenix HTTP + gRPC).
 
 ---

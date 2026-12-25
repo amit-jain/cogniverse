@@ -243,7 +243,7 @@ system_config = config_manager.get_system_config()
 # Set agent configuration (agent_config built as shown under Configuration Types → AgentConfig)
 config_manager.set_agent_config(
     tenant_id="acme",
-    agent_name="orchestrator_agent",
+    agent_name="search_plan_agent",
     agent_config=agent_config
 )
 ```
@@ -334,7 +334,7 @@ from cogniverse_foundation.config.agent_config import (
 )
 
 agent_config = AgentConfig(
-    agent_name="orchestrator_agent",
+    agent_name="search_plan_agent",
     agent_version="1.0.0",
     agent_description="Routes queries to appropriate agents",
     agent_url="http://localhost:8001",
@@ -532,7 +532,6 @@ from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 routing_config = RoutingConfigUnified(
     tenant_id="acme",
     routing_mode="tiered",  # "tiered", "ensemble", "hybrid"
-    enable_fast_path=True,
     fast_path_confidence_threshold=0.4,
 )
 
@@ -742,7 +741,7 @@ Configurations are organized by scope for isolation:
 |-------|-------------|--------------|
 | `SYSTEM` | Infrastructure settings | backend_url, backend_port, summarizer_agent_url |
 | `AGENT` | Per-agent settings | module_config, llm_model, llm_temperature |
-| `ROUTING` | Routing agent settings | routing_mode, enable_fast_path, gliner_threshold |
+| `ROUTING` | Routing agent settings | routing_mode, fast_path_confidence_threshold, gliner_threshold |
 | `TELEMETRY` | Telemetry settings | otlp_endpoint, otlp_enabled, level |
 | `SCHEMA` | Deployed Vespa schema tracking (used by `cogniverse_core.registries.schema_registry`) | schema_name, deployment status |
 | `BACKEND` | Backend profiles | embedding_model, schema_name, pipeline_config |
@@ -769,7 +768,7 @@ from cogniverse_sdk.interfaces.config_store import ConfigScope
 value = config_manager.get_config_value(
     tenant_id="acme",
     scope=ConfigScope.AGENT,
-    service="orchestrator_agent",
+    service="search_plan_agent",
     config_key="optimizer_config"
 )
 ```
@@ -959,7 +958,7 @@ telemetry = get_telemetry_manager()
 async def process(query: str):
     # Basic span
     with telemetry.span("agent.process", tenant_id="acme") as span:
-        span.set_attribute("agent.name", "orchestrator_agent")
+        span.set_attribute("agent.name", "search_plan_agent")
         span.set_attribute("query.length", len(query))
         result = await process_query(query)
 
@@ -1391,7 +1390,7 @@ from cogniverse_foundation.config.agent_config import (
     AgentConfig, ModuleConfig, DSPyModuleType
 )
 agent_config = AgentConfig(
-    agent_name="orchestrator_agent",
+    agent_name="search_plan_agent",
     agent_version="1.0.0",
     agent_description="Routes queries",
     agent_url="http://localhost:8001",
@@ -1406,7 +1405,7 @@ agent_config = AgentConfig(
 )
 config_manager.set_agent_config(
     tenant_id="acme",
-    agent_name="orchestrator_agent",
+    agent_name="search_plan_agent",
     agent_config=agent_config
 )
 ```

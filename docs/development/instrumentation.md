@@ -470,9 +470,9 @@ the tenant and window. No extra instrumentation is required — metrics are deri
 
 Illustrative wiring patterns against the real `TelemetryManager` API. The
 class and method names below (`VideoSearchAgent.search`,
-`OrchestratorAgent.route_query`, `SearchService`) are simplified examples —
+`GatewayAgent.route_query`, `SearchService`) are simplified examples —
 they do not match the actual `SearchAgent` (`libs/agents/cogniverse_agents/search_agent.py`)
-or `OrchestratorAgent` (`libs/agents/cogniverse_agents/orchestrator_agent.py`)
+or `GatewayAgent` (`libs/agents/cogniverse_agents/gateway_agent.py`)
 method surfaces. For ready-made span helpers matching the codebase's own
 conventions, prefer the `search_span` / `encode_span` / `backend_search_span`
 context managers described in [Context Helpers](#3-context-helpers).
@@ -521,12 +521,12 @@ class VideoSearchAgent:
             return results
 ```
 
-### 2. Orchestrator Agent with Phoenix Projects
+### 2. Routing Agent with Phoenix Projects
 
 ```python
 from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
-class OrchestratorAgent:
+class GatewayAgent:
     def __init__(self, config):
         self.telemetry = get_telemetry_manager()
 

@@ -1751,7 +1751,7 @@ def _gateway_row(complexity: str, confidence: float, status_code: str) -> dict:
                 "generation_type": "raw_results",
                 "routed_to": "search_agent"
                 if complexity == "simple"
-                else "orchestrator_agent",
+                else "search_plan_agent",
             }
         ),
         "status_code": status_code,
@@ -7908,8 +7908,7 @@ class TestWorkflowOptimization:
             summarizer_profile.preferred_query_types,
         ) == (55, 55, 1.5, 0.7, 0.0, ["sequential_query"])
 
-        template = fresh_intelligence._find_matching_template(query)
-        assert template is not None
+        [template] = fresh_intelligence.workflow_templates.values()
         assert template.query_patterns == [query]
         assert template.task_sequence == [
             {"agent": "search_agent", "task": "process", "dependencies": []},

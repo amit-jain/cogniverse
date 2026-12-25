@@ -87,9 +87,7 @@ class OptimizationTriggersConfig(BaseModel):
         24, description="How far back to look for annotation identification"
     )
     span_eval_batch_size: int = Field(100, description="Batch size for span evaluation")
-    max_annotations_per_cycle: int = Field(
-        100, description="Max annotations per orchestrator run"
-    )
+    max_annotations_per_cycle: int = Field(100, description="Max annotations per cycle")
     enable_reflective_recompile: bool = Field(
         True,
         description=(

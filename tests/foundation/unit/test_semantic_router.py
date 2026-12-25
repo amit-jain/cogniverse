@@ -612,11 +612,11 @@ class TestRoutedLMContextFor:
             return dict(self._system_config.inference_service_urls)
 
     def test_no_endpoint_disabled_is_nullcontext(self, monkeypatch):
-        # No endpoint supplied (orchestrator case) + disabled => ambient LM.
+        # No endpoint supplied + disabled => ambient LM.
         cfg = MagicMock()
         cfg.get_semantic_router.return_value = SemanticRouterConfig(enabled=False)
         self._patch_get_config(monkeypatch, cfg)
-        ctx = routed_lm_context_for(MagicMock(), "acme:prod", "orchestrator_agent")
+        ctx = routed_lm_context_for(MagicMock(), "acme:prod", "search_plan_agent")
         assert isinstance(ctx, nullcontext)
 
     def test_enabled_routes_through_semantic_router(self, monkeypatch):

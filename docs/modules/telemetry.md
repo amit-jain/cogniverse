@@ -256,12 +256,12 @@ The Telemetry Module provides **multi-tenant observability** infrastructure for 
 ```mermaid
 flowchart TB
     subgraph AppLayer["<span style='color:#000'>Application Layer</span>"]
-        OrchestratorA["<span style='color:#000'>OrchestratorAgent<br/>Tenant A</span>"]
+        GatewayA["<span style='color:#000'>GatewayAgent<br/>Tenant A</span>"]
         VideoB["<span style='color:#000'>VideoAgent<br/>Tenant B</span>"]
         SummarizerA["<span style='color:#000'>SummarizerAgent<br/>Tenant A</span>"]
     end
 
-    OrchestratorA --> Manager
+    GatewayA --> Manager
     VideoB --> Manager
     SummarizerA --> Manager
 
@@ -280,7 +280,7 @@ flowchart TB
     style AppLayer fill:#90caf9,stroke:#1565c0,color:#000
     style Manager fill:#ffcc80,stroke:#ef6c00,color:#000
     style Cache fill:#b0bec5,stroke:#546e7a,color:#000
-    style OrchestratorA fill:#90caf9,stroke:#1565c0,color:#000
+    style GatewayA fill:#90caf9,stroke:#1565c0,color:#000
     style VideoB fill:#90caf9,stroke:#1565c0,color:#000
     style SummarizerA fill:#90caf9,stroke:#1565c0,color:#000
     style ProviderA fill:#ce93d8,stroke:#7b1fa2,color:#000

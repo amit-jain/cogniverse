@@ -265,16 +265,14 @@ Today wired:
 | Agent | Status |
 |---|---|
 | `coding_agent` | Code execution sandboxed via the existing OpenShell SDK exec path. |
-| `orchestrator_agent` | A2A sub-agent calls flow through `make_http_client("orchestrator_agent")`. |
-| `search_agent` | Policy file in place; outbound httpx client to be migrated through the dispatcher's `make_http_client` per the same pattern as orchestrator. |
+| `search_agent` | Policy file in place; outbound httpx client to be migrated through the dispatcher's `make_http_client`. |
 | `summarizer_agent` | Policy file in place; its LLM egress rule admits the deployment's chat-model endpoint. |
 | `routing_agent` | Policy file in place; same pattern as summarizer. |
 
 The remaining agents (search/summarizer/routing) keep the existing httpx
 clients today; `make_http_client(<agent>)` is the migration path. Adding
 the wrapper to a new agent is a one-line change at the agent's
-construction site in `agent_dispatcher.py` (mirror the `OrchestratorAgent`
-example).
+construction site in `agent_dispatcher.py`.
 
 ### Gateway health probe
 

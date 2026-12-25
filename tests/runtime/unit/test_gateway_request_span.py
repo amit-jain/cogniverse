@@ -35,16 +35,6 @@ from cogniverse_agents.gateway_agent import (
     GatewayInput,
     GatewayOutput,
 )
-from cogniverse_agents.inference import deno_check
-from cogniverse_agents.orchestrator_agent import (
-    AgentStep,
-    OrchestrationPlan,
-    OrchestratorAgent,
-    OrchestratorDeps,
-)
-from cogniverse_agents.orchestrator_agent import (
-    step_context as orchestrator_step_context,
-)
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
@@ -1078,12 +1068,10 @@ async def test_a_stream_abandoned_midway_records_no_request_and_stops_collecting
 
 SEARCH_AGENT = "search_agent"
 PROCESS_SEARCH = f"/agents/{SEARCH_AGENT}/process"
-HANDED_ON = "please handle this request"
 STORE_DOWN = {
     "reason": "artefact_store_unavailable",
     "detail": "search_agent: DatasetStoreUnavailableError: store down",
 }
-REWRITE_FAILED = {"reason": "query_rewrite_failed", "detail": "LM refused"}
 STEP_REPLY = {
     **SEARCH_REPLY,
     "answer": "Found 1 results for 'Show me cooking videos'\n- Result 1",
@@ -1156,83 +1144,6 @@ def step_runtime(recorded, monkeypatch):
         yield url, dispatcher
 
 
-def _orchestrator(config_manager, client, *endpoints):
-    registry = AgentRegistry(tenant_id=TENANT, config_manager=config_manager)
-    for endpoint in endpoints:
-        assert registry.register_agent(endpoint) is True
-    return OrchestratorAgent(
-        deps=OrchestratorDeps(),
-        registry=registry,
-        config_manager=config_manager,
-        port=8013,
-        http_client=client,
-    )
-
-
-def _search_plan(query):
-    return OrchestrationPlan(
-        query=query,
-        steps=[
-            AgentStep(
-                agent_name=SEARCH_AGENT,
-                input_data={"query": query},
-                depends_on=[],
-                reasoning="search for it",
-            )
-        ],
-        parallel_groups=[[0]],
-        reasoning="one search",
-    )
-
-
-def _handing_on_to_a_run(manager, url, client):
-    """A dispatcher whose gateway, its tenant's fast path off, hands every
-    query to the real orchestrator, which runs a one-search plan by HTTP
-    against ``url``."""
-    dispatcher = _dispatcher(manager, entities=[])
-    dispatcher._gateway_agents.get(TENANT).agent.deps.enable_fast_path = False
-    orchestrator = _orchestrator(
-        dispatcher._config_manager, client, _endpoint(SEARCH_AGENT, url, ["search"])
-    )
-
-    async def _orchestrate(query, context, tenant_id, gateway_context=None):
-        results = await orchestrator._execute_plan(
-            _search_plan(query), tenant_id=tenant_id
-        )
-        return {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "orchestration_result": results,
-        }
-
-    dispatcher._execute_orchestration_task = _orchestrate
-    return dispatcher
-
-
-async def test_a_fallback_of_a_step_run_over_http_degrades_the_gateway_request(
-    recorded, step_runtime
-):
-    manager, exporter = recorded
-    url, _ = step_runtime
-
-    async with httpx.AsyncClient() as client:
-        dispatcher = _handing_on_to_a_run(manager, url, client)
-        reply = await dispatcher._execute_gateway_task(
-            HANDED_ON, {"tenant_id": TENANT}, TENANT
-        )
-
-    assert reply["orchestration_result"] == {SEARCH_AGENT: STEP_REPLY}
-    (request,) = _request_spans(exporter)
-    assert _recorded(request) == {
-        "tenant": TENANT,
-        "query": HANDED_ON,
-        "operation": "gateway_request",
-        "output": {"routed_to": "orchestrator_agent", "degraded": [STORE_DOWN]},
-        "degraded": True,
-        "reasons": ("artefact_store_unavailable",),
-    }
-
-
 async def test_only_a_step_of_a_run_is_told_the_fallbacks_in_its_reply(step_runtime):
     url, _ = step_runtime
     task = {"agent_name": SEARCH_AGENT, "query": VIDEO_QUERY}
@@ -1278,178 +1189,10 @@ async def test_a_step_answered_in_the_asking_process_hands_its_fallbacks_back_on
     assert collected == [Degradation(**STORE_DOWN)]
 
 
-async def test_concurrent_runs_each_record_only_their_own_steps_fallbacks(
-    recorded, step_runtime
-):
-    """Every request's step is held in the step runtime until all are there,
-    then each records a fallback naming its own query. Each gateway request's
-    span holds exactly its own step's."""
-    manager, exporter = recorded
-    url, steps = step_runtime
-    steps._artifact_manager_factory = None
-    queries = [f"{HANDED_ON} {n}" for n in range(4)]
-    together = asyncio.Barrier(len(queries))
-
-    async def _held_search(query, tenant_id, top_k, **kwargs):
-        await asyncio.wait_for(together.wait(), timeout=10)
-        record_degradation("query_rewrite_failed", query)
-        return dict(SEARCH_REPLY)
-
-    steps._execute_search_task = _held_search
-
-    async with httpx.AsyncClient() as client:
-        dispatcher = _handing_on_to_a_run(manager, url, client)
-        await asyncio.gather(
-            *(
-                dispatcher._execute_gateway_task(query, {"tenant_id": TENANT}, TENANT)
-                for query in queries
-            )
-        )
-
-    assert {
-        _recorded(span)["query"]: (
-            _recorded(span)["output"]["degraded"],
-            _recorded(span)["reasons"],
-        )
-        for span in _request_spans(exporter)
-    } == {
-        query: (
-            [{"reason": "query_rewrite_failed", "detail": query}],
-            ("query_rewrite_failed",),
-        )
-        for query in queries
-    }
-    assert len(_request_spans(exporter)) == len(queries)
-
-
-@contextmanager
-def _peer_replying(reply):
-    """A runtime on a socket that answers every agent's process route with
-    ``reply``; yields its URL."""
-    app = FastAPI()
-
-    @app.post("/agents/{agent_name}/process")
-    async def _process(agent_name: str, task: agents_router.AgentTask):
-        return reply
-
-    with _on_a_socket(app) as url:
-        yield url
-
-
-@pytest.mark.parametrize(
-    "unreadable",
-    [
-        "lots",
-        {"reason": "query_rewrite_failed", "detail": "LM refused"},
-        [["query_rewrite_failed", "LM refused"]],
-        [{"reason": "query_rewrite_failed"}],
-        [REWRITE_FAILED, {"reason": 7, "detail": "LM refused"}],
-    ],
-)
-async def test_a_step_reply_whose_fallbacks_cannot_be_read_degrades_the_request_by_name(
-    unreadable,
-):
-    reply = {**SEARCH_REPLY, "degradations": unreadable}
-
-    with _peer_replying(reply) as url:
-        async with httpx.AsyncClient() as client:
-            orchestrator = _orchestrator(
-                _config_manager(), client, _endpoint(SEARCH_AGENT, url, ["search"])
-            )
-            with collecting_degradations() as collected:
-                results = await orchestrator._execute_plan(
-                    _search_plan(VIDEO_QUERY), tenant_id=TENANT
-                )
-
-    assert results == {SEARCH_AGENT: SEARCH_REPLY}
-    assert collected == [
-        Degradation("sub_agent_fallbacks_unreadable", f"{SEARCH_AGENT}: {unreadable!r}")
-    ]
-
-
-async def test_a_step_reply_naming_no_fallback_degrades_nothing():
-    with _peer_replying({**SEARCH_REPLY, "degradations": []}) as url:
-        async with httpx.AsyncClient() as client:
-            orchestrator = _orchestrator(
-                _config_manager(), client, _endpoint(SEARCH_AGENT, url, ["search"])
-            )
-            with collecting_degradations() as collected:
-                results = await orchestrator._execute_plan(
-                    _search_plan(VIDEO_QUERY), tenant_id=TENANT
-                )
-
-    assert results == {SEARCH_AGENT: SEARCH_REPLY}
-    assert collected == []
-
-
-async def test_a_graph_expansion_run_over_http_hands_back_its_fallbacks():
-    reply = {"status": "success", "edges": [], "degradations": [REWRITE_FAILED]}
-
-    with _peer_replying(reply) as url:
-        async with httpx.AsyncClient() as client:
-            orchestrator = _orchestrator(
-                _config_manager(),
-                client,
-                _endpoint("kg_traversal_agent", url, ["kg_traversal"]),
-            )
-            with collecting_degradations() as collected:
-                await orchestrator._expand_via_kg_traversal(
-                    evidence=[
-                        {"source_doc_id": "doc1", "ts_start": 0.0, "ts_end": 5.0}
-                    ],
-                    missing_aspects=["origin"],
-                    tenant_id=TENANT,
-                    session_id=None,
-                )
-
-    assert collected == [Degradation("query_rewrite_failed", "LM refused")]
-
-
-async def test_a_coverage_search_run_over_http_hands_back_its_fallbacks():
-    reply = {**SEARCH_REPLY, "degradations": [REWRITE_FAILED]}
-
-    with _peer_replying(reply) as url:
-        async with httpx.AsyncClient() as client:
-            orchestrator = _orchestrator(
-                _config_manager(), client, _endpoint(SEARCH_AGENT, url, ["search"])
-            )
-            with collecting_degradations() as collected:
-                coverage = await orchestrator._collect_detected_modality_evidence(
-                    query=VIDEO_QUERY,
-                    tenant_id=TENANT,
-                    detected_modalities=["video"],
-                    top_k=2,
-                )
-
-    assert coverage.legs == [
-        {"modality": "video", "agent": SEARCH_AGENT, "status": "success"}
-    ]
-    assert collected == [Degradation("query_rewrite_failed", "LM refused")]
-
-
-async def test_a_deep_synthesis_question_asked_over_http_hands_back_its_fallbacks(
-    monkeypatch,
-):
-    monkeypatch.setattr(deno_check, "_skip_deno_check", True)
-    reply = {"answer": "found it", "degradations": [REWRITE_FAILED]}
-
-    with _peer_replying(reply) as url:
-        async with httpx.AsyncClient() as client:
-            orchestrator = _orchestrator(
-                _config_manager(), client, _endpoint(SEARCH_AGENT, url, ["search"])
-            )
-            workflow = orchestrator._build_deep_synthesis_workflow(TENANT)
-            with collecting_degradations() as collected:
-                snippet = await workflow._dispatch(VIDEO_QUERY, SEARCH_AGENT)
-
-    assert snippet == "found it"
-    assert collected == [Degradation("query_rewrite_failed", "LM refused")]
-
-
-def test_the_orchestrator_marks_its_dispatches_as_the_dispatcher_reads_them():
-    assert orchestrator_step_context(TENANT, "sess-1") == step_context(TENANT, "sess-1")
+def test_a_step_context_marks_the_request_as_a_step_of_a_run():
     assert step_context(TENANT, "sess-1") == {
         "tenant_id": TENANT,
         "orchestration_step": True,
         "session_id": "sess-1",
     }
+    assert step_context(TENANT) == {"tenant_id": TENANT, "orchestration_step": True}

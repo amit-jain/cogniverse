@@ -423,27 +423,6 @@ async def test_concurrent_tenants_keep_their_own_enhancement_path(route, provide
     )
 
 
-async def test_blank_parallel_steps_plan_runs_every_step_in_sequence(
-    dispatcher, served_lm, provider
-):
-    orchestrator = await dispatcher._get_or_build_orchestrator(TENANTS[0])
-    plan = await orchestrator._create_plan(
-        "Look for security incident briefings and summarize the remediation "
-        "steps case:plan",
-        available_agents=orchestrator.registry.list_agents(),
-    )
-    assert provider.cases == ["plan"]
-    assert [
-        (step.agent_name, step.depends_on, step.reasoning) for step in plan.steps
-    ] == [
-        ("query_enhancement_agent", [], "Step 1: query_enhancement_agent processing"),
-        ("search_agent", [0], "Step 2: search_agent processing"),
-        ("summarizer_agent", [1], "Step 3: summarizer_agent processing"),
-    ]
-    assert plan.parallel_groups == []
-    assert plan.reasoning == PLAN["reasoning"]
-
-
 async def test_a_tool_call_with_a_blank_summary_suspends_on_the_tool(
     served_lm, provider, monkeypatch
 ):

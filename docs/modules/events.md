@@ -170,18 +170,17 @@ with an error event, the listing drops it, and a cancel answers `stopped`.
 ### Workflows
 
 `AgentDispatcher.workflow_run(agent_name, context, tenant_id)` reports one
-orchestration or deep-research run as a `workflow` task. It runs around
-`_execute_orchestration_task`, `_execute_deep_research_task` and the streamed
-orchestrator (`a2a_executor.stream_agent_events`). The task id is the caller's
-`context["workflow_id"]`, or a new `workflow_<hex>`; the run's result names it
-(`orchestration_result.workflow_id`, or `workflow_id` on a deep-research
-result).
+deep-research run or one streamed agent run as a `workflow` task. It runs around
+`_execute_deep_research_task` and a streamed agent
+(`a2a_executor.stream_agent_events`). The task id is the caller's
+`context["workflow_id"]`, or a new `workflow_<hex>`; a deep-research result
+names it under `workflow_id`.
 
 ```bash
 # Start a run under a known id, then stream or cancel it from any worker
-curl -X POST "http://localhost:8000/agents/orchestrator_agent/process" \
+curl -X POST "http://localhost:8000/agents/deep_research_agent/process" \
   -H "Content-Type: application/json" \
-  -d '{"agent_name": "orchestrator_agent", "query": "find cats",
+  -d '{"agent_name": "deep_research_agent", "query": "find cats",
        "context": {"tenant_id": "acme:acme", "workflow_id": "wf-cats-1"}}'
 ```
 
@@ -194,7 +193,6 @@ bound queue and raises `TaskCancelled` when the task was cancelled.
 | Producer | Phases reported |
 |----------|-----------------|
 | Dispatcher | `started` when the run begins; the terminal event when it ends |
-| `OrchestratorAgent` | `memory_context`, `planning`, `execution`, `retrieval_iteration` (each iteration of the retrieval loop), `executing` (each step), `aggregating`, `complete`; `deep_synthesis` for a deep-synthesis run |
 | `DeepResearchAgent` | `decompose`, `search` and `evaluate` (each iteration), `synthesize`, `rlm_synthesis` |
 | `InstrumentedRLM` | `rlm_start`, a `ProgressEvent` per REPL iteration, `rlm_complete`, on the run's own task |
 
@@ -349,9 +347,8 @@ uv run pytest tests/events/ -v
 | `libs/core/cogniverse_core/events/backends/memory.py` | In-process queues |
 | `libs/runtime/cogniverse_runtime/task_events.py` | `TaskEventStore`, `RedisTaskEventQueue`, the ingestion status mapping |
 | `libs/runtime/cogniverse_runtime/routers/events.py` | SSE, cancel and queue endpoints |
-| `libs/runtime/cogniverse_runtime/agent_dispatcher.py` | `AgentDispatcher.workflow_run` — reports orchestration and deep-research runs |
+| `libs/runtime/cogniverse_runtime/agent_dispatcher.py` | `AgentDispatcher.workflow_run` — reports deep-research and streamed runs |
 | `libs/core/cogniverse_core/agents/base.py` | `AgentBase.report_phase` |
-| `libs/agents/cogniverse_agents/orchestrator_agent.py` | `OrchestratorAgent` — reports its phases on the bound queue |
 | `libs/agents/cogniverse_agents/deep_research_agent.py` | `DeepResearchAgent` — reports its phases on the bound queue |
 | `libs/agents/cogniverse_agents/inference/instrumented_rlm.py` | `InstrumentedRLM` — Status/Progress events per REPL iteration |
 | `libs/runtime/cogniverse_runtime/routers/ingestion.py` | `/ingestion/start` jobs' tasks |

@@ -1,7 +1,7 @@
 """WorkflowStore interface — typed persistence for workflow intelligence.
 
-Defines the storage contract that ``WorkflowIntelligence`` (the reader, loaded
-at orchestrator startup) and the batch optimizer (the writer) share: workflow
+Defines the storage contract that ``WorkflowIntelligence`` and the search
+planner (the readers) and the batch optimizer (the writer) share: workflow
 executions, agent performance profiles, query-type patterns, and reusable
 templates. Implementations register against the ``cogniverse.workflow.stores``
 entry-point group and are resolved through ``WorkflowStoreRegistry``.
@@ -356,7 +356,7 @@ class WorkflowStore(ABC):
 
         The three saves share no transaction, so a mid-sequence outage would
         otherwise leave, e.g., executions saved without matching profiles — and
-        the orchestrator reads back execution demos referencing agents whose
+        a reader gets back execution demos referencing agents whose
         profiles are missing. Two guards: executions (the only corpus that
         references agents) is written LAST, so a failure before it never
         persists a dangling reference; and on any failure the previous corpus is

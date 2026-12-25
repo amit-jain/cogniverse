@@ -368,7 +368,7 @@ def run_coro_blocking(coro: Any) -> Any:
 
 - Running loop on the current thread: submits `asyncio.run(coro)` to a single-worker `ThreadPoolExecutor` and blocks on `.result()`, avoiding Python's "asyncio.run() cannot be called from a running event loop" error
 
-- Used by sync call sites that need async APIs: `gateway_agent.py`, `orchestrator_agent.py`, `graph/claim_extractor.py`, `optimizer/artifact_manager.py`, and the single-vector ingestion processor
+- Used by sync call sites that need async APIs: `gateway_agent.py`, `graph/claim_extractor.py`, `optimizer/artifact_manager.py`, and the single-vector ingestion processor
 
 **Source:** `libs/core/cogniverse_core/common/utils/async_bridge.py:8-26`
 
@@ -683,7 +683,7 @@ The Utils Module provides production-ready utilities that support the entire Cog
 - **Model loaders** (`libs/core/cogniverse_core/common/models/model_loaders.py`): use `retry_with_backoff`/`RetryConfig` around model download and load
 - **Vespa backend** (`libs/vespa/cogniverse_vespa/search_backend.py`, `ingestion_client.py`): use `retry_with_backoff`/`RetryConfig` for query/feed retries
 - **Ingestion pipeline and processors** (`libs/runtime/cogniverse_runtime/ingestion/`): use `OutputManager` for logs, processing, and export directories
-- **Agents** (`gateway_agent`, `orchestrator_agent`, `graph/claim_extractor`, `optimizer/artifact_manager`): use `run_coro_blocking` to call async APIs from sync code
+- **Agents** (`gateway_agent`, `graph/claim_extractor`, `optimizer/artifact_manager`): use `run_coro_blocking` to call async APIs from sync code
 - **Evaluation** (`libs/evaluation/cogniverse_evaluation/data/storage.py`): uses `wait_for_retry_backoff` for polled waits
 
 ---

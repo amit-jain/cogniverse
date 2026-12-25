@@ -1,8 +1,7 @@
 """Dispatcher process-span coverage with a real in-memory exporter.
 
 These tests pin the request-trace seam the dispatcher now owns:
-`AgentBase.process()` must be the root span for orchestrator and search
-dispatches, gateway must stay on the direct `_process_impl()` hop, and a
+`AgentBase.process()` must be the root span for search dispatches, gateway must stay on the direct `_process_impl()` hop, and a
 session id must flow through the provider's `session_context()` onto the
 whole request trace when one is present.
 """
@@ -12,7 +11,6 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,10 +23,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 
 from cogniverse_agents.gateway_agent import GatewayAgent as RealGatewayAgent
 from cogniverse_agents.gateway_agent import GatewayInput, GatewayOutput
-from cogniverse_agents.orchestrator_agent import (
-    OrchestratorAgent as RealOrchestratorAgent,
-)
-from cogniverse_agents.orchestrator_agent import OrchestratorInput
 from cogniverse_agents.search_agent import SearchAgent as RealSearchAgent
 from cogniverse_agents.search_agent import SearchInput, SearchOutput
 from cogniverse_foundation.config.text_embedding import (
@@ -108,26 +102,6 @@ class SearchAgent(RealSearchAgent):
         )
 
 
-class OrchestratorAgent(RealOrchestratorAgent):
-    def __init__(self):
-        self.telemetry_manager = None
-        self._input_rails = None
-        self._output_rails = None
-
-    async def _process_impl(self, input_data: OrchestratorInput):
-        with self.telemetry_manager.span(
-            "cogniverse.orchestration", tenant_id=input_data.tenant_id
-        ) as span:
-            span.set_attribute("operation", "orchestration")
-            span.set_attribute("query", input_data.query)
-        return SimpleNamespace(
-            model_dump=lambda: {
-                "workflow_id": "wf-123",
-                "final_output": {"status": "success"},
-            }
-        )
-
-
 class GatewayAgent(RealGatewayAgent):
     def __init__(self):
         self.telemetry_manager = None
@@ -200,42 +174,8 @@ def _assert_parent_child(parent, child):
     assert child.parent.span_id == parent.context.span_id
 
 
-@pytest.mark.unit
-@pytest.mark.ci_fast
-@pytest.mark.asyncio
-async def test_orchestrator_dispatch_roots_process_and_children(monkeypatch):
-    manager, exporter = _recording_telemetry_manager()
-    dispatcher = _dispatcher()
-    monkeypatch.setattr(
-        "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
-        lambda: manager,
-    )
-
-    agent = OrchestratorAgent()
-    agent.set_telemetry_manager(manager)
-
-    async def _build_orchestrator(tenant_id):
-        return agent
-
-    dispatcher._get_or_build_orchestrator = _build_orchestrator
-    dispatcher._apply_artefact_overlay = lambda *a, **k: None
-
-    await dispatcher._execute_orchestration_task(
-        "compare videos and summarize them",
-        {"tenant_id": "acme:prod"},
-        "acme:prod",
-    )
-
-    spans = exporter.get_finished_spans()
-    root = _span(spans, "OrchestratorAgent.process")
-    child = _span(spans, "cogniverse.orchestration")
-    _assert_parent_child(root, child)
-
-
-@pytest.mark.unit
-@pytest.mark.ci_fast
-@pytest.mark.asyncio
-async def test_search_dispatch_roots_process_and_children(monkeypatch):
+def _searching(monkeypatch):
+    """A dispatcher whose search agent records through an in-memory exporter."""
     manager, exporter = _recording_telemetry_manager()
     dispatcher = _dispatcher()
     monkeypatch.setattr(
@@ -268,6 +208,15 @@ async def test_search_dispatch_roots_process_and_children(monkeypatch):
     dispatcher._apply_artefact_overlay = lambda *a, **k: None
     dispatcher.consult_egress_policy = lambda *a, **k: None
     dispatcher._verify_egress = lambda *a, **k: None
+
+    return dispatcher, exporter
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_search_dispatch_roots_process_and_children(monkeypatch):
+    dispatcher, exporter = _searching(monkeypatch)
 
     await dispatcher._execute_search_task("find cats", "acme:prod", top_k=5)
 
@@ -316,32 +265,16 @@ async def test_gateway_dispatch_stays_off_process_wrapper(monkeypatch):
 @pytest.mark.unit
 @pytest.mark.ci_fast
 @pytest.mark.asyncio
-async def test_orchestrator_session_id_reaches_root_and_child(monkeypatch):
-    manager, exporter = _recording_telemetry_manager()
-    dispatcher = _dispatcher()
-    monkeypatch.setattr(
-        "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
-        lambda: manager,
-    )
+async def test_search_session_id_reaches_root_and_child(monkeypatch):
+    dispatcher, exporter = _searching(monkeypatch)
 
-    agent = OrchestratorAgent()
-    agent.set_telemetry_manager(manager)
-
-    async def _build_orchestrator(tenant_id):
-        return agent
-
-    dispatcher._get_or_build_orchestrator = _build_orchestrator
-    dispatcher._apply_artefact_overlay = lambda *a, **k: None
-
-    await dispatcher._execute_orchestration_task(
-        "compare videos and summarize them",
-        {"tenant_id": "acme:prod", "session_id": "session-123"},
-        "acme:prod",
+    await dispatcher._execute_search_task(
+        "find cats", "acme:prod", top_k=5, context={"session_id": "session-123"}
     )
 
     spans = exporter.get_finished_spans()
-    root = _span(spans, "OrchestratorAgent.process")
-    child = _span(spans, "cogniverse.orchestration")
+    root = _span(spans, "SearchAgent.process")
+    child = _span(spans, "search.execute")
     _assert_parent_child(root, child)
     # The session context is active before AgentBase starts the root span, so
     # both spans inherit the same session id from OpenInference.
@@ -352,30 +285,13 @@ async def test_orchestrator_session_id_reaches_root_and_child(monkeypatch):
 @pytest.mark.unit
 @pytest.mark.ci_fast
 @pytest.mark.asyncio
-async def test_orchestrator_without_session_id_sets_none_nowhere(monkeypatch):
-    manager, exporter = _recording_telemetry_manager()
-    dispatcher = _dispatcher()
-    monkeypatch.setattr(
-        "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
-        lambda: manager,
-    )
+async def test_search_without_session_id_sets_none_nowhere(monkeypatch):
+    dispatcher, exporter = _searching(monkeypatch)
 
-    agent = OrchestratorAgent()
-    agent.set_telemetry_manager(manager)
-
-    async def _build_orchestrator(tenant_id):
-        return agent
-
-    dispatcher._get_or_build_orchestrator = _build_orchestrator
-    dispatcher._apply_artefact_overlay = lambda *a, **k: None
-
-    await dispatcher._execute_orchestration_task(
-        "compare videos and summarize them",
-        {"tenant_id": "acme:prod"},
-        "acme:prod",
-    )
+    await dispatcher._execute_search_task("find cats", "acme:prod", top_k=5)
 
     spans = exporter.get_finished_spans()
+    assert [span.name for span in spans] == ["search.execute", "SearchAgent.process"]
     assert "session.id" not in {
         key for span in spans for key in dict(span.attributes).keys()
     }

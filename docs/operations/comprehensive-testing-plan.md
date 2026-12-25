@@ -337,7 +337,7 @@ print(f"Memory manager initialized: {manager.memory is not None}")
 manager.add_memory(
     content="User prefers video results for cooking queries",
     tenant_id="your_org:production",
-    agent_name="orchestrator_agent",
+    agent_name="gateway_agent",
     metadata={"context": "preference_learning"}
 )
 
@@ -350,7 +350,7 @@ print("Memory added successfully")
 results = manager.search_memory(
     query="cooking preferences",
     tenant_id="your_org:production",
-    agent_name="orchestrator_agent",
+    agent_name="gateway_agent",
     top_k=5
 )
 
@@ -379,7 +379,7 @@ objects) — always use `result[...]`/`result.get(...)`, never attribute access.
 # Get all memories for agent
 all_memories = manager.get_all_memories(
     tenant_id="your_org:production",
-    agent_name="orchestrator_agent"
+    agent_name="gateway_agent"
 )
 
 print(f"Total memories: {len(all_memories)}")
@@ -394,7 +394,7 @@ if memory_id:
     manager.delete_memory(
         memory_id=memory_id,
         tenant_id="your_org:production",
-        agent_name="orchestrator_agent"
+        agent_name="gateway_agent"
     )
     print(f"Deleted memory: {memory_id}")
 ```
@@ -1005,7 +1005,6 @@ enabled before the dispatcher will route to them.
 | Agent | Port | Enabled | Purpose |
 |---|---|---|---|
 | `gateway_agent` | 8000 (mounted) | Yes | GLiNER-based fast-path classifier/router (see 7.2) |
-| `orchestrator_agent` | 8013 | Yes | DSPy two-phase planning + multi-agent execution for complex queries |
 | `summarizer_agent` | 8004 | Yes | Summarizes search/agent results |
 | `detailed_report_agent` | 8005 | Yes | Generates detailed multi-section reports |
 | `profile_selection_agent` | 8000 (mounted) | Yes | Picks the best backend profile for a query (modality + complexity + intent) |
@@ -1066,7 +1065,7 @@ curl -X POST http://localhost:8000/agents/search_agent/process \
 
 **Learning Points:**
 
-- 25 agents total: 17 enabled by default, 8 disabled (the KG-reasoning and
+- 24 agents total: 16 enabled by default, 8 disabled (the KG-reasoning and
   federation agents, except `audit_explanation_agent`)
 
 - `gateway_agent`, `profile_selection_agent`, `query_enhancement_agent`, and

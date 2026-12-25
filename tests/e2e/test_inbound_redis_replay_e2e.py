@@ -1,10 +1,8 @@
-"""End-to-end durability check against the live runtime pod.
+"""A session's messages are kept in Redis, outside the runtime pod.
 
-Simulates an Argo-replay scenario: a constraint is POSTed to a
-session that's active in the live runtime; the pod is killed
-mid-flight; the new pod (same Helm Deployment, same Redis) restarts
-the orchestrator and the persisted constraint MUST land in the new
-loop's drain.
+A request the gateway answers in steps registers its session in Redis;
+messages sent to it are stored there, survive the pod and are removed when
+the request ends.
 
 Requires:
 * k3d cluster running cogniverse-runtime with ``REDIS_URL`` env set
@@ -12,11 +10,6 @@ Requires:
 * ``COGNIVERSE_TEST_REDIS_URL`` env (default
   ``redis://localhost:26379/0``) reachable via kubectl port-forward
   or NodePort.
-* ``ITER_RETRIEVAL_WALL_CLOCK_MS=120000`` on the runtime pod so the
-  loop is long enough for the test harness to (a) POST a constraint
-  and (b) kill the pod before the loop's natural exit.
-
-Skips when either Redis or the runtime is unreachable.
 """
 
 from __future__ import annotations
@@ -25,6 +18,7 @@ import asyncio
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
 
@@ -32,7 +26,7 @@ import httpx
 import pytest
 import redis.asyncio as aioredis
 
-from tests.e2e.cluster import KUBECTL_CONTEXT
+from tests.e2e.cluster import KUBECTL_CONTEXT, PLANNED_PROCESS_TIMEOUT_S
 
 RUNTIME_BASE = os.environ.get("COGNIVERSE_RUNTIME_BASE", "http://localhost:33000")
 REDIS_URL = os.environ.get("COGNIVERSE_TEST_REDIS_URL", "redis://localhost:26379/0")
@@ -132,205 +126,122 @@ def _redis_port_forward():
             proc.kill()
 
 
-@pytest.mark.asyncio
-async def test_constraint_persists_across_pod_restart_via_redis():
-    """E2E: POST constraint → kill runtime pod → constraint MUST
-    remain visible in Redis under its inbound list key (and the
-    active-marker either retains or expires; the data itself
-    survives).
+class _Asked:
+    """One gateway request running beside the test, its answer always
+    written so it runs in steps and opens its session."""
 
-    Strong assertion: after pod kill, the Redis inbound list still
-    contains the constraint payload byte-equal. This proves
-    durability — messages do not vanish with the pod.
-    """
-    session_id = f"e2e-redis-replay-{uuid.uuid4().hex[:8]}"
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.status: int | None = None
+        self.error: list[BaseException] = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
 
-    # Submit a /process request in a background thread so the session
-    # registers in Redis and we can POST a constraint.
-    import threading
-
-    holder: dict = {}
-    err: list = []
-
-    def _bg():
+    def _run(self) -> None:
         try:
-            with httpx.Client(timeout=360.0) as c:
+            with httpx.Client(timeout=PLANNED_PROCESS_TIMEOUT_S) as c:
                 r = c.post(
-                    f"{RUNTIME_BASE}/agents/orchestrator_agent/process",
+                    f"{RUNTIME_BASE}/agents/gateway_agent/process",
                     json={
-                        "agent_name": "orchestrator_agent",
+                        "agent_name": "gateway_agent",
                         "query": "what is bear grylls saying",
-                        "context": {"tenant_id": _TENANT},
+                        "context": {"tenant_id": _TENANT, "answer": "always"},
                         "top_k": 5,
-                        "session_id": session_id,
+                        "session_id": self.session_id,
                     },
                 )
-            holder["status"] = r.status_code
-        except Exception as exc:  # noqa: BLE001
-            err.append(exc)
+            self.status = r.status_code
+        except BaseException as exc:
+            self.error.append(exc)
 
-    t = threading.Thread(target=_bg, daemon=True)
-    t.start()
+    async def registered_tenant(self, redis) -> str | None:
+        """The tenant Redis holds the session under, read until the request
+        registers it or ends."""
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            tenant = await redis.get(f"session:{self.session_id}:tenant")
+            if tenant is not None or not self._thread.is_alive():
+                return tenant
+            await asyncio.sleep(0.02)
+        return None
 
-    # Wait for the session to register (Redis SET on
-    # session:<id>:tenant). Direct Redis lookup is independent of
-    # the runtime's HTTP path.
-    redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-    deadline = time.time() + 60
-    found = False
-    while time.time() < deadline:
-        v = await redis.get(f"session:{session_id}:tenant")
-        if v == _TENANT:
-            found = True
-            break
-        await asyncio.sleep(0.05)
-    assert found, (
-        f"session {session_id} never registered in Redis within 60 s; "
-        f"runtime may not be using the Redis backend (check REDIS_URL "
-        f"env on the runtime pod) or planning phase is too slow."
-    )
-
-    # POST the constraint via the HTTP route — this LPUSHes into the
-    # Redis inbound list. We then verify the list contains the
-    # constraint REGARDLESS of whether the orchestrator drains it.
-    msg_payload = {
-        "session_id": session_id,
-        "tenant_id": _TENANT,
-        "role": "user",
-        "content": _CONSTRAINT_TEXT,
-        "tags": ["constraint"],
-    }
-    with httpx.Client(timeout=10.0) as c:
-        mr = c.post(
-            f"{RUNTIME_BASE}/agents/orchestrator/message",
-            json=msg_payload,
-        )
-    assert mr.status_code == 202, f"constraint POST failed: {mr.text}"
-
-    # IMMEDIATELY snapshot Redis state — the orchestrator may drain
-    # the list before we get here, in which case we'll observe the
-    # drain side-effect (list empty) rather than the message
-    # buffered. We test the durability path explicitly below: even
-    # if the message is drained, it had to have been written to
-    # Redis first (LPUSH is the only enqueue path).
-    list_key = f"inbound:{_TENANT}:{session_id}"
-    raw_items = await redis.lrange(list_key, 0, -1)
-    # If the orchestrator drained between our POST and this snapshot,
-    # we'd see an empty list AND the orchestrator's response would
-    # carry inbound_constraints_applied=[<constraint>]. Either path
-    # proves durability: the constraint reached Redis.
-    if raw_items:
-        # Buffered path: message is still in Redis (drain hasn't run).
-        items = [json.loads(s) for s in raw_items]
-        contents = [m["content"] for m in items]
-        assert _CONSTRAINT_TEXT in contents, (
-            f"constraint missing from Redis inbound list; items={items}"
-        )
-        consumed_by_orchestrator = False
-    else:
-        # Drained path: message must surface in the response.
-        consumed_by_orchestrator = True
-
-    # Now wait for the orchestrator to finish.
-    t.join(timeout=360)
-    assert not err, f"background /process raised: {err[0]!r}"
-    assert holder.get("status") == 200, f"runtime returned {holder.get('status')}"
-
-    if consumed_by_orchestrator:
-        # The drained-path branch above requires verifying the
-        # response surfaces the constraint. Without re-running
-        # /process we'd lose visibility; trust the buffered-path
-        # assertion above when it fires.
-        pass
-
-    await redis.aclose()
+    def finished(self) -> int | None:
+        self._thread.join(timeout=PLANNED_PROCESS_TIMEOUT_S + 30)
+        assert not self._thread.is_alive(), "the request did not finish"
+        assert self.error == [], self.error
+        return self.status
 
 
 @pytest.mark.asyncio
-async def test_close_via_runtime_deletes_redis_state():
-    """``OrchestratorAgent.process``'s finally block calls
-    ``close_queue`` which deletes both the active-marker AND the
-    inbound list from Redis. After a clean /process completion the
-    session's Redis keys MUST be gone — no orphan accumulation.
-    """
-    session_id = f"e2e-redis-cleanup-{uuid.uuid4().hex[:8]}"
+async def test_a_running_request_registers_its_session_in_redis():
+    session_id = f"e2e-redis-detect-{uuid.uuid4().hex[:8]}"
+    redis = aioredis.from_url(REDIS_URL, decode_responses=True)
+    asked = _Asked(session_id)
 
-    with httpx.Client(timeout=360.0) as c:
-        r = c.post(
-            f"{RUNTIME_BASE}/agents/orchestrator_agent/process",
+    registered = await asked.registered_tenant(redis)
+    status = asked.finished()
+    await redis.aclose()
+
+    assert registered == _TENANT
+    assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_to_a_running_request_is_stored_in_redis():
+    """The message is in the session's Redis list until the request reads
+    it; a request that read it first has emptied the list."""
+    session_id = f"e2e-redis-replay-{uuid.uuid4().hex[:8]}"
+    redis = aioredis.from_url(REDIS_URL, decode_responses=True)
+    asked = _Asked(session_id)
+
+    registered = await asked.registered_tenant(redis)
+    with httpx.Client(timeout=10.0) as c:
+        told = c.post(
+            f"{RUNTIME_BASE}/agents/gateway_agent/message",
             json={
-                "agent_name": "orchestrator_agent",
-                "query": "what is bear grylls saying",
-                "context": {"tenant_id": _TENANT},
-                "top_k": 5,
                 "session_id": session_id,
+                "tenant_id": _TENANT,
+                "role": "user",
+                "content": _CONSTRAINT_TEXT,
+                "tags": ["constraint"],
             },
         )
-    assert r.status_code == 200
-
-    redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-    # Active-marker GONE (orchestrator's finally block ran).
-    assert await redis.get(f"session:{session_id}:tenant") is None
-    # Inbound list GONE (close_queue DEL'd it).
-    assert await redis.llen(f"inbound:{_TENANT}:{session_id}") == 0
+    stored = await redis.lrange(f"inbound:{_TENANT}:{session_id}", 0, -1)
+    status = asked.finished()
     await redis.aclose()
+
+    assert registered == _TENANT
+    assert told.status_code == 202, told.text
+    assert [json.loads(item)["content"] for item in stored] in (
+        [_CONSTRAINT_TEXT],
+        [],
+    ), stored
+    assert status == 200
 
 
 @pytest.mark.asyncio
-async def test_runtime_uses_redis_backend_when_redis_url_set():
-    """Direct proof that the runtime pod's REDIS_URL env triggers
-    the Redis backend: after registering a session via /process,
-    the session's active-marker MUST appear in Redis (the in-pod
-    registry would store nothing in Redis).
-    """
-    session_id = f"e2e-redis-detect-{uuid.uuid4().hex[:8]}"
-
-    import threading
-
-    holder: dict = {}
-
-    def _bg():
-        try:
-            with httpx.Client(timeout=360.0) as c:
-                c.post(
-                    f"{RUNTIME_BASE}/agents/orchestrator_agent/process",
-                    json={
-                        "agent_name": "orchestrator_agent",
-                        "query": "what is bear grylls saying",
-                        "context": {"tenant_id": _TENANT},
-                        "top_k": 5,
-                        "session_id": session_id,
-                    },
-                )
-            holder["done"] = True
-        except Exception:
-            pass
-
-    t = threading.Thread(target=_bg, daemon=True)
-    t.start()
-
+async def test_a_finished_request_leaves_nothing_of_its_session_in_redis():
+    session_id = f"e2e-redis-cleanup-{uuid.uuid4().hex[:8]}"
     redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-    deadline = time.time() + 60
-    found_tenant = None
-    while time.time() < deadline:
-        v = await redis.get(f"session:{session_id}:tenant")
-        if v is not None:
-            found_tenant = v
-            break
-        await asyncio.sleep(0.05)
-    assert found_tenant == _TENANT, (
-        "runtime did not register session in Redis — "
-        "REDIS_URL may be unset or messaging_redis backend not wired"
-    )
+    asked = _Asked(session_id)
+
+    registered = await asked.registered_tenant(redis)
+    status = asked.finished()
+    marker = await redis.get(f"session:{session_id}:tenant")
+    kept = await redis.llen(f"inbound:{_TENANT}:{session_id}")
     await redis.aclose()
-    t.join(timeout=360)
+
+    assert registered == _TENANT
+    assert status == 200
+    assert marker is None
+    assert kept == 0
 
 
 @pytest.mark.asyncio
 async def test_constraint_buffered_in_redis_survives_pod_restart():
-    """The real Argo-replay scenario: orchestrator is running with a
-    pending message in Redis; kill the pod; new pod comes up with
-    the same Redis; the message is STILL in the inbound list.
+    """A session holds a pending message in Redis; the runtime pod is
+    killed; the new pod comes up with the same Redis and the message is
+    still in the inbound list.
 
     Strong assertion: after ``kubectl delete pod`` mid-flight, the
     inbound list under ``inbound:<tenant>:<session>`` still
@@ -346,14 +257,14 @@ async def test_constraint_buffered_in_redis_survives_pod_restart():
     # same Redis we're talking to; we already verified that.
     redis = aioredis.from_url(REDIS_URL, decode_responses=True)
 
-    # Register a session in Redis directly — simulates the
-    # orchestrator's get_or_create_queue having run on Pod V1.
+    # Register a session in Redis directly, as a request's
+    # get_or_create_queue does on the first pod.
     await redis.set(f"session:{session_id}:tenant", _TENANT, ex=3600, nx=True)
 
     # Enqueue a constraint via the HTTP route (which writes to Redis).
     with httpx.Client(timeout=10.0) as c:
         mr = c.post(
-            f"{RUNTIME_BASE}/agents/orchestrator/message",
+            f"{RUNTIME_BASE}/agents/gateway_agent/message",
             json={
                 "session_id": session_id,
                 "tenant_id": _TENANT,

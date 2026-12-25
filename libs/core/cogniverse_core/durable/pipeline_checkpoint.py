@@ -8,7 +8,7 @@ run, and the per-unit results already completed (e.g. each agent's compiled
 artifact) so a resumed run can skip them. ``cursor`` carries a dataset
 offset for eval loops that stream over golden queries / spans.
 
-Unlike the orchestrator's ``WorkflowCheckpoint`` (an agent-task DAG keyed by
+Unlike ``WorkflowCheckpoint`` (an agent-task DAG keyed by
 task_id and indexed into ``execution_order``), this is shaped for a stage
 pipeline plus an optional dataset cursor.
 """

@@ -685,12 +685,12 @@ parse_tenant_id("acme:")     # ValueError: both org and tenant parts must be non
 
 **Purpose**: Tenant-aware agent instantiation and dispatch.
 
-Cogniverse ships 25 agents (`configs/config.json` `agents.*`). All 25 enforce
+Cogniverse ships 24 agents (`configs/config.json` `agents.*`). All 24 enforce
 tenant isolation, but via one of two patterns:
 
 | Pattern | Agents | How tenant_id is enforced | Instance lifecycle |
 |---|---|---|---|
-| **Per-request `AgentDeps`** (24 agents) | `search_agent`, `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `audio_analysis_agent`, `gateway_agent`, `orchestrator_agent`, `summarizer_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `deep_research_agent`, `coding_agent`, `citation_tracing_agent`, `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`, `kg_traversal_agent`, `temporal_reasoning_agent`, `knowledge_summarization_agent`, `audit_explanation_agent`, `cross_tenant_comparison_agent`, `federated_query_agent` | `tenant_id` arrives on the agent's `AgentInput`/`AgentDeps`. Some declare it required (`search_agent.SearchInput`, `orchestrator_agent.OrchestratorInput`, `deep_research_agent`'s input: `Field(...)`, no default — Pydantic raises a validation error, a `ValueError` subclass, if omitted); others declare it `Optional[str] = None` and validate it explicitly with `cogniverse_core.common.tenant_utils.require_tenant_id()`, either in `_process_impl` (e.g. `gateway_agent`, `entity_extraction_agent`, `profile_selection_agent`, `query_enhancement_agent`) or at construction from `deps.tenant_id` (`coding_agent.__init__`), which raises `ValueError` | `AgentDispatcher.dispatch()` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`) instantiates a fresh agent (stateless, per-request) for `image_search_agent`, `audio_analysis_agent`, `document_agent`, `orchestrator_agent`, `summarizer_agent`, `detailed_report_agent`, `deep_research_agent`, and `coding_agent`. `search_agent`, `code_search_agent` and `wiki_search_agent` share one `SearchAgent` cache keyed by profile (each searches the tenant's default video, code or wiki profile), and `gateway_agent` keeps its own per-tenant instance cache (a `TenantLRUCache` whose cache hits re-run `_load_artifact` every `GATEWAY_ARTIFACT_TTL_S`, 5 min). The remaining 12 (`profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `citation_tracing_agent`, `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`, `kg_traversal_agent`, `temporal_reasoning_agent`, `knowledge_summarization_agent`, `audit_explanation_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`) dispatch through the generic catch-all path and are cached per `(tenant, agent_name)` in a `TenantLRUCache` whose cache hits re-run `_load_artifact` every `GENERIC_AGENT_TTL_S` (also 5 min); all three TTL-cached agent pools evict immediately on tenant delete via `evict_tenant_from_registered_caches` |
+| **Per-request `AgentDeps`** (23 agents) | `search_agent`, `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `audio_analysis_agent`, `gateway_agent`, `summarizer_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `deep_research_agent`, `coding_agent`, `citation_tracing_agent`, `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`, `kg_traversal_agent`, `temporal_reasoning_agent`, `knowledge_summarization_agent`, `audit_explanation_agent`, `cross_tenant_comparison_agent`, `federated_query_agent` | `tenant_id` arrives on the agent's `AgentInput`/`AgentDeps`. Some declare it required (`search_agent.SearchInput`, `deep_research_agent`'s input: `Field(...)`, no default — Pydantic raises a validation error, a `ValueError` subclass, if omitted); others declare it `Optional[str] = None` and validate it explicitly with `cogniverse_core.common.tenant_utils.require_tenant_id()`, either in `_process_impl` (e.g. `gateway_agent`, `entity_extraction_agent`, `profile_selection_agent`, `query_enhancement_agent`) or at construction from `deps.tenant_id` (`coding_agent.__init__`), which raises `ValueError` | `AgentDispatcher.dispatch()` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`) instantiates a fresh agent (stateless, per-request) for `image_search_agent`, `audio_analysis_agent`, `document_agent`, `summarizer_agent`, `detailed_report_agent`, `deep_research_agent`, and `coding_agent`. `search_agent`, `code_search_agent` and `wiki_search_agent` share one `SearchAgent` cache keyed by profile (each searches the tenant's default video, code or wiki profile), and `gateway_agent` keeps its own per-tenant instance cache (a `TenantLRUCache` whose cache hits re-run `_load_artifact` every `GATEWAY_ARTIFACT_TTL_S`, 5 min). The remaining 12 (`profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `citation_tracing_agent`, `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`, `kg_traversal_agent`, `temporal_reasoning_agent`, `knowledge_summarization_agent`, `audit_explanation_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`) dispatch through the generic catch-all path and are cached per `(tenant, agent_name)` in a `TenantLRUCache` whose cache hits re-run `_load_artifact` every `GENERIC_AGENT_TTL_S` (also 5 min); all three TTL-cached agent pools evict immediately on tenant delete via `evict_tenant_from_registered_caches` |
 | **`TenantAwareAgentMixin` + per-tenant cache** (1 agent) | `text_analysis_agent` | `TenantAwareAgentMixin.__init__` (`libs/core/cogniverse_core/agents/tenant_aware_mixin.py`) raises `ValueError` if `tenant_id` is empty/whitespace at construction time | Its standalone FastAPI app keeps a `TenantLRUCache` (`libs/foundation/cogniverse_foundation/caching/tenant_lru.py`, capacity 16) of agent instances keyed by `tenant_id`, since each instance loads persisted per-tenant DSPy module config |
 
 The examples below use the per-request pattern, which covers all agents reached
@@ -713,21 +713,12 @@ agent = SearchAgent(
     schema_loader=schema_loader,
 )
 
-# Orchestrator Agent (implementation layer)
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+# Gateway Agent (implementation layer)
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 
-# AgentRegistry itself needs a tenant_id (used for config isolation when
-# resolving agent endpoints), but OrchestratorDeps is an empty, tenant-agnostic
-# dependency object — tenant_id for a query arrives per-request via
-# OrchestratorInput(tenant_id=...), not at construction.
-registry = AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
-router = OrchestratorAgent(
-    deps=OrchestratorDeps(),
-    registry=registry,          # REQUIRED — no default
-    config_manager=config_manager,
-)
+# GatewayDeps carries no tenant: tenant_id for a query arrives per-request via
+# GatewayInput(tenant_id=...), not at construction.
+router = GatewayAgent(deps=GatewayDeps())
 ```
 
 **Caching**: Most agents are tenant-agnostic and either shared or freshly
@@ -948,4 +939,4 @@ tenant's request: both agents ship disabled (`enabled: false` in
 - [Configuration Guide](configuration.md) - Multi-tenant configuration spanning foundation and core layers
 - [Multi-Tenant Operations](multi-tenant-ops.md) - Day-to-day tenant operations, including orphan reconciliation
 - [Architecture Documentation](../architecture/sdk-architecture.md) - layered architecture
-- [Agents Module Guide](../modules/agents.md) - full roster and per-agent implementation detail for all 25 agents
+- [Agents Module Guide](../modules/agents.md) - full roster and per-agent implementation detail for all 24 agents

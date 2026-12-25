@@ -10,10 +10,6 @@ Per-agent enforcement matrix today:
   * **CodingAgent** → container isolation (``SandboxManager.task_session``). The
     only agent that runs LLM-generated code; container is the right
     boundary regardless of egress policy.
-  * **OrchestratorAgent** → application-layer egress check via
-    ``SandboxManager.make_http_client("orchestrator_agent")`` →
-    ``PolicyEnforcingTransport``. Wired and tested in
-    ``test_orchestrator_egress_enforcement.py``.
   * **Search / Summarizer / Gateway** → egress goes through
     ``pyvespa.Vespa()`` and DSPy's LM client. Both expose hookable
     transports (``Vespa(client=httpx.AsyncClient(...))``,

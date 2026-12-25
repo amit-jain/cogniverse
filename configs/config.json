@@ -200,17 +200,6 @@
       ],
       "timeout": 30
     },
-    "orchestrator_agent": {
-      "enabled": true,
-      "description": "Plans and runs multi-agent workflows; it runs the plan, never a plan step.",
-      "url": "http://localhost:8013",
-      "capabilities": [
-        "orchestration",
-        "planning",
-        "multi_agent_coordination"
-      ],
-      "timeout": 120
-    },
     "citation_tracing_agent": {
       "enabled": false,
       "url": "http://localhost:8019",
@@ -332,7 +321,6 @@
   },
   "detailed_report_agent_url": "http://localhost:8003",
   "summarizer_agent_url": "http://localhost:8004",
-  "orchestrator_agent_port": 8013,
   "automation_rules": {
     "annotation_thresholds": {
       "confidence_threshold": 0.6,

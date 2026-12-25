@@ -170,16 +170,6 @@
         "profile_selection"
       ],
       "timeout": 15
-    },
-    "orchestrator_agent": {
-      "enabled": true,
-      "url": "http://localhost:8013",
-      "capabilities": [
-        "orchestration",
-        "planning",
-        "multi_agent_coordination"
-      ],
-      "timeout": 120
     }
   },
   "llm_config": {
@@ -205,7 +195,6 @@
   },
   "detailed_report_agent_url": "http://localhost:8003",
   "summarizer_agent_url": "http://localhost:8004",
-  "orchestrator_agent_port": 8013,
   "automation_rules": {
     "annotation_thresholds": {
       "confidence_threshold": 0.6,

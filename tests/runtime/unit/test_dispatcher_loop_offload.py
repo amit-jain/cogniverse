@@ -60,7 +60,6 @@ def _dispatcher(config_manager) -> AgentDispatcher:
 _EGRESS_SITES = {
     "search_agent": lambda d: d._execute_search_task("q", TENANT, 3),
     "routing_agent": lambda d: d._execute_gateway_task("q", {}, TENANT),
-    "orchestrator_agent": lambda d: d._execute_orchestration_task("q", {}, TENANT),
     "summarizer_agent": lambda d: d._execute_summarization_task("q", TENANT),
     "coding_agent": lambda d: d._execute_coding_task("q", TENANT),
 }

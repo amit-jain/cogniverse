@@ -75,7 +75,6 @@ async def test_gateway_load_artifact_runs_off_the_event_loop(monkeypatch):
             gliner_threshold=0.3,
             gliner_device="cpu",
             fast_path_confidence_threshold=0.7,
-            enable_fast_path=True,
         ),
         tenant_id="acme:acme",
     )

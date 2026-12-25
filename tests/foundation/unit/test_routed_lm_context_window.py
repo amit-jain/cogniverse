@@ -171,7 +171,7 @@ class TestContextOverflowOverTheWire:
         lm = _routed_lm(
             router.api_base,
             LLMEndpointConfig(model=STUDENT, api_base=None, num_retries=1),
-            "orchestrator_agent",
+            "search_plan_agent",
         )
         try:
             with pytest.raises(Exception) as raised:
@@ -210,7 +210,7 @@ class TestRoutedPromptAllowance:
         endpoint = LLMEndpointConfig(
             model=STUDENT, api_base=serving.api_base, max_tokens=1000, num_retries=2
         )
-        lm = _routed_lm("http://127.0.0.1:9/v1", endpoint, "orchestrator_agent")
+        lm = _routed_lm("http://127.0.0.1:9/v1", endpoint, "search_plan_agent")
         try:
             allowance = lm.prompt_allowance()
             counted = allowance.count_tokens(
@@ -258,7 +258,7 @@ class TestRoutedPromptAllowance:
     def test_an_endpoint_already_addressing_the_router_serves_nothing_itself(self):
         router_url = "http://127.0.0.1:10/v1"
         endpoint = LLMEndpointConfig(model=STUDENT, api_base=router_url)
-        lm = _routed_lm(router_url, endpoint, "orchestrator_agent")
+        lm = _routed_lm(router_url, endpoint, "search_plan_agent")
 
         assert lm.model == CLASSIFICATION
         assert lm.prompt_allowance() is None
@@ -268,7 +268,7 @@ class TestRoutedPromptAllowance:
         endpoint = LLMEndpointConfig(
             model=STUDENT, api_base=serving.api_base, max_tokens=500
         )
-        lm = _routed_lm("http://127.0.0.1:9/v1", endpoint, "orchestrator_agent")
+        lm = _routed_lm("http://127.0.0.1:9/v1", endpoint, "search_plan_agent")
         try:
             allowance = lm.copy().prompt_allowance()
         finally:
@@ -283,7 +283,7 @@ class TestRoutedPromptAllowance:
         endpoint = LLMEndpointConfig(
             model=STUDENT, api_base=dead, max_tokens=1000, context_window=8192
         )
-        lm = _routed_lm("http://127.0.0.1:10/v1", endpoint, "orchestrator_agent")
+        lm = _routed_lm("http://127.0.0.1:10/v1", endpoint, "search_plan_agent")
 
         assert lm.prompt_allowance().budget == TokenBudget(
             model=STUDENT, context_window=8192, reserved_output=1000
@@ -292,7 +292,7 @@ class TestRoutedPromptAllowance:
     def test_an_unreachable_serving_endpoint_declaring_no_window_raises(self):
         dead = "http://127.0.0.1:9/v1"
         endpoint = LLMEndpointConfig(model=STUDENT, api_base=dead, max_tokens=1000)
-        lm = _routed_lm("http://127.0.0.1:10/v1", endpoint, "orchestrator_agent")
+        lm = _routed_lm("http://127.0.0.1:10/v1", endpoint, "search_plan_agent")
 
         with pytest.raises(ContextWindowEndpointUnreachableError) as raised:
             lm.prompt_allowance()
@@ -346,10 +346,10 @@ class TestTheEndpointsServingARoutedLM:
             ("pro", SUMMARIZER, True, ("teacher", "student")),
             ("pro", "deep_research_decomposition", True, ("teacher", "student")),
             ("pro", SUMMARIZER, False, ()),
-            ("pro", "orchestrator_agent", True, ("student",)),
+            ("pro", "search_plan_agent", True, ("student",)),
             ("free", SUMMARIZER, True, ("student",)),
             ("default", SUMMARIZER, True, ("student",)),
-            ("free", "orchestrator_agent", False, ("student",)),
+            ("free", "search_plan_agent", False, ("student",)),
         ],
     )
     def test_each_tier_and_entry_names_its_endpoints(

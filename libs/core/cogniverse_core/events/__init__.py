@@ -1,7 +1,7 @@
 """
 A2A-Compatible Event Queue System
 
-Real-time progress notifications for orchestrator workflows and ingestion pipelines.
+Real-time progress notifications for workflows and ingestion pipelines.
 
 Components:
 - types: Event type definitions (StatusEvent, ProgressEvent, etc.)

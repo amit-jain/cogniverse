@@ -19,7 +19,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from cogniverse_agents.orchestrator_agent import OrchestrationModule
+from cogniverse_agents.search_plan_agent import NOTHING_FOUND, SearchPlanModule
 from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.lm_response_cache import TenantScopedLMCache
@@ -28,7 +28,6 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     SemanticRouterConfig,
 )
-from cogniverse_foundation.dspy import LenientJSONAdapter
 from cogniverse_foundation.telemetry.span_contract import LLM_REASKED_ATTRIBUTE
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
@@ -392,9 +391,8 @@ def test_a_reply_cut_off_at_its_length_limit_is_asked_for_again(
 LOST_PLAN = '{\n    "reasoning": "Given the complexity ("\n    ,' + "\n    " * 380
 WHOLE_PLAN = json.dumps(
     {
-        "reasoning": "Search, then report.",
-        "agent_sequence": "search_agent,detailed_report_agent",
-        "parallel_steps": "",
+        "wants": "written",
+        "searches": [{"query": "safety training videos", "source": "video"}],
     }
 )
 
@@ -523,12 +521,18 @@ def test_eight_callers_of_a_lost_reply_cost_two_requests(upstream, cache):
 def test_the_planner_plans_after_a_reply_lost_to_blank_lines(upstream, cache):
     upstream.cut_off = 1
     upstream.contents = {1: LOST_PLAN, 2: WHOLE_PLAN}
-    with dspy.context(lm=lm(upstream, cache), adapter=LenientJSONAdapter()):
-        plan = OrchestrationModule()(
-            query="find safety videos and write a report",
-            available_agents="search_agent, detailed_report_agent",
+    with dspy.context(lm=lm(upstream, cache)):
+        plan = SearchPlanModule()(
+            request="find safety videos and write a report",
+            found=NOTHING_FOUND,
+            collections="video = Videos",
+            past_outcomes="",
+            missing="",
         )
-    assert plan.toDict() == json.loads(WHOLE_PLAN)
+    assert (plan.wants, [search.model_dump() for search in plan.searches]) == (
+        "written",
+        [{"query": "safety training videos", "source": "video"}],
+    )
 
 
 def test_calls_sharing_a_cut_off_reply_each_receive_it(upstream, cache):

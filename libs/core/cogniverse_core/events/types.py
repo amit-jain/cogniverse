@@ -2,7 +2,7 @@
 Event Types for A2A-Compatible Task Notifications
 
 Defines typed event structures for real-time progress notifications across
-orchestrator workflows and ingestion pipelines. Designed for A2A protocol
+workflows and ingestion pipelines. Designed for A2A protocol
 interoperability.
 
 Event Types:

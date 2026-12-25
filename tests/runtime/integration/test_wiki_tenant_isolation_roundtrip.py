@@ -172,7 +172,7 @@ class TestWikiTenantIsolationRoundTrip:
 
 @pytest.mark.integration
 class TestARunNeverRetrievesItsOwnPages:
-    """The dispatcher files an orchestrated run's written answer once, after it
+    """The dispatcher files a run's written answer once, after it
     succeeded and the router service found each sentence in what it cites. A
     step of the run files nothing, so the tenant's wiki holds nothing of the
     run for a later step to retrieve while it is still running."""
@@ -231,7 +231,7 @@ class TestARunNeverRetrievesItsOwnPages:
         )
         for name, capabilities in (
             ("entity_extraction_agent", ["entity_extraction"]),
-            ("orchestrator_agent", ["orchestration"]),
+            ("gateway_agent", ["routing"]),
         ):
             dispatcher._registry.register_agent(
                 AgentEndpoint(
@@ -249,26 +249,19 @@ class TestARunNeverRetrievesItsOwnPages:
                 "dominant_types": ["CONCEPT"],
             }
 
-        async def run(query, context, tenant_id):
+        async def run(query, context, tenant_id, top_k=10):
             return {
                 "status": "success",
-                "agent": "orchestrator_agent",
-                "message": "Orchestrated the comparison",
+                "agent": "gateway_agent",
+                "message": "Planned the comparison",
+                "answer": self.ANSWER,
                 "results": self.CLIPS,
                 "written": self.WRITTEN,
-                "orchestration_result": {
-                    "query": query,
-                    "agent_results": {
-                        "entity_extraction_agent": await extract(
-                            "entity_extraction_agent", query, context, tenant_id
-                        ),
-                    },
-                    "final_output": {"status": "success", "answer": self.ANSWER},
-                },
+                "plan": {"status": "planned", "wants": "written", "searches": []},
             }
 
         dispatcher._execute_generic_agent = extract
-        dispatcher._execute_orchestration_task = run
+        dispatcher._execute_gateway_task = run
         return dispatcher
 
     @pytest.mark.asyncio
@@ -302,7 +295,7 @@ class TestARunNeverRetrievesItsOwnPages:
         after_step = dict(managers)
 
         result = await dispatcher.dispatch(
-            "orchestrator_agent", self.QUERY, context={"tenant_id": tenant}
+            "gateway_agent", self.QUERY, context={"tenant_id": tenant}
         )
         await drain()
 

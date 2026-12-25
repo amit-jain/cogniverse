@@ -440,9 +440,7 @@ class GatewayOutput(AgentOutput):
         ...,
         description=(
             "The agent a simple query runs on, 'search_plan_agent' for a "
-            "query searched first and planned from its results, "
-            "'orchestrator_agent' for every query of a tenant whose fast "
-            "path is off"
+            "query searched first and planned from its results"
         ),
     )
     confidence: float = Field(
@@ -551,9 +549,6 @@ class GatewayDeps(AgentDeps):
             "source, and a summary is written from a planned search"
         ),
     )
-    enable_fast_path: bool = Field(
-        True, description="When False, every query is routed through orchestration"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -600,8 +595,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     Detects modality and generation type with the router, or with GLiNER
     zero-shot NER when the router does not decide them, then routes simple
     queries directly to the appropriate execution agent
-    and complex ones to a search planned further from what it finds. Every
-    query of a tenant whose fast path is off goes to the OrchestratorAgent.
+    and complex ones to a search planned further from what it finds.
     """
 
     def __init__(
@@ -983,21 +977,6 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             return "raw_results", 1.0
         return self._classify_generation_type(entities)
 
-    def _is_complex(
-        self,
-        modality: str,
-        generation_type: str,
-        confidence: float,
-        several_steps: bool,
-        fast_path_threshold: Optional[float] = None,
-    ) -> bool:
-        """Whether a query needs more than one routed agent: the tenant's fast
-        path is off, or it is searched first and planned from what that finds
-        (``_is_planned_search``)."""
-        return not self.deps.enable_fast_path or self._is_planned_search(
-            modality, generation_type, confidence, several_steps, fast_path_threshold
-        )
-
     def _is_planned_search(
         self,
         modality: str,
@@ -1007,9 +986,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         fast_path_threshold: Optional[float] = None,
     ) -> bool:
         """Whether a query is searched as typed first and its further searches
-        planned from what that finds: the tenant's fast path is on and the
-        query gives a reason to (``_plan_reasons``)."""
-        return self.deps.enable_fast_path and bool(
+        planned from what that finds: it gives a reason to
+        (``_plan_reasons``)."""
+        return bool(
             self._plan_reasons(
                 modality,
                 generation_type,
@@ -1262,17 +1241,6 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 f"Searched in {' and '.join(searched)} first, then planned from "
                 f"what it finds: {'; '.join(reasons)}"
             )
-        elif self._is_complex(*decided_on, thresholds.fast_path_confidence):
-            complexity = "complex"
-            routed_to = "orchestrator_agent"
-            reasoning = self._build_complex_reasoning(
-                modality,
-                generation_type,
-                entities,
-                overall_confidence,
-                several_steps,
-                fast_path_threshold=thresholds.fast_path_confidence,
-            )
         else:
             complexity = "simple"
             route_key = (modality, generation_type)
@@ -1341,34 +1309,3 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             form_report_probability=form.report if form is not None else None,
             form_summary_probability=form.summary if form is not None else None,
         )
-
-    def _build_complex_reasoning(
-        self,
-        modality: str,
-        generation_type: str,
-        entities: List[Dict[str, Any]],
-        confidence: float,
-        several_steps: bool,
-        fast_path_threshold: Optional[float] = None,
-    ) -> str:
-        reasons = []
-        if not entities:
-            reasons.append("no entities detected")
-        if modality == "both":
-            reasons.append("multiple modalities detected")
-        threshold = (
-            fast_path_threshold
-            if fast_path_threshold is not None
-            else self.deps.fast_path_confidence_threshold
-        )
-        if confidence < threshold:
-            reasons.append(f"low confidence ({confidence:.2f} < {threshold})")
-        if generation_type == "detailed_report":
-            reasons.append("detailed report requires multi-step pipeline")
-        if several_steps:
-            reasons.append("the router judged it to need several steps")
-
-        if not self.deps.enable_fast_path:
-            reasons.append("fast path disabled for this tenant")
-
-        return f"Orchestrator needed: {'; '.join(reasons)}"

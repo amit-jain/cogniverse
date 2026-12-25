@@ -144,7 +144,7 @@ class TestSectionForms:
 
         form.get_by_label("routing_mode", exact=True).select_option("direct")
         form.get_by_label("min_unique_queries", exact=True).fill("9")
-        form.get_by_label("enable_fast_path", exact=True).uncheck()
+        form.get_by_label("router_enabled", exact=True).uncheck()
         form.get_by_label("optimizer_floors", exact=True).fill(
             json.dumps({"routing": {"min_examples": 4}})
         )
@@ -158,7 +158,7 @@ class TestSectionForms:
             stored.tenant_id,
             stored.routing_mode,
             stored.min_unique_queries,
-            stored.enable_fast_path,
+            stored.router_enabled,
             stored.optimizer_floors,
             stored.gliner_model,
             stored.optimization_interval_seconds,

@@ -8,7 +8,6 @@
 #
 # Prereqs (run once before the goldens can be recorded):
 #   ./scripts/setup_local_tests.sh        # kubectl port-forwards
-#   ./scripts/seed_bright_corpus.py       # BRIGHT corpus into Vespa
 #
 # Usage:
 #   ./scripts/record_test_goldens.sh                # record everything
@@ -33,17 +32,15 @@ declare -A TARGETS=(
     [claim]="tests/agents/integration/test_claim_extractor_dspy.py"
     [cross_modal]="tests/agents/integration/test_cross_modal_linking.py"
     [content_backrefs]="tests/agents/integration/test_content_schema_backrefs.py"
-    [iterative_loop]="tests/agents/integration/test_iterative_retrieval_loop.py"
     [kg_consumers]="tests/agents/integration/test_kg_consumer_agents_segment_provenance.py"
     [joint_trace]="tests/core/integration/test_joint_trace_encoding.py"
     [bright]="tests/agents/integration/test_bright_video_probes.py"
 )
 
 if [ $# -eq 0 ]; then
-    # Record everything. Order matters slightly — joint_trace + per_segment
-    # are quick, bright is the slowest (~15 min for the 30-query sweep).
+    # Record everything.
     BLOCKS=(joint_trace per_segment claim cross_modal content_backrefs
-            iterative_loop kg_consumers bright)
+            kg_consumers bright)
 else
     BLOCKS=("$@")
 fi

@@ -477,7 +477,7 @@ def test_an_overflowing_sub_query_is_cut_to_the_student_s_window_and_answered(
         ),
         tenant_id="acme:prod",
         tier="pro",
-        call_site="orchestrator_agent",
+        call_site="search_plan_agent",
     )
     allowance = routed.prompt_allowance()
     assert allowance.budget == TokenBudget(

@@ -62,7 +62,7 @@ class TestPromotionDecision:
         agent_input = {"query": "q", "context": big_value}
         # Routing / gateway / orchestrator agents are NOT in the promotable
         # set — they do not accept an rlm field on their input schema.
-        _maybe_promote_to_rlm("orchestrator_agent", agent_input)
+        _maybe_promote_to_rlm("gateway_agent", agent_input)
         assert "rlm" not in agent_input
         _maybe_promote_to_rlm("entity_extraction_agent", agent_input)
         assert "rlm" not in agent_input

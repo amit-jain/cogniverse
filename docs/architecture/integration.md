@@ -93,9 +93,9 @@ The workspace has 12 packages total (`libs/*`); all are shown above. `cogniverse
 - `test_ensemble_comprehensive.py` - Ensemble search against real ColPali, ColQwen and EmbeddingGemma 2 profiles
 
 **Agent End-to-End Tests** (`tests/e2e/`, ~50 files, real LLM + real Vespa/Phoenix, no mocks):
-- `test_api_e2e.py` - Gateway/orchestrator REST routing and downstream execution
+- `test_api_e2e.py` - Gateway REST routing and downstream execution
 - `test_a2a_gateway_e2e.py`, `test_a2a_multiturn_e2e.py` - A2A JSON-RPC and multi-turn conversations
-- `test_orchestrator_inbound_e2e.py` - Orchestrator planning and A2A fan-out
+- `test_request_steering_e2e.py` - Messages sent to a running request's session
 - `test_citation_and_audit_agents_e2e.py`, `test_contradiction_reconciliation_agent_e2e.py`,
   `test_cross_tenant_comparison_agent_e2e.py`, `test_federated_query_agent_e2e.py`,
   `test_kg_traversal_agent_e2e.py`, `test_knowledge_summarization_agent_e2e.py`,
@@ -188,32 +188,21 @@ class TestRealVespaIntegration:
         assert "video_id" in search_results[0]
 ```
 
-### 2. Multi-Agent Orchestration
+### 2. Gateway Routing
 
 ```python
-# Example: Use OrchestratorAgent as the central A2A entry point
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
+# Example: Use GatewayAgent as the central A2A entry point
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
 tenant_id = "test_tenant"
-config_manager = create_default_config_manager()
+gateway = GatewayAgent(deps=GatewayDeps())
 
-# OrchestratorAgent discovers agents via AgentRegistry (from config.json > agents section)
-registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-deps = OrchestratorDeps()
-orchestrator = OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
+input_data = GatewayInput(query="Show me cooking videos", tenant_id=tenant_id)
+result = await gateway._process_impl(input_data)
 
-# Execute via A2A task protocol
-input_data = OrchestratorInput(query="Show me cooking videos", tenant_id=tenant_id)
-result = await orchestrator._process_impl(input_data)
-
-# Validate execution — OrchestratorOutput carries the plan, per-agent
-# results, and the fused final_output (no top-level "result" field)
-assert result is not None
-assert result.workflow_id
-assert result.final_output
-assert result.agent_results
+# GatewayOutput carries the triage: the dispatcher runs the agent it names
+assert result.complexity == "simple"
+assert result.routed_to == "search_agent"
 ```
 
 ### 3. Backend Integration
@@ -359,27 +348,22 @@ flowchart LR
 
 **Example**:
 ```python
-# Execute multimodal search using orchestrator
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+# Execute multimodal search using gateway
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_foundation.config.utils import create_default_config_manager
 
 query = "How does photosynthesis work?"
 tenant_id = "test"
 
 config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-deps = OrchestratorDeps()
-orchestrator = OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
+gateway = GatewayAgent(deps=GatewayDeps())
 
-input_data = OrchestratorInput(query=query, tenant_id=tenant_id)
-result = await orchestrator._process_impl(input_data)
+input_data = GatewayInput(query=query, tenant_id=tenant_id)
+result = await gateway._process_impl(input_data)
 
-# Validate orchestration occurred — final_output carries the fused
-# cross-modal result, agent_results the per-agent raw outputs
-assert result is not None
-assert result.final_output
-assert result.agent_results
+# The triage names the source the question is about and the agent for it
+assert result.modality == "document"
+assert result.routed_to == "document_agent"
 ```
 
 ### Scenario 3: Memory-Enhanced Routing
@@ -453,7 +437,7 @@ assert route.confidence > 0.7
 
 ```python
 # Example: Concurrent query processing.
-# Reuses `orchestrator` constructed as in "Multi-Agent Orchestration" above.
+# Reuses `gateway` constructed as in "Gateway Routing" above.
 # `generate_test_queries` is a test-side helper returning a list of query strings.
 import asyncio
 import time
@@ -463,7 +447,7 @@ queries = generate_test_queries(100)
 # Execute queries concurrently
 async def process_single_query(query):
     start = time.time()
-    result = await orchestrator._process_impl(OrchestratorInput(query=query, tenant_id="test"))
+    result = await gateway._process_impl(GatewayInput(query=query, tenant_id="test"))
     latency = (time.time() - start) * 1000
     return {"status": "success", "latency_ms": latency, "result": result}
 
@@ -483,22 +467,19 @@ assert p95_latency < 1000  # < 1 second
 ### Failure Recovery
 
 ```python
-# Example: Orchestrator handles failures
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+# Example: the gateway raises on failure
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_foundation.config.utils import create_default_config_manager
 
 tenant_id = "test"
 config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-deps = OrchestratorDeps()
-orchestrator = OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
+gateway = GatewayAgent(deps=GatewayDeps())
 
 # Execute query that may fail
-input_data = OrchestratorInput(query="test query", tenant_id=tenant_id)
-result = await orchestrator._process_impl(input_data)
+input_data = GatewayInput(query="test query", tenant_id=tenant_id)
+result = await gateway._process_impl(input_data)
 
-# On failure, orchestrator raises RuntimeError (no silent fallbacks)
+# On failure, gateway raises RuntimeError (no silent fallbacks)
 assert result is not None
 ```
 
@@ -535,7 +516,7 @@ config_manager = create_default_config_manager()
 
 # AgentDeps carries infrastructure config (no tenant_id — it's per-request)
 # Concrete agents use extended Deps classes:
-# OrchestratorDeps(AgentDeps) adds orchestrator-specific config
+# GatewayDeps() adds gateway-specific config
 # SearchAgentDeps(AgentDeps) adds: backend_url, backend_port, etc.
 deps = AgentDeps()  # No tenant_id at construction
 ```
@@ -543,7 +524,7 @@ deps = AgentDeps()  # No tenant_id at construction
 ### Testing Core Layer
 ```python
 # Example: Verify core works with evaluation package
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
 from cogniverse_foundation.config.utils import create_default_config_manager
@@ -551,7 +532,7 @@ from cogniverse_foundation.config.utils import create_default_config_manager
 tenant_id = "test"
 config_manager = create_default_config_manager()
 registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
+agent = GatewayAgent(deps=GatewayDeps())
 
 # Create experiment tracker for evaluation
 # Note: tenant_id is REQUIRED (no default) — experiment_project_name defaults to "experiments"
@@ -560,9 +541,9 @@ tracker = ExperimentTracker(
     tenant_id=tenant_id
 )
 
-# Execute orchestration query (tracked via telemetry)
-result = await agent._process_impl(OrchestratorInput(query="test query", tenant_id=tenant_id))
-assert result.workflow_id
+# Execute a query (tracked via telemetry)
+result = await agent._process_impl(GatewayInput(query="test query", tenant_id=tenant_id))
+assert result.routed_to
 
 # Example: Verify Phoenix telemetry plugin integration
 from cogniverse_foundation.telemetry.registry import TelemetryRegistry
@@ -612,7 +593,7 @@ results = agent.search_by_text("test query", tenant_id=tenant_id, modality="vide
 assert len(results) >= 0
 
 # Example: Verify agents work with synthetic data
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_synthetic.generators.routing import RoutingGenerator
 from cogniverse_foundation.config.unified_config import (
@@ -651,15 +632,11 @@ synthetic_data = await generator.generate(
     tenant_id=tenant_id,
 )
 
-# Test orchestrator with synthetic queries
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(),
-    registry=AgentRegistry(tenant_id=tenant_id, config_manager=config_manager),
-    config_manager=config_manager,
-)
+# Test gateway with synthetic queries
+gateway = GatewayAgent(deps=GatewayDeps())
 for example in synthetic_data:
-    result = await orchestrator._process_impl(
-        OrchestratorInput(query=example.query, tenant_id=tenant_id)
+    result = await gateway._process_impl(
+        GatewayInput(query=example.query, tenant_id=tenant_id)
     )
     assert result is not None
     assert result.workflow_id

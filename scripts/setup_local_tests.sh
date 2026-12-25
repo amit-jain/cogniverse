@@ -22,7 +22,6 @@
 # Once everything reports ok, drive the tests:
 #     uv run pytest tests/agents/integration/test_claim_extractor_dspy.py
 #     RECORD_GOLDEN=1 uv run pytest tests/agents/integration/test_bright_video_probes.py
-#     ./scripts/seed_bright_corpus.py   # one-shot BRIGHT corpus seed
 
 set -euo pipefail
 

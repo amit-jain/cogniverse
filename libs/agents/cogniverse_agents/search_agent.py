@@ -108,7 +108,7 @@ class EncoderCapabilityError(Exception):
     Raised by :meth:`SearchAgent._extract_video_embeddings` /
     ``_extract_image_embeddings`` when the encoder doesn't expose the
     required ``encode_video`` / ``encode_image`` / ``encode_frames``
-    method. Callers (notably the orchestrator) catch this and return a
+    method. Callers catch this and return a
     capability-aware response instead of crashing.
     """
 
@@ -315,8 +315,8 @@ class SearchInput(AgentInput):
         ),
     )
 
-    # Enrichment fields forwarded by the orchestrator from preprocessing
-    # agents. When present, SearchAgent skips its internal DSPy rewrite and
+    # Enrichment fields a caller forwards from the preprocessing agents.
+    # When present, SearchAgent skips its internal DSPy rewrite and
     # uses the enhanced_query / entities / query_variants directly.
     enhanced_query: Optional[str] = Field(
         None,
@@ -924,7 +924,7 @@ class ContentProcessor:
 
         Raises :class:`EncoderCapabilityError` when the configured
         encoder lacks both ``encode_video`` and ``encode_frames`` —
-        a typed error the orchestrator can catch and downgrade to a
+        a typed error a caller can catch and downgrade to a
         capability-aware response instead of crashing the agent.
         """
         if hasattr(self.query_encoder, "encode_video"):
@@ -1408,7 +1408,7 @@ class SearchAgent(
 
         One rewrite per search, whatever the search mode: an ensemble fans the
         same rewritten query out to every leg rather than rewriting per leg. A
-        rewrite the orchestrator already made (``input.enhanced_query``) is
+        rewrite the caller already made (``input.enhanced_query``) is
         used as it stands. A rewrite that fails, or overruns
         ``input.query_rewrite_timeout_s`` — which bounds the whole step, its
         context injection as well as the LM round trip — searches the original
@@ -2717,8 +2717,8 @@ class SearchAgent(
         self.emit_progress("retrieval", "Preparing search...")
         if input.query_variants and len(input.query_variants) > 1:
             # Multi-query fusion: search each variant in parallel, fuse
-            # with RRF. Triggered when the orchestrator forwards multiple
-            # query variants from QueryEnhancementAgent.
+            # with RRF. Triggered when the caller forwards multiple query
+            # variants from QueryEnhancementAgent.
             self.emit_progress("retrieval", "Running multi-query fusion...")
             logger.info(f"Multi-query fusion: {len(input.query_variants)} variants")
             search_mode = "multi_query_fusion"

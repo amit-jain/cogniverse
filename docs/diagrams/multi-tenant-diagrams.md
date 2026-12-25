@@ -572,17 +572,17 @@ per-end-user id concept in the current API; the whole tenant is the Mem0 "user" 
 flowchart TB
     subgraph "Mem0 Memory Store (Vespa Backend, schema agent_memories_&lt;tenant&gt;)"
         subgraph "Tenant A Memories (user_id=acme:production)"
-            MemA1["<span style='color:#000'>agent_id: orchestrator_agent<br/>Conversation history</span>"]
+            MemA1["<span style='color:#000'>agent_id: search_agent<br/>Conversation history</span>"]
             MemA2["<span style='color:#000'>agent_id: search_agent<br/>Preferences</span>"]
         end
 
         subgraph "Tenant B Memories (user_id=globex:production)"
-            MemB1["<span style='color:#000'>agent_id: orchestrator_agent<br/>Conversation history</span>"]
+            MemB1["<span style='color:#000'>agent_id: search_agent<br/>Conversation history</span>"]
             MemB2["<span style='color:#000'>agent_id: search_agent<br/>Preferences</span>"]
         end
 
         subgraph "Tenant C Memories (user_id=acme:staging)"
-            MemC1["<span style='color:#000'>agent_id: orchestrator_agent<br/>Conversation history</span>"]
+            MemC1["<span style='color:#000'>agent_id: search_agent<br/>Conversation history</span>"]
         end
     end
 

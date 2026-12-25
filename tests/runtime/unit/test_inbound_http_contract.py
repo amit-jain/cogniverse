@@ -7,7 +7,8 @@ already-past deadline (intake validation), 422 on invalid role
 code + exact ``detail`` text + exact body shape.
 
 End-to-end behaviour (message reaches agent's drain) is covered by
-``test_iterative_loop_inbound.py``; this file scopes only the HTTP
+``tests/runtime/integration/test_inbound_messaging_redis.py``; this file
+scopes only the HTTP
 boundary.
 """
 

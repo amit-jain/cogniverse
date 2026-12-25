@@ -33,7 +33,7 @@ Three primitives:
   re-resolves the session.
 
 This module is the in-pod registry implementation. The HTTP route and
-the orchestrator resolve the registry through
+the dispatcher resolve the registry through
 :func:`cogniverse_core.messaging_redis.resolve_inbound_queue_registry`,
 which returns :class:`cogniverse_core.messaging_redis.RedisInboundQueueRegistry`
 for a configured Redis URL (multi-pod routing, durable across pod
@@ -268,7 +268,7 @@ def get_inbound_queue_registry() -> InboundQueueRegistry:
 def reset_inbound_queue_registry_for_testing() -> None:
     """Test-only: drop the singleton so each test starts clean.
 
-    Production code never calls this. The orchestrator + HTTP route
+    Production code never calls this. The dispatcher + HTTP route
     both go through :func:`get_inbound_queue_registry` so resetting
     the singleton between tests is the only way to keep them
     isolated without a shared fixture.

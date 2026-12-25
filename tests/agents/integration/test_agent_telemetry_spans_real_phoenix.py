@@ -52,7 +52,6 @@ from cogniverse_foundation.telemetry.config import (
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ENTITY_EXTRACTION,
     OP_GATEWAY,
-    OP_ORCHESTRATION,
     OP_PROFILE_SELECTION,
     OP_QUERY_ENHANCEMENT,
     OP_ROUTING,
@@ -268,28 +267,6 @@ def _query_phoenix_for_span(
     )
 
 
-class _FixedElapsedClock:
-    """Stand in for the ``time`` module inside one module's namespace.
-
-    The first ``monotonic()`` is the request start and every later call reads
-    the same later instant, so a span's recorded duration is exactly
-    ``elapsed`` however many times the code under test reads the clock. Every
-    other attribute falls through to the real module.
-    """
-
-    def __init__(self, start: float, elapsed: float) -> None:
-        self._start = start
-        self._later = start + elapsed
-        self._reads = 0
-
-    def monotonic(self) -> float:
-        self._reads += 1
-        return self._start if self._reads == 1 else self._later
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 def _tenant_id(prefix: str) -> str:
     return f"{prefix}:{uuid4().hex[:12]}"
 
@@ -419,21 +396,21 @@ class TestAgentTelemetrySpansRealPhoenix:
 # cogniverse.query_enhancement, cogniverse.profile_selection, cogniverse.orchestration
 
 
-# Wall-clock seconds the fake clock reports for the orchestration request.
-ORCHESTRATION_ELAPSED_SECONDS = 7.5
-
 # Map of custom span names to the A2A agents that emit them
 A2A_CUSTOM_SPANS = {
     SPAN_NAME_GATEWAY: "GatewayAgent",
     SPAN_NAME_ENTITY_EXTRACTION: "EntityExtractionAgent",
     SPAN_NAME_QUERY_ENHANCEMENT: "QueryEnhancementAgent",
     SPAN_NAME_PROFILE_SELECTION: "ProfileSelectionAgent",
-    SPAN_NAME_ORCHESTRATION: "OrchestratorAgent",
 }
 
 
 # Span names this module covers outside the A2A custom-span class.
 SPANS_COVERED_OUTSIDE_A2A = {
+    SPAN_NAME_ORCHESTRATION: (
+        "tests/agents/integration/test_orchestration_evaluator_pagination_real.py::"
+        "test_real_cli_learns_from_planned_gateway_requests"
+    ),
     SPAN_NAME_ROUTING: "test_routing_span_records_entity_extraction_failed",
     SPAN_NAME_CITED_ANSWER: (
         "tests/runtime/integration/test_quality_monitor_cited_answer.py::"
@@ -966,220 +943,6 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             <= metrics["p95_ms"]
             <= answered_ns / 1e6 - (requested_ns // 1000 * 1000) / 1e6
         )
-
-    @pytest.mark.asyncio
-    async def test_orchestrator_emits_custom_span(self, real_telemetry):
-        """OrchestratorAgent emits cogniverse.orchestration span."""
-        import cogniverse_agents.orchestrator_agent as orchestrator_mod
-        from cogniverse_agents.orchestrator_agent import (
-            AccumulatedEvidence,
-            AgentStep,
-            OrchestrationPlan,
-            OrchestratorAgent,
-            OrchestratorDeps,
-            OrchestratorInput,
-        )
-        from cogniverse_core.common.agent_models import AgentEndpoint
-        from cogniverse_core.registries.agent_registry import AgentRegistry
-
-        # Build a minimal agent registry
-        with patch.object(AgentRegistry, "__init__", lambda self, **kw: None):
-            registry = AgentRegistry.__new__(AgentRegistry)
-        registry.agents = {}
-        registry.capabilities = {}
-        registry.tenant_id = "test:unit"
-        registry.config_manager = MagicMock()
-        registry.config = {}
-        registry._http_client = MagicMock()
-
-        registry.register_agent(
-            AgentEndpoint(
-                name="search_agent",
-                url="http://localhost:8002",
-                capabilities=["search"],
-                process_endpoint="/tasks/send",
-            )
-        )
-
-        from cogniverse_foundation.config.unified_config import SystemConfig
-
-        _stub_sys_cfg = SystemConfig(
-            backend_url="http://localhost",
-            backend_port=8080,
-            iter_retrieval_max_iter=3,
-            iter_retrieval_token_budget=10000,
-            iter_retrieval_wall_clock_ms=10000,
-        )
-        mock_cm = MagicMock()
-        mock_cm.get_system_config.return_value = _stub_sys_cfg
-        mock_cm.get_config.return_value = {}
-        # Planning reads the tenant's servable profiles before the (patched)
-        # plan is made: a tenant with none stored and none deployed.
-        from tests.utils.memory_store import (
-            InMemoryConfigStore,
-            serve_listed_profiles_as_backend_config,
-        )
-
-        mock_cm.list_backend_profiles.return_value = {}
-        serve_listed_profiles_as_backend_config(mock_cm)
-        mock_cm.store = InMemoryConfigStore()
-        mock_cm.store.initialize()
-
-        agent = OrchestratorAgent(
-            deps=OrchestratorDeps(),
-            registry=registry,
-            config_manager=mock_cm,
-            port=19013,
-        )
-        agent.set_telemetry_manager(real_telemetry)
-        agent.remember_success = MagicMock()
-
-        tenant_id = _tenant_id("orchestration-custom-span")
-        query = "find machine learning videos"
-        mock_plan = OrchestrationPlan(
-            query=query,
-            steps=[
-                AgentStep(
-                    agent_name="search_agent",
-                    input_data={"query": query},
-                    depends_on=[],
-                    reasoning="Search for ML videos",
-                ),
-            ],
-            parallel_groups=[],
-            reasoning="Single search step",
-            unavailable_agents=[],
-        )
-        final_output = {"status": "success", "content": "found it", "confidence": 1.0}
-
-        async def _fake_iterative_retrieval_loop(
-            *,
-            query,
-            plan,
-            tenant_id,
-            workflow_id,
-            session_id,
-            agent_results_sink,
-            inbound_queue,
-            execution_order_sink,
-            agent_observations_sink,
-            seed_evidence,
-        ):
-            agent_results_sink["search_agent"] = {
-                "status": "success",
-                "results": [{"id": "doc-1"}],
-            }
-            execution_order_sink.append("search_agent")
-            return AccumulatedEvidence(
-                evidence=[],
-                iterations_executed=1,
-                exit_reason="complete",
-                final_gate_output={"missing_aspects": []},
-                partial_due_to_budget=False,
-                partial_due_to_timeout=False,
-                trace_id="",
-                inbound_constraints_applied=[],
-                loop_trajectory=[],
-                duration_ms=0.0,
-                per_iter_duration_ms=[],
-            )
-
-        with (
-            patch.object(agent, "_create_plan", return_value=mock_plan),
-            patch.object(agent, "_aggregate_results", return_value=final_output),
-            patch.object(
-                orchestrator_mod,
-                "time",
-                _FixedElapsedClock(100.0, ORCHESTRATION_ELAPSED_SECONDS),
-            ),
-            patch.object(
-                agent,
-                "_iterative_retrieval_loop",
-                side_effect=_fake_iterative_retrieval_loop,
-            ),
-        ):
-            result = await agent.process(
-                OrchestratorInput(
-                    query=query,
-                    tenant_id=tenant_id,
-                )
-            )
-
-        assert result.model_dump() == {
-            "query": query,
-            "workflow_id": result.workflow_id,
-            "plan_steps": [
-                {
-                    "agent_name": "search_agent",
-                    "reasoning": "Search for ML videos",
-                    "depends_on": [],
-                }
-            ],
-            "parallel_groups": [],
-            "plan_reasoning": "Single search step",
-            "agent_results": {
-                "search_agent": {"status": "success", "results": [{"id": "doc-1"}]}
-            },
-            "final_output": final_output,
-            "execution_summary": (
-                "Executed 1/1 steps (1 successful). Agents: search_agent. "
-                "Plan: Single search step"
-            ),
-            "metadata": {
-                "iterative_loop": {
-                    "iterations_executed": 1,
-                    "exit_reason": "complete",
-                    "evidence_count": 0,
-                    "final_gate": {"missing_aspects": []},
-                    "partial_due_to_budget": False,
-                    "partial_due_to_timeout": False,
-                    "trace_id": "",
-                    "top_hits": [],
-                    "missing_aspects": [],
-                    "final_answer_id": "",
-                    "inbound_constraints_applied": [],
-                    "loop_trajectory": [],
-                    "duration_ms": 0.0,
-                    "per_iter_duration_ms": [],
-                    "accumulated_evidence": [],
-                },
-                "modality_coverage": [],
-                "memory_recall_error": (
-                    "TextEmbedderNotDeployedError: google/embeddinggemma-2 embeds "
-                    "text and is served by the 'vllm_omni_embed' inference "
-                    "service, which is not deployed. Available: []"
-                ),
-            },
-        }
-
-        await asyncio.sleep(2)
-
-        project_name = _project_name(real_telemetry, tenant_id)
-        phoenix_url = real_telemetry.config.provider_config["http_endpoint"]
-        span = _query_phoenix_for_span(
-            SPAN_NAME_ORCHESTRATION, project_name, phoenix_url
-        )
-        assert span["name"] == SPAN_NAME_ORCHESTRATION
-
-        span_io = read_span_io(span)
-        assert span_io == {
-            "input": query,
-            "output": {
-                "workflow_id": result.workflow_id,
-                "agent_sequence": ["search_agent"],
-                "execution_order": ["search_agent"],
-                "pattern": "sequential",
-                "execution_time": ORCHESTRATION_ELAPSED_SECONDS,
-                "success": True,
-                "tasks_completed": 1,
-            },
-            "operation": OP_ORCHESTRATION,
-            "modality": None,
-        }
-
-        attrs = read_span_attributes(span)
-        assert attrs["input.value"] == query
-        assert attrs["operation"] == OP_ORCHESTRATION
 
     @pytest.mark.asyncio
     async def test_all_a2a_custom_span_names_documented(self, real_telemetry):

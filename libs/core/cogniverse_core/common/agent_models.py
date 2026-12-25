@@ -4,10 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Optional
 
-# Default per-agent call timeout (seconds). Matches the orchestrator's
-# agent-call HTTP client so a config that omits ``timeout`` doesn't silently
-# shorten slow agent calls (deep synthesis, long LM chains) — the previous 30s
-# default was ignored by the caller, which hardcoded this value.
+# Default per-agent call timeout (seconds), long enough for slow agent calls
+# (deep synthesis, long LM chains) when a config omits ``timeout``.
 DEFAULT_AGENT_CALL_TIMEOUT_SECONDS = 240
 
 

@@ -101,7 +101,6 @@ class TestTheCatalogCoversTheShippedAgents:
                 "code_search_agent",
                 "entity_extraction_agent",
                 "gateway_agent",
-                "orchestrator_agent",
                 "profile_selection_agent",
                 "query_enhancement_agent",
                 "search_agent",

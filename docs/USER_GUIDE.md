@@ -230,27 +230,25 @@ results = agent.search_by_text(
 
 ### 2. Intelligent Query Routing
 
-Cogniverse automatically routes queries via the GatewayAgent: one search goes straight to its execution agent, anything more is searched first and planned from what that found. A request that names `orchestrator_agent` runs a multi-agent workflow instead: the orchestrator plans and executes preprocessing agents (QueryEnhancementAgent, EntityExtractionAgent, ProfileSelectionAgent) and threads their enrichment outputs — `enhanced_query`, `entities`, `relationships`, `query_variants` — directly onto the execution agent's typed input via `AgentTask`:
+Cogniverse automatically routes queries via the GatewayAgent: one search goes straight to its execution agent, anything more is searched first and planned from what that found. The gateway's own decision is what `GatewayAgent` returns:
 
 ```python
 import asyncio
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_foundation.config.utils import create_default_config_manager
 
 async def main():
     config_manager = create_default_config_manager()
-    registry = AgentRegistry(tenant_id="your_org:production", config_manager=config_manager)
-    orchestrator = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
+    gateway = GatewayAgent(deps=GatewayDeps())
 
-    result = await orchestrator._process_impl(
-        OrchestratorInput(
+    result = await gateway._process_impl(
+        GatewayInput(
             query="cooking recipes with pasta",
             tenant_id="your_org:production",
         )
     )
 
-    print(result.execution_summary)
+    print(result.complexity, result.routed_to)
 
 asyncio.run(main())
 ```
@@ -927,7 +925,7 @@ After every agent dispatch, the system files the reply's written answer as a wik
 
 The page holds the answer and the ids of the items it cites. A question has one page: the same question, whatever its case and spacing, replaces it. Filing writes no topic page. A reply that lists results, a report and a summary file nothing.
 
-The dispatches the orchestrator makes for its steps carry `orchestration_step` in their context and file nothing.
+The steps a planned request has agents take carry `orchestration_step` in their context and file nothing.
 
 A request with `"learn": false` in its context (its metadata over A2A) is answered as any other and keeps nothing it teaches: no wiki page, no agent memory of how it went, no workflow record. What the tenant already learned is still read. A run passes it on to its steps. Use it for test questions and measurements, so that one run does not change the next.
 
@@ -1214,7 +1212,7 @@ GET /health
   },
   "agents": {
     "registered": 3,
-    "agents": ["search_agent", "gateway_agent", "orchestrator_agent"]
+    "agents": ["search_agent", "gateway_agent", "gateway_agent"]
   },
   "dependencies": {
     "llm": {
@@ -1278,29 +1276,6 @@ results = agent.search_by_text(
     start_date="2024-01-01",  # Optional
     end_date="2024-12-31",    # Optional
 )
-```
-
-#### OrchestratorAgent
-
-```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
-
-config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id="your_org:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
-
-# Orchestrator plans preprocessing + execution agents and returns OrchestratorOutput
-result = await orchestrator._process_impl(
-    OrchestratorInput(query="machine learning tutorial", tenant_id="your_org:production")
-)
-
-# OrchestratorOutput.final_output contains the aggregated execution result.
-# Enrichment (enhanced_query, entities, relationships, query_variants) is threaded
-# from preprocessing agent outputs onto execution agent inputs via AgentTask fields
-# by the module-level _merge_enrichment() helper — not returned as a top-level field.
-print(result.execution_summary)
 ```
 
 #### Mem0MemoryManager

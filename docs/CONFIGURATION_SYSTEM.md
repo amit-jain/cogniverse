@@ -59,7 +59,6 @@ Global, deployment-wide infrastructure settings shared across all agents (`Syste
 - Telemetry endpoints (`telemetry_url`, `telemetry_collector_endpoint`)
 - Agent service URLs and registry (`agents` dict, `agent_registry_url`, `summarizer_agent_url`, `ingestion_api_url`)
 - Inference service URLs (`inference_service_urls`, `colpali_inference_url`) and the text embedding model (`embedding_model`)
-- Iterative-retrieval budgets (`iter_retrieval_max_iter`, `iter_retrieval_token_budget`, `iter_retrieval_wall_clock_ms`)
 - Cross-pod messaging, finetuning cache, and ingestion-upload endpoints (`redis_url`, `adapter_cache_dir`, `minio_endpoint`)
 
 ### Agent Configuration
@@ -76,7 +75,7 @@ Per-agent DSPy module and optimizer settings (`AgentConfig` in `cogniverse_found
 
 Routing strategy settings (`RoutingConfigUnified` in `cogniverse_foundation.config.unified_config`). Only `routing_mode="tiered"` is implemented end-to-end; other mode strings are accepted for forward-compat but produce no dispatch-time behavior change:
 
-- Fast path: `enable_fast_path`, `fast_path_confidence_threshold`
+- Fast path: `fast_path_confidence_threshold`
 - Fast-path GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
 - Router: `router_enabled` (default `True`; False leaves the source decision to GLiNER)
 - Search rewrite: `search_query_rewrite` (default `False`; True rewrites each dispatched search's query with the search agent's optimizer before searching it)
@@ -99,7 +98,6 @@ Observability settings (`TelemetryConfig` in `cogniverse_foundation.telemetry.co
 | `TELEMETRY_HTTP_ENDPOINT` | Phoenix HTTP endpoint |
 | `TELEMETRY_OTLP_ENDPOINT` | OTLP collector gRPC endpoint |
 | `OPENINFERENCE_DSPY` | `1` enables OpenInference DSPy instrumentation — LM call spans (full prompt/completion) are routed to the requesting tenant's own Phoenix project via the tenant-routing tracer provider. Set by the chart on the runtime deployment. |
-| `ITER_RETRIEVAL_MAX_ITER` / `ITER_RETRIEVAL_TOKEN_BUDGET` / `ITER_RETRIEVAL_WALL_CLOCK_MS` | Override `SystemConfig` iterative-retrieval budgets at runtime startup. The chart sets the wall clock from `runtime.iterRetrieval.wallClockMs`. |
 | `BACKEND_URL` / `BACKEND_PORT` | Backend connection info consumed by `BootstrapConfig` to construct the `ConfigStore` itself (see "Bootstrap: Breaking the Chicken-and-Egg Problem" below), and re-applied onto `SystemConfig.backend_url`/`backend_port`. |
 | `INFERENCE_SERVICE_URLS` | Strict JSON object mapping unique, non-empty inference-service names (e.g. `vllm_colpali`, `vllm_llm_student`, `vllm_asr`) to absolute HTTP(S) URLs without whitespace, credentials, or fragments. Ports, when present, must be in `1..65535`. If absent, persisted `SystemConfig.inference_service_urls` remains unchanged; explicit `{}` clears it. |
 | `REDIS_URL` | Enables the Redis-backed `InboundQueueRegistry` for cross-pod inbound-messaging routing. Empty (default) uses the in-pod registry. Populates `SystemConfig.redis_url`. |
@@ -647,7 +645,7 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
       "api_key": "sk-ant-..."
     },
     "overrides": {
-      "orchestrator_agent": {
+      "search_plan_agent": {
         "model": "openai/RedHatAI/Qwen3.8-27B-INT4",
         "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
@@ -671,7 +669,7 @@ from cogniverse_foundation.config.llm_factory import create_dspy_lm
 llm_config = LLMConfig.from_dict(config.get("llm_config", {}))
 
 # Resolve endpoint for a specific component (checks overrides, falls back to primary)
-endpoint = llm_config.resolve("orchestrator_agent")  # Returns LLMEndpointConfig
+endpoint = llm_config.resolve("search_plan_agent")  # Returns LLMEndpointConfig
 
 # Create a scoped DSPy LM instance via the factory
 lm = create_dspy_lm(endpoint)

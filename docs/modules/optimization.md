@@ -31,7 +31,7 @@ libs/agents/cogniverse_agents/routing/
 ├── xgboost_meta_models.py          # TrainingDecisionModel, TrainingStrategyModel, FusionBenefitModel
 ├── profile_performance_optimizer.py  # ProfilePerformanceOptimizer (see docs/modules/routing.md)
 └── config.py                       # OnlineEvaluationConfig, AutomationRulesConfig
-                                     # (remaining routing/ files — annotation, dspy_relationship_router,
+                                     # (remaining routing/ files — annotation,
                                      #  orchestration_evaluator, etc. — are documented in routing.md)
 
 libs/runtime/cogniverse_runtime/
@@ -2123,7 +2123,7 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
       "api_key": "sk-ant-..."
     },
     "overrides": {
-      "orchestrator_agent": {
+      "search_plan_agent": {
         "model": "openai/RedHatAI/Qwen3.8-27B-INT4",
         "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
@@ -2253,7 +2253,7 @@ and one `ExperimentMetrics` row.
 ## Related Documentation
 
 - **Routing Module Study Guide**: `docs/modules/routing.md` - Tiered routing strategies, `ProfilePerformanceOptimizer`
-- **Agents Module Study Guide**: `docs/modules/agents.md` - OrchestratorAgent integration, full agent roster
+- **Agents Module Study Guide**: `docs/modules/agents.md` - full agent roster
 - **Telemetry Module Study Guide**: `docs/modules/telemetry.md` - Phoenix span collection
 - **Evaluation Module Study Guide**: `docs/modules/evaluation.md` - `QualityMonitor`, `RoutingEvaluator`
 

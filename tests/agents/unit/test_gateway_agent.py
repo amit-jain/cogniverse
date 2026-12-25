@@ -263,21 +263,50 @@ class TestClassification:
         assert conf == 0.75
 
 
-class TestComplexityDecision:
-    """``_is_complex(modality, generation_type, confidence, several_steps)``."""
+class TestWhyOneSearchDoesNotServe:
+    """``_plan_reasons(modality, generation_type, confidence, several_steps)``."""
 
     @pytest.mark.parametrize(
         "modality, generation_type, confidence, several_steps, expected",
         [
-            ("video", "raw_results", 0.9, False, False),
-            ("video", "summary", 0.9, False, False),
-            ("video", "raw_results", 0.0, False, False),
-            ("video", "raw_results", 0.35, False, False),
-            ("video", "summary", 0.35, False, True),
-            ("video", "summary", 0.4, False, False),
-            ("both", "raw_results", 0.9, False, True),
-            ("document", "detailed_report", 0.9, False, True),
-            ("video", "raw_results", 0.9, True, True),
+            ("video", "raw_results", 0.9, False, []),
+            ("video", "summary", 0.9, False, []),
+            ("video", "raw_results", 0.0, False, []),
+            ("video", "raw_results", 0.35, False, []),
+            (
+                "video",
+                "summary",
+                0.35,
+                False,
+                ["a summary was asked for with low confidence (0.35 < 0.4)"],
+            ),
+            ("video", "summary", 0.4, False, []),
+            ("both", "raw_results", 0.9, False, ["several media named"]),
+            (
+                "document",
+                "detailed_report",
+                0.9,
+                False,
+                ["a detailed report was asked for"],
+            ),
+            (
+                "video",
+                "raw_results",
+                0.9,
+                True,
+                ["the router judged it to need several steps"],
+            ),
+            (
+                "both",
+                "detailed_report",
+                0.9,
+                True,
+                [
+                    "several media named",
+                    "a detailed report was asked for",
+                    "the router judged it to need several steps",
+                ],
+            ),
         ],
         ids=[
             "confident-search",
@@ -289,6 +318,7 @@ class TestComplexityDecision:
             "two-media",
             "detailed-report",
             "several-steps",
+            "every-cause-in-order",
         ],
     )
     def test_what_needs_more_than_one_search(
@@ -301,53 +331,24 @@ class TestComplexityDecision:
         expected,
     ):
         assert (
-            gateway_agent._is_complex(
+            gateway_agent._plan_reasons(
                 modality, generation_type, confidence, several_steps
             )
-            is expected
+            == expected
         )
-
-    def test_disabling_fast_path_forces_complex(self, gateway_agent):
-        """enable_fast_path=False routes every query through orchestration, even
-        a high-confidence simple one that would otherwise take the fast path."""
-        assert gateway_agent._is_complex("video", "raw_results", 0.9, False) is False
-        gateway_agent.deps.enable_fast_path = False
-        assert gateway_agent._is_complex("video", "raw_results", 0.9, False) is True
+        assert gateway_agent._is_planned_search(
+            modality, generation_type, confidence, several_steps
+        ) is bool(expected)
 
     def test_the_request_threshold_snapshot_overrides_the_live_one(self, gateway_agent):
+        assert gateway_agent._plan_reasons(
+            "video", "summary", 0.9, False, fast_path_threshold=0.95
+        ) == ["a summary was asked for with low confidence (0.90 < 0.95)"]
         assert (
-            gateway_agent._is_complex(
-                "video", "summary", 0.9, False, fast_path_threshold=0.95
-            )
-            is True
-        )
-        assert (
-            gateway_agent._is_complex(
+            gateway_agent._plan_reasons(
                 "video", "summary", 0.9, False, fast_path_threshold=0.85
             )
-            is False
-        )
-
-    @pytest.mark.parametrize(
-        "several_steps, reasons",
-        [
-            (False, "detailed report requires multi-step pipeline"),
-            (
-                True,
-                "detailed report requires multi-step pipeline; "
-                "the router judged it to need several steps",
-            ),
-        ],
-    )
-    def test_the_reasoning_names_each_cause(
-        self, gateway_agent, several_steps, reasons
-    ):
-        entities = [_make_entity("doc", "document_content", 0.9)]
-        assert (
-            gateway_agent._build_complex_reasoning(
-                "document", "detailed_report", entities, 0.9, several_steps
-            )
-            == f"Orchestrator needed: {reasons}"
+            == []
         )
 
 
@@ -534,11 +535,11 @@ class TestProcessImpl:
         assert result.routed_to == "audio_analysis_agent"
 
     @pytest.mark.asyncio
-    async def test_keyword_multimodal_is_complex_when_gliner_partial(
+    async def test_keyword_multimodal_is_planned_when_gliner_partial(
         self, gateway_agent, mock_gliner_model
     ):
         """GLiNER tags only 'videos'; the 'documents' keyword adds the second
-        modality so the query is correctly 'both' → complex."""
+        modality so the query is correctly 'both' and is planned."""
         mock_gliner_model.predict_entities.return_value = [
             {"text": "videos", "label": "video_content", "score": 0.7},
         ]
@@ -611,7 +612,7 @@ class TestProcessImpl:
         assert result.routed_to == "audio_analysis_agent"
 
     @pytest.mark.asyncio
-    async def test_document_detailed_report_is_complex(
+    async def test_document_detailed_report_is_planned(
         self, gateway_agent, mock_gliner_model
     ):
         """Document + detailed_report -> searched and planned, then reported."""
@@ -1631,64 +1632,24 @@ class TestIndexRouter:
         )
 
     @pytest.mark.parametrize(
-        "modality, generation_type, several_steps, fast_path, expected",
+        "modality, generation_type, several_steps, expected",
         [
-            ("video", "raw_results", True, True, True),
-            ("wiki", "summary", True, True, True),
-            ("video", "raw_results", False, True, False),
-            ("video", "raw_results", True, False, False),
-            ("both", "raw_results", False, True, True),
-            ("both", "raw_results", True, False, False),
-            ("video", "detailed_report", False, True, True),
-            ("video", "detailed_report", True, False, False),
+            ("video", "raw_results", True, True),
+            ("wiki", "summary", True, True),
+            ("video", "raw_results", False, False),
+            ("both", "raw_results", False, True),
+            ("video", "detailed_report", False, True),
         ],
-        ids=[
-            "several",
-            "several-summary",
-            "one",
-            "fast-path-off",
-            "two-media",
-            "two-media-fast-path-off",
-            "detailed-report",
-            "detailed-report-fast-path-off",
-        ],
+        ids=["several", "several-summary", "one", "two-media", "detailed-report"],
     )
-    def test_a_query_one_search_does_not_serve_is_planned_on_the_fast_path(
-        self, modality, generation_type, several_steps, fast_path, expected
+    def test_a_query_one_search_does_not_serve_is_planned(
+        self, modality, generation_type, several_steps, expected
     ):
         agent = _make_gateway()
-        agent.deps.enable_fast_path = fast_path
 
         assert (
             agent._is_planned_search(modality, generation_type, 0.9, several_steps)
             is expected
-        )
-
-    async def test_a_several_step_query_with_the_fast_path_off_is_orchestrated(self):
-        from tests.utils.recorded_endpoints import (
-            recorded_gliclass_router,
-            recorded_gliner_client,
-        )
-
-        query = "compare the bridge clips and write up the differences"
-        probs = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
-        with (
-            recorded_gliclass_router(
-                {_prefixed(query): probs}, several={_prefixed(query): 0.9}
-            ) as (client, _),
-            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
-        ):
-            agent = _routed_gateway(client, gliner)
-            agent.deps.enable_fast_path = False
-            out = await _route(agent, query)
-
-        assert (out.complexity, out.routed_to, out.steps_decision, out.reasoning) == (
-            "complex",
-            "orchestrator_agent",
-            "several",
-            "Orchestrator needed: no entities detected; "
-            "the router judged it to need several steps; "
-            "fast path disabled for this tenant",
         )
 
     @pytest.mark.parametrize(

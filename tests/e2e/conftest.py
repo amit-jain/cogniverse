@@ -158,7 +158,12 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
             else f"No results found for '{query}'"
         ), data
     plan = data["plan"]
-    assert set(plan) == {"status", "wants", "searches", "refused"}, plan
+    stepped = gw["step_decision"] == "agent"
+    assert set(plan) == {"status", "wants", "searches", "refused"} | (
+        {"steps"} if stepped else set()
+    ), plan
+    if stepped:
+        assert [step["agent"] for step in plan["steps"]] == [gw["step_agent"]], plan
     assert plan["status"] == "planned", plan
     assert plan["wants"] in ("list", "written"), plan
     assert plan["refused"] == [], plan

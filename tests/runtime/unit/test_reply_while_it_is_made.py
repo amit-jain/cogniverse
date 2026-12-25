@@ -192,8 +192,6 @@ NOTES_AND_CLIPS = {
 }
 UNSURE_SUMMARY = {**PLANNED, "generation_type": "summary", "confidence": 0.35}
 REPORT = {**PLANNED, "generation_type": "detailed_report"}
-# The tenant's fast path off.
-ORCHESTRATED = {**NOTES_AND_CLIPS, "routed_to": "orchestrator_agent"}
 
 
 class _Gateway:
@@ -1055,7 +1053,6 @@ class TestTheAnswerSetting:
             (NOTES_AND_CLIPS, ["document", "video"], "search_agent"),
             (UNSURE_SUMMARY, ["document"], "document_agent"),
             (REPORT, ["document"], "document_agent"),
-            (ORCHESTRATED, ["document", "video"], "search_agent"),
         ],
     )
     async def test_never_replies_with_the_hits_and_calls_no_model(
@@ -2165,22 +2162,6 @@ class TestDeepSynthesisThroughTheGateway:
 
         assert (requests, rlm.built, "deep_synthesis" in reply) == ([], [], False)
 
-    async def test_a_tenant_whose_fast_path_is_off_keeps_the_orchestrator(
-        self, served, rlm
-    ):
-        dispatcher = served(ORCHESTRATED)
-        handed: list = []
-
-        async def orchestrated(query, context, tenant_id, gateway_context=None):
-            handed.append((query, context["synthesis_depth"], tenant_id))
-            return {"status": "success", "agent": "orchestrator_agent", "message": "ok"}
-
-        dispatcher._execute_orchestration_task = orchestrated
-        reply = await _dispatched(dispatcher, synthesis_depth="deep")
-
-        assert handed == [(QUESTION, "deep", TENANT)]
-        assert (rlm.built, "deep_synthesis" in reply) == ([], False)
-
     async def test_a_stream_shows_each_rounds_hits_then_the_reply(self, served, rlm):
         rlm.script = [SUBMITTED]
         with recorded_completion_lm(_lanes([ONE_MORE_SEARCH], [])) as lm:
@@ -2455,7 +2436,6 @@ class TestAPlanHasAnAgentTakeAStep:
             _endpoint("detailed_report_agent", "detailed_report", "analysis"),
             _endpoint("temporal_reasoning_agent", "temporal_reasoning", "audit"),
             _endpoint("audit_explanation_agent", "audit_explanation", "audit"),
-            _endpoint("orchestrator_agent", "orchestration", "planning"),
             _endpoint("deep_research_agent", "deep_research", "analysis"),
             _endpoint(ANALYSER, "text_analysis", "sentiment"),
         ):

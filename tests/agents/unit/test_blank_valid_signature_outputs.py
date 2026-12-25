@@ -11,7 +11,6 @@ from cogniverse_agents.coding_agent import (
     OutputEvaluationSignature,
     WorkspaceStepSignature,
 )
-from cogniverse_agents.orchestrator_agent import OrchestrationSignature
 from cogniverse_agents.query_enhancement_agent import QueryEnhancementSignature
 from cogniverse_foundation.dspy.lenient_json_adapter import (
     LenientJSONAdapter,
@@ -19,11 +18,6 @@ from cogniverse_foundation.dspy.lenient_json_adapter import (
 )
 
 FILLED = {
-    OrchestrationSignature: {
-        "reasoning": "Search, then summarize.",
-        "agent_sequence": "search_agent,summarizer_agent",
-        "parallel_steps": "",
-    },
     QueryEnhancementSignature: {
         "reasoning": "Adds the full term.",
         "enhanced_query": "machine learning tutorials for beginners",
@@ -45,7 +39,6 @@ FILLED = {
     },
 }
 BLANK_VALID = {
-    OrchestrationSignature: {"parallel_steps"},
     QueryEnhancementSignature: {"expansion_terms", "synonyms", "context"},
     OutputEvaluationSignature: {"feedback"},
     WorkspaceStepSignature: {"tool_args_json", "summary"},
