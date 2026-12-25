@@ -410,13 +410,11 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
     if isinstance(deep, Mapping) and deep.get("status") == "success":
         return str(deep["answer"]).strip()
 
-    # A gateway reply's own hits are its downstream's, or those merged with
-    # the search beside it, so they are rendered from the reply itself.
+    # A gateway reply that lists hits is rendered from them, even when it
+    # lists none: they are its downstream's, those merged with the search
+    # beside it, or the ones an answer may cite.
     downstream = result.get("downstream_result")
-    own_hits = result.get("results")
-    if isinstance(downstream, Mapping) and not (
-        isinstance(own_hits, list) and own_hits
-    ):
+    if isinstance(downstream, Mapping) and not isinstance(result.get("results"), list):
         nested = _extract(downstream)
         if nested is not None:
             return nested

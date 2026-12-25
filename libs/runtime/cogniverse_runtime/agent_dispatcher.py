@@ -5133,7 +5133,11 @@ class AgentDispatcher:
             try:
                 plan = await plan_from(
                     found_items(
-                        fuse_hits([*typed, *wiki_beside], top_k + WIKI_BESIDE_TOP_K)
+                        fuse_hits(
+                            [*typed, *wiki_beside],
+                            top_k + WIKI_BESIDE_TOP_K,
+                            citable_only=True,
+                        )
                     ),
                     "",
                     await remembered,

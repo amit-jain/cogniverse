@@ -576,6 +576,60 @@ async def test_a_writer_that_gives_nothing_leaves_the_hits_shown(served, fault):
     assert [hit["document_id"] for hit in dispatched["results"]] == NOTES_IDS
 
 
+FILED = [
+    {
+        "document_id": "wiki-earlier",
+        "title": "Session — an earlier reply",
+        "content_preview": "An earlier reply said port 9999.",
+        "score": 0.9,
+        "metadata": {"page_type": "session", "origin": "filed"},
+    }
+]
+ONLY_FILED = {**SEVERAL, "modality": "wiki", "detected_modalities": ["wiki"]}
+
+
+def _found_shown(request: dict) -> str:
+    """The ``found`` field of a planner request."""
+    prompt = request["messages"][-1]["content"]
+    return prompt.split("[[ ## found ## ]]")[1].split("[[ ##")[0].strip()
+
+
+async def test_a_plan_is_made_from_what_an_answer_may_cite(served, monkeypatch):
+    """A reply the dispatcher filed is nothing found: the planner is told
+    so, and searches where the answer is."""
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    planner_read: list = []
+
+    def lm_answer(request):
+        if _is_writer(request):
+            return _answer(PORT)
+        planner_read.append(_found_shown(request))
+        return _plan("written", (QUESTION, "document"))
+
+    with recorded_completion_lm(lm_answer) as lm, dspy.context(lm=lm):
+        reply = await _dispatched(served(ONLY_FILED))
+
+    assert planner_read == ["The first search found nothing."]
+    assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+    assert reply["written"]["status"] == "written"
+    assert reply["answer"] == (
+        f"{PORT['text']} [1]\n\nSources:\n[1] [document] port document"
+    )
+
+
+async def test_only_filed_replies_found_and_no_search_planned_is_nothing_found(
+    served, monkeypatch
+):
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    with recorded_completion_lm(_lanes([_plan("written")], [])) as lm:
+        with dspy.context(lm=lm):
+            reply = await _dispatched(served(ONLY_FILED))
+
+    assert (reply["results"], reply["written"]) == ([], {"status": "not_found"})
+    assert reply["downstream_result"]["results_count"] == 1
+    assert reply["answer"] == f"No results found for '{QUESTION}'"
+
+
 async def test_a_request_of_several_steps_shows_its_first_search_before_the_plan(
     served,
 ):

@@ -41,6 +41,9 @@ FOUND_ITEM_TEXT_CHARS = 200
 # Characters of past outcomes the planner reads.
 PAST_OUTCOMES_CHARS = 1500
 
+# What the planner reads as ``found`` when the first search returned no item.
+NOTHING_FOUND = "The first search found nothing."
+
 Wants = Literal["list", "written"]
 
 
@@ -252,7 +255,7 @@ class SearchPlanAgent(
                     output_field="searches",
                     deadline=deadline,
                     request=input.query,
-                    found="\n".join(lines),
+                    found="\n".join(lines) or NOTHING_FOUND,
                     collections=collection_lines(tuple(input.sources)),
                     past_outcomes=input.past_outcomes[:PAST_OUTCOMES_CHARS],
                     missing=input.missing,

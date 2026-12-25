@@ -213,7 +213,8 @@ class TestThePlan:
 
         user = requests[0]["messages"][1]["content"]
         assert (
-            f"[[ ## found ## ]]\n\n\n[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
+            "[[ ## found ## ]]\nThe first search found nothing.\n\n"
+            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             f"[[ ## past_outcomes ## ]]\n{'o' * PAST_OUTCOMES_CHARS}\n\n"
             "[[ ## missing ## ]]\n\n\n"
             "Respond with"

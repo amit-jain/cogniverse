@@ -721,6 +721,21 @@ class TestAWrittenAnswer:
         reply.pop("downstream_result")
         assert extract_answer_text(reply) == "No results found for 'the port'"
 
+    def test_nothing_an_answer_may_cite_reads_as_the_message(self):
+        """The reply states its own hits: with none of them, what its first
+        search returned is not shown as found."""
+        reply = gateway_notes_and_code_reply()
+        first = reply["downstream_result"]
+        assert first["results_count"] == len(first["results"]) == 2
+        reply.update(
+            results=[],
+            results_count=0,
+            message="No results found for 'the port'",
+            written={"status": "not_found"},
+        )
+        reply.pop("searched_with")
+        assert extract_answer_text(reply) == "No results found for 'the port'"
+
     def test_the_stamped_answer_reads_back_unchanged(self):
         reply = gateway_notes_and_code_reply()
         reply["written"] = WRITTEN
