@@ -99,7 +99,7 @@ gateway = MessagingGateway(
 await gateway.run()  # dispatches to run_polling() or run_webhook() based on mode
 ```
 
-Running the module directly (`python -m cogniverse_messaging.gateway`) reads `TELEGRAM_BOT_TOKEN` (required), `RUNTIME_URL` (default `http://localhost:28000`), `GATEWAY_MODE` (default `polling`), `TELEGRAM_WEBHOOK_URL` (required when `GATEWAY_MODE=webhook`), `GATEWAY_WEBHOOK_LISTEN` (default `0.0.0.0`), `GATEWAY_WEBHOOK_PORT` (default `8443`), `GATEWAY_WEBHOOK_PATH` (default `""`), and `GATEWAY_OUTBOUND_POLL_SECONDS` (default `5`) from the environment.
+The entrypoint logs the gateway's own lines at INFO and the HTTP client's at WARNING, since each request line would print Telegram's address with the bot token in it. Running the module directly (`python -m cogniverse_messaging.gateway`) reads `TELEGRAM_BOT_TOKEN` (required), `RUNTIME_URL` (default `http://localhost:28000`), `GATEWAY_MODE` (default `polling`), `TELEGRAM_WEBHOOK_URL` (required when `GATEWAY_MODE=webhook`), `GATEWAY_WEBHOOK_LISTEN` (default `0.0.0.0`), `GATEWAY_WEBHOOK_PORT` (default `8443`), `GATEWAY_WEBHOOK_PATH` (default `""`), and `GATEWAY_OUTBOUND_POLL_SECONDS` (default `5`) from the environment.
 
 ### Outbound delivery
 

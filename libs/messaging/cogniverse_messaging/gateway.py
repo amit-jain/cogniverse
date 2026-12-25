@@ -775,12 +775,20 @@ class MessagingGateway:
                 loop.remove_signal_handler(signal.SIGTERM)
 
 
-def main():
-    """CLI entry point for the messaging gateway."""
+def configure_logging() -> None:
+    """INFO for the gateway's own lines. The HTTP client logs each request's
+    address at INFO, and Telegram's carries the bot token, so its logger
+    prints warnings and errors only."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def main():
+    """CLI entry point for the messaging gateway."""
+    configure_logging()
 
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not bot_token:

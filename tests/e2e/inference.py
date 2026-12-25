@@ -123,6 +123,8 @@ def _e2e_deployment_overrides() -> dict[str, str]:
         "runtime.sandbox.gatewayEndpoint": pod_gateway_endpoint(e2e_gateway_metadata()),
         "runtime.sandbox.hostGatewayIP": _e2e_docker_network_gateway_ip(),
         "phoenix.uiUrl": E2E_PHOENIX_UI_URL,
+        # test_messaging_e2e.py checks the gateway pod the cluster runs.
+        "messaging.enabled": "true",
     }
     for service in (
         "vllm_omni_embed",

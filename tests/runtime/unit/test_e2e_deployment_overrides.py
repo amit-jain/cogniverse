@@ -54,6 +54,9 @@ class TestE2EDeploymentOverrides:
     def test_enables_face_embed_for_video_ingestion(self, llm_serving):
         assert self._overrides(llm_serving)["inference.face_embed.enabled"] == "true"
 
+    def test_deploys_the_messaging_gateway_its_e2e_file_checks(self):
+        assert self._overrides()["messaging.enabled"] == "true"
+
     def test_readiness_probes_cover_embedding_and_transcription_on_a_gpu(self):
         assert inference._e2e_required_model_probes("rocm") == [
             ("http://127.0.0.1:33903", "google/embeddinggemma-2"),
