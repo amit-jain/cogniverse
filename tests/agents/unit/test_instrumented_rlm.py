@@ -8,9 +8,11 @@ Tests verify:
 """
 
 import asyncio
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from dspy.primitives import LocalInterpreter
 
 from cogniverse_agents.inference import (
     InstrumentedRLM,
@@ -418,3 +420,165 @@ class TestEmitSyncRetainsTask:
         assert delivered == [{"e": 1}]
         # done_callback cleared the reference.
         assert rlm._background_tasks == set()
+
+
+class _EventLog:
+    """An event queue recording what it is given; ``refuse`` names the event
+    types it fails to take."""
+
+    def __init__(self, refuse=(), cancelled=False):
+        self.loop = asyncio.get_running_loop()
+        self.events = []
+        self.refuse = refuse
+        self.cancellation_token = MagicMock(is_cancelled=cancelled, reason="user_stop")
+
+    async def enqueue(self, event):
+        if event.event_type in self.refuse:
+            raise ConnectionError("event store down")
+        self.events.append(event)
+
+
+class _RunFailed(RuntimeError):
+    pass
+
+
+def _failing_rlm(queue, task_id="task_123", tenant_id="acme:prod", error="LM down"):
+    rlm = InstrumentedRLM(
+        "context, query -> answer",
+        event_queue=queue,
+        task_id=task_id,
+        tenant_id=tenant_id,
+    )
+
+    def fail(*_args, **_kwargs):
+        raise _RunFailed(error)
+
+    rlm._execute_iteration = fail
+    return rlm
+
+
+def _outline(events):
+    return [
+        (
+            event.event_type,
+            getattr(event, "phase", None) or getattr(event, "step", None),
+        )
+        for event in events
+        if event.event_type != EventType.ERROR
+    ]
+
+
+class TestFailedRunReportsItself:
+    """A run that raises ends its events with an ErrorEvent naming the cause."""
+
+    @pytest.mark.asyncio
+    async def test_a_failing_run_emits_its_error_and_raises_it(self):
+        queue = _EventLog()
+
+        with pytest.raises(_RunFailed, match="^LM down$"):
+            await asyncio.to_thread(
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
+            )
+
+        assert _outline(queue.events) == [
+            (EventType.STATUS, "rlm_start"),
+            (EventType.PROGRESS, "iteration_1"),
+        ]
+        failure = queue.events[-1]
+        assert (
+            failure.event_type,
+            failure.task_id,
+            failure.tenant_id,
+            failure.error_type,
+            failure.error_message,
+        ) == (EventType.ERROR, "task_123", "acme:prod", "_RunFailed", "LM down")
+
+    @pytest.mark.asyncio
+    async def test_a_missing_input_is_reported_too(self):
+        queue = _EventLog()
+
+        with pytest.raises(ValueError):
+            await asyncio.to_thread(
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                query="q",
+            )
+
+        assert [(e.event_type, e.error_type) for e in queue.events] == [
+            (EventType.ERROR, "ValueError")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_undeliverable_error_event_leaves_the_failure_itself(self, caplog):
+        queue = _EventLog(refuse=(EventType.ERROR,))
+
+        with pytest.raises(_RunFailed, match="^LM down$"):
+            await asyncio.to_thread(
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
+            )
+
+        assert [event.event_type for event in queue.events] == [
+            EventType.STATUS,
+            EventType.PROGRESS,
+        ]
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if "was not delivered" in record.getMessage()
+        ] == [
+            "RLM failure event for task task_123 was not delivered: "
+            "ConnectionError: event store down"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_run_is_not_an_error(self):
+        queue = _EventLog(cancelled=True)
+
+        with pytest.raises(RLMCancelledError):
+            await asyncio.to_thread(
+                _failing_rlm(queue).forward,
+                interpreter_factory=LocalInterpreter,
+                context="text",
+                query="q",
+            )
+
+        assert [event.event_type for event in queue.events] == [EventType.STATUS]
+
+    @pytest.mark.asyncio
+    async def test_concurrent_failures_each_report_their_own_task(self):
+        queues = [_EventLog() for _ in range(8)]
+        together = threading.Barrier(8)
+
+        def run(index):
+            rlm = _failing_rlm(
+                queues[index], f"task_{index}", f"tenant{index}:main", f"down {index}"
+            )
+            fail = rlm._execute_iteration
+
+            def fail_together(*args, **kwargs):
+                together.wait(timeout=30)
+                return fail(*args, **kwargs)
+
+            rlm._execute_iteration = fail_together
+            rlm.forward(interpreter_factory=LocalInterpreter, context="text", query="q")
+
+        results = await asyncio.gather(
+            *(asyncio.to_thread(run, index) for index in range(8)),
+            return_exceptions=True,
+        )
+
+        assert [str(result) for result in results] == [f"down {i}" for i in range(8)]
+        assert [
+            [
+                (e.task_id, e.tenant_id, e.error_message)
+                for e in queue.events
+                if e.event_type == EventType.ERROR
+            ]
+            for queue in queues
+        ] == [[(f"task_{i}", f"tenant{i}:main", f"down {i}")] for i in range(8)]

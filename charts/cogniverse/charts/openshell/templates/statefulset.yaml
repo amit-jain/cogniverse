@@ -63,7 +63,7 @@ spec:
               value: {{ .Values.server.sandboxImagePullPolicy | quote }}
             {{- end }}
             - name: OPENSHELL_GRPC_ENDPOINT
-              value: {{ if .Values.server.disableTls }}{{ .Values.server.grpcEndpoint | replace "https://" "http://" | quote }}{{ else }}{{ .Values.server.grpcEndpoint | quote }}{{ end }}
+              value: {{ if .Values.server.disableTls }}{{ tpl .Values.server.grpcEndpoint . | replace "https://" "http://" | quote }}{{ else }}{{ tpl .Values.server.grpcEndpoint . | quote }}{{ end }}
             {{- if .Values.server.sshGatewayHost }}
             - name: OPENSHELL_SSH_GATEWAY_HOST
               value: {{ .Values.server.sshGatewayHost | quote }}

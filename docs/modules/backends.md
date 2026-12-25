@@ -291,7 +291,7 @@ profile = BackendProfileConfig(
 - `profile_name`: Unique identifier for the profile
 - `schema_name`: Vespa schema name (without tenant suffix)
 - `embedding_model`: HuggingFace model ID or local path
-- `model_loader`: Loader class key (`colpali`, `colqwen`, `embeddinggemma2`, `colbert`)
+- `model_loader`: Loader class key (`colpali`, `colqwen`, `embeddinggemma2`, `colbert`, `pplx_embed`, `pplx_page`)
 - `pipeline_config`: Video processing pipeline settings
 - `strategies`: Processing strategy classes and params
 - `embedding_type`: Type of embeddings (`multi_vector` or `single_vector`)
@@ -592,7 +592,6 @@ flowchart TB
     VespaBackend --> IngestionClient["<span style='color:#000'>VespaPyClient</span>"]
 
     VespaBackend --> SchemaManager["<span style='color:#000'>VespaSchemaManager</span>"]
-    VespaBackend --> TenantManager["<span style='color:#000'>VespaSchemaManager</span>"]
 
     SearchBackend --> VespaInst["<span style='color:#000'>Vespa Instance</span>"]
 
@@ -600,14 +599,12 @@ flowchart TB
     PyVespa --> VespaInst
 
     SchemaManager --> VespaInst
-    TenantManager --> VespaInst
 
     style App fill:#90caf9,stroke:#1565c0,color:#000
     style VespaBackend fill:#ce93d8,stroke:#7b1fa2,color:#000
     style SearchBackend fill:#ffcc80,stroke:#ef6c00,color:#000
     style IngestionClient fill:#ffcc80,stroke:#ef6c00,color:#000
     style SchemaManager fill:#ffcc80,stroke:#ef6c00,color:#000
-    style TenantManager fill:#ffcc80,stroke:#ef6c00,color:#000
     style VespaInst fill:#a5d6a7,stroke:#388e3c,color:#000
     style PyVespa fill:#b0bec5,stroke:#546e7a,color:#000
 ```
@@ -627,13 +624,15 @@ operations:
 | Method | Purpose |
 |--------|---------|
 | `search(query_dict)` | Tenant-scoped search (delegates to `VespaSearchBackend`) |
+| `prepare_search()` | Build what every tenant's search shares before one needs it: the search client and its connection pool, the system tenant's profiles and the shipped schemas' ranking strategies |
+| `count_sources(profile, tenant_id)` | Distinct sources the tenant holds in the profile's schema |
 | `ingest_documents(documents, schema_name)` | Batch ingest via a per-tenant `VespaPyClient` |
 | `put_document(document, schema_name, namespace=None, base_schema_name=None)` | Full-put a generic `cogniverse_sdk` `Document`, serialized through the base schema's declared `document_mapping` block; raises `ValueError` when the schema declares no mapping |
 | `conditional_put_document(document, *, condition, schema_name=None, namespace=None, base_schema_name=None, create=True)` | Test-and-set variant of `put_document`: issues a Document v1 conditional partial update so a read-modify-write only lands while `condition` still holds. Returns `True` when applied, `False` on a 412 condition mismatch (a racing writer advanced the doc), and raises on transport/other errors. `create=True` inserts a missing doc (Vespa ignores the condition when the target is absent) |
 | `conditional_update_document_fields(document_id, fields, *, condition, schema_name=None, namespace=None, create=False)` | Partial update of raw fields that lands only while `condition` holds; `False` on a 412 condition mismatch, raises on every other failure. `create=True` inserts a missing document |
 | `put_document_fields` / `get_document_fields` / `update_document_fields` / `delete_document_fields` | Namespace-aware raw-fields document CRUD (the primitives wiki/graph/ingestion use) |
 | `conditional_delete_document_fields(document_id, *, condition, schema_name=None, namespace=None)` | Delete that lands only while `condition` holds; `False` on a 412 (the condition no longer holds, or the document is already gone), raises on every other failure |
-| `iter_documents_matching(schema_name, field_name, pattern, fields, namespace)` | Document v1 visit yielding the id and `fields` of every document whose string field `field_name` holds a match of the regular expression `pattern`; a page that cannot be read in full raises |
+| `iter_documents_matching(schema_name, field_name, pattern, fields, namespace)` | Document v1 visit yielding the id and `fields` of every document whose string field `field_name` holds a match of the regular expression `pattern`; reads four buckets at a time (`concurrency`), and a page that cannot be read in full raises |
 | `feed(document, schema_name)` | Feed a single document |
 | `ingest_stream(documents, schema_name)` | Stream ingestion for large datasets |
 | `update_document(document_id, document, schema_name)` | Partial or full document update; raises on backend failure or id mismatch (False means the write was rejected, never that the backend was unreachable) |
@@ -774,7 +773,7 @@ reported as `EncoderNotConfiguredError`.
 ### What is a Profile?
 
 A **profile** is a complete content processing configuration that defines:
-1. **Model Loader**: Which loader class to use (`colpali`, `colqwen`, `embeddinggemma2`, `colbert`) — the `model_loader` config key
+1. **Model Loader**: Which loader class to use (`colpali`, `colqwen`, `embeddinggemma2`, `colbert`, `pplx_embed`, `pplx_page`) — the `model_loader` config key
 2. **Embedding Model**: Which model to use (ColPali, EmbeddingGemma 2, ColQwen, ColBERT)
 3. **Embedding Type**: Processing mode (`multi_vector` or `single_vector`)
 4. **Processing Pipeline**: Keyframe extraction, transcription, description generation
@@ -791,7 +790,7 @@ flowchart TB
     subgraph Profiles["<span style='color:#000'>Backend Profiles</span>"]
         ColPali["<span style='color:#000'>video_colpali_smol500_mv_frame<br/>Frame-Based<br/>1024 patches × 320-dim<br/>Binary embeddings</span>"]
         EmbGemma["<span style='color:#000'>video_embeddinggemma2_sv_chunk_6s<br/>Single-Vector Chunk<br/>768-dim per chunk<br/>6s chunks, frames + audio</span>"]
-        ColQwen["<span style='color:#000'>video_colqwen_omni_mv_chunk_30s<br/>Chunk-Based<br/>Multi-modal<br/>Audio + Visual</span>"]
+        ColQwen["<span style='color:#000'>video_colqwen_omni_mv_chunk_30s<br/>Chunk-Based<br/>30s chunks<br/>with transcripts</span>"]
     end
 
     subgraph QueryTime["<span style='color:#000'>Query-Time Selection</span>"]
@@ -802,7 +801,7 @@ flowchart TB
     end
 
     subgraph Strategies["<span style='color:#000'>Processing Strategies</span>"]
-        SelectColPali["<span style='color:#000'>ColPali</span>"] --> FrameSeg["<span style='color:#000'>FrameSegmentationStrategy<br/>1 FPS keyframe extraction</span>"]
+        SelectColPali["<span style='color:#000'>ColPali</span>"] --> FrameSeg["<span style='color:#000'>FrameSegmentationStrategy<br/>keyframes at 0.5 FPS</span>"]
         SelectEmbGemma["<span style='color:#000'>EmbeddingGemma 2</span>"] --> SVSeg["<span style='color:#000'>SingleVectorSegmentationStrategy<br/>6s chunks, frames + audio</span>"]
         SelectColQwen["<span style='color:#000'>ColQwen</span>"] --> ChunkSeg["<span style='color:#000'>ChunkSegmentationStrategy<br/>30s audio+visual chunks</span>"]
     end
@@ -810,7 +809,7 @@ flowchart TB
     subgraph VespaSchemas["<span style='color:#000'>Vespa Schemas per Tenant (bare tenant_id 'acme' canonicalizes to 'acme:acme')</span>"]
         FrameSeg --> ColPaliSchema["<span style='color:#000'>video_colpali_smol500_mv_frame_acme_acme<br/>Multi-vector binary</span>"]
         SVSeg --> EmbGemmaSchema["<span style='color:#000'>video_embeddinggemma2_sv_chunk_6s_acme_acme<br/>One float vector per chunk</span>"]
-        ChunkSeg --> ColQwenSchema["<span style='color:#000'>video_colqwen_omni_mv_chunk_30s_acme_acme<br/>Multi-modal vectors</span>"]
+        ChunkSeg --> ColQwenSchema["<span style='color:#000'>video_colqwen_omni_mv_chunk_30s_acme_acme<br/>Multi-vector per chunk</span>"]
     end
 
     style Profiles fill:#90caf9,stroke:#1565c0,color:#000
@@ -835,17 +834,17 @@ flowchart TB
 
 #### Frame-Based Profiles
 **Example**: `video_colpali_smol500_mv_frame`
-- Extracts keyframes at fixed FPS (1-5 FPS)
+- Extracts keyframes at a fixed FPS (0.5 in the shipped profile)
 - Generates patch-level embeddings per frame
 - Schema: Multi-vector with 1024 patches × 320 dimensions
 - Best for: Fine-grained visual search, specific objects/text in frames
 
 #### Chunk-Based Profiles
 **Example**: `video_colqwen_omni_mv_chunk_30s`
-- Segments video into 30-second chunks
-- Processes audio + visual together
-- Schema: Multi-vector with multimodal understanding
-- Best for: Semantic content search, audio+visual comprehension
+- Segments video into 30-second chunks with 5 s overlap
+- Embeds each chunk with ColQwen and stores its audio transcript
+- Schema: Multi-vector per chunk
+- Best for: Semantic content search over visuals and speech
 
 #### Single-Vector Chunk Profiles
 **Example**: `video_embeddinggemma2_sv_chunk_6s`
@@ -916,7 +915,7 @@ manager.set_backend_config(backend_config)
 
 ### Advanced Query-Time Resolution
 
-The `VespaSearchBackend` implements query-time resolution for profiles and strategies directly in the `search()` method with a 4-step fallback approach:
+`VespaSearchBackend.search()` resolves the profile and the ranking strategy per query:
 
 #### Resolution Flow
 
@@ -947,7 +946,7 @@ flowchart TD
     UseDefault --> StrategyCheck
 
     StrategyCheck{"<span style='color:#000'>Has explicit<br/>strategy param?</span>"} -->|Yes| UseExplicitStrategy["<span style='color:#000'>Use Explicit Strategy</span>"]
-    StrategyCheck -->|No| StrategySimilar["<span style='color:#000'>Similar logic:<br/>Count → Auto-select → Default</span>"]
+    StrategyCheck -->|No| StrategySimilar["<span style='color:#000'>Profile default_ranking,<br/>else the only rank profile,<br/>else RankingUnavailableError</span>"]
 
     UseExplicitStrategy --> TenantScoping
     StrategySimilar --> TenantScoping
@@ -977,7 +976,7 @@ flowchart TD
 
 #### Implementation Details
 
-**Location:** `libs/vespa/cogniverse_vespa/search_backend.py` - `search()` method (starting line 592)
+**Location:** `libs/vespa/cogniverse_vespa/search_backend.py` - `search()`
 
 **Request logging.** A completed search writes one INFO line; every other
 per-request line is DEBUG. A failed search writes one ERROR line
@@ -995,7 +994,7 @@ per-request line is DEBUG. A failed search writes one ERROR line
 | `vespa_ms` | Vespa round trip plus result parsing |
 | `query` | the query text as a Python `repr`, last on the line |
 
-**Profile Resolution Logic** (inline in search() method):
+**Profile Resolution Logic** (`_search_once`):
 ```python
 # Priority order:
 # 1. Explicit 'profile' parameter in query_dict
@@ -1007,45 +1006,23 @@ if requested_profile:
 elif content_type == "video":
     # Video never auto-selects: resolve_default_profile over the merged
     # default_profiles and the tenant's active_video_profile, or refuse.
-    profile_name = self._selected_default_profile(tenant_id, default_profiles, "video")
+    profile_name = self._selected_default_profile(
+        tenant_config, default_profiles, "video"
+    )
     if not profile_name:
         raise ValueError(
             "No profile specified on the request and tenant ... has no "
             "configured default video profile."
         )
 else:
-    # 2. Auto-select if only one profile for content type
-    type_profiles = {
-        name: config
-        for name, config in self.profiles.items()
-        if config.get("type") == content_type
-    }
-
-    if len(type_profiles) == 1:
-        profile_name = list(type_profiles.keys())[0]
-    elif len(type_profiles) > 1:
-        # 3. Use default profile for type
-        default_config = self.default_profiles.get(content_type, {})
-        profile_name = default_config.get("profile")
-        if not profile_name:
-            raise ValueError(
-                f"Multiple profiles for '{content_type}' but no default configured"
-            )
-    else:
-        # 4. No profiles for type - error
-        raise ValueError(f"No profiles found for type '{content_type}'")
+    # 2. The type's only profile, else default_profiles[type]["profile"];
+    #    anything else raises ValueError.
+    profile_name = select_type_profile(profiles, default_profiles, content_type)
 ```
 
-**Strategy Resolution Logic** (similar fallback approach):
-```python
-# Same 4-step fallback:
-# 1. Explicit strategy in query_dict
-# 2. Auto-select if single strategy for profile
-# 3. Use default strategy for profile/type
-# 4. Error if no strategies found
-requested_strategy = query_dict.get("strategy")
-# ... similar logic pattern ...
-```
+**Strategy Resolution Logic** (`cogniverse_foundation.config.utils.rank_profile_for`):
+the requested `strategy`, else the profile's `default_ranking`, else the
+schema's only rank profile; otherwise `RankingUnavailableError`.
 
 **Tenant Schema Scoping** (inline construction):
 ```python
@@ -1080,8 +1057,8 @@ query_dict = {
 #    (default_profiles["video"]["profile"], then active_video_profile) and
 #    raises ValueError when there is none; other types auto-select their
 #    only profile, or use default_profiles[type]["profile"] when several
-# 3. Similar logic for strategy
-# 4. Schema: base_schema_name + "_" + canonicalized tenant_id
+# 2. Strategy: the profile's default_ranking or only rank profile
+# 3. Schema: base_schema_name + "_" + canonicalized tenant_id
 #    ("acme:prod" canonicalizes to itself -> "..._acme_prod")
 
 results = backend.search(query_dict)
@@ -1201,7 +1178,7 @@ flowchart TB
 
 ### Connection Pool Implementation
 
-**Location**: `libs/vespa/cogniverse_vespa/search_backend.py` (lines 89-340)
+**Location**: `libs/vespa/cogniverse_vespa/search_backend.py`
 
 #### ConnectionPoolConfig Class
 
@@ -1245,6 +1222,7 @@ class VespaConnection:
         self.vespa = make_vespa_app(url=url)  # Created internally via make_vespa_app, not passed in
         self._sync = self.vespa.syncio(connections=4)
         self._sync._open_http_client()
+        apply_failfast_timeouts(self._sync)
         self.created_at = time.time()
         self.last_used = time.time()
         self.is_healthy = True
@@ -1268,8 +1246,8 @@ class VespaConnection:
             True if connection is healthy
         """
         try:
-            result = self.vespa.query(yql="select * from sources * where true limit 1")
-            self.is_healthy = result is not None
+            result = self._sync.query(yql="select * from sources * where true limit 1")
+            self.is_healthy = _query_health_error(result) is None
             return self.is_healthy
         except Exception as e:
             logger.warning(f"Health check failed for {self.connection_id}: {e}")
@@ -1302,6 +1280,8 @@ class ConnectionPool:
         self.config = config
         self._connections: List[VespaConnection] = []
         self._available: List[VespaConnection] = []
+        self._removing: set = set()  # unhealthy while checked out; closed on return
+        self._closed = False
         self._lock = threading.Lock()
         # Signalled whenever a connection returns to the pool, so waiters
         # wake immediately instead of polling on a sleep loop.
@@ -1319,59 +1299,15 @@ class ConnectionPool:
 
     @contextmanager
     def get_connection(self):
+        """Yield one connection, held by a single caller until the block ends.
+
+        Takes a free connection, creates one below max_connections, or waits up
+        to connection_timeout and raises TimeoutError. Raises RuntimeError on a
+        closed pool.
         """
-        Get a connection from the pool (context manager).
-
-        Usage:
-            with pool.get_connection() as conn:
-                result = conn.query(yql="...")
-
-        Yields:
-            VespaConnection: A healthy connection
-
-        Raises:
-            TimeoutError: If no connection available within timeout
-        """
-        conn = None
-        deadline = time.monotonic() + self.config.connection_timeout
-
-        try:
-            with self._returned:
-                while conn is None:
-                    if self._available:
-                        conn = self._available.pop()
-                    elif len(self._connections) < self.config.max_connections:
-                        conn = VespaConnection(self.url, f"conn-{uuid.uuid4().hex[:8]}")
-                        self._connections.append(conn)
-                    else:
-                        # Block until a connection returns, instead of
-                        # sleep-polling
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not self._returned.wait(remaining):
-                            if not self._available:
-                                raise TimeoutError("No connections available")
-
-            yield conn
-
-        finally:
-            # Return connection to pool
-            if conn is not None:
-                with self._returned:
-                    self._available.append(conn)
-                    self._returned.notify()
 
     def close(self):
-        """Close all connections (releasing their persistent HTTP
-        clients) and stop health checks."""
-        self._stop_health_check.set()
-        if self._health_check_thread.is_alive():
-            self._health_check_thread.join(timeout=5)
-
-        with self._lock:
-            for conn in self._connections:
-                conn.close()
-            self._connections.clear()
-            self._available.clear()
+        """Stop the health thread and close every connection's HTTP client."""
 ```
 
 ### Usage in VespaSearchBackend
@@ -1382,13 +1318,22 @@ above, not delegated to separate helper methods):
 
 ```python
 class VespaSearchBackend:
-    def __init__(self, config: Dict[str, Any], **kwargs):
-        self.backend_url = config.get("url", "http://localhost")
-        self.backend_port = config.get("port", 8080)
-        full_url = f"{self.backend_url}:{self.backend_port}"
-        pool_config = ConnectionPoolConfig()
-        # Single connection pool (URL-based, not schema-based)
-        self.pool = ConnectionPool(full_url, pool_config)
+    def __init__(
+        self,
+        backend_url: str = None,
+        backend_port: int = None,
+        schema_name: str = None,
+        query_encoder: Optional[Any] = None,
+        enable_metrics: bool = True,
+        enable_connection_pool: bool = True,
+        pool_config: Optional[ConnectionPoolConfig] = None,
+        retry_config: Optional[RetryConfig] = None,
+        config: Optional[Dict[str, Any]] = None,  # when given, url/port/schema come from it
+        config_manager=None,
+        schema_loader=None,
+        *,
+        is_schema_deployed: Callable[[str, str], bool],
+    ): ...
 
     def search(
         self,
@@ -1736,7 +1681,7 @@ than the multi-profile `config` dict shown above.
 | `query` | str | yes* | Text query (*or `query_embeddings`) |
 | `type` | str | yes | Content type, e.g. `"video"` |
 | `tenant_id` | str | yes | Tenant scope, e.g. `"acme:prod"` — routes to the tenant schema |
-| `profile` | str | no | Profile name, e.g. `"test_colpali"`. Omitted: `video` uses the tenant's selected default video profile or raises; other types auto-select their only profile |
+| `profile` | str | no | Profile name, e.g. `"video_colpali_smol500_mv_frame"`. Omitted: `video` uses the tenant's selected default video profile or raises; other types auto-select their only profile |
 | `strategy` | str | no | Rank-profile name (auto-selected if only one available) |
 | `top_k` | int | no | Result count (defaults to 10) |
 | `query_embeddings` | numpy array | no | Pre-computed embeddings for visual/hybrid strategies |
@@ -1762,7 +1707,7 @@ every input.
 results = backend.search({
     "query": "cooking videos",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "strategy": "hybrid_bm25_binary",
     "top_k": 10,
     "tenant_id": "acme:prod",
@@ -1850,8 +1795,9 @@ leaving out tensor fields when `include_embeddings` is False.
 `delete_item_documents(schema_name, item_id)` deletes every document one
 ingested item is stored as in the tenant's schema — ids equal to `item_id` or
 beginning with it and an underscore, found with
-`VespaSearchBackend.iter_document_ids` — and returns the count. It deploys
-nothing; a failed visit or delete raises and a repeat deletes the rest.
+`VespaSearchBackend.iter_document_ids`, which visits the schema four buckets
+at a time (`concurrency`) — and returns the count. It deploys nothing; a failed
+visit or delete raises and a repeat deletes the rest.
 
 Search retries use the `RetryConfig` supplied to the constructor, including
 after `initialize()` is called. Reconstructed results retain the query content
@@ -1892,7 +1838,7 @@ client.
 results_acme = backend.search({
     "query": "cooking videos",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "tenant_id": "acme:prod",
 })
 
@@ -1900,7 +1846,7 @@ results_acme = backend.search({
 results_startup = backend.search({
     "query": "cooking videos",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "tenant_id": "startup:prod",
 })
 
@@ -2009,7 +1955,7 @@ all.
 results = backend.search({
     "query": "machine learning tutorial",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "strategy": "bm25_only",
     "tenant_id": "acme:prod",
 })
@@ -2018,7 +1964,7 @@ results = backend.search({
 results = backend.search({
     "query": "robot arm demonstration",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "strategy": "hybrid_float_bm25",
     "tenant_id": "acme:prod",
     "query_embeddings": query_embeddings,  # numpy array
@@ -2129,9 +2075,9 @@ print(f"Ingested {success_count}/{len(documents)} documents to {tenant_schema}")
 
 #### Point-read and delete contracts
 
-`check_document_exists(document_id)` returns `True` for HTTP 200 and `False`
-only for HTTP 404. `get_document_data(document_id)` returns the stored fields
-for HTTP 200 and `None` only for HTTP 404. `delete_document(document_id)`
+`check_document_exists(doc_id)` returns `True` for HTTP 200 and `False`
+only for HTTP 404. `get_document_data(doc_id)` returns the stored fields
+for HTTP 200 and `None` only for HTTP 404. `delete_document(doc_id)`
 returns `True` for HTTP 200 and treats HTTP 404 as idempotent success.
 Connection failures and every other non-success status raise; returned
 non-success responses include the complete Document v1 route and are never
@@ -2657,7 +2603,7 @@ for base_schema in schemas_to_deploy:
         base_schema_name=base_schema
     )
     print(f"Tenant schema name: {tenant_schema}")
-    # Deploy schema via Vespa CLI: vespa deploy
+    # SchemaRegistry.deploy_schema(tenant_id, base_schema) deploys it
 
 # Expected tenant schemas follow naming convention (a bare tenant_id
 # canonicalizes to "acme:acme" before the suffix is built, doubling it):
@@ -2687,7 +2633,7 @@ def search_for_tenant(backend: VespaSearchBackend, tenant_id: str, query: str) -
     return backend.search({
         "query": query,
         "type": "video",
-        "profile": "test_colpali",
+        "profile": "video_colpali_smol500_mv_frame",
         "strategy": "hybrid_float_bm25",
         "top_k": 10,
         "tenant_id": tenant_id,
@@ -2708,6 +2654,7 @@ from pathlib import Path
 import numpy as np
 
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_sdk.document import Document
 from cogniverse_vespa.ingestion_client import VespaPyClient
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
 
@@ -2759,15 +2706,11 @@ def ingest_videos_for_tenant(
     return success_count, failed_ids
 # Ingest for tenant "acme"
 frames_acme = [
-    {
-        "id": f"acme_video1_frame_{i}",
-        "fields": {
-            "video_id": "video1",
-            "frame_id": i,
-            "embedding": np.random.randn(1024, 320),
-            "video_title": "Cooking Tutorial"
-        }
-    }
+    Document(
+        id=f"acme_video1_frame_{i}",
+        metadata={"start_time": float(i), "end_time": float(i + 1)},
+        embeddings={"embedding": np.random.randn(1024, 320)},
+    )
     for i in range(100)
 ]
 
@@ -2915,7 +2858,7 @@ class TestTenantScopedSearch:
         results = backend.search({
             "query": "test query",
             "type": "video",
-            "profile": "test_colpali",
+            "profile": "video_colpali_smol500_mv_frame",
             "top_k": 5,
             "tenant_id": "acme:prod",
         })
@@ -2928,13 +2871,13 @@ class TestTenantScopedSearch:
         results_a = backend.search({
             "query": "test",
             "type": "video",
-            "profile": "test_colpali",
+            "profile": "video_colpali_smol500_mv_frame",
             "tenant_id": "acme:prod",
         })
         results_b = backend.search({
             "query": "test",
             "type": "video",
-            "profile": "test_colpali",
+            "profile": "video_colpali_smol500_mv_frame",
             "tenant_id": "startup:prod",
         })
 
@@ -2988,7 +2931,7 @@ from cogniverse_vespa.search_backend import VespaSearchBackend
 results = backend.search({
     "query": "cooking videos",
     "type": "video",
-    "profile": "test_colpali",
+    "profile": "video_colpali_smol500_mv_frame",
     "tenant_id": "acme:prod",  # REQUIRED
 })
 
@@ -3080,7 +3023,15 @@ types the field as `string`, not a nested object:
 }
 ```
 
-Every reader — the visit-based `get_config`, `get_config_history`,
+`get_config` reads a config's latest version by document id: the version
+counter, then the version it names. It visits the config's stored versions only
+when that does not settle the latest: the config has no counter, as one never
+written has not, or the version the counter names is not stored, as between a
+writer's reservation and its write. Vespa applies a visit's selection to every
+document of the content cluster, so a visit takes longer as any tenant's content
+grows; visits read four buckets at a time (`concurrency`).
+
+Every reader — `get_config`, the visit-based `get_config_history`,
 `list_configs`, `list_all_configs`, `count_version_rows` and
 `prune_all_configs`, and the single-document `get_immutable_config` —
 shares one bounded retry/backoff helper over the Document v1 API, so a
@@ -3089,14 +3040,14 @@ backend that accepts a connection and never answers ends in
 per-attempt budget is 5s for a single document and for one bounded page,
 30s and 60s for the wider scans. Connection errors, timeouts, and 5xx responses retry;
 `404` or a genuinely empty visit returns `None` or an empty collection; other
-failures raise. A `get_immutable_config` answer without `fields` raises
+failures raise. A single-document answer without `fields` raises
 `ConfigStoreUnavailableError`; a visited document without `fields` raises
 `ValueError` naming its id, and `list_all_configs` and `get_stats` skip it
 with a warning as they skip any malformed row. A completed `set_config` is
 therefore immediately visible to those readers without sleeps or search-index
 convergence retries.
 
-A write takes its version from the key's version counter: one document per config under the `config_version_counter` namespace, which pruning never deletes. The writer reads the counter, moves it one version forward with a conditional update (`version == <read>`), and only then writes that version's document, so no two writers are handed the same version however long either stalls. A version document's absence cannot grant a version: pruning deletes old version documents, and Vespa applies a conditional put with `create` to a missing document without evaluating its condition. A missing counter is created, conditionally on its absence, at the latest stored version, read with the same visit `get_config` uses. A counter or version read the store does not answer raises `ConfigStoreUnavailableError`; nothing is written. Visits run in the `config_metadata` namespace and the prune query matches on `config_id`, which the counter does not carry, so no reader sees a counter. `delete_config` removes the counter after the versions, so a recreated key starts at version 1. The write's prune of old versions is the one step that queries; a listing Vespa answers degraded (`root.errors`, a `coverage.degraded` flag, or a hit without its `version`, which is how Vespa answers for a row another writer deleted between match and summary fill) raises `ConfigStoreUnavailableError` chained to `VespaQueryDegraded` (`cogniverse_vespa._vespa_factory`) inside it, and the prune deletes nothing until the next write.
+A write takes its version from the key's version counter: one document per config under the `config_version_counter` namespace, which pruning never deletes. The writer reads the counter, moves it one version forward with a conditional update (`version == <read>`), and only then writes that version's document, so no two writers are handed the same version however long either stalls. A version document's absence cannot grant a version: pruning deletes old version documents, and Vespa applies a conditional put with `create` to a missing document without evaluating its condition. A missing counter is created, conditionally on its absence, at the latest stored version, read by visiting the stored versions. A counter or version read the store does not answer raises `ConfigStoreUnavailableError`; nothing is written. Visits run in the `config_metadata` namespace and the prune query matches on `config_id`, which the counter does not carry, so no reader sees a counter. `delete_config` removes the counter after the versions, so a recreated key starts at version 1. The write's prune of old versions is the one step that queries; a listing Vespa answers degraded (`root.errors`, a `coverage.degraded` flag, or a hit without its `version`, which is how Vespa answers for a row another writer deleted between match and summary fill) raises `ConfigStoreUnavailableError` chained to `VespaQueryDegraded` (`cogniverse_vespa._vespa_factory`) inside it, and the prune deletes nothing until the next write.
 
 `compare_and_set_config(..., expected_version=n)` conditionally writes revision
 `n + 1` and returns `None` on contention. Its version checks and history retention
@@ -3245,7 +3196,8 @@ store = BackendVectorStore(
     # schema_manager.get_tenant_schema_name("acme", "agent_memories")
     # -> "agent_memories_acme_acme" for the bare tenant_id "acme"
     collection_name="agent_memories_acme_acme",
-    backend_client=vespa_backend,    # an SDK Backend implementation
+    backend_resolver=lambda: vespa_backend,  # returns an SDK Backend implementation
+    tenant_id="acme",
     embedding_model_dims=768,
 )
 

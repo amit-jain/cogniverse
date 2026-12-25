@@ -197,9 +197,10 @@ to the next deploy in the runtime. To get this guarantee:
 - Writes go through Vespa's Document v1 API (`set_config` →
   `feed_data_point`). Document v1 returns success only after the
   document store has accepted the write.
-- Reads go through Vespa's Document v1 **visit** API
+- Reads go through Vespa's Document v1 API: one config's latest version by
+  document id (`get_config`), listings by **visit**
   (`list_all_configs` → `/document/v1/.../docid/?selection=...`).
-  The visit API is consistent with the document store.
+  Both are consistent with the document store.
 - The YQL `/search/` endpoint is **eventually** consistent — a feed
   followed by an immediate search routinely misses the just-written
   document. Reads on the schema-registry path MUST NOT use search.
@@ -542,6 +543,7 @@ exists = schema_manager.tenant_schema_exists(
 ```python
 from pathlib import Path
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
@@ -574,6 +576,7 @@ search_backend = VespaSearchBackend(
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # Run a tenant-scoped search. tenant_id is REQUIRED in the query_dict; strategy
@@ -1284,6 +1287,7 @@ sequenceDiagram
     participant FS as FederationService
     participant MemA as Mem0MemoryManager (tenant acme:eu)
     participant MemB as Mem0MemoryManager (tenant acme:us)
+    participant Trunk as Mem0MemoryManager (tenant acme:_org_trunk)
 
     Caller->>XT: subject_key, tenant_ids=[acme:eu, acme:us], actor_role=org_admin
     XT->>XT: Check actor_role in {tenant_admin, org_admin}
@@ -1293,13 +1297,13 @@ sequenceDiagram
     else ACL check passes
         XT->>FS: federated_get_all(acme:eu, agent_name)
         FS->>MemA: get_all_memories(tenant_id=acme:eu)
-        FS->>MemA: get_all_memories(tenant_id=acme:_org_trunk)
-        MemA-->>FS: tenant + org-trunk rows, deduped by subject_key
+        FS->>Trunk: get_all_memories(tenant_id=acme:_org_trunk)
+        FS->>FS: Dedup by subject_key, tenant row wins
         FS-->>XT: merged rows for acme:eu
         XT->>FS: federated_get_all(acme:us, agent_name)
         FS->>MemB: get_all_memories(tenant_id=acme:us)
-        FS->>MemB: get_all_memories(tenant_id=acme:_org_trunk)
-        MemB-->>FS: tenant + org-trunk rows, deduped by subject_key
+        FS->>Trunk: get_all_memories(tenant_id=acme:_org_trunk)
+        FS->>FS: Dedup by subject_key, tenant row wins
         FS-->>XT: merged rows for acme:us
         XT->>XT: Filter to subject_key, build TenantViewOut per tenant
         XT-->>Caller: CrossTenantComparisonOutput(tenant_views, distinct_signatures_count)
@@ -1689,7 +1693,8 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the
    event, answers 503 with the tenant marked and nothing dropped: its writes
    are already refused everywhere, and the retry completes the delete. The
-   marker stays until `POST /admin/tenants` creates the tenant again; a create
+   marker stays until `POST /admin/tenants` creates the tenant again or the
+   daily cleanup forgets the tenant (7 days by default); a create
    of a tenant whose delete is still pending finishes that delete first, and
    answers 503 `tenant_delete_incomplete` while it cannot. Creates and deletes
    of one tenant hold the tenant's lease in the config store and run one at a
@@ -1976,6 +1981,7 @@ def add_user_preference(
         llm_model=memory_config["llm_model"],       # Required
         embedding_model=memory_config["embedding_model"],  # Required
         llm_base_url=memory_config["llm_base_url"],  # Required
+        embedder_base_url=memory_config["embedder_base_url"],  # Required
         config_manager=config_manager,               # Required for schema deployment
         schema_loader=schema_loader,                 # Required for schema templates
         base_schema_name="agent_memories",
@@ -2035,7 +2041,7 @@ async def process_query_with_telemetry(
 ls -la configs/schemas/
 
 # Ensure base schema file exists
-ls -la configs/schemas/video_frames_schema.json
+ls -la configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
 ```
 
 ### Issue: Tenant Schema Already Exists

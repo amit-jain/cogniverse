@@ -31,7 +31,7 @@ libs/runtime/cogniverse_runtime/ingestion/
 ├── strategy.py                    # Strategy/StrategyConfig — unified processing/ranking/storage
 │                                   # strategy model (distinct from the BaseStrategy processors below)
 ├── strategy_registry.py           # StrategyRegistry / get_registry — process-wide StrategyConfig
-├── strategies.py                  # 18 BaseStrategy implementations (Frame, Chunk, SingleVector,
+├── strategies.py                  # 19 BaseStrategy implementations (Frame, Chunk, SingleVector,
 │                                   # Image, AudioFile, Document, DocumentVisual, Code, etc.)
 ├── processing_strategy_set.py     # Strategy container with execution flow
 ├── document_text.py               # Document text with its pages, heading chains and context lines
@@ -107,7 +107,7 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 2. **Audio Transcription** - Whisper-based speech-to-text
 3. **Visual Description** - VLM-based frame descriptions
 4. **Embedding Generation** - ColPali, EmbeddingGemma 2, ColQwen, ColBERT embeddings
-5. **Image Processing** - Directory of images presented as keyframes (`ImageSegmentationStrategy`) for ColPali embedding
+5. **Image Processing** - Directory of images presented as keyframes (`ImageSegmentationStrategy`) for embedding
 6. **Document Processing** - Text extraction and ColBERT semantic embeddings for PDFs/documents
 7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) and embedded per page: one EmbeddingGemma 2 vector (`document_embeddinggemma2_sv` profile and schema), one pplx-embed vector per horizontal band of the page (`document_pplx_page_mv` profile and schema) or ColPali patch vectors (`document_visual_colpali` profile → `document_visual` schema)
 8. **Audio Processing** - CLAP acoustic + ColBERT semantic dual embeddings for audio content, plus standalone audio-file discovery (`AudioFileSegmentationStrategy`)
@@ -222,10 +222,12 @@ flowchart TB
     DescType -->|VLM Description| DescCache{"<span style='color:#000'>Descriptions Cache? shared tier</span>"}
     DescCache -->|Hit| LoadCachedDesc["<span style='color:#000'>Load cached descriptions</span>"]
     DescCache -->|Miss| GenerateDesc["<span style='color:#000'>Generate VLM Descriptions + store in cache</span>"]
+    DescType -->|Chunk Description| ChunkDescGen["<span style='color:#000'>Describe each video chunk</span>"]
     DescType -->|No Description| SkipDesc["<span style='color:#000'>Skip Descriptions</span>"]
 
     GenerateDesc --> Embed["<span style='color:#000'>4. Embedding Strategy</span>"]
     LoadCachedDesc --> Embed
+    ChunkDescGen --> Embed
     SkipDesc --> Embed
 
     Embed --> EmbedGen["<span style='color:#000'>Embedding Generation & Backend Ingestion</span>"]
@@ -239,17 +241,18 @@ flowchart TB
     ColPaliInfer --> DocBuild["<span style='color:#000'>Document Building</span>"]
     EmbGemmaInfer --> DocBuild
     ColQwenInfer --> DocBuild
+    ModelType -->|ColBERT| ColBERTInfer["<span style='color:#000'>ColBERT Multi-Vector</span>"]
+    ModelType -->|pplx-embed| PplxInfer["<span style='color:#000'>pplx-embed text windows or page bands</span>"]
+    ColBERTInfer --> DocBuild
+    PplxInfer --> DocBuild
 
     DocBuild --> StrategyAware["<span style='color:#000'>Strategy-Aware Document Construction</span>"]
     StrategyAware --> FormatConvert["<span style='color:#000'>Format Conversion Binary/Float</span>"]
 
     FormatConvert --> BackendFeed["<span style='color:#000'>Backend Feeding</span>"]
-    BackendFeed --> FeedType{"<span style='color:#000'>Feed Type</span>"}
-    FeedType -->|Per-Document| SingleFeed["<span style='color:#000'>Single Document Upload</span>"]
-    FeedType -->|Batch| BatchFeed["<span style='color:#000'>Batch Upload feed_iterable</span>"]
+    BackendFeed --> BatchFeed["<span style='color:#000'>FeedBatches: 50 documents at a time, feed_iterable</span>"]
 
-    SingleFeed --> Results["<span style='color:#000'>Pipeline Results</span>"]
-    BatchFeed --> Results
+    BatchFeed --> Results["<span style='color:#000'>Pipeline Results</span>"]
 
     Results --> Metadata["<span style='color:#000'>Video Metadata ID, duration, path</span>"]
     Results --> ProcessingRes["<span style='color:#000'>Processing Results keyframes, chunks, segments, transcript</span>"]
@@ -293,8 +296,9 @@ flowchart TB
     style StrategyAware fill:#ffcc80,stroke:#ef6c00,color:#000
     style FormatConvert fill:#ffcc80,stroke:#ef6c00,color:#000
     style BackendFeed fill:#ffcc80,stroke:#ef6c00,color:#000
-    style FeedType fill:#b0bec5,stroke:#546e7a,color:#000
-    style SingleFeed fill:#a5d6a7,stroke:#388e3c,color:#000
+    style ChunkDescGen fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style ColBERTInfer fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style PplxInfer fill:#ce93d8,stroke:#7b1fa2,color:#000
     style BatchFeed fill:#a5d6a7,stroke:#388e3c,color:#000
     style Results fill:#a5d6a7,stroke:#388e3c,color:#000
     style Metadata fill:#b0bec5,stroke:#546e7a,color:#000
@@ -383,7 +387,7 @@ sequenceDiagram
     deactivate StrategySet
 ```
 
-**Strategy Types Available** (all 18 `BaseStrategy` subclasses in `strategies.py`):
+**Strategy Types Available** (all 19 `BaseStrategy` subclasses in `strategies.py`):
 
 ```mermaid
 flowchart LR
@@ -414,7 +418,7 @@ flowchart LR
         SingleVec["<span style='color:#000'>SingleVectorEmbeddingStrategy<br/>EmbeddingGemma 2</span>"]
         AudioEmb["<span style='color:#000'>AudioEmbeddingStrategy<br/>CLAP + ColBERT dual</span>"]
         DocText["<span style='color:#000'>DocumentTextEmbeddingStrategy<br/>ColBERT or pplx-embed for text</span>"]
-        DocVisEmb["<span style='color:#000'>DocumentVisualEmbeddingStrategy<br/>ColPali for PDF pages</span>"]
+        DocVisEmb["<span style='color:#000'>DocumentVisualEmbeddingStrategy<br/>PDF page embeddings</span>"]
         CodeText["<span style='color:#000'>CodeTextEmbeddingStrategy<br/>ColBERT for source code</span>"]
     end
 
@@ -432,6 +436,7 @@ flowchart LR
     style NoTrans fill:#ffb74d,stroke:#ef6c00,color:#000
     style Description fill:#ce93d8,stroke:#7b1fa2,color:#000
     style VLM fill:#ba68c8,stroke:#7b1fa2,color:#000
+    style ChunkDesc fill:#ba68c8,stroke:#7b1fa2,color:#000
     style NoDesc fill:#ba68c8,stroke:#7b1fa2,color:#000
     style Embedding fill:#a5d6a7,stroke:#388e3c,color:#000
     style MultiVec fill:#81c784,stroke:#388e3c,color:#000
@@ -478,7 +483,7 @@ sequenceDiagram
     loop for each segment (or remote frame batch)
         alt frame segment + RemoteInferenceClient processor
             Generator->>Model: _generate_frame_embeddings_batch(frame_paths)
-            Note over Model: batches up to _REMOTE_FRAME_BATCH frames per<br/>request; falls back to one-at-a-time on batch failure
+            Note over Model: batches up to _REMOTE_FRAME_BATCH frames per<br/>request, falls back to one-at-a-time on batch failure
         else local model / non-frame segment
             Generator->>Model: _generate_segment_embeddings(segment, video_path, video_data)
         end
@@ -502,7 +507,7 @@ sequenceDiagram
 
 - **Frame/Chunk/Window** (`_process_multi_documents` / `_process_single_document`, default path): ColPali multi-vector per frame, ColQwen multi-vector per chunk, or EmbeddingGemma 2 single-vector per chunk — dispatch is by `storage_mode` (`multi_doc` vs `single_doc`), not a `processing_type` field. A document for a segment with a time range stores as `audio_transcript` the transcript segments that overlap the range (`spoken_between`); a frame's document stores the whole transcript
 - **Document text** (`document_files` present → `_process_document_segments`): one vector per text piece with EmbeddingGemma 2 (768-dim) or pplx-embed (1,024 8-bit values), or ColBERT 128-dim per-token multi-vector, by the profile's `model_loader`. Each piece is embedded behind its context line (file name and headings): in the title of EmbeddingGemma 2's document prompt, ahead of the text for the others
-- **Document Visual ColPali** (`document_pages` present → `_process_document_visual_segments`): ColPali (Tomoro ColQwen3) 320-dim per-patch multi-vector for PDF pages rendered to images (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`)
+- **Document pages** (`document_pages` present → `_process_document_visual_segments`): one document per PDF page rendered to an image (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`), with the profile's model: one EmbeddingGemma 2 vector, one pplx-embed vector per page band, or ColPali patch vectors
 - **Code** (`code_files` present → `_process_code_segments`): one EmbeddingGemma 2 vector per source-code chunk, embedded behind its file and chunk name, or LateOn-Code-edge 48-dim per-token multi-vector (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
 - **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector, plus one EmbeddingGemma 2 vector (768-dim) or ColBERT 128-dim multi-vector per transcript window. An `embeddinggemma2` profile whose `modalities` include `audio` embeds the sound itself instead (`_process_omni_audio_segments`). The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no `semantic_embedding`, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
 
@@ -725,8 +730,8 @@ Key product knobs:
 | Symbol | Location | Purpose |
 |---|---|---|
 | `_GATE_PROMPT_SCAFFOLDING_CHARS = 2400` | `orchestrator_agent.py` | Folded into `_evidence_token_estimate` so the iterative-retrieval-loop token budget guard accounts for DSPy `ChatAdapter` wrapping (otherwise the estimate undercounts by ~30×). |
-| `_ITER_GATE_RLM_PROMOTION_CHARS = 6000` | `orchestrator_agent.py` | Sufficient-context gate promotes from CoT to `InstrumentedRLM` above this evidence size. |
-| `RLM_PROMOTION_TOKENS = 3000` | `graph/claim_extractor.py` | Claim extraction promotes to RLM above this segment-text size. |
+| `_ITER_GATE_RLM_PROMOTION_CHARS = 30_000` | `orchestrator_agent.py` | Sufficient-context gate promotes from one `Predict` call to `InstrumentedRLM` above this evidence size. |
+| `RLM_PROMOTION_CHARS = 3000` | `graph/claim_extractor.py` | Claim extraction promotes to RLM above this segment-text size. |
 | `PREDICATE_VOCABULARY` (16 items) | `graph/claim_extractor.py` | Locked SPO predicate set; edges with relations outside the set are dropped after normalization. |
 | `RLM_TRANSCRIPT_TURNS = 4` | `graph/claim_extractor.py` | REPL turns the promoted module may take, and the number of tool outputs the transcript budget is divided across. |
 | `RLM_HARNESS_TOKENS = 1400` | `graph/claim_extractor.py` | Tokens the RLM harness occupies before any transcript (measured at 1258 for `ClaimExtractionSignature`). |
@@ -776,6 +781,7 @@ def __init__(
     debug_mode: bool = False,
     event_queue: Optional[EventQueue] = None,
     max_concurrent: int = 3,
+    retain_job_scratch: bool = False,
 )
 ```
 
@@ -790,6 +796,7 @@ def __init__(
 - `debug_mode`: Enable detailed logging
 - `event_queue`: Optional EventQueue for real-time progress notifications; a batch's `job_id` is its task id
 - `max_concurrent`: Maximum concurrent video processing tasks (default: 3)
+- `retain_job_scratch`: Keep each run's generated files after it returns, until `release_retained_scratch()` (default `False`)
 
 **Key Methods**:
 
@@ -948,6 +955,7 @@ class AudioTranscriptionStrategy(BaseStrategy):
         model: str = "base",
         language: str = "auto",
         inference_service: str | None = None,
+        voice_detection_service: str | None = None,
     ):
         ...
 ```
@@ -1116,7 +1124,7 @@ ffprobe failures in chunk extraction raise `RuntimeError` with the video path an
 **Additional Processing Methods** (dispatched from `generate_embeddings()` by
 which key is present in `video_data`, checked in this order):
 
-- `_process_document_visual_segments()` - `document_pages` present: ColPali multi-vector page-image embeddings for PDF pages
+- `_process_document_visual_segments()` - `document_pages` present: page-image embeddings for PDF pages, with the profile's model
 - `_process_document_segments()` - `document_files` present: one vector per text piece (EmbeddingGemma 2, pplx-embed) or ColBERT per-token multi-vector embeddings
 - `_process_code_segments()` - `code_files` present: one EmbeddingGemma 2 vector or LateOn-Code-edge per-token multi-vector embeddings per source-code chunk
 - `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic plus EmbeddingGemma 2 or ColBERT transcript embeddings for audio
@@ -1431,7 +1439,7 @@ strategy = DocumentSegmentationStrategy(max_files=2000)
 
 ### 13. DocumentVisualSegmentationStrategy
 
-**Purpose**: Render PDF pages to images (via pdf2image/poppler) for ColPali page-as-image ingestion — analogous to `ImageSegmentationStrategy` for images. `render_pdf_pages` (in `processing_strategy_set.py`) has poppler write each page straight to `page_NNNN.png`, off the event loop, so no page image is held in memory whatever the page count.
+**Purpose**: Render PDF pages to images (via pdf2image/poppler) for page-as-image ingestion — analogous to `ImageSegmentationStrategy` for images. `render_pdf_pages` (in `processing_strategy_set.py`) has poppler write each page straight to `page_NNNN.png`, off the event loop, so no page image is held in memory whatever the page count.
 
 **Parameters**:
 
@@ -1478,7 +1486,7 @@ strategy = DocumentTextEmbeddingStrategy(colbert_model="lightonai/LateOn")
 
 ### 16. DocumentVisualEmbeddingStrategy
 
-**Purpose**: Generate Tomoro ColQwen3 multi-vector embeddings (320 dimensions per patch) for the PDF page images `DocumentVisualSegmentationStrategy` renders.
+**Purpose**: Hand the PDF page images `DocumentVisualSegmentationStrategy` renders to the embedding generator, which embeds each page with the profile's model (EmbeddingGemma 2, pplx-embed page bands or ColPali).
 
 **Parameters**:
 
@@ -2436,10 +2444,10 @@ async def test_concurrent_video_processing():
     assert all(r["status"] == "completed" for r in results)
 
 # Test embedding generation
-def test_colpali_embedding_generation():
+def test_embedding_generation():
     generator = create_embedding_generator(
         config=test_config,
-        schema_name="video_colpali_mv_frame",
+        schema_name="video_embeddinggemma2_sv_chunk_30s",
         tenant_id="test",
         config_manager=config_manager,
         schema_loader=schema_loader,

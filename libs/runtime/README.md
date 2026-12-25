@@ -2,7 +2,7 @@
 
 **Package**: `cogniverse-runtime`
 **Layer**: Application Layer (Light Blue/Purple)
-**Version**: 0.1.0
+**Version**: derived from git tags
 
 FastAPI-based production server providing REST API endpoints for video ingestion, multi-modal search, and agent orchestration with multi-tenant isolation.
 
@@ -36,7 +36,7 @@ Core Layer
 Implementation Layer
 ├── cogniverse-telemetry-phoenix ← required by admin and operational CLIs
 ├── cogniverse-agents ← required by mounted routers
-├── cogniverse-vespa ← cogniverse-runtime depends on this (optional extra)
+├── cogniverse-vespa ← backend operations
 ├── cogniverse-synthetic ← required by synthetic generation
 └── cogniverse-finetuning
 
@@ -51,17 +51,14 @@ Application Layer
 **Workspace Dependencies (see `pyproject.toml`):**
 - `cogniverse-sdk` (required) - Backend/config-store interfaces
 - `cogniverse-core` (required) - Registries, memory, tenant utilities
-- `cogniverse-foundation` (transitive, via `cogniverse-core`) - Base configuration and telemetry
+- `cogniverse-foundation` (required) - Base configuration and telemetry
 - `cogniverse-vespa` (required) - Vespa backend operations
 - `cogniverse-agents` (required) - Routing, search, and ingestion agents used by mounted routers
 - `cogniverse-synthetic` (required) - Synthetic data generation
 - `cogniverse-telemetry-phoenix` (required) - Phoenix provider used by admin canary actions and the optimization and quality-monitor CLIs
+- `cogniverse-evaluation` (required) - Evaluation framework
 
-**External Dependencies:**
-- `fastapi>=0.104.0` - Web framework
-- `uvicorn>=0.24.0` - ASGI server
-- `pydantic>=2.0.0` - Data validation
-- `httpx>=0.25.0` - Async HTTP client
+**External Dependencies** (pinned in `pyproject.toml`): `fastapi`, `uvicorn`, `python-multipart`, `redis`, `boto3`, `a2a-sdk`, `ag-ui-protocol`, `openshell`, and the media libraries `opencv-python`, `pillow`, `librosa`, `av`, `pdf2image`, `pypdf2`.
 
 ---
 
@@ -152,9 +149,9 @@ uv pip install -e libs/runtime
 pip install cogniverse-runtime
 
 # Installs:
-# - cogniverse-sdk, cogniverse-core (required; cogniverse-foundation transitively)
+# - cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-evaluation
 # - cogniverse-vespa, cogniverse-agents, cogniverse-synthetic, and cogniverse-telemetry-phoenix (required)
-# - fastapi, uvicorn, pydantic
+# - fastapi, uvicorn and the media-processing libraries
 ```
 
 ---
@@ -197,7 +194,7 @@ if __name__ == "__main__":
 
 **POST /ingestion/start**
 - Start a directory-based ingestion job in the background
-- Body: `video_dir`, `profile`, `backend`, `tenant_id`, `org_id`, `max_videos`, `batch_size`
+- Body: `video_dir`, `profile`, `backend`, `tenant_id`, `org_id`, `content_type`, `max_videos`, `batch_size`
 - Returns a `job_id` immediately; poll status separately
 
 **GET /ingestion/status/{job_id}**
@@ -209,11 +206,14 @@ if __name__ == "__main__":
 - Requires `REDIS_URL` and `MINIO_ENDPOINT` to be configured (503 otherwise)
 - Query params `wait`, `wait_timeout` (10-540 s), `force` control synchronous behavior and idempotency
 
+**GET /ingestion/{ingest_id}/status** / **GET /ingestion/{ingest_id}/events**
+- Status and server-sent progress events of an uploaded file's ingest
+
 ### Search
 
 **POST /search/**
 - Search a configured backend profile
-- Body includes `query`, `profile`, `strategy`, `top_k`, `filters`, `tenant_id`, `stream`
+- Body includes `query`, `profile`, `strategy`, `result_granularity` (`source` or `segment`), `top_k` (1-1000), `filters`, `tenant_id`, `org_id`, `session_id`, `stream`
 - `stream: true` returns a Server-Sent Events response instead of JSON
 
 **GET /search/strategies?tenant_id=...**
@@ -224,7 +224,7 @@ if __name__ == "__main__":
 - List backend profiles visible to a tenant (name, model, type)
 
 **POST /search/rerank**
-- Rerank a previously fetched result set using a named strategy
+- Rerank a previously fetched result set; body: `query`, `results`, `tenant_id`, `strategy` (default `learned`)
 
 ### Agents
 
@@ -271,6 +271,19 @@ There is no standalone `/route` endpoint — query routing is performed by dispa
 
 **POST /synthetic/batch/generate**
 - Generate data for multiple optimizers in one call
+
+### Other Mounted Surfaces
+
+| Prefix | Surface |
+|--------|---------|
+| `/admin` | Profiles, config, tenants, organizations, tenant self-service (`/admin/tenant`), messaging, harness keys, maintenance |
+| `/events` | Ingestion and workflow event streams |
+| `/wiki`, `/graph` | Wiki and knowledge-graph access |
+| `/ag-ui` | AG-UI event stream for the web client |
+| `/v1` | OpenAI-compatible surface |
+| `/a2a` | A2A JSON-RPC server |
+
+The full list is in the OpenAPI page at `/docs`.
 
 ### Health
 
@@ -342,8 +355,8 @@ curl -X POST http://localhost:8000/search/ \
 
 ```python
 # Runtime automatically uses tenant-suffixed schemas
-# Base: video_colpali_mv_frame
-# Actual: video_colpali_mv_frame_acme_corp
+# Base: video_colpali_smol500_mv_frame
+# Actual: video_colpali_smol500_mv_frame_acme_corp_acme_corp
 ```
 
 ### 3. Tenant Self-Service
@@ -407,7 +420,7 @@ uv run mypy libs/runtime
 ### Docker Deployment
 
 ```dockerfile
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 # Install uv
 RUN pip install uv
@@ -419,8 +432,8 @@ WORKDIR /app
 # Install dependencies
 RUN uv sync
 
-# Run server
-CMD ["uv", "run", "uvicorn", "cogniverse_runtime.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run server (the published image is built from libs/runtime/Dockerfile)
+CMD ["uv", "run", "python", "-m", "cogniverse_runtime.runtime_cli", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
 ### Docker Compose
@@ -531,7 +544,7 @@ logger = logging.getLogger("cogniverse.runtime")
 logger.info("Video ingestion started", extra={
     "tenant_id": "acme_corp",
     "video_id": "video_001",
-    "profile": "frame_based"
+    "profile": "video_colpali_smol500_mv_frame"
 })
 ```
 
@@ -548,26 +561,6 @@ UVICORN_WORKERS=4 uv run python -m cogniverse_runtime.runtime_cli --host 0.0.0.0
 
 Each worker is a separate process running the full lifespan, with its own
 memory and in-process state; see the runtime module guide's Deployment section.
-
-### Caching
-
-```python
-# Enable Redis caching for search results
-config = SystemConfig(
-    backend_url="http://localhost",
-    backend_port=8080,
-)
-```
-
-### Connection Pooling
-
-```python
-# HTTP connection pooling is configured at the HTTPX client level
-config = SystemConfig(
-    backend_url="http://localhost",
-    backend_port=8080,
-)
-```
 
 ---
 

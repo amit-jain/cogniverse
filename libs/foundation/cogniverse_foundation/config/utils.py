@@ -272,8 +272,7 @@ class ConfigUtils:
         """The tenant's profile catalog: the shipped profiles and the system
         tenant's stored ones, with the tenant's stored profiles merged on top.
 
-        Reads only the backend configs, not the routing or telemetry ones
-        ``get`` loads with them.
+        Reads only the backend configs.
         """
         self._ensure_backend_config()
         return dict(self._backend_config.profiles)
@@ -349,15 +348,12 @@ class ConfigUtils:
         """
         Get config value by key with dict-like interface.
 
-        Maps config keys to ConfigManager structure.
+        Maps config keys to ConfigManager structure, reading only the stored
+        config that holds ``key``.
         """
-        self._ensure_system_config()
-        self._ensure_routing_config()
-        self._ensure_telemetry_config()
-        self._ensure_backend_config()
-
         # Backend config - return merged system + tenant config
         if key == "backend":
+            self._ensure_backend_config()
             return self._backend_config.to_dict()
 
         # System config mappings
@@ -415,14 +411,17 @@ class ConfigUtils:
 
         # Try system keys first
         if key in system_keys:
+            self._ensure_system_config()
             return system_keys[key]()
 
         # Try routing keys
         if key in routing_keys:
+            self._ensure_routing_config()
             return routing_keys[key]()
 
         # Try telemetry keys
         if key in telemetry_keys:
+            self._ensure_telemetry_config()
             return telemetry_keys[key]()
 
         # Check JSON config for other keys
@@ -438,10 +437,6 @@ class ConfigUtils:
 
     def keys(self):
         """Return all available config keys (dict-like interface)"""
-        self._ensure_system_config()
-        self._ensure_routing_config()
-        self._ensure_telemetry_config()
-        self._ensure_backend_config()
         self._load_json_config()
 
         # Collect all available keys
@@ -502,18 +497,28 @@ class ConfigUtils:
         return {key: self.get(key) for key in self.keys()}
 
 
-def get_config(tenant_id: str, config_manager: ConfigManager) -> ConfigUtils:
+def get_config(
+    tenant_id: str,
+    config_manager: ConfigManager,
+    *,
+    hold_system_config: bool = False,
+) -> ConfigUtils:
     """
     Get config utility wrapper for dict-like access.
 
     Args:
         tenant_id: Tenant identifier
         config_manager: Optional ConfigManager instance
+        hold_system_config: Read the system config now, so the instance keeps
+            the one in force at this call; otherwise its first use reads it
 
     Returns:
         ConfigUtils instance that delegates to ConfigManager
     """
-    return ConfigUtils(tenant_id, config_manager=config_manager)
+    config = ConfigUtils(tenant_id, config_manager=config_manager)
+    if hold_system_config:
+        config._ensure_system_config()
+    return config
 
 
 def resolve_default_profile(config: Any, modality: str = "video") -> Optional[str]:

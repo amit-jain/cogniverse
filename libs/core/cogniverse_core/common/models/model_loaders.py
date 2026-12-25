@@ -39,6 +39,7 @@ from typing import (
 
 import numpy as np
 import requests
+from urllib3.exceptions import ProtocolError
 
 from cogniverse_core.common.models.voice_detection import remote_voice_detector
 from cogniverse_core.common.models.whisper_transcription import (
@@ -2469,6 +2470,16 @@ class RemoteGliclassClient:
                 answer.extend(predictions)
         return answers
 
+    def _post(self, endpoint: str, payload: Dict[str, Any]) -> requests.Response:
+        """Send one request; once more when the connection closed without a
+        reply, as a kept-alive one does when the service ends it while idle."""
+        try:
+            return self._session.post(endpoint, json=payload, timeout=self._timeout)
+        except requests.ConnectionError as exc:
+            if not (exc.args and isinstance(exc.args[0], ProtocolError)):
+                raise
+            return self._session.post(endpoint, json=payload, timeout=self._timeout)
+
     def _classify_chunk(
         self, texts: List[str], questions: List[GliclassQuestion]
     ) -> List[List[Dict[str, float]]]:
@@ -2490,7 +2501,7 @@ class RemoteGliclassClient:
             "model": self._model_name,
         }
         try:
-            resp = self._session.post(endpoint, json=payload, timeout=self._timeout)
+            resp = self._post(endpoint, payload)
             if resp.status_code == 424:
                 body = resp.json()
                 raise GliclassAdapterUnavailable(

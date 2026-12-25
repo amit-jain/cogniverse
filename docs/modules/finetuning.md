@@ -155,7 +155,7 @@ async finetune(
     epochs: int = 3,
     batch_size: int = 4,
     learning_rate: float = 0.0002,
-    gpu: str = "A10G",
+    gpu: str = "A10",
     gpu_count: int = 1,
     cpu: int = 4,
     memory: int = 16384,
@@ -171,8 +171,7 @@ async finetune(
 ) -> OrchestrationResult
 ```
 
-The exact source default for `gpu` is `A10G`. Current Modal GPU identifiers use
-`A10`, not `A10G`; remote callers must override the value as described under
+`gpu` takes a Modal GPU identifier; see
 [Remote Modal configuration](#remote-modal-configuration).
 
 `FinetuningOrchestrator` provides the complete configuration surface:
@@ -222,6 +221,7 @@ synthetic_approval_count: Optional[int] = None
 evaluation_result: Optional[Any] = None
 adapter_id: Optional[str] = None
 adapter_uri: Optional[str] = None
+promotion: Optional[PromotionDecision] = None  # classifier runs
 ```
 
 `SyntheticApprovalPending` carries `batch_id`, `approved_count`,
@@ -941,7 +941,7 @@ async train_embedding(
 ) -> TrainingJobResult
 ```
 
-`TrainingJobConfig` fields are `gpu="A10G"`, `gpu_count=1`, `cpu=4`,
+`TrainingJobConfig` fields are `gpu="A10"`, `gpu_count=1`, `cpu=4`,
 `memory=16384`, and `timeout=3600`. `TrainingJobResult` fields are `job_id`,
 `adapter_path`, `metrics`, and optional `logs_url`.
 
@@ -1000,27 +1000,23 @@ uv run modal deploy libs/finetuning/cogniverse_finetuning/training/modal_app.py
 
 ### Remote Modal configuration
 
-As of 2026-08-05, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
+As of 2026-12-24, Modal accepts `T4`, `L4`, `A10`, `L40S`, `A100`,
 `A100-40GB`, `A100-80GB`, `RTX-PRO-6000`, `H100`, `H100!`, `H200`,
 `B200`, `B200+`, and `B300`. Its multi-GPU syntax is `TYPE:N`. See
 [Modal GPU acceleration](https://modal.com/docs/guide/gpu).
 
-The package currently declares `A10G` in `OrchestrationConfig`,
-`TrainingJobConfig`, `ModalJobConfig`, and the deployed function decorators.
-`A10G` is not in Modal's current accepted list. Until those source defaults are
-changed, every remote call must explicitly set a current identifier such as
-`gpu="A10"`; the deployed Modal app must also use a current identifier before it
-is deployed.
+The default is `A10` in `OrchestrationConfig`, `TrainingJobConfig`,
+`ModalJobConfig`, and the deployed function decorators.
 
-Current GPU-only rates from [Modal pricing](https://modal.com/pricing) are:
+GPU-only rates from [Modal pricing](https://modal.com/pricing) on 2026-12-24:
 
 | GPU | Per second | Approximate per hour |
 |---|---:|---:|
-| T4 | $0.000164 | $0.59 |
-| A10 | $0.000306 | $1.10 |
-| A100 40 GB | $0.000583 | $2.10 |
-| A100 80 GB | $0.000694 | $2.50 |
-| H100 | $0.001097 | $3.95 |
+| T4 | $0.000150 | $0.54 |
+| A10 | $0.000275 | $0.99 |
+| A100 40 GB | $0.000608 | $2.19 |
+| A100 80 GB | $0.000747 | $2.69 |
+| H100 | $0.001192 | $4.29 |
 
 CPU, memory, storage, region multipliers, and non-preemptible execution are
 additional. Check the linked pricing page before budgeting because service rates
@@ -1344,7 +1340,7 @@ embedding path.
 | Training | `use_lora` | `bool` | `True` |
 | Backend | `backend` | `"local" \| "remote"` | `local` |
 | Backend | `backend_provider` | `str` | `modal` |
-| Remote | `gpu` | `str` | `A10G` in source; override with current Modal value |
+| Remote | `gpu` | `str` | `A10` |
 | Remote | `gpu_count` | `int` | `1` |
 | Remote | `cpu` | `int` | `4` |
 | Remote | `memory` | `int` | `16384` MB |
@@ -1758,8 +1754,7 @@ Unsupported remote provider: <provider>
 ```
 
 Only Modal is implemented. For a Modal GPU error, verify the deployed app and
-runtime override use a current identifier such as `A10`, not the package's
-current `A10G` source default.
+runtime override use an identifier Modal lists.
 
 ### Adapter publication or telemetry export failed
 
@@ -1824,13 +1819,19 @@ This inventory names every public top-level definition in the package source.
 
 | Module | Public definitions |
 |---|---|
-| `orchestrator` | `validate_sft_dataset`, `validate_dpo_dataset`, `validate_embedding_dataset`, `OrchestrationConfig`, `OrchestrationResult`, `SyntheticApprovalPending`, `FinetuningOrchestrator`, `finetune`, `analyze_dataset_status`, `list_experiments`, `get_experiment_details`, `compare_experiments` |
+| `orchestrator` | `validate_sft_dataset`, `validate_dpo_dataset`, `validate_embedding_dataset`, `OrchestrationConfig`, `OrchestrationResult`, `SyntheticApprovalPending`, `FinetuningOrchestrator`, `finetune`, `analyze_dataset_status`, `list_experiments`, `get_experiment_details`, `compare_experiments`, `router_gate_predictions`, `router_gate_right` |
+| `dataset.router_dataset` | `RouterExample`, `GateQuestion`, `StepsGateQuestion`, `WantsGateQuestion`, `routed_examples`, `group_split`, `router_training_split`, `style_mix`, `read_router_gate`, `read_steps_gate`, `read_wants_gate` |
+| `dataset.router_steps` | `text_key`, `several_steps_prompt`, `two_part_search_prompt`, `steps_check_prompt`, `write_router_steps`, `save_written_steps`, `load_written_steps`, `draw_open_queries`, `steps_examples` |
+| `dataset.router_wants` | `question_prompt`, `two_question_prompt`, `find_and_tell_prompt`, `wants_check_prompt`, `write_router_wants`, `save_written_wants`, `load_written_wants`, `wants_examples` |
+| `dataset.open_router_corpus` | `OpenRouterSource`, `query_text`, `read_open_router_manifest`, `file_sha256`, `published_fetch`, `mirror_uri`, `mirror_fetch`, `write_open_router_mirror`, `load_open_router_corpus`, `open_router_content_items`, `write_open_router_queries`, `open_router_phrase_items`, `write_open_router_phrases`, `search_phrase_prompt`, `write_open_router_search_phrases`, `save_recorded_router_queries`, `load_recorded_router_queries`, `main` |
+| `training.classifier_trainer` | `RouterLabels`, `random_label_set`, `holdout_label_sets`, `ClassifierFinetuner` |
+| `evaluation.promotion` | `PromotionDecision`, `decide_promotion`, `RouterGate`, `check_router_gate`, `LabelGate`, `check_label_gate`, `RouterThresholds`, `router_thresholds` |
 | `dataset.embedding_extractor` | `Triplet`, `TripletExtractor`, `TripletDataset` |
 | `dataset.formatters` | `InstructionFormatter`, `format_for_sft`, `format_for_dpo`, `format_trajectories_for_sft` |
 | `dataset.method_selector` | `DataAnalysis`, `TrainingMethodSelector` |
 | `dataset.output_projection` | `canonical_output`, `canonical_output_json`, `project_training_output`, `parse_canonical_output`, `training_example_identity` |
 | `dataset.preference_extractor` | `classify_preference_annotation`, `PreferencePair`, `PreferenceDataset`, `PreferencePairExtractor` |
-| `dataset.synthetic_reader` | `load_approved_synthetic_examples`, `synthetic_examples_to_instruction`, `format_synthetic_sft` |
+| `dataset.synthetic_reader` | `derive_entity_types`, `load_approved_synthetic_examples`, `synthetic_examples_to_instruction`, `format_synthetic_sft` |
 | `dataset.trace_converter` | `instruction_template`, `InstructionExample`, `InstructionDataset`, `ConversationTurn`, `ConversationTrajectory`, `TrajectoryDataset`, `TraceToInstructionConverter`, `TraceToTrajectoryConverter` |
 | `dataset.utils` | `DatasetUtils`, `prepare_dataset_splits`, `upload_splits_to_hf_hub` |
 | `evaluation.adapter_evaluator` | `EvaluationMetrics`, `ComparisonResult`, `AdapterEvaluator` |

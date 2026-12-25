@@ -30,6 +30,9 @@ def _config_store(query_impl):
     store.schema_name = "config_metadata"
     store.vespa_app = MagicMock()
     store.vespa_app.url = "http://localhost:8080"
+    store.vespa_app.get_document_v1_path = lambda id, schema, namespace: (
+        f"/document/v1/{namespace}/{schema}/docid/{id}"
+    )
     store.vespa_app.query = query_impl
     return store
 
@@ -97,17 +100,23 @@ class _ScriptedGet:
 
 
 def _expected_visit_failure_message(
-    attempts: int, elapsed: float, error: Exception
+    attempts: int, elapsed: float, error: Exception, *, operation: str = "visit"
 ) -> str:
     return (
-        "Failed to read Vespa config visit after "
+        f"Failed to read Vespa config {operation} after "
         f"{attempts} attempts over {elapsed:.3f}s: {type(error).__name__}: {error}"
     )
 
 
 def test_config_absent_returns_none():
     store = _config_store(_empty_response)
-    with patch("requests.get", return_value=_empty_visit_response()):
+    missing = requests.Response()
+    missing.status_code = 404
+
+    def nothing_stored(url, params, timeout):
+        return _empty_visit_response() if url.endswith("/docid/") else missing
+
+    with patch("requests.get", side_effect=nothing_stored):
         result = store.get_config(
             tenant_id="acme:acme",
             scope=ConfigScope.BACKEND,
@@ -117,7 +126,7 @@ def test_config_absent_returns_none():
     assert result is None
 
 
-def test_visit_reads_retry_connection_errors_until_budget_exhausted(monkeypatch):
+def test_reads_retry_connection_errors_until_budget_exhausted(monkeypatch):
     clock = SimpleNamespace(
         current=1000.0,
         monotonic=lambda: clock.current,
@@ -136,9 +145,10 @@ def test_visit_reads_retry_connection_errors_until_budget_exhausted(monkeypatch)
     monkeypatch.setattr(requests, "get", scripted_get)
 
     store = _config_store(_boom)
-    for method_name, kwargs in (
+    for method_name, operation, kwargs in (
         (
             "get_config",
+            "document",
             {
                 "tenant_id": "acme:acme",
                 "scope": ConfigScope.BACKEND,
@@ -148,6 +158,7 @@ def test_visit_reads_retry_connection_errors_until_budget_exhausted(monkeypatch)
         ),
         (
             "get_config_history",
+            "visit",
             {
                 "tenant_id": "acme:acme",
                 "scope": ConfigScope.BACKEND,
@@ -155,7 +166,7 @@ def test_visit_reads_retry_connection_errors_until_budget_exhausted(monkeypatch)
                 "config_key": "k",
             },
         ),
-        ("list_configs", {"tenant_id": "acme:acme"}),
+        ("list_configs", "visit", {"tenant_id": "acme:acme"}),
     ):
         scripted_get.calls = 0
         clock.current = 1000.0
@@ -171,6 +182,7 @@ def test_visit_reads_retry_connection_errors_until_budget_exhausted(monkeypatch)
                 for attempt in range(1, attempts)
             ),
             failures[-1],
+            operation=operation,
         )
 
 

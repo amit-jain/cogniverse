@@ -243,10 +243,11 @@ regenerated_item = ReviewItem(
 )
 
 # Redis selects one canonical payload for this batch/original pair. Phoenix
-# records those exact bytes, and replace_item() returns only after the event is
-# queryable. Redis, checked export, and visibility failures raise. The blocking
-# export runs in a worker thread so concurrent async requests continue.
-await storage.replace_item(
+# records those exact bytes, and replace_item() returns the selected replacement,
+# in its current state, once the event is queryable. Redis, checked export, and
+# visibility failures raise. The blocking export runs in a worker thread so
+# concurrent async requests continue.
+regenerated_item = await storage.replace_item(
     rejection_batch.batch_id,
     rejected_source,
     regenerated_item,
@@ -282,15 +283,15 @@ All public `ApprovalStorageImpl` methods are asynchronous:
 | Method | Contract |
 |---|---|
 | `save_batch(batch)` | Checked-export the immutable batch and item spans; return the batch ID |
-| `get_batch(batch_id, spans_df=None)` | Reconstruct the complete batch or return `None` only when it is genuinely absent |
-| `update_item(item, batch_id=None)` | Write the `item_status_update` annotation for the resolved item span |
-| `replace_item(batch_id, original, replacement)` | Select and export one canonical regenerated replacement |
+| `get_batch(batch_id, spans_df=None)` | Reconstruct the complete batch or return `None` only when it is genuinely absent; each item's `span_id` names the span it was read from |
+| `update_item(item, batch_id=None)` | Write the `item_status_update` annotation on the item's `span_id`, looked up for an item without one |
+| `replace_item(batch_id, original, replacement)` | Select and export one canonical regenerated replacement; return it as persisted, with the status of its latest review |
 | `get_pending_batches(context_filter=None)` | Return batches whose current reconstructed view still contains pending items |
 | `get_batches()` | Return every batch of the tenant, newest first, reconstructed from one project span query; raises on a telemetry failure |
 | `record_decision(decision, item)` | Emit a standalone `approval_decision` span without changing item status; the export is required and runs on a worker thread, and a span the backend does not accept raises `RuntimeError` |
 | `get_item_span_id(item_id, batch_id=None)` | Resolve an original or replacement span ID, scoped to the batch when supplied |
 | `log_approval_decision(span_id, item_id, approved, feedback=None, reviewer=None, decision_timestamp=None)` | Persist reviewer history as a `human_approval` annotation |
-| `persist_approved_item(*, batch_id, dataset_name, item, decision, project_context=None)` | Select the decision, write the immutable dataset row, then persist reviewer history and status |
+| `persist_approved_item(*, batch_id, dataset_name, item, decision, project_context=None)` | Select the decision, write the immutable dataset row, then persist reviewer history and status on the item's `span_id`, looked up for an item without one |
 | `select_review_decision(*, batch_id, original_item_id, decision)` | Return the first Redis-selected decision intent and timestamp |
 | `append_to_training_dataset(dataset_name, items, project_context=None)` | Idempotently create or append exact approved records under the renewable dataset lock |
 
@@ -539,8 +540,17 @@ async def review_synthetic_data(
     return agent.get_approval_stats(persisted)
 ```
 
-`apply_batch_decisions(batch_id, decisions)` applies each decision through the
-same persistence path, then reloads and returns the complete `ApprovalBatch`.
+`apply_decisions(batch_id, decisions)` applies each decision in order through
+the same persistence path and returns the item each one left. One read of the
+batch serves them all: Redis elects each decision, so a decision another
+reviewer made after that read still raises `ReviewDecisionConflictError`. The
+batch is read again only for an item the read does not hold, such as a
+replacement another reviewer caused. A failure raises the original error with a
+note naming the decisions applied before it, which stay applied.
+`apply_batch_decisions(batch_id, decisions)` does the same, then reloads and
+returns the complete `ApprovalBatch`. `apply_decision(batch_id, decision,
+batch=...)` decides one item of a batch the caller just read, and reads the
+batch when `batch` is omitted.
 
 **Auto-Approval Logic**:
 
@@ -705,10 +715,11 @@ batch, original, and replacement IDs plus the canonical Redis-selected record
 JSON and digest. That record contains the regenerated data, finite confidence,
 timezone-aware timestamps, metadata, and complete review decision. Batch
 reconstruction validates the full replacement snapshot before marking the
-original rejected and appending the replacement. Concurrent agents reload and
-return the same Redis-selected item after Phoenix confirms exactly one visible
-event. A Phoenix failure leaves the original pending; retrying replays the
-Redis record instead of accepting newly generated content.
+original rejected and appending the replacement. Concurrent agents return the
+same Redis-selected item, read from its visible Phoenix event; rejecting an item
+whose replacement was already decided raises. A Phoenix failure leaves the
+original pending; retrying replays the Redis record instead of accepting newly
+generated content.
 
 The replacement remains the current approval gate. Its superseded original is
 retained as rejected history but is not counted as an unresolved rejection.
@@ -913,7 +924,7 @@ async def generate_for_review(
         )
 
     service = SyntheticDataService(
-        backend=backend,
+        backend_resolver=lambda: backend,
         backend_config=deployed_backend_config,
         generator_config=generator_config,
         agents_config=agents_config,
@@ -1198,7 +1209,7 @@ agent = HumanApprovalAgent(
 
 **Issue**: Slow item lookups during status updates
 
-**Fix**: Pass `batch_id` parameter for faster span lookups: `await storage.update_item(item, batch_id="batch_001")`
+**Fix**: Update an item read through `get_batch()`, which carries its `span_id`; any other item's span is looked up in the tenant's approval spans.
 
 **Issue**: Tests leaving telemetry containers running
 

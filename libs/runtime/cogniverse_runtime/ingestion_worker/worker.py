@@ -426,8 +426,8 @@ def _resolve_worker_llm_config(config_manager):
     Consults the system tenant's config (the worker default LM is
     process-wide, not per-tenant — per-tenant LMs are resolved at
     dispatch via ``routers.ingestion._resolve_tenant_llm_config``).
-    Returns ``None`` when the config store has no primary endpoint or
-    is unreachable, so the caller can fall back to env.
+    Returns ``None`` when config.json has no primary endpoint or cannot
+    be read, so the caller can fall back to env.
     """
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
     from cogniverse_foundation.config.unified_config import LLMEndpointConfig
@@ -436,9 +436,9 @@ def _resolve_worker_llm_config(config_manager):
     try:
         cfg = get_config(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
         endpoint = cfg.get("llm_config", {}).get("primary")
-    except Exception as exc:  # noqa: BLE001 — config store down ≠ worker down
+    except Exception as exc:  # noqa: BLE001 — config.json unreadable ≠ worker down
         logger.warning(
-            "Could not resolve llm_config.primary from the config store "
+            "Could not resolve llm_config.primary from config.json "
             "(falling back to LLM_ENDPOINT/LLM_MODEL env): %s",
             exc,
         )

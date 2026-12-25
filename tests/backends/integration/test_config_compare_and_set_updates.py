@@ -311,7 +311,7 @@ class TestUpdateConfig:
 
         assert calls == []
         assert re.fullmatch(
-            r"Failed to read Vespa config visit after 5 attempts over \d+\.\d{3}s: "
+            r"Failed to read Vespa config document after 5 attempts over \d+\.\d{3}s: "
             r"ConnectionError: .*",
             str(caught.value),
             re.DOTALL,
@@ -588,7 +588,7 @@ class TestProfileChangesAcrossWriters:
         manager = _manager(DEAD_PORT)
         tenant = _tenant("profdead")
         unreachable = (
-            "Failed to read Vespa config visit after "
+            "Failed to read Vespa config document after "
             f"{_CONFIG_STORE_READ_MAX_ATTEMPTS} attempts over "
         )
         try:

@@ -46,6 +46,7 @@ libs/core/cogniverse_core/
 │   ├── health_mixin.py              # Health check mixin
 │   ├── vlm_interface.py             # Vision-language model interface
 │   ├── agent_models.py              # Agent data models
+│   ├── router_vocabulary.py         # Content domains and task types queries are classified into
 │   ├── cache/                       # Caching infrastructure
 │   ├── media/                       # Media URI dispatch (file://, pvc://, s3://, http://)
 │   ├── models/                      # Model loaders (ColPali, EmbeddingGemma 2, etc.)
@@ -96,13 +97,14 @@ surface without repeating their implementation guides.
 | `health_mixin` | `HealthCheckMixin` | Standard component health-check behavior. |
 | `tenant_utils` | `SYSTEM_TENANT_ID`, `TEST_TENANT_ID`, `parse_tenant_id`, `canonical_tenant_id`, `get_tenant_storage_path`, `validate_tenant_id`, `require_tenant_id`, `sanitize_k8s_label_value`, and the tenant deletion markers | Pure tenant helpers re-exported from Foundation plus the deletion markers. The tenant-registry existence check (`assert_tenant_exists`) is the runtime's (`cogniverse_runtime.admin.tenant_manager`). |
 | `vlm_interface` | `VisualAnalysisSignature`, `VLMInterface` | DSPy signature and interface for vision-language analysis. |
+| `router_vocabulary` | `query_style`, `ROUTER_SOURCES`, `QUERY_STYLES`, `QUERY_KINDS`, `ROUTER_QUERY_PREFIX`, the router's instruction and criteria constants | The content sources the router chooses between and how a query is phrased. |
 
 | Cache module | Public API | Purpose |
 | --- | --- | --- |
-| `cache.base` | `CacheBackend`, `BackendConfig`, `CacheConfig`, `CacheManager` | Backend contract, shared configuration, and tiered cache coordination. |
+| `cache.base` | `CacheBackend`, `BackendConfig`, `CacheConfig`, `CacheManager`, `CacheBackendError` | Backend contract, shared configuration, and tiered cache coordination. |
 | `cache.pipeline_cache` | `PipelineArtifactCache` | Cache facade for video-processing artifacts. |
 | `cache.registry` | `CacheBackendRegistry` | Cache-backend plugin registration and lookup. |
-| `cache.backends.s3` | `S3CacheBackendConfig`, `S3CacheBackend` | S3-compatible object-store cache. |
+| `cache.backends.s3` | `S3CacheBackendConfig`, `S3CacheBackend`, `S3BackendDefaults`, `configure_s3_backend_defaults`, `configured_s3_backend_defaults` | S3-compatible object-store cache. |
 | `cache.backends.structured_filesystem` | `StructuredFilesystemConfig`, `StructuredFilesystemBackend` | Readable filesystem namespaces with reversible key leaves. |
 
 | Media module | Public API | Purpose |
@@ -110,19 +112,23 @@ surface without repeating their implementation guides.
 | `media.cache` | `MediaCache` | Tenant-scoped content-addressed local cache. |
 | `media.config` | `S3BackendConfig`, `HttpBackendConfig`, `MediaCacheConfig`, `MediaConfig` | S3, HTTP, cache, and aggregate media configuration. |
 | `media.keyframes` | `keyframe_object_key`, `keyframe_uri` | Canonical keyframe object keys and S3 URIs. |
-| `media.locator` | `LOCAL_SCHEMES`, `PVC_SCHEME`, `NETWORK_SCHEMES`, `S3_CONNECT_TIMEOUT_S`, `S3_READ_TIMEOUT_S`, `S3_MAX_ATTEMPTS`, `NETWORK_FETCH_DEADLINE_S`, `DEFAULT_VIDEO_EXTENSIONS`, `MediaStat`, `MediaLocator` | Supported schemes, bounded network settings, media metadata, and URI localization. |
+| `media.locator` | `LOCAL_SCHEMES`, `PVC_SCHEME`, `NETWORK_SCHEMES`, `S3_CONNECT_TIMEOUT_S`, `S3_READ_TIMEOUT_S`, `S3_MAX_ATTEMPTS`, `NETWORK_FETCH_DEADLINE_S`, `DEFAULT_VIDEO_EXTENSIONS`, `MediaStat`, `MediaLocator`, `prewarm_s3_filesystem` | Supported schemes, bounded network settings, media metadata, and URI localization. |
 
 | Model module | Public API | Purpose |
 | --- | --- | --- |
 | `models.model_loaders` | `ModelLoader`, `ColPaliModelLoader`, `ColQwenModelLoader`, `ColBERTModelLoader`, `ModelLoaderFactory`, `get_or_load_model`, `is_remote_only_model`, `COLPALI_PROCESSOR_REVISIONS`, `EMBEDDING_MODEL_LOADERS` | Local loader contracts, concrete loaders, loader selection, cache lookup, the Hub processor revisions the ColPali loader pins, and the `model_loader` values ingestion embeds with. |
-| `models.model_loaders` | `RemoteInferenceClient`, `RemoteColPaliLoader`, `RemoteEmbeddingGemma2Loader`, `RemoteColBERTLoader`, `RemoteWhisperLoader`, `RemoteGlinerClient`, `get_or_load_gliner`, `GLINER_ENTITY_THRESHOLD`, `RemoteGliclassClient`, `GliclassAdapterUnavailable` | Authenticated remote inference clients, cached GLiNER resolution, and the one GLiNER entity threshold both paths use. |
+| `models.model_loaders` | `RemoteInferenceClient`, `RemoteColPaliLoader`, `RemoteEmbeddingGemma2Loader`, `RemotePplxEmbedLoader`, `RemotePplxPageLoader`, `RemoteColBERTLoader`, `RemoteWhisperLoader`, `RemoteClapClient`, `GliclassQuestion`, `RemoteGlinerClient`, `get_or_load_gliner`, `GLINER_ENTITY_THRESHOLD`, `RemoteGliclassClient`, `GliclassAdapterUnavailable` | Authenticated remote inference clients, cached GLiNER resolution, and the one GLiNER entity threshold both paths use. |
+| `models.model_loaders` | `longest_segment_seconds`, `served_int8`, `pplx_int8`, `char_windows`, `audio_windows`, `media_duration_seconds`, `NoAudioStreamError` | Segment-length bounds, int8 vector forms, text and audio windowing. |
+| `models.audio_embedding_generator` | `AudioEmbeddingGenerator` | Acoustic and semantic audio embeddings. |
+| `models.audio_transcriber` | `AudioTranscriber` | In-process faster-whisper transcription (`whisper-local` extra). |
+| `models.whisper_transcription` | `transcribe_in_chunks`, `split_for_whisper`, `decode_audio` | Chunked transcription against an OpenAI-compatible Whisper endpoint. |
 | `models.voice_detection` | `remote_voice_detector`, `RemoteVoiceDetector`, `VoiceDetectionError`, `VOICE_DETECTION_TIMEOUT_S`, `voice_detection_rule`, `VoiceRuleError`, `VOICE_RULE_TIMEOUT_S` | Client of the sound-embedding service's `POST /detect/voice`, asked before each transcription chunk, and of `GET /detect/voice/rule`, the rule a transcript is cached under. |
-| `models.semantic_embedder` | `SemanticEmbedder`, `RemoteOpenAIEmbedder`, `SemanticEmbedderNotConfiguredError`, `get_semantic_embedder`, `reset_semantic_embedder_cache` | OpenAI-compatible semantic embedding and cache control. |
+| `models.semantic_embedder` | `SemanticEmbedder`, `RemoteOpenAIEmbedder`, `SemanticEmbedderNotConfiguredError`, `get_semantic_embedder`, `reset_semantic_embedder_cache`, `configure_semantic_embedder_defaults` | OpenAI-compatible semantic embedding and cache control. |
 
 | Utility module | Public API | Purpose |
 | --- | --- | --- |
 | `utils.async_bridge` | `run_coro_blocking` | Run a coroutine from synchronous code, including callers already on an event-loop thread. |
-| `utils.async_polling` | `wait_for_retry_backoff` | Async exponential or linear retry delay. |
+| `utils.async_polling` | `wait_for_retry_backoff` | Blocking exponential or linear retry delay. |
 | `utils.circuit_breaker` | `CircuitState`, `CircuitOpenError`, `BreakerConfig`, `CircuitBreaker`, `circuit_breaker` | Per-dependency circuit-breaker state and decorator. Sync and async calls release their own recovery reservation on every exit, including cancellation and uncounted exceptions. The half-open trial closes the breaker only by returning; a trial that raises or is cancelled reopens it for another reset window. A counted failure from a call admitted in an earlier state generation still enters the rolling window; a success from one cannot close the breaker. |
 | `utils.output_manager` | `OutputManager`, `get_output_manager` | Output-directory management and singleton lookup. |
 | `utils.retry` | `RetryConfig`, `retry_with_backoff`, `RetryableOperation`, `create_retry_decorator` | Retry configuration, decorator, context manager, and configured decorator factory. |
@@ -257,6 +263,9 @@ class SystemConfig:
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
+    # The model that embeds memories, wiki pages and job actions
+    embedding_model: str = DEFAULT_TEXT_EMBEDDING_MODEL
+
     # Opt-in routing of LLM calls through an OpenAI-compatible semantic
     # router. Disabled by default.
     semantic_router: SemanticRouterConfig = field(default_factory=SemanticRouterConfig)
@@ -366,6 +375,7 @@ class RoutingConfigUnified:
     # Optional per-optimizer overrides. Missing keys fall back to the global
     # 100/3 defaults; query_enhancement keeps the global floor.
     optimizer_floors: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    training_selection: Dict[str, Dict[str, float]] = field(default_factory=dict)
     # Tenant overrides of the promotion gate (docs/modules/optimization.md);
     # None takes the deployment's automation_rules.optimization_triggers value.
     optimization_gap_share: Optional[float] = None          # (0, 1]
@@ -424,6 +434,8 @@ class TelemetryConfig:
     tenant_service_template: str = "cogniverse-{tenant_id}-{service}"
     max_cached_tenants: int = 100
     tenant_cache_ttl_seconds: int = 3600
+    # Seconds a retired provider waits for its recording spans before shutdown
+    retirement_lease_timeout_seconds: float = 300.0
 
     # Batch export settings
     batch_config: BatchExportConfig = field(default_factory=BatchExportConfig)
@@ -1315,7 +1327,6 @@ def create_optimizer(
         optimized_module = optimizer.compile(
             module,
             trainset=training_examples,
-            max_bootstrapped_demos=4
         )
     """
 ```
@@ -1658,6 +1669,7 @@ def store_if_allowed(
 **3. Periodic Memory Cleanup:**
 ```python
 from datetime import datetime, timedelta, timezone
+from cogniverse_core.memory._timestamps import to_epoch_seconds
 from cogniverse_core.memory.manager import Mem0MemoryManager
 
 def cleanup_old_memories(
@@ -1668,14 +1680,13 @@ def cleanup_old_memories(
 ) -> list[str]:
     """Delete old memories and return their IDs."""
     cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-    memories = memory.get_all_memories(tenant_id, agent_name)
+    memories = memory.get_all_memories(tenant_id, agent_name, limit=None)
     deleted = []
     for mem in memories:
-        timestamp = mem.get("metadata", {}).get("timestamp")
-        if not timestamp:
+        created = to_epoch_seconds(mem.get("created_at"))
+        if created is None:
             continue
-        mem_date = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if mem_date < cutoff_date and memory.delete_memory(
+        if created < cutoff_date.timestamp() and memory.delete_memory(
             mem["id"], tenant_id, agent_name
         ):
             deleted.append(mem["id"])
@@ -1709,9 +1720,9 @@ print(f"✓ Schema isolation verified: {schema1} vs {schema2}")
 
 **2. Verify Memory Isolation:**
 Exercise isolation through
-`tests/memory/integration/test_mem0_vespa_integration.py`, which initializes two
-tenant managers against the same real Vespa service, writes a tenant-specific
-memory, and verifies that the other tenant cannot retrieve that exact record.
+`tests/memory/integration/test_mem0_vespa_integration.py`, which writes a memory
+for each of two tenants against a real Vespa service and verifies that a tenant's
+search does not return the other's record.
 
 ---
 
@@ -1732,9 +1743,9 @@ provider order is:
 3. Modal, only for a service explicitly marked with
    `@pytest.mark.requires_modal_inference("<service>")`.
 
-The chat services (`vllm_llm_student`, `vllm_llm_teacher`) are the exception:
-they resolve only through `tests/utils/hermetic_llm.py`, from their Modal
-deployment. Nothing is ever started on the test host; a service no provider
+The chat services (`vllm_llm_student`, `vllm_llm_teacher`) resolve through
+`tests/utils/hermetic_llm.py`: an `INFERENCE_SERVICE_URLS` entry, the e2e
+cluster's host port, then the service's Modal deployment. Nothing is ever started on the test host; a service no provider
 serves raises `RemoteServiceUnavailable` naming it. Generic
 `requires_inference` tests never enter the Modal lifecycle merely because
 `COGNIVERSE_INFERENCE_API_KEY` is present. A `requires_modal_inference` service
@@ -1793,7 +1804,7 @@ custom endpoints that explicitly require them.
 
 Selection and model validation happen once per service even under concurrent
 fixture requests. Teardown releases replicas warmed by the explicitly selected
-Modal lifecycle and removes only session-owned local services. Discovered e2e
+Modal lifecycle. Discovered e2e
 and development k3d endpoints are borrowed: teardown never scales, restarts,
 or otherwise mutates their workloads. Setup failures run the same cleanup path;
 missing exact services fail instead of skipping.
@@ -1885,7 +1896,7 @@ For related modules:
 
 - **Cache Module** (`cache.md`) - `common/cache/` — `PipelineArtifactCache`, `CacheBackendRegistry`, filesystem/S3 backends
 
-- **Utils Module** (`utils.md`) - `common/utils/` — retry, async polling, output manager
+- **Utils Module** (`utils.md`) - `common/utils/` — retry, circuit breaker, async polling, output manager
 
 - **SDK Architecture** (`../architecture/sdk-architecture.md`) - UV workspace and package structure
 

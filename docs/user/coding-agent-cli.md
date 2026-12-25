@@ -99,11 +99,12 @@ cogniverse index ./src --type code
 | Option | Default | Description |
 |---|---|---|
 | `<path>` | _required_ | Directory to index |
-| `--type` | `code` | Content type: `code` (only `code` is currently implemented) |
+| `--type` | `code` | Content type: `code` or `docs` (`video` is accepted and indexes nothing) |
 | `--tenant` | `$COGNIVERSE_TENANT_ID` (required) | Tenant identifier |
 | `--profile` | _(the tenant's default for the content)_ | Override Vespa profile |
+| `--gliner-url` | _(from system configuration)_ | GLiNER service used for text graph extraction |
 
-Code files go to the tenant's default code profile, `code_embeddinggemma2_sv` as shipped (tree-sitter AST chunking, one EmbeddingGemma 2 vector per chunk). The `--type docs` and `--type video` choices are accepted by the CLI but not yet implemented — the command prints a warning and returns without indexing.
+Code files go to the tenant's default code profile, `code_embeddinggemma2_sv` as shipped (tree-sitter AST chunking, one EmbeddingGemma 2 vector per chunk). `--type docs` uploads text, PDF, HTML, video, image and audio files, each indexed under the tenant's default profiles for its content type.
 
 **Knowledge graph extraction** — in addition to content indexing, `cogniverse index` extracts a knowledge graph of entities and relationships from code and text files and writes it to a separate schema. Query it with `cogniverse graph`. See [Knowledge Graph](knowledge-graph.md) for full details.
 
@@ -295,7 +296,7 @@ runtime can exit cleanly.
 ### mTLS cert rotation
 
 Production clusters that rotate the OpenShell client certs (cert-manager,
-Vault PKI, manual `openshell auth refresh`) need cogniverse to pick up the
+Vault PKI, a gateway recreated with `openshell gateway start --recreate`) need cogniverse to pick up the
 new TLS material without a process restart. The runtime ships an opt-in
 :class:`CertRotator` that watches the active gateway's cert directory:
 
@@ -345,16 +346,14 @@ The runtime resolves a single `sandbox.policy` knob with three values:
 | Value | Behaviour at boot when gateway is unreachable |
 |---|---|
 | `required` | **Refuse to start** with `SandboxGatewayUnavailableError`. Use for production tenants where egress isolation is a compliance requirement. |
-| `optional` | Log a warning and continue without sandbox enforcement. Default; suitable for dev and staging. |
+| `optional` | Log a warning and continue without sandbox enforcement. Suitable for dev and staging. |
 | `disabled` | Do not even attempt to connect; `SandboxManager.available` is permanently False. Use when sandboxing is intentionally off. |
 
 Resolution order (first non-empty wins):
 
 1. `COGNIVERSE_SANDBOX_POLICY` env var — `required` / `optional` / `disabled`.
 2. `config["sandbox"]["policy"]` from `configs/config.json` (or per-tenant config).
-3. `COGNIVERSE_SANDBOX_ENABLED` + presence of `OPENSHELL_GATEWAY_ENDPOINT` → maps to `optional` (true) or `disabled` (false).
-
-Default when none are set: `optional`.
+3. `optional` when any of `config["sandbox"]["enabled"]`, `COGNIVERSE_SANDBOX_ENABLED` (`1`, `true` or `yes`) or `OPENSHELL_GATEWAY_ENDPOINT` is set; otherwise `disabled`.
 
 ### In-Cluster Mode (production)
 
@@ -371,10 +370,12 @@ What the Helm chart deploys:
 
 | Resource | Purpose |
 |---|---|
-| `Job: cogniverse-openshell-cert-gen` | Pre-install hook that generates CA, server, and client mTLS certs using openssl. Stores them as four k8s Secrets: `openshell-server-tls`, `openshell-server-client-ca`, `openshell-client-tls`, `openshell-client-ca`. Runs once per Helm install/upgrade. |
-| `StatefulSet: openshell` | Runs `ghcr.io/nvidia/openshell/gateway:0.0.13` as a non-root pod. Uses the in-cluster k8s API to create sandbox pods in the cogniverse namespace. |
+| `Job: cogniverse-openshell-cert-gen` | Pre-install and pre-upgrade hook that generates CA, server, and client mTLS certs using openssl. Stores them as four k8s Secrets: `openshell-server-tls`, `openshell-server-client-ca`, `openshell-client-tls`, `openshell-client-ca`. Runs once per Helm install/upgrade. |
+| `StatefulSet: openshell` | Runs `ghcr.io/nvidia/openshell/gateway:0.0.13` as a non-root pod. Writes a `Sandbox` record in the `openshell` namespace for each sandbox. |
+| agent-sandbox controller (`agent-sandbox-system` namespace) | Turns each `Sandbox` record into a pod in the `openshell` namespace. |
+| Node-installer `DaemonSet` | Copies the `openshell-sandbox` supervisor binary onto every node. |
 | `Service: openshell` | `ClusterIP` on port 8080. In-cluster DNS: `openshell.cogniverse.svc.cluster.local:8080`. |
-| `ServiceAccount` + `Role` + `RoleBinding` | Permissions for the gateway to create/delete sandbox pods. |
+| `ServiceAccount` + `Role` + `RoleBinding` | Lets the gateway manage `Sandbox` records and read events in the `openshell` namespace. |
 | `NetworkPolicy` | Restricts sandbox SSH ingress to the gateway only. |
 
 The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell.<namespace>.svc.cluster.local:8080` and it mounts `openshell-client-tls` + `openshell-client-ca` as volumes. There is no host dependency — nothing runs outside the cluster.
@@ -384,9 +385,9 @@ The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell
 | | Host mode | In-cluster mode |
 |---|---|---|
 | Docker image | `openshell/cluster` (k3s-in-Docker wrapper) | `openshell/gateway` (just the gateway) |
-| Bootstrap | `openshell gateway start` CLI | Helm subchart + pre-install Job |
+| Bootstrap | `openshell gateway start` CLI | Helm subchart + certificate Job |
 | Where it runs | Host as a plain Docker container | K8s StatefulSet in cogniverse namespace |
-| Sandbox isolation | Inner k3s cluster inside the container | Sandbox pods alongside cogniverse |
+| Sandbox isolation | Inner k3s cluster inside the container | Sandbox pods in the `openshell` namespace |
 | Certs generated by | `openshell` CLI on first start | openssl pre-install Job in-cluster |
 | Runtime endpoint | `host.docker.internal:<gateway_port>` (from the active gateway's `metadata.json`) | `openshell.cogniverse.svc.cluster.local:8080` |
 | Portable? | Local dev only | Any k8s cluster |
@@ -395,18 +396,18 @@ The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell
 
 ## Requirements
 
-- `cogniverse up` must have already provisioned the stack (host mode) or the production Helm release must have `runtime.sandbox.enabled=true` (in-cluster mode).
+- Host mode needs `runtime.sandbox.enabled=true` and the host gateway that `ensure_sandbox_ready()` sets up; `cogniverse up` does not start one. In-cluster mode needs `runtime.sandbox.enabled=true` and `runtime.sandbox.inCluster.enabled=true` on the Helm release.
 - The `openshell==0.0.13` Python package is pinned in `cogniverse-runtime` and installed automatically — no manual setup.
-- Host mode requires Docker (for the gateway container) and downloads the `openshell` CLI binary to `~/.local/bin` on first `cogniverse up`.
-- Host mode needs `fs.inotify.max_user_instances` of at least 512 (`sysctl -w fs.inotify.max_user_instances=512`, persisted under `/etc/sysctl.d/`). Every K3s on the host — each k3d node and each `openshell/cluster` gateway — holds about 35 inotify instances from root's per-user budget, so the Linux default of 128 is exhausted by one k3d node plus one gateway.
+- Host mode requires Docker (for the gateway container).
+- Host mode needs `fs.inotify.max_user_instances` of at least 512 (`sysctl -w fs.inotify.max_user_instances=512`, persisted under `/etc/sysctl.d/`). They come from root's per-user budget: an `openshell/cluster` gateway holds about 35 and a k3d node running the stack about 70, so with the host's own root processes the Linux default of 128 leaves no room for another gateway.
 
 ## Troubleshooting
 
 **`openshell gateway start` fails with `K8s namespace not ready` and the gateway container exits 0** — the gateway's K3s logged `failed to create image import watcher ... too many open files`: root's inotify instance budget is exhausted. Raise `fs.inotify.max_user_instances` (see Requirements).
 
-**`Cannot connect to runtime. Run 'cogniverse up' first.`** — The REPL can't reach `http://localhost:28000`. Verify the runtime is healthy: `cogniverse status`.
+**``Cannot connect to runtime. Run `cogniverse up` first.``** — The REPL can't reach `http://localhost:28000`. Verify the runtime is healthy: `cogniverse status`.
 
-**Coding agent returns 500 with a SandboxManager error** — The gateway isn't reachable from the runtime pod. Check `cogniverse sandbox status`. In host mode, ensure `openshell gateway info` reports the gateway is running. In in-cluster mode, check the openshell StatefulSet is ready: `kubectl get statefulset openshell -n cogniverse`.
+**Coding agent returns 500 with a SandboxManager error** — The gateway isn't reachable from the runtime pod. Check `cogniverse sandbox status`. In host mode, `openshell status` reports whether the gateway answers. In in-cluster mode, check the openshell StatefulSet is ready: `kubectl get statefulset openshell -n cogniverse`.
 
 **Indexed code isn't showing up in search** — Code search uses the tenant's default code profile, `code_embeddinggemma2_sv` as shipped, whose query encoder is the `vllm_omni_embed` inference service. A tenant whose code profile has no schema deployed (nothing indexed with `cogniverse index --type code`) gets no code context, and the agent generates code without it. Any other code-search failure, such as Vespa or the encoder service unreachable, fails the request with `CodeContextUnavailable`, naming the tenant and the cause.
 

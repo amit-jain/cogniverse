@@ -45,6 +45,8 @@ Quick Start:
     >>> print(f"Adapter saved to: {result.adapter_path}")
 """
 
+from importlib.metadata import version
+
 from cogniverse_finetuning.orchestrator import (
     FinetuningOrchestrator,
     OrchestrationConfig,
@@ -53,7 +55,7 @@ from cogniverse_finetuning.orchestrator import (
     finetune,
 )
 
-__version__ = "0.1.0"
+__version__ = version("cogniverse-finetuning")
 
 __all__ = [
     "FinetuningOrchestrator",

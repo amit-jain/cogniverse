@@ -24,10 +24,13 @@ from cogniverse_synthetic.schemas import (
     WorkflowExecutionSchema,
 )
 from tests.utils.approval_review import (
+    BATCH_READ,
+    REPLACEMENT_READ,
     ROUTING,
     WORKFLOW,
     approved_rows,
     approved_rows_until,
+    phoenix_reads,
     reject_without_regenerating,
     review_config_manager,
     save_review_batch,
@@ -142,6 +145,46 @@ async def test_an_approval_leaves_the_queue_for_the_training_dataset(review):
     assert (
         await asyncio.to_thread(approved_rows_until, review["storage"], item_id, 1) == 1
     )
+
+
+async def test_a_decision_request_reads_the_batch_once(review):
+    batch, tenant, storage = review["batch"], review["tenant"], review["storage"]
+    routing, workflow = f"{batch}_routing", f"{batch}_workflow"
+    url = f"/admin/tenant/{tenant}/approvals/{batch}"
+    async with await _client(review["app"]) as client:
+        await _pending_until(client, tenant, {routing, workflow})
+        with phoenix_reads(storage) as approval_reads:
+            approved = await client.post(
+                f"{url}/{routing}",
+                json={"approved": True, "reviewer": "reviewer@example.com"},
+            )
+        with phoenix_reads(storage) as rejection_reads:
+            rejected = await client.post(
+                f"{url}/{workflow}",
+                json={
+                    "approved": False,
+                    "reviewer": "reviewer@example.com",
+                    "corrections": {
+                        "agent_sequence": [
+                            "video_search_agent",
+                            "detailed_report_agent",
+                        ]
+                    },
+                },
+            )
+        assert rejected.status_code == 200, rejected.text
+        replacement = rejected.json()["item"]["item_id"]
+        remaining = await _pending_until(client, tenant, {replacement})
+
+    assert (approved.status_code, approved.json()["status"]) == (200, "approved")
+    assert approval_reads == [BATCH_READ, ("annotations", 3)]
+    # Phoenix is asked for the replacement event until it serves it.
+    assert [read for read in rejection_reads if read != REPLACEMENT_READ] == [
+        BATCH_READ,
+        ("annotations", 3),
+        ("annotations", 1),
+    ]
+    assert set(remaining) == {replacement}
 
 
 async def test_a_rejection_with_corrections_queues_the_corrected_replacement(review):
@@ -595,7 +638,8 @@ async def test_a_rejected_item_nothing_replaced_is_regenerated_once(review):
 
         pending_item = await client.post(f"{url}/{routing}/regenerate")
         unknown = await client.post(f"{url}/{batch}_missing/regenerate")
-        regenerated = await client.post(f"{url}/{workflow}/regenerate")
+        with phoenix_reads(storage) as reads:
+            regenerated = await client.post(f"{url}/{workflow}/regenerate")
         assert regenerated.status_code == 200, regenerated.text
         replacement = regenerated.json()["item"]
         again = await client.post(f"{url}/{workflow}/regenerate")
@@ -631,6 +675,11 @@ async def test_a_rejected_item_nothing_replaced_is_regenerated_once(review):
         workflow,
         "a report needs the report agent",
     )
+    assert [read for read in reads if read != REPLACEMENT_READ] == [
+        BATCH_READ,
+        ("annotations", 3),
+        ("annotations", 1),
+    ]
     assert (again.status_code, again.json()) == (
         409,
         {

@@ -1240,15 +1240,15 @@ def _shipped_default_profiles() -> dict:
     return local["backend"]["default_profiles"]
 
 
-def test_base_values_select_no_video_image_or_audio_profile():
+def test_base_values_select_no_video_or_audio_profile():
     """The base values run neither the describing model nor the voice
-    detector, so they select no video, image or audio profile rather than one
+    detector, so they select no video or audio profile rather than one
     something undeployed serves."""
     config = _chart_config(_render())
 
     assert _values("values.yaml")["config"]["defaultProfiles"] == {
         "video": "",
-        "image": "",
+        "image": "image_embeddinggemma2_sv",
         "audio": "",
         "document": "document_text_embeddinggemma2_sv",
         "code": "code_embeddinggemma2_sv",
@@ -1256,6 +1256,7 @@ def test_base_values_select_no_video_image_or_audio_profile():
     }
     assert _values("values.yaml")["config"]["defaultProfilesBeside"] == {}
     assert config["backend"]["default_profiles"] == {
+        "image": {"profile": "image_embeddinggemma2_sv"},
         "document": {"profile": "document_text_embeddinggemma2_sv"},
         "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
@@ -1470,34 +1471,51 @@ def test_rocm_composition_with_the_external_student_serves_the_selected_frame_pr
     )
 
 
-_CLAP_AUDIO_DEFAULT = {"audio": {"profile": "audio_clap_embeddinggemma2"}}
+_CPU_VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_6s"
+_K3S_CPU_DEFAULTS = {
+    "video": {"profile": _CPU_VIDEO_PROFILE},
+    "audio": {"profile": "audio_clap_embeddinggemma2"},
+}
 
 
 @pytest.mark.parametrize(
-    ("values", "audio"),
+    ("values", "voice_detected"),
     [
-        # values.k3s.yaml runs clap_embed and selects the profile it serves.
-        (_cli_values_stack("cpu", use_k3d=True), _CLAP_AUDIO_DEFAULT),
+        # values.k3s.yaml runs clap_embed, the voice detector of the video and
+        # audio profiles it selects.
+        (_cli_values_stack("cpu", use_k3d=True), _K3S_CPU_DEFAULTS),
         (_cli_values_stack(None, use_k3d=False), {}),
         # Operator helm composition; the CLI never layers overlays on prod.
         (("values.prod.yaml", "values.cpu.yaml"), {}),
     ],
     ids=["cli-k3d-cpu", "cli-prod", "operator-prod-cpu"],
 )
-def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...], audio: dict):
+def test_cpu_composition_selects_only_profiles_it_serves(
+    values: tuple[str, ...], voice_detected: dict
+):
     docs = _render(*_PROD_SECRETS, values=values)
     config = _chart_config(docs)
 
     assert config["backend"]["default_profiles"] == {
-        **audio,
+        **voice_detected,
+        "image": {"profile": "image_embeddinggemma2_sv"},
         "document": {"profile": "document_text_embeddinggemma2_sv"},
         "code": {"profile": "code_embeddinggemma2_sv"},
         "wiki": {"profile": "wiki_semantic"},
     }
-    assert "active_video_profile" not in config
-    assert resolve_default_profile(config) is None
+    video = voice_detected.get("video", {}).get("profile")
+    assert config.get("active_video_profile") == video
+    assert resolve_default_profile(config) == video
     assert "vllm_colpali" not in _service_urls(docs)
     deployments = _inference_deployments(docs)
+    needed = {
+        key
+        for entry in config["backend"]["default_profiles"].values()
+        for key in config["backend"]["profiles"][entry["profile"]]
+        .get("inference_services", {})
+        .values()
+    }
+    assert needed - set(deployments) == set()
     assert _VISUAL_SERVICES & set(deployments) == {"vllm_asr", "vllm_llm_student"}
     assert deployments["vllm_llm_student"]["spec"]["template"]["spec"]["containers"][0][
         "image"
@@ -2112,7 +2130,11 @@ def test_schema_deployment_job_registers_every_chart_tenant(values: tuple[str, .
 @pytest.mark.parametrize(
     ("values", "set_args", "expected"),
     [
-        (_cli_values_stack("cpu", use_k3d=True), (), []),
+        (
+            _cli_values_stack("cpu", use_k3d=True),
+            (),
+            [(_CPU_VIDEO_PROFILE, "default")],
+        ),
         (
             _cli_values_stack("rocm", use_k3d=True, serving=LLM_SERVING_MODAL),
             (),
@@ -2411,7 +2433,6 @@ def _deploy_endpoint(
             tenant_schema_name="",
             deployment_status=outcome,
             deployed_at="2026-09-24T00:00:00+00:00",
-            error_message="lease wait timed out" if outcome == "failed" else None,
         )
 
     with socket.socket() as probe:
@@ -2437,17 +2458,17 @@ def _deploy_endpoint(
     ("outcomes", "exit_code", "attempted"),
     [
         ({"acme": "success", "beta": "already_deployed"}, 0, ["acme", "beta"]),
-        ({"acme": "failed", "beta": "success"}, 1, ["acme"]),
-        ({"acme": "success", "beta": "failed"}, 1, ["acme", "beta"]),
-        ({"acme": 500, "beta": "success"}, 22, ["acme"]),
+        ({"acme": 500, "beta": "success"}, 1, ["acme"]),
+        ({"acme": "success", "beta": 500}, 1, ["acme", "beta"]),
+        ({"acme": 410, "beta": "success"}, 1, ["acme"]),
     ],
-    ids=["deployed", "first-failed", "second-failed", "server-error"],
+    ids=["deployed", "first-failed", "second-failed", "tenant-deleted"],
 )
 def test_schema_deployment_job_fails_unless_every_tenant_is_deployed(
     outcomes: dict, exit_code: int, attempted: list[str]
 ):
-    """A ``failed`` deploy answers HTTP 200; the job must still fail so the
-    Job's backoffLimit retries it instead of the hook reporting success."""
+    """A deploy answering an error status prints the answer and fails the
+    attempt, so the Job's backoffLimit retries it."""
     script = _schema_deployment_script()
     assert script.count(_RUNTIME_URL_LINE) == 1, script
 
@@ -2476,6 +2497,18 @@ def test_schema_deployment_job_fails_unless_every_tenant_is_deployed(
     ]
     assert ("Schema deployment completed!" in result.stdout) is (exit_code == 0), (
         result.stdout
+    )
+    failed = attempted[-1] if exit_code else None
+    assert result.stdout.splitlines()[-2:] == (
+        [
+            '  Response: {"detail":"deploy error"}',
+            f"Schema deployment failed for tenant {failed}",
+        ]
+        if failed
+        else [
+            result.stdout.splitlines()[-2],
+            "Schema deployment completed!",
+        ]
     )
 
 
@@ -2599,6 +2632,7 @@ def test_schema_deployment_job_registers_tenants_when_no_video_profile_is_select
     docs = _render(
         "config.tenants[0].id=acme",
         "config.tenants[1].id=beta",
+        "config.defaultProfiles.video=",
         values=_cli_values_stack("cpu", use_k3d=True),
     )
     script = _schema_deployment_job(docs)["spec"]["template"]["spec"]["containers"][0][

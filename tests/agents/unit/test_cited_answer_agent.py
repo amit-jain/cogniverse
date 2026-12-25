@@ -25,6 +25,12 @@ from cogniverse_agents.cited_answer_agent import (
     checked_sentences,
 )
 from cogniverse_agents.search_plan_agent import FoundItem
+from cogniverse_foundation.config.routed_lm import RoutedLM
+from cogniverse_foundation.config.semantic_router import create_routed_lm
+from cogniverse_foundation.config.unified_config import (
+    LLMEndpointConfig,
+    SemanticRouterConfig,
+)
 from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
 from cogniverse_foundation.telemetry.span_contract import (
     CITED_ANSWER_CHECK_ACCEPTED,
@@ -477,6 +483,7 @@ class TestSentencesAreHandedOverWhileTheRestIsWritten:
         handed: list = []
         with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
             unwatched = await _agent().process(_input())
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
             watched = await _agent().process(_input(on_sentence=handed.append))
 
         assert watched == unwatched
@@ -551,6 +558,32 @@ class TestSentencesAreHandedOverWhileTheRestIsWritten:
             "[Errno 111] Connection refused"
         )
         assert handed == []
+
+    async def test_an_answer_through_the_semantic_router_is_handed_over(self):
+        """The LM the runtime binds for the writer: a tenant's routed LM."""
+        requests: list = []
+        handed: list = []
+        whole = _answer(("Day clip.", (1,)), ("Night clip, a blizzard.", (2,)))
+        with recorded_completion_lm(whole, requests) as endpoint:
+            lm = create_routed_lm(
+                LLMEndpointConfig(
+                    model="openai/writer", api_base="http://127.0.0.1:9/v1"
+                ),
+                SemanticRouterConfig(
+                    enabled=True, semantic_router_url=endpoint.kwargs["api_base"]
+                ),
+                "acme:prod",
+                "default",
+                call_site="cited_answer_agent",
+            )
+            with dspy.context(lm=lm):
+                out = await _agent().process(_input(on_sentence=handed.append))
+                again = await _agent().process(_input(on_sentence=handed.append))
+
+        assert type(lm) is RoutedLM
+        assert handed == [DAY, NIGHT, DAY, NIGHT]
+        assert out.sentences == again.sentences == [DAY, NIGHT]
+        assert [request["stream"] for request in requests] == [True]
 
     @pytest.mark.parametrize("stopped_by", ["budget", "caller"])
     async def test_a_stopped_writer_call_hangs_up_on_the_lm(self, stopped_by):

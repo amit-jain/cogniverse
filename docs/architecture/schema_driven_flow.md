@@ -7,7 +7,7 @@ The Cogniverse system uses a schema-driven architecture where backend schemas (e
 ## Complete Flow Summary
 
 1. **Schemas define everything** → `configs/schemas/*.json`
-2. **Ingestion auto-generates strategies** → `StrategyAwareProcessor` writes `ranking_strategies.json` the first time it runs against a schema directory (deployment itself does not touch this file)
+2. **Ingestion auto-generates strategies** → `StrategyAwareProcessor` writes `ranking_strategies.json` when it is missing or older than a schema file (deployment itself does not touch this file)
 3. **Processing uses schema mapping** → profile → schema
 4. **Query re-extracts strategies from the schema JSON** → validates → executes (search caches in-process; it does not read `ranking_strategies.json`)
 5. **No manual steps** → Everything is automatic!
@@ -36,7 +36,7 @@ flowchart TD
     subgraph SchemaNaming[<span style='color:#000'>Schema Naming Convention</span>]
         J[<span style='color:#000'>Profile</span>]
         K[<span style='color:#000'>Tenant ID</span>]
-        L[<span style='color:#000'>profile_tenantid</span>]
+        L[<span style='color:#000'>schema_org_tenant</span>]
         J --> L
         K --> L
     end
@@ -61,17 +61,10 @@ flowchart TD
 ```mermaid
 flowchart TD
     A[<span style='color:#000'>Start Ingestion</span>] --> B[<span style='color:#000'>Load Config</span>]
-    B --> C{<span style='color:#000'>First Time?</span>}
-
-    C -->|Yes| D[<span style='color:#000'>Deploy All Schemas</span>]
-    C -->|No| E[<span style='color:#000'>VideoIngestionPipeline</span>]
-
-    D --> D1[<span style='color:#000'>Read Schema JSONs</span>]
-    D1 --> D2[<span style='color:#000'>Deploy to Backend via SchemaRegistry</span>]
-    D2 --> E
+    B --> E[<span style='color:#000'>VideoIngestionPipeline</span>]
 
     E --> EP[<span style='color:#000'>StrategyAwareProcessor Init</span>]
-    EP --> EP1{<span style='color:#000'>ranking_strategies.json exists?</span>}
+    EP --> EP1{<span style='color:#000'>ranking_strategies.json current?</span>}
     EP1 -->|No| EP2[<span style='color:#000'>Extract + Save ranking_strategies.json</span>]
     EP1 -->|Yes| F
     EP2 --> F[<span style='color:#000'>Process Videos by Profile</span>]
@@ -86,21 +79,17 @@ flowchart TD
     I3 --> J[<span style='color:#000'>Format Data by Strategy</span>]
     J --> J1{<span style='color:#000'>Needs Float?</span>}
     J1 -->|Yes| J2[<span style='color:#000'>Add embedding field</span>]
-    J1 -->|No| K
+    J1 -->|No| J3
     J2 --> J3{<span style='color:#000'>Needs Binary?</span>}
     J3 -->|Yes| J4[<span style='color:#000'>Add embedding_binary</span>]
     J3 -->|No| K
-    J4 --> K[<span style='color:#000'>Send to Backend</span>]
+    J4 --> K[<span style='color:#000'>Send to Backend<br/>deploys the tenant schema if missing</span>]
     K --> L[<span style='color:#000'>Next Video/Profile</span>]
     L -->|More Videos| F
     L -->|Done| M[<span style='color:#000'>End</span>]
 
     style A fill:#90caf9,stroke:#1565c0,color:#000
     style B fill:#b0bec5,stroke:#546e7a,color:#000
-    style C fill:#ffcc80,stroke:#ef6c00,color:#000
-    style D fill:#ffcc80,stroke:#ef6c00,color:#000
-    style D1 fill:#ffcc80,stroke:#ef6c00,color:#000
-    style D2 fill:#a5d6a7,stroke:#388e3c,color:#000
     style E fill:#ce93d8,stroke:#7b1fa2,color:#000
     style EP fill:#ce93d8,stroke:#7b1fa2,color:#000
     style EP1 fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -124,7 +113,7 @@ flowchart TD
 
 ### Detailed Processing Steps:
 
-1. **Schema Deployment** (first time for a tenant):
+1. **Schema Deployment** (ingestion deploys a profile's tenant schema on first feed; this deploys it ahead):
    ```bash
    RUNTIME_URL=http://localhost:8080
    curl -sfX POST "$RUNTIME_URL/admin/profiles/<profile>/deploy" \
@@ -140,8 +129,8 @@ flowchart TD
    - Deployment itself never writes `ranking_strategies.json`. Two
      independent consumers extract ranking strategies on their own:
      `StrategyAwareProcessor` (ingestion) reads `configs/schemas/ranking_strategies.json`,
-     auto-generating it via `extract_all_ranking_strategies` +
-     `save_ranking_strategies` the first time it's missing; `VespaSearchBackend`
+     which `ensure_ranking_strategies_file` rebuilds when it is missing or older
+     than any schema beside it; `VespaSearchBackend`
      (query time) re-extracts directly from the schema JSON files on first
      use and caches the result in-process — it never reads the on-disk file
 
@@ -201,7 +190,7 @@ flowchart TD
     J --> L
     K --> L
 
-    L --> M[<span style='color:#000'>Add Tenant Filter</span>]
+    L --> M[<span style='color:#000'>Select Tenant Schema</span>]
     M --> N[<span style='color:#000'>Execute Backend Query</span>]
 
     N --> O[<span style='color:#000'>Return Results</span>]
@@ -248,9 +237,10 @@ flowchart TD
 2. `VespaSearchBackend` resolves the ranking strategy (requested or
    auto-selected) and checks its `needs_float_embeddings` /
    `needs_binary_embeddings` flags
-3. Embeddings are generated on-demand only when the strategy needs them —
-   the backend builds the profile's encoder (`QueryEncoderFactory`) and calls
-   `encode(query_text)` inside its search path
+3. Embeddings are generated on-demand only when the strategy needs them. Each
+   query input takes the encoder of the field it is scored against
+   (`query_input_encodings`): the profile's query encoder, or the text encoder
+   of the service that embeds that field
 4. If both flags are false (e.g. `bm25_only`), no encoder is built or called —
    text-only search via `userInput` YQL only
 
@@ -328,7 +318,7 @@ schema_name = manager.get_tenant_schema_name(
     tenant_id="acme",
     base_schema_name="video_colpali_smol500_mv_frame"
 )
-# Returns: "video_colpali_smol500_mv_frame_acme"
+# Returns: "video_colpali_smol500_mv_frame_acme_acme"
 
 # Check if tenant schema exists
 exists = manager.tenant_schema_exists(
@@ -347,12 +337,12 @@ tenant_schema_name = registry.deploy_schema(
     tenant_id="acme",
     base_schema_name="video_colpali_smol500_mv_frame",
 )
-# Returns: "video_colpali_smol500_mv_frame_acme"
+# Returns: "video_colpali_smol500_mv_frame_acme_acme"
 
 # Delete all schemas for a tenant (redeploys to Vespa without them first,
 # then tombstones the registry entries)
 deleted = manager.delete_tenant_schemas(tenant_id="acme")
-# Returns: ["video_colpali_smol500_mv_frame_acme", ...]
+# Returns: ["video_colpali_smol500_mv_frame_acme_acme", ...]
 ```
 
 **Key Methods:**
@@ -366,13 +356,18 @@ deleted = manager.delete_tenant_schemas(tenant_id="acme")
 **Package**: cogniverse-vespa (Implementation Layer)
 **Location**: Each profile has a dedicated schema in `configs/schemas/`
 
-Each embedding profile has its own Vespa schema file. The schema name matches the profile name:
+A profile names its Vespa schema in `schema_name`
+(`configs/schemas/<schema_name>_schema.json`). The default profile of each media
+type (`backend.default_profiles` in `configs/config.json`):
 
-| Profile | Schema File | Embedding Type |
-|---------|-------------|----------------|
-| `video_colpali_smol500_mv_frame` | `video_colpali_smol500_mv_frame_schema.json` | Patch (multi-vector) |
-| `video_colqwen_omni_mv_chunk_30s` | `video_colqwen_omni_mv_chunk_30s_schema.json` | Patch (multi-vector) |
-| `video_embeddinggemma2_sv_chunk_6s` | `video_embeddinggemma2_sv_chunk_6s_schema.json` | Chunk (single-vector) |
+| Media | Profile | Schema | Embedding |
+|-------|---------|--------|-----------|
+| video | `video_embeddinggemma2_sv_chunk_30s` | same as profile | single-vector |
+| image | `image_embeddinggemma2_sv` | same as profile | single-vector |
+| audio | `audio_clap_embeddinggemma2` | same as profile | single-vector |
+| document | `document_pplx_page_mv`, beside it `document_text_embeddinggemma2_sv` | same as profile | multi-vector, single-vector |
+| code | `code_embeddinggemma2_sv` | same as profile | single-vector |
+| wiki | `wiki_semantic` | `wiki_pages` | single-vector |
 
 **Schema Structure Example** (`configs/schemas/video_colpali_smol500_mv_frame_schema.json`):
 ```json
@@ -464,12 +459,9 @@ if not validate_strategy_for_schema("video_colpali_smol500_mv_frame", "float_flo
     raise ValueError("Strategy not available for this schema")
 ```
 
-## 6. Optimization Points
+## 6. On-Demand Query Encoding
 
-### Current Implementation
-
-Lazy, on-demand embedding generation is already implemented in
-`VespaSearchBackend`. `SearchService` never builds or calls a query encoder —
+`VespaSearchBackend` generates embeddings only on demand. `SearchService` never builds or calls a query encoder —
 it passes the raw query text to the backend, which resolves the ranking
 strategy first and only builds and invokes the query encoder when the strategy's
 `needs_float_embeddings` / `needs_binary_embeddings` flags require it
@@ -484,17 +476,9 @@ requires_embeddings = rank_config.get(
 ) or rank_config.get("needs_binary_embeddings", False)
 
 if requires_embeddings and query_embeddings is None:
-    if request_encoder is None:
-        request_encoder = self._resolve_encoder_for_profile(
-            profile_name, profile_config, tenant_id
-        )
-    query_embeddings = request_encoder.encode(query_text)
+    encodings = query_input_encodings(profile_config, rank_config)
+    # one encoder per query input; each distinct encoder encodes the query once
 ```
-
-### Remaining Gaps
-- Float and binary embeddings are not independently gated — a `float_binary`
-  strategy currently runs one encoder call and derives both representations
-  from it rather than skipping the unused one
 
 ## 7. Configuration Storage in Vespa
 
@@ -594,18 +578,16 @@ config_store.import_configs(tenant_id="new_tenant", configs=exported)
    - Location: `configs/schemas/*.json`
    - Package: cogniverse-vespa (schema manager)
 
-3. **ranking_strategies.json** (auto-generated by ingestion, bypassed by search) → Extracted strategies
+3. **ranking_strategies.json** (generated by ingestion, bypassed by search) → Extracted strategies
    - Location: `configs/schemas/ranking_strategies.json`
    - Package: cogniverse-vespa (strategy extractor)
-   - Written by `StrategyAwareProcessor` (ingestion) the first time it runs
-     against a schema directory where the file doesn't exist yet.
-     `VespaSearchBackend` (query time) never reads this file — it calls
-     `extract_all_ranking_strategies` directly against the schema JSON
-     files and caches the result in-process, so search always reflects
-     the live schemas even if this file is stale or deleted.
+   - Rebuilt by ingestion (`ensure_ranking_strategies_file`) when it is missing
+     or older than any schema file. `VespaSearchBackend` (query time) never
+     reads it: it calls `extract_all_ranking_strategies` on the schema JSON
+     files and caches the result in-process.
 
-4. **Profile-Schema Mapping** (Naming convention) → Profile to schema mapping
-   - Convention: Each profile has a dedicated schema file named `{profile_name}_schema.json`
+4. **Profile-Schema Mapping** → the profile's `schema_name`
+   - The schema file is `{schema_name}_schema.json`
    - Location: `configs/schemas/` directory
    - Example: Profile `video_colpali_smol500_mv_frame` → `video_colpali_smol500_mv_frame_schema.json`
 
@@ -668,7 +650,7 @@ schema_name = manager.get_tenant_schema_name(
     tenant_id="acme",
     base_schema_name="video_colpali_smol500_mv_frame"
 )
-# Returns: "video_colpali_smol500_mv_frame_acme"
+# Returns: "video_colpali_smol500_mv_frame_acme_acme"
 ```
 
 ### Health Check via Vespa Query
@@ -725,7 +707,8 @@ if strategy_info.use_nearestneighbor:
     field = strategy_info.nearestneighbor_field  # "embedding" or "embedding_binary"
     tensor = strategy_info.nearestneighbor_tensor  # "qt" or "qtb"
     # {targetHits: N, hnsw.exploreAdditionalHits: 200}nearestNeighbor(field, tensor)
-    nearest_neighbor = f"({yql_nearest_neighbor(field, tensor, limit)})"
+    # candidates: the limit, or the second phase's rerank_count when larger
+    nearest_neighbor = f"({yql_nearest_neighbor(field, tensor, max(limit, strategy_info.rerank_count or 0))})"
     if strategy_info.needs_text_query:
         # Hybrid - the nearest neighbours plus every document with a query term
         yql = f'where ({{grammar: "any"}}userInput(@userQuery)) OR {nearest_neighbor}'
@@ -771,7 +754,7 @@ if embedding_dim != expected_dim:
 2. **Use extracted strategies** from ranking_strategies.json
 3. **Validate strategy compatibility** before querying
 4. **Monitor schema health** regularly
-5. **Keep schema naming consistent**: `{profile}_{tenant_id}`
+5. **Keep schema naming consistent**: `{schema_name}_{org}_{tenant}`
 6. **Test strategy changes** in staging first
 7. **Document custom modifications** to schemas
 

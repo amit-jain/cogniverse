@@ -25,6 +25,8 @@ on:
       - 'charts/cogniverse/**'
       - 'workflows/**'
       - 'configs/**'
+      # test_teacher_bridge.py reads the bridge's service file.
+      - 'deploy/teacher_bridge/**'
       # test_web_image.py builds clients/web with the CLI's image spec.
       - 'clients/web/**'
   pull_request:
@@ -51,6 +53,8 @@ on:
       - 'charts/cogniverse/**'
       - 'workflows/**'
       - 'configs/**'
+      # test_teacher_bridge.py reads the bridge's service file.
+      - 'deploy/teacher_bridge/**'
       # test_web_image.py builds clients/web with the CLI's image spec.
       - 'clients/web/**'
 

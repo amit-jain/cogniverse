@@ -626,5 +626,11 @@ async def test_monthly_reports_preserves_exact_values_under_small_input(
     }
     assert usage["organizations"][org_id]["tenant_count"] == 1
 
+    # Both reports carry one UTC time, readable as ISO 8601.
+    written = datetime.fromisoformat(usage["generated_at"])
+    assert perf["generated_at"] == usage["generated_at"] == written.isoformat()
+    assert written.utcoffset() == timedelta(0)
+    assert now <= written <= datetime.now(timezone.utc)
+
     gc.collect()
     assert tracker.live_rows == 0

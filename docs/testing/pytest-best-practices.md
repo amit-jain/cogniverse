@@ -185,8 +185,11 @@ def test_embeddinggemma2_boundary():
 
 ColPali and ColQwen use the same `vllm_colpali` HTTP service. The collector
 also requests every service a shipped profile using the named embedding service
-resolves at pipeline init, derived from `configs/config.json` (`vllm_asr` for
-`vllm_colpali`, `vllm_omni_embed` and `colbert_pylate`). Use
+resolves at pipeline init, derived from `configs/config.json` (`vllm_asr` and
+`clap_embed` for `vllm_colpali`, `vllm_omni_embed` and `colbert_pylate`;
+`vllm_llm_student` too for `vllm_omni_embed`). Tests of the opt-in ColPali,
+DenseOn and LateOn services are deselected unless enabled (`--colpali`,
+`--text-model <service>`; see "Test Markers" in `TESTING_GUIDE.md`). Use
 `@pytest.mark.requires_modal_inference("vllm_llm_student")` only when the test
 explicitly requires that exact service through paid Modal provisioning.
 
@@ -201,14 +204,14 @@ The `ci_fast` marker identifies tests run in the CI Fast subset steps across wor
 class TestSchemaRegistryDeployment:
     """Test schema deployment via SchemaRegistry"""
 
-    def test_deploy_single_schema(self, get_backend):
+    def test_deploy_single_schema(self, get_backend, vespa_instance):
         """Test deploying a single schema for a tenant"""
         backend = get_backend("acme")
-        backend.schema_registry.deploy_schema("acme", "video_colpali_smol500_mv_frame")
+        backend.schema_registry.deploy_schema("acme", "video_embeddinggemma2_sv_chunk_30s")
 
         schemas = backend.schema_registry.get_tenant_schemas("acme")
         assert len(schemas) == 1
-        assert schemas[0].base_schema_name == "video_colpali_smol500_mv_frame"
+        assert schemas[0].base_schema_name == "video_embeddinggemma2_sv_chunk_30s"
 ```
 
 **Guidelines for `ci_fast` tests:**
@@ -281,9 +284,9 @@ Fetching 5 files: 100%
 inside the pytest process can trigger the same background-thread
 conflicts described above.
 
-**Solution:** The primary embedding model
-(`TomoroAI/tomoro-colqwen3-embed-4b`, configured as `colpali_model` /
-per-profile `embedding_model` in `configs/config.json`) has no
+**Solution:** The ColQwen3 model
+(`TomoroAI/tomoro-colqwen3-embed-4b`, configured as `colpali_model` in
+`configs/config.json`) has no
 in-process loader — `ColPaliModelLoader` and `ColQwenModelLoader`
 (`libs/core/cogniverse_core/common/models/model_loaders.py`) raise
 immediately for any ColQwen3/Tomoro model name, directing callers to
@@ -962,7 +965,7 @@ Key details:
 - **Image**: `arizephoenix/phoenix:20.16.0` pinned by digest (never `:latest`)
 - **Ports**: HTTP 16006 + per-process offset (→ 6006), gRPC 14317 + per-process offset (→ 4317) —
   `port_offset = (os.getpid() % 1000) * 10` so concurrent pytest sweeps don't collide
-- **Env var**: Sets `TELEMETRY_OTLP_ENDPOINT` (not `OTLP_ENDPOINT`) and `TELEMETRY_SYNC_EXPORT`
+- **Env var**: Sets `TELEMETRY_OTLP_ENDPOINT` (not `OTLP_ENDPOINT`)
 - **Leftover cleanup**: Kills only its own process's leftover `phoenix_test_pid<pid>_*`
   containers from a prior crashed run — never touches another concurrent sweep's containers
 - **Scope**: Module-scoped — one Phoenix instance per test module

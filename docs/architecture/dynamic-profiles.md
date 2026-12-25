@@ -4,7 +4,7 @@ Architecture overview of the dynamic profile registration system for backend con
 
 ## Overview
 
-The dynamic profile system replaces static `config.json` files with a database-backed, multi-tenant configuration management system. This enables:
+The dynamic profile system stores tenants' backend profiles in the config store, beside the catalog shipped in `configs/config.json`. This enables:
 
 - **Runtime profile creation** without code deployment
 - **Multi-tenant isolation** for SaaS deployments
@@ -179,6 +179,7 @@ class BackendConfig:
     url: str = "http://localhost"
     port: int = 8080
     profiles: Dict[str, BackendProfileConfig] = field(default_factory=dict)
+    default_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -217,8 +218,6 @@ Backend-agnostic configuration storage with:
 
 ```python
 class VespaConfigStore(ConfigStore):
-    """Vespa-based configuration store with multi-tenant support."""
-
     def __init__(
         self,
         vespa_app: Optional[Vespa] = None,
@@ -226,65 +225,11 @@ class VespaConfigStore(ConfigStore):
         backend_port: int = 8080,
         schema_name: str = "config_metadata",
         keep_versions: int = 10,
-    ):
-        if vespa_app is not None:
-            self.vespa_app = vespa_app
-        else:
-            # Persistent session: config reads/writes are frequent and the
-            # store lives for the process — see _vespa_factory.py in the
-            # Backends Module doc for why this isn't plain make_vespa_app.
-            self.vespa_app = make_persistent_vespa_ops(url=backend_url, port=backend_port)
-        self.schema_name = schema_name
-        self.keep_versions = max(1, keep_versions)
-
-    def _get_latest_version(self, tenant_id, scope, service, config_key) -> int:
-        """Get latest version number for a config"""
-        config_id = f"{tenant_id}:{scope.value}:{service}:{config_key}"
-        # yql_quote() escapes embedded quotes/backslashes before interpolation
-        yql = (
-            f"select version from {self.schema_name} "
-            f"where config_id contains {yql_quote(config_id)} "
-            f"order by version desc limit 1"
-        )
-        response = self.vespa_app.query(yql=yql)
-        if response.hits and len(response.hits) > 0:
-            return response.hits[0]["fields"]["version"]
-        return 0
-
-    def set_config(self, tenant_id, scope, service, config_key, config_value) -> ConfigEntry:
-        """Set config as Vespa document with versioning"""
-        current_version = self._get_latest_version(tenant_id, scope, service, config_key)
-        new_version = current_version + 1
-        now = datetime.now()
-
-        entry = ConfigEntry(
-            tenant_id=tenant_id, scope=scope, service=service, config_key=config_key,
-            config_value=config_value, version=new_version, created_at=now, updated_at=now,
-        )
-
-        config_id = f"{tenant_id}:{scope.value}:{service}:{config_key}"
-        doc_id = f"{self.schema_name}::{config_id}::{new_version}"
-
-        self.vespa_app.feed_data_point(
-            schema=self.schema_name,
-            data_id=doc_id,
-            fields={
-                "config_id": config_id,
-                "tenant_id": tenant_id,
-                "scope": scope.value,
-                "service": service,
-                "config_key": config_key,
-                "config_value": json.dumps(config_value),
-                "version": new_version,
-                "created_at": entry.created_at.isoformat(),
-                "updated_at": entry.updated_at.isoformat(),
-            }
-        )
-        # Prune older versions beyond keep_versions so config_metadata
-        # doesn't grow unbounded across repeated updates
-        self._prune_old_versions(config_id, keep=self.keep_versions)
-        return entry
+    ): ...
 ```
+
+`set_config` reserves the next version on the config's counter document, writes
+it as a new document, and prunes versions older than `keep_versions`.
 
 **Backend Benefits:**
 
@@ -332,8 +277,17 @@ class ProfileValidator:
         errors.extend(self._validate_schema_template(profile.schema_name))
         errors.extend(self._validate_embedding_model(profile.embedding_model))
         errors.extend(self._validate_embedding_type(profile.embedding_type))
+        errors.extend(self._validate_model_loader(profile))
+        errors.extend(self._validate_process_type(profile.process_type))
+        errors.extend(self._validate_extra_config(profile.extra_config))
+        errors.extend(self._validate_transcription_services(profile.extra_config))
         errors.extend(self._validate_strategies(profile.strategies))
+        errors.extend(self._validate_description_service(profile))
+        errors.extend(self._validate_video_chunk_frames(profile))
+        errors.extend(self._validate_image_modality(profile))
+        errors.extend(self._validate_page_bands(profile))
         errors.extend(self._validate_embedding_dimensions(profile))
+        errors.extend(self._validate_rankings(profile))
         return errors
 
     def validate_update_fields(self, update_fields: dict) -> List[str]:
@@ -358,12 +312,14 @@ class ProfileValidator:
 **Validation Rules:**
 
 - Profile name: alphanumeric, underscore, and hyphen; max 100 chars; unique within tenant (create only)
-- Profile type: enum (`video`, `image`, `audio`, `document`, `code`)
+- Profile type: a type of a shipped profile (`video`, `image`, `audio`, `document`, `code`, `wiki`)
 - Schema name: must exist in schema directory (`configs/schemas/{schema_name}_schema.json`) with `name` and `document.fields`
 - Embedding model: format `org/model` or `model-name` (warns, does not reject, on unusual format)
 - Embedding type: enum (`multi_vector`, `single_vector`)
 - Embedding dimensions: `schema_config.embedding_dim`, if present, must be an integer in 1-100000
-- Strategies: each entry must be a dict with a `class` field naming an importable class
+- Strategies: each entry must be a dict with a `class` field naming a registered ingestion strategy
+- `default_ranking`: required when the schema has several rank profiles; it and every `search_strategies` entry name rank profiles of the schema
+- Media-specific: transcription and description services, video chunk length against the embedder's frame limit, the `image` modality for EmbeddingGemma 2 image and page profiles, and `model_config.bands` for `pplx_page` profiles
 - Immutable on update: `schema_name`, `embedding_model`, `schema_config`, `type`, `model_loader`
 
 ## Data Flow
@@ -468,10 +424,9 @@ profiles_b = config_manager.list_backend_profiles(tenant_id="tenant_b")
 
 ### Backend-Level Isolation
 
-All backend queries include `tenant_id` for isolation:
+Content is isolated by schema: each tenant's documents live in that tenant's own deployed schemas, and config reads name the tenant:
 
 ```python
-# Example: Vespa query with tenant filter
 config = config_store.get_config(
     tenant_id="tenant_a",
     scope=ConfigScope.BACKEND,
@@ -486,8 +441,8 @@ config = config_store.get_config(
 Deployed schemas include a tenant suffix. `VespaSchemaManager.get_tenant_schema_name()` first canonicalizes the tenant id to its `org:tenant` storage form (a simple id like `acme` becomes `acme:acme`) and then replaces `:` with `_`, so a simple-form tenant id is doubled in the suffix:
 
 ```text
-tenant_a  → canonical tenant_a:tenant_a → profile: video_colpali → base schema: video_colpali_smol500_mv_frame → deployed: video_colpali_smol500_mv_frame_tenant_a_tenant_a
-acme:prod → canonical acme:prod        → profile: video_colpali → base schema: video_colpali_smol500_mv_frame → deployed: video_colpali_smol500_mv_frame_acme_prod
+tenant_a  → canonical tenant_a:tenant_a → profile: video_colpali_smol500_mv_frame → base schema: video_colpali_smol500_mv_frame → deployed: video_colpali_smol500_mv_frame_tenant_a_tenant_a
+acme:prod → canonical acme:prod        → profile: video_colpali_smol500_mv_frame → base schema: video_colpali_smol500_mv_frame → deployed: video_colpali_smol500_mv_frame_acme_prod
 ```
 
 Tenant schema naming follows pattern: `{base_schema_name}_{canonical_tenant_id.replace(':', '_')}`
@@ -523,7 +478,7 @@ history = config_store.get_config_history(
 
 ### Optimistic Concurrency
 
-Admin router returns version in update response:
+Writes are compare-and-set (see Configuration Layer). The update response returns the resulting version:
 
 ```json
 {
@@ -531,8 +486,6 @@ Admin router returns version in update response:
   "updated_fields": ["pipeline_config"]
 }
 ```
-
-Clients can detect conflicts by comparing versions.
 
 ## Deployment Architecture
 
@@ -544,8 +497,8 @@ Schema templates stored on disk:
 configs/schemas/
 ├── video_colpali_smol500_mv_frame_schema.json
 ├── video_colqwen_omni_mv_chunk_30s_schema.json
-├── video_embeddinggemma2_sv_chunk_6s_schema.json
-├── ranking_strategies.json
+├── video_embeddinggemma2_sv_chunk_30s_schema.json
+├── ranking_strategies.json   # generated by ingestion
 └── ... (other schemas)
 ```
 
@@ -697,21 +650,13 @@ def test_client(self, vespa_instance, temp_schema_dir: Path):
 - **Read throughput**: Unlimited concurrent readers (backend-dependent)
 - **Write throughput**: One committed write per backend-config version; concurrent writers to one tenant's config retry until theirs lands
 
-### Scaling Considerations
-
-For high write concurrency:
-
-- Use a distributed backend (e.g., Vespa cluster)
-- Implement write batching
-- Consider caching layer
-
 ## Security Considerations
 
 ### Tenant Isolation
 
 - Strict `tenant_id` validation
 - No cross-tenant access possible
-- Database queries always filtered by tenant
+- Config reads are filtered by tenant
 
 ### Input Validation
 
@@ -722,14 +667,6 @@ For high write concurrency:
 ### Query Safety
 
 - `VespaConfigStore` builds YQL query strings dynamically (there is no parameterized-query API in the `ConfigStore` interface); every interpolated value is escaped with `yql_quote()` from `cogniverse_vespa._yql` before being embedded in the `contains` clause
-- Backend-specific security defaults
-
-### Future Enhancements
-
-- API key authentication
-- Role-based access control (RBAC)
-- Audit logging for all operations
-- Encryption at rest
 
 ## Related Documentation
 

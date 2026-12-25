@@ -1140,6 +1140,48 @@ def preload_served_context_windows(
             )
 
 
+def preload_search_backend(
+    resolve: Callable[[], Any],
+    *,
+    budget_s: float = STARTUP_CONFIG_WRITE_BUDGET_S,
+    retry_interval_s: float = STARTUP_CONFIG_WRITE_RETRY_INTERVAL_S,
+) -> None:
+    """Build what every search in this process shares before the first one.
+
+    An unavailable store is waited out for ``budget_s``. A worker whose search
+    backend still cannot be prepared serves its other routes: the failure is
+    logged as an error, and the first search builds the backend and raises if
+    it still cannot. Blocking: the lifespan runs it in a thread.
+    """
+    from cogniverse_core.registries.backend_registry import leased_backend
+    from cogniverse_runtime.startup_wait import wait_for_startup_dependency
+
+    def prepare() -> None:
+        with leased_backend(resolve) as backend:
+            backend.prepare_search()
+
+    started = time.perf_counter()
+    try:
+        wait_for_startup_dependency(
+            prepare,
+            dependency="Search backend",
+            process="runtime worker",
+            timeout_seconds=budget_s,
+            poll_interval_seconds=retry_interval_s,
+            retry_forever=False,
+            log=logger,
+        )
+    except Exception:
+        logger.exception(
+            "Search backend was not prepared at startup; the first search builds it"
+        )
+        return
+    logger.info(
+        "Prepared the search backend in %.1f ms",
+        (time.perf_counter() - started) * 1000,
+    )
+
+
 def freeze_startup_heap() -> None:
     """Exclude the objects startup created from every later collection.
 
@@ -1272,8 +1314,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     #   1. COGNIVERSE_SANDBOX_POLICY env var (required|optional|disabled)
     #   2. config["sandbox"]["policy"]
     #   3. COGNIVERSE_SANDBOX_ENABLED + OPENSHELL_GATEWAY_ENDPOINT
-    #      → maps to optional / disabled.
-    # Default: optional (degrade with warning if gateway is missing).
+    #      → optional: degrades with a warning if the gateway is missing
+    #      (disabled when neither is set).
     from cogniverse_runtime.sandbox_manager import SandboxManager, SandboxPolicy
 
     sandbox_policy: SandboxPolicy
@@ -1933,6 +1975,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         route_count,
         (time.perf_counter() - route_build_started) * 1000,
     )
+
+    await asyncio.to_thread(preload_search_backend, resolve_synthetic_backend)
 
     freeze_startup_heap()
     logger.info("Cogniverse Runtime started successfully")

@@ -60,6 +60,7 @@ cogniverse_runtime/
 ├── runtime_cli.py                   # Backend wait, then uvicorn and its workers
 ├── cluster_events.py                # Admin events every worker process acts on, acknowledged
 ├── provision_tenant.py              # Tenant schemas, memory, telemetry, tier
+├── upload_videos.py                 # Uploads a directory of videos to a running runtime
 ├── config_loader.py                 # Dynamic backend/agent loading
 ├── agent_dispatcher.py              # Dispatch agent invocations + egress allow-list
 ├── reply_progress.py                # Hits and answer sentences shown while a gateway reply is made
@@ -80,6 +81,11 @@ cogniverse_runtime/
 ├── question_bank_cli.py             # Daily question-bank run through the gateway
 ├── quality_monitor.py               # QualityMonitor: golden-set + live-traffic evaluation, Argo triggers
 ├── online_evaluator.py              # OnlineEvaluator: per-span scoring persisted as annotations
+├── atlas_projection.py              # UMAP maps behind the embedding atlas
+├── entrypoint_env.py                # Library env defaults applied at entrypoints
+├── http_errors.py                   # HTTP error answers built from typed fields
+├── quality_trigger_hold.py          # Holds on the quality monitor's triggered runs
+├── acp/                             # ACP server and tools
 ├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
@@ -98,6 +104,12 @@ cogniverse_runtime/
 │   ├── admin.py                     # Admin / tenant management
 │   ├── ag_ui.py                     # AG-UI /ag-ui surface for web clients
 │   ├── debug.py                     # Debug + diagnostic endpoints
+│   ├── approvals.py                 # Human review of synthetic examples
+│   ├── config_entries.py            # Config read, edit, history, export and import
+│   ├── embedding_atlas.py           # 2D maps of a tenant's documents
+│   ├── optimization_report.py       # Streamed optimization report
+│   ├── orchestration_annotations.py # Human review of orchestration workflows
+│   ├── training_examples.py         # Operator-written training examples
 │   ├── graph.py                     # Graph traversal API
 │   ├── knowledge.py                 # Knowledge-graph query API
 │   ├── openai_compat.py             # OpenAI-dialect /v1 surface for harness clients
@@ -364,8 +376,9 @@ uvicorn.run(app, host="0.0.0.0", port=8000)
 11. Start the `GatewayHealthProbe` and the OpenShell mTLS cert rotator (when sandboxing is enabled)
 12. Subscribe this worker to the cluster-events channel on the same Redis (`cogniverse_runtime.cluster_events.ClusterEvents`, worker id `host:pid:suffix`): tenant deletes, tier sets, profile changes and session closes are published there, every worker process and replica runs its handler for the event and acknowledges it, and the publisher waits for every acknowledgement. Startup fails when the channel cannot be subscribed. Build the shared Redis A2A task store (`cogniverse_runtime/a2a_task_store.py`) on that Redis, then mount the JSON-RPC server at `/a2a` with an `AgentCard` built from the loaded agents. Startup fails rather than falling back to process-local task storage, and refuses a Redis older than 7.4, which lacks the hash-field expiry (`HPEXPIRE`) the store's lease bookkeeping needs, as well as a read-only replica or a Redis user not permitted `HPEXPIRE`. The store retains at most `A2A_MAX_TASKS` (default 10000), evicts the least-recently-used inactive task that no live lease holds, and refuses admission when every retained task is active or leased. Per-task renewable leases serialize continuations before their snapshot read, and a generation drawn from one monotonic sequence is the fencing token: a write is rejected once a newer owner has taken a later generation or the task was evicted or deleted, so the last write of a finished execution still lands after its lease is released; a save never replaces a stored terminal state with a different one. Cancelling an executing task is delivered to the owning replica and acknowledged through Redis; an idle non-terminal task — every turn paused in `input_required` — has no owner and is cancelled locally, as the stock handler does. Owner liveness on the cancel path is judged against Redis' own clock (`has_live_owner`), never the replica's wall clock, so a pod whose clock runs ahead cannot declare a live owner expired. A lease record whose interruption the store declines is not an interruption: the task is treated as the idle task it is and cancelled locally rather than routed to a replica that will never acknowledge. A cancel that loses the ownership race answers with the same retryable conflict `message/send` reports, not a generic internal error; so does any other cancel that could not run — a store outage, a routed cancel the owner does not acknowledge or refuses, or one a shutdown cuts short. Active resubscriptions consume the owner's bounded Redis event relay. Only the generation that owns the task publishes to, marks gaps on or closes that relay, each checked in the script that writes it, so a replica that lost the task keeps its events on its local queue and the new owner's resubscribers keep reading; a superseded close still gives the relay its drain window once no live lease remains, and a publish keeps an expiring relay only for a live owner of an unfinished task. A send on a task that has ended is refused without taking a generation. While a cancel takes its generation the relay holds at most 1000 producer events, and a producer emitting more waits for the cancel to commit or abort. If releasing held events after an aborted cancel fails to publish, the rest reach local consumers only and the relay records how many were missed, so a resubscription reading past the gap fails instead of skipping them. Evicting or deleting a task drops its lease, generation and event relay with it. Every Redis command, connect and wait for one of at most `A2A_REDIS_MAX_CONNECTIONS` pooled connections is bounded by `A2A_REDIS_TIMEOUT_SECONDS`, with TCP keepalive and a health check on idle connections; blocking reads wait at most one second at a time, so a Redis that stops answering fails the call as a store outage instead of hanging it. A replica serves at most `A2A_MAX_CONCURRENT_RESUBSCRIPTIONS` resubscriptions at once and refuses more with a retryable conflict; startup refuses a pool smaller than that cap plus two and a Redis timeout of one second or less. A lease renewal Redis cannot complete is retried until the lease would expire; the execution is cancelled only then, or when another owner took the task, and its local consumers get a final `failed` event, so a blocking `message/send` ends instead of waiting on its client; saving that event is fenced like any write, so a replica that lost the task records nothing and the send answers with the error. Shutdown gives served executions and running cancels `A2A_DRAIN_TIMEOUT_SECONDS` to finish, cancels what outlives it and gives that at most as long again to stop, so it ends within twice the budget, and then closes the Redis client it owns; an execution cancelled at its deadline is saved `failed` (interrupted) through the fenced save while this replica still owns it, unless it had already emitted its final event, and its lease is released, so `tasks/get` reads it terminal right after shutdown and a blocking send on it answers with that task; a task another owner took meanwhile is left to it. `tasks/get` reads a task and its owner's liveness in one round trip; one still recorded executing under an expired lease, as after a crash, records the same interruption a peer's `message/send` or `tasks/cancel` does, atomically and once however many readers race; a task whose owner holds or renews its lease is never touched. The chart derives the runtime's `terminationGracePeriodSeconds` from `runtime.shutdown`: uvicorn's graceful shutdown (`uvicornGracefulSeconds`, rendered as `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`, 15 s), the 40 s conversation-save drain, twice `a2aDrainSeconds` (rendered as `A2A_DRAIN_TIMEOUT_SECONDS`, 30 s), the 30 s background memory-write drain and `teardownSeconds` (15 s): 160 s by default. Setting either variable through `runtime.env` fails the render.
 13. Build every included router's routes (`build_included_routes`), which fastapi otherwise builds on the first request that matches
-14. Collect and freeze the heap startup built (`freeze_startup_heap`: `gc.collect()` then `gc.freeze()`). A worker holds about half a million long-lived objects; a full collection that scanned them held the interpreter for 0.3 to 0.5 s, stalling the serving loop whichever thread's allocation triggered it. Later full collections scan only objects made after startup
-15. Once startup completes, a background task redeploys every tenant schema whose registered definition differs from the one `configs/schemas/` ships (`SchemaRegistry.redeploy_drifted_schemas`, see [Schema drift migration](core.md#schema-drift-migration)): one package per drifted tenant, under the deployment lease from the decision through the registration, so runtimes starting together redeploy each tenant once. A run that does not complete — the deployment lease held by a peer for the whole wait, the config server or config store unreachable, a peer's registration racing a redeploy — is logged at WARNING and run again every `SCHEMA_MIGRATION_RETRY_SECONDS` (30 s) until one does; it never fails startup. A change Vespa refuses without a validation override (a field type or indexing change that needs a refeed) is never applied: the schema keeps its live and registered definition and its documents, is logged at ERROR by tenant and schema with Vespa's reason, and is listed with that reason by `GET /admin/schemas/drift`. A tenant marked deleted whose delete has not completed is not redeployed; its drifted schemas are logged and left as they are. A run that completes removes every recorded refusal whose schema has since migrated or been deleted. Shutdown stops it before its next run or tenant and before the drains; a tenant redeploy already running finishes. A pod still running the previous release redeploys its own shipped definition when a request first ensures a schema, so each new pod's startup runs the migration again; a run that finds nothing drifted deploys nothing.
+14. Prepare the shared search backend on a worker thread (`preload_search_backend`: `VespaBackend.prepare_search()`, the search client with its connection pool, the system tenant's profiles and every shipped schema's ranking strategies), so a worker's first search pays only for its own tenant's reads. A store that does not answer is waited out for `STARTUP_CONFIG_WRITE_BUDGET_S` (60 s), retrying every `STARTUP_CONFIG_WRITE_RETRY_INTERVAL_S` with a WARNING per attempt; a backend still not prepared after it, or failing for any other reason, is logged at ERROR and the worker starts, and the first search builds it or raises
+15. Collect and freeze the heap startup built (`freeze_startup_heap`: `gc.collect()` then `gc.freeze()`). A worker holds about half a million long-lived objects; a full collection that scanned them held the interpreter for 0.3 to 0.5 s, stalling the serving loop whichever thread's allocation triggered it. Later full collections scan only objects made after startup
+16. Once startup completes, a background task redeploys every tenant schema whose registered definition differs from the one `configs/schemas/` ships (`SchemaRegistry.redeploy_drifted_schemas`, see [Schema drift migration](core.md#schema-drift-migration)): one package per drifted tenant, under the deployment lease from the decision through the registration, so runtimes starting together redeploy each tenant once. A run that does not complete — the deployment lease held by a peer for the whole wait, the config server or config store unreachable, a peer's registration racing a redeploy — is logged at WARNING and run again every `SCHEMA_MIGRATION_RETRY_SECONDS` (30 s) until one does; it never fails startup. A change Vespa refuses without a validation override (a field type or indexing change that needs a refeed) is never applied: the schema keeps its live and registered definition and its documents, is logged at ERROR by tenant and schema with Vespa's reason, and is listed with that reason by `GET /admin/schemas/drift`. A tenant marked deleted whose delete has not completed is not redeployed; its drifted schemas are logged and left as they are. A run that completes removes every recorded refusal whose schema has since migrated or been deleted. Shutdown stops it before its next run or tenant and before the drains; a tenant redeploy already running finishes. A pod still running the previous release redeploys its own shipped definition when a request first ensures a schema, so each new pod's startup runs the migration again; a run that finds nothing drifted deploys nothing.
 
 Synthetic startup requires non-empty top-level `backend`, `synthetic`, and
 `agents` objects from the active tenant configuration. A single strict parser
@@ -578,7 +591,7 @@ pipeline = VideoIngestionPipeline(
     app_config=None,                        # Optional application config dict
     config_manager=config_manager,          # Required if config/app_config not provided
     schema_loader=schema_loader,            # Optional for backend operations
-    schema_name="video_colpali_mv_frame",   # Processing profile
+    schema_name="video_embeddinggemma2_sv_chunk_30s",   # Processing profile
     debug_mode=True,                        # Enable detailed logging
     event_queue=None,                       # Optional EventQueue for real-time notifications
 )
@@ -746,7 +759,8 @@ manager.list_processors()
 | `ChunkProcessor` | `chunk` | Extract video chunks |
 | `AudioProcessor` | `audio` | Audio processing utilities |
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
-| `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
+| `SingleVectorVideoProcessor` | `single_vector` | Process for single-vector embeddings |
+| `ChunkDescriptionProcessor` | `chunk_description` | One description per video chunk from a vision chat endpoint |
 
 `AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings, in `cogniverse_core.common.models`) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
@@ -776,7 +790,7 @@ search_service = SearchService(
 # Execute search — profile and tenant_id are per-request
 results = search_service.search(
     query="find videos about machine learning",
-    profile="video_colpali_mv_frame",
+    profile="video_embeddinggemma2_sv_chunk_30s",
     tenant_id="acme",
     top_k=10,
     ranking_strategy="hybrid",
@@ -884,7 +898,7 @@ curl -X POST http://localhost:8000/search/ \
   -H "Content-Type: application/json" \
   -d '{
     "query": "machine learning tutorial",
-    "profile": "video_colpali_mv_frame",
+    "profile": "video_embeddinggemma2_sv_chunk_30s",
     "strategy": "hybrid",
     "result_granularity": "source",
     "top_k": 10,
@@ -1015,6 +1029,8 @@ Answers `{tenant_id, backend, default_profiles: {<type>: [<profile>, ...]}, prof
 curl http://localhost:8000/ingestion/status/job-123
 ```
 The job runs in the runtime process that accepted `POST /ingestion/start`; its status record lives in Redis (`IngestionJobStore`, `cogniverse_runtime/ingestion_jobs.py`), written before `/ingestion/start` answers, so every process and replica answers this route for it. The record is `{job_id, status, videos_processed, videos_total, errors}`; `status` moves from `started` to `processing` to a finished value (`completed`, `partial`, `cancelled`, `failed`; `partial` when some videos were not fully indexed and at least one video was indexed in whole or part), after which no write changes it. While the job runs its process renews a 30-second lease every 10 seconds; a job still `started` or `processing` whose lease lapsed reads as `failed`, with `the runtime process running this job stopped before it finished` appended to `errors`. A record expires 24 hours after its last write or lease renewal; 404 for an unknown or expired job. When the job store's Redis cannot be reached, `/ingestion/start` answers 503 without starting the job and this route answers 503, both `ingestion_job_store_unavailable` with `job_id`.
+
+**POST /ingestion/reindex** — Body `{tenant_id, content_type, profile?}`. Queues every stored upload of one content type under the tenant's default profiles for it (or `profile` alone); an upload already run or in flight for a profile is not queued again. 503 without Redis and MinIO.
 
 ### Agents Endpoints
 
@@ -1455,8 +1471,8 @@ Admin events every worker process and replica acts on. Each worker's lifespan su
 **GET /admin/organizations/{org_id}/tenants** - List tenants for an organization
 **POST /admin/tenants** - Create tenant (writes `tenant_metadata`). The `base_schemas` list deploys in one application activation and one convergence wait. Metadata is written after schema registration. A failed convergence or registration preserves pending schema intents for recovery and is not retried as a transport failure. Accepts both simple form (`acme`) and colon form (`acme:production`); simple form is normalized to `acme:acme` before storage. A tenant whose delete did not complete (`tenant_delete_pending`) has that delete finished first, every step of `DELETE /admin/tenants/{tenant_full_id}` run again so every worker releases it and its schemas and record go; then its marker is cleared and the tenant is created. A step of that delete that fails answers 503 `tenant_delete_incomplete` naming the step's `failure`, and the tenant stays marked; a retried create or delete finishes it. The marker a completed delete leaves is cleared without reaching the workers again. 409 when the tenant exists and no delete of it is pending.
 **GET /admin/tenants/{tenant_full_id}** - Get tenant. Path param is canonicalized via `canonical_tenant_id` (see [common.md#canonical_tenant_id](common.md#canonical_tenant_id)), so simple form (`acme`) and colon form (`acme:acme`) resolve identically. A malformed ID answers 400 `invalid_tenant_id`.
-**DELETE /admin/tenants/{tenant_full_id}** - Delete tenant. Path param is canonicalized like GET. Drops registered schemas — including `agent_memories_<tenant>` and `provenance_<tenant>`, which the memory path deploys on first use — and the tenant's own Vespa-side orphans matching its suffix; if the redeploy would still leave a Vespa-only schema with no registry record (a peer tenant's data it cannot confirm is an orphan), it **refuses** with a `BackendDeploymentError` rather than dropping it. Data and schema go first and the tenant record last, so any failed step leaves the record present and the delete retryable; the tenant record has no intermediate `deleting` status. A `tenant_metadata` delete that reports no confirmation re-reads the record and only 502s while it is still present. Creates and deletes of one tenant run one at a time on every process and replica: each holds the tenant's lease in the config store (`_tenant_operation`, service `tenant_operation_lease`, keyed by the canonical tenant id) for its whole run. A delete removes the tenant it found when it arrived: one whose tenant was deleted while it waited for the lease — and maybe created again — answers `deleted` with an empty `deleted_schemas` and `workers_released` and leaves the tenant as it is, so of concurrent deletes exactly one drops the schemas. A lease another create or delete holds for `TENANT_OPERATION_WAIT_S` (600 s) answers 503 `tenant_operation_in_progress`, and a config store that cannot take the lease 503 `tenant_operation_unavailable`, both with nothing changed. Once the schemas are dropped, every config-store row of the tenant is deleted (`_delete_tenant_state`): its own rows in every scope — registry tombstones, backend profiles, pin quotas, signature variants and other overrides — its schema deployment intents, its provenance write lease and the drift migration's recorded refusals of its schemas (`delete_tenant_refusals`); the registry rows and deployment intents are deleted holding the Vespa deployment lease, so no deployer building a package reads a registry row between the deletion of its tombstone and of the registration under it, and a delete that cannot take the lease keeps them like a row that cannot be deleted. Kept are the deletion marker until a create, the tenant's operation lease, through which creates and deletes of it contend, and its revoked harness keys, which are immutable. A row that cannot be deleted is logged at ERROR naming the tenant and the row, and the delete still answers `deleted` but stays pending: its retry, which then answers `deleted` with nothing dropped, or the next create of the tenant deletes the rest; a refusal left behind is also removed by the next migration run. With its rows go its telemetry projects (`_delete_tenant_projects`): every project `TelemetryConfig.is_tenant_project` names its own — `cogniverse-<tenant>` and each `cogniverse-<tenant>-<service>`, from the configured templates — with their spans, through the telemetry provider's `list_projects` / `delete_project`; then the CronWorkflows of its scheduled jobs (`routers.tenant.delete_tenant_cron_workflows`): every CronWorkflow labelled `app=cogniverse,tenant=<sanitized tenant>` whose `tenant-id` run argument is the tenant, so none fires again; and then its Argo Workflows (`routers.tenant.delete_tenant_workflows`): every Workflow whose `tenant-id` argument is the tenant, run on demand or spawned by a schedule — one not yet `Succeeded`, `Failed` or `Error` is first stopped as `POST .../optimize/runs/{name}/cancel` does, which runs its exit handler (a teacher run's restore), and every one is deleted once finished; a stopped one still running `WORKFLOW_STOP_WAIT_S` (120 s) after its stop is not deleted, and the delete stays pending for its retry. Schedules go before Workflows are listed, so a run a schedule spawns while the delete reaches it is stopped too. Another tenant's schedules and runs are never touched, even when they share the tenant's sanitized label. A deployment with telemetry disabled or without Argo (`WORKFLOW_API_URL` unset) has none to delete and completes without them. A Phoenix or Argo that cannot be listed, or a project, CronWorkflow or Workflow it refuses to delete or stop, is logged at ERROR naming the tenant, what was not removed and why (`Cannot list the telemetry projects of deleted tenant <id>`, `Cannot delete telemetry project <name> of deleted tenant <id>`, `Cannot list the CronWorkflows of deleted tenant <id>`, `Cannot delete CronWorkflow <name> of deleted tenant <id>`, `Cannot list the workflows of deleted tenant <id>`, `Cannot stop workflow <name> of deleted tenant <id>`, `Cannot delete workflow <name> of deleted tenant <id>`), and the delete stays pending like a row that could not be deleted; a Workflow Argo would not stop is not deleted until the retry stops it. Then its queued annotation requests go (`_delete_tenant_annotations` → `AnnotationQueue.delete_tenant`), whatever their status, and the queue marks the tenant deleted in the same script that removes the first of them, so from then on its enqueues answer 410 until a create clears the mark; a queue whose Redis does not answer is logged at ERROR (`Cannot remove the queued annotation requests of deleted tenant <id>`) and the delete stays pending, and a tenant id with only queued requests is deleted, not answered 404. Then its ingestion state goes from Redis (`_delete_tenant_ingest_state` → `ingestion_worker.idempotency.delete_tenant_state`): the tenant is marked deleted there first, then its done, in-flight and submitted idempotency records, the status streams and terminal records of its ingests and its active counter are removed, so the same file uploaded by the tenant created again is ingested afresh rather than answered `existing: true` from the deleted tenant's run; from the mark on, the tenant's uploads answer 410 `tenant_deleted` and a worker running or finishing one of its runs writes none of its state, its status events included. A Redis that does not answer is logged at ERROR (`Cannot remove the ingest state of deleted tenant <id>`) and the delete stays pending. Last go its ingest objects (`_delete_tenant_objects` → `ingestion_worker.minio_client.delete_tenant_objects`): every object under `<tenant>/` in the ingest bucket (`MINIO_DEFAULT_BUCKET`) — its uploads and keyframes; the trailing slash keeps a tenant whose id begins with this one's apart. A tenant id with no record or schemas but with objects in the bucket is deleted, not answered 404. A deployment with no object store (`SystemConfig.minio_endpoint` empty) has none to delete. An object store that cannot be reached (5 s connect, 30 s read, two attempts) or an object it refuses to delete is logged at ERROR (`Cannot remove the ingest objects of deleted tenant <id>`, `Cannot delete <n> ingest object(s), the first <key>, of deleted tenant <id>`) and the delete stays pending the same way. Before anything is dropped the tenant is marked deleted in the config store (`mark_tenant_deleted`, see [common.md](common.md)), so from then on every runtime process refuses its schema deploys and memory writes; then a `tenant_deleted` cluster event makes every worker process and replica release the tenant (`release_deleted_tenant`): its existence-cache entry, its cached per-tenant state — gateway agent, generic A2A agents, orchestrator agent, search agents, content-rail chains, `GraphManager`, `ArtifactManager` — in every registered `TenantLRUCache` via `evict_tenant_from_registered_caches` (see [Foundation Module](./foundation.md#tenant-scoped-caching)), its warm `Mem0MemoryManager` and its queued background memory writes. The delete waits for every worker's acknowledgement before the schemas go and answers with `workers_released`. It then cancels the tenant's running and queued tasks wherever they run (`TaskEventStore.cancel_tenant`, see [events.md](events.md), with the reason `tenant <id> was deleted`): a workflow stops at its next phase, an ingestion run before its next video, and a queued ingestion job settles `cancelled` without running. A task event store that does not answer is logged at ERROR naming the tenant and the delete stays pending, so its retry or the next create of the tenant cancels them. A marker the store cannot write answers 503 `tenant_delete_marker_unavailable` with nothing changed; a worker that does not confirm within `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the event, answers 503 `tenant_delete_incomplete` with the tenant marked and nothing dropped, and a retry completes the delete. The delete is recorded pending with its marker and complete once every step has run (`complete_tenant_delete`); the marker stays until `POST /admin/tenants` creates the tenant again, which first finishes a delete still pending and then clears the annotation queue's deletion mark, then the ingestion state's, before the config store's marker (`_free_deleted_tenant_id`); a store that does not answer then fails the create with 503 `annotation_queue_unavailable` or `ingest_state_unavailable` and nothing created, the tenant still marked deleted. A delete that found nothing clears the marks the same way, answering the same 503s.
-**POST /admin/graph/merge-article-nodes?dry_run={true|false}&tenant_id=...&exclude=...** - Merge KG nodes whose id is `the_<id>`, `a_<id>` or `an_<id>` into the same tenant's `<id>` node (`cogniverse_agents.graph.article_node_migration`). `dry_run=true` (default) reports per tenant; no `tenant_id` runs every tenant with a deployed graph; `exclude` (repeatable or comma-separated article ids such as `the_who`) is never merged and is reported as `excluded`, 400 when an entry is not an article node id; 404 when the tenant has none. A graph read Vespa answers degraded (`root.errors`, or a hit without `doc_id`, as a node or edge deleted between match and summary fill comes back) raises `VespaSearchDegraded` before any write.
+**DELETE /admin/tenants/{tenant_full_id}** - Delete tenant. Path param is canonicalized like GET. Drops registered schemas — including `agent_memories_<tenant>` and `provenance_<tenant>`, which the memory path deploys on first use — and the tenant's own Vespa-side orphans matching its suffix; if the redeploy would still leave a Vespa-only schema with no registry record (a peer tenant's data it cannot confirm is an orphan), it **refuses** with a `BackendDeploymentError` rather than dropping it. Data and schema go first and the tenant record last, so any failed step leaves the record present and the delete retryable; the tenant record has no intermediate `deleting` status. A `tenant_metadata` delete that reports no confirmation re-reads the record and only 502s while it is still present. Creates and deletes of one tenant run one at a time on every process and replica: each holds the tenant's lease in the config store (`_tenant_operation`, service `tenant_operation_lease`, keyed by the canonical tenant id) for its whole run. A delete removes the tenant it found when it arrived: one whose tenant was deleted while it waited for the lease — and maybe created again — answers `deleted` with an empty `deleted_schemas` and `workers_released` and leaves the tenant as it is, so of concurrent deletes exactly one drops the schemas. A lease another create or delete holds for `TENANT_OPERATION_WAIT_S` (600 s) answers 503 `tenant_operation_in_progress`, and a config store that cannot take the lease 503 `tenant_operation_unavailable`, both with nothing changed. Once the schemas are dropped, every config-store row of the tenant is deleted (`_delete_tenant_state`): its own rows in every scope — registry tombstones, backend profiles, pin quotas, signature variants and other overrides — its schema deployment intents, its provenance write lease and the drift migration's recorded refusals of its schemas (`delete_tenant_refusals`); the registry rows and deployment intents are deleted holding the Vespa deployment lease, so no deployer building a package reads a registry row between the deletion of its tombstone and of the registration under it, and a delete that cannot take the lease keeps them like a row that cannot be deleted. Kept are the deletion marker and the tenant's operation lease, through which creates and deletes of it contend, both until a create or the daily cleanup, and its revoked harness keys, which are immutable. A row that cannot be deleted is logged at ERROR naming the tenant and the row, and the delete still answers `deleted` but stays pending: its retry, which then answers `deleted` with nothing dropped, or the next create of the tenant deletes the rest; a refusal left behind is also removed by the next migration run. With its rows go its telemetry projects (`_delete_tenant_projects`): every project `TelemetryConfig.is_tenant_project` names its own — `cogniverse-<tenant>` and each `cogniverse-<tenant>-<service>`, from the configured templates — with their spans, through the telemetry provider's `list_projects` / `delete_project`; then the CronWorkflows of its scheduled jobs (`routers.tenant.delete_tenant_cron_workflows`): every CronWorkflow labelled `app=cogniverse,tenant=<sanitized tenant>` whose `tenant-id` run argument is the tenant, so none fires again; and then its Argo Workflows (`routers.tenant.delete_tenant_workflows`): every Workflow whose `tenant-id` argument is the tenant, run on demand or spawned by a schedule — one not yet `Succeeded`, `Failed` or `Error` is first stopped as `POST .../optimize/runs/{name}/cancel` does, which runs its exit handler (a teacher run's restore), and every one is deleted once finished; a stopped one still running `WORKFLOW_STOP_WAIT_S` (120 s) after its stop is not deleted, and the delete stays pending for its retry. Schedules go before Workflows are listed, so a run a schedule spawns while the delete reaches it is stopped too. Another tenant's schedules and runs are never touched, even when they share the tenant's sanitized label. A deployment with telemetry disabled or without Argo (`WORKFLOW_API_URL` unset) has none to delete and completes without them. A Phoenix or Argo that cannot be listed, or a project, CronWorkflow or Workflow it refuses to delete or stop, is logged at ERROR naming the tenant, what was not removed and why (`Cannot list the telemetry projects of deleted tenant <id>`, `Cannot delete telemetry project <name> of deleted tenant <id>`, `Cannot list the CronWorkflows of deleted tenant <id>`, `Cannot delete CronWorkflow <name> of deleted tenant <id>`, `Cannot list the workflows of deleted tenant <id>`, `Cannot stop workflow <name> of deleted tenant <id>`, `Cannot delete workflow <name> of deleted tenant <id>`), and the delete stays pending like a row that could not be deleted; a Workflow Argo would not stop is not deleted until the retry stops it. Then its queued annotation requests go (`_delete_tenant_annotations` → `AnnotationQueue.delete_tenant`), whatever their status, and the queue marks the tenant deleted in the same script that removes the first of them, so from then on its enqueues answer 410 until a create clears the mark; a queue whose Redis does not answer is logged at ERROR (`Cannot remove the queued annotation requests of deleted tenant <id>`) and the delete stays pending, and a tenant id with only queued requests is deleted, not answered 404. Then its ingestion state goes from Redis (`_delete_tenant_ingest_state` → `ingestion_worker.idempotency.delete_tenant_state`): the tenant is marked deleted there first, then its done, in-flight and submitted idempotency records, the status streams and terminal records of its ingests and its active counter are removed, so the same file uploaded by the tenant created again is ingested afresh rather than answered `existing: true` from the deleted tenant's run; from the mark on, the tenant's uploads answer 410 `tenant_deleted` and a worker running or finishing one of its runs writes none of its state, its status events included. A Redis that does not answer is logged at ERROR (`Cannot remove the ingest state of deleted tenant <id>`) and the delete stays pending. Last go its ingest objects (`_delete_tenant_objects` → `ingestion_worker.minio_client.delete_tenant_objects`): every object under `<tenant>/` in the ingest bucket (`MINIO_DEFAULT_BUCKET`) — its uploads and keyframes; the trailing slash keeps a tenant whose id begins with this one's apart. A tenant id with no record or schemas but with objects in the bucket is deleted, not answered 404. A deployment with no object store (`SystemConfig.minio_endpoint` empty) has none to delete. An object store that cannot be reached (5 s connect, 30 s read, two attempts) or an object it refuses to delete is logged at ERROR (`Cannot remove the ingest objects of deleted tenant <id>`, `Cannot delete <n> ingest object(s), the first <key>, of deleted tenant <id>`) and the delete stays pending the same way. Before anything is dropped the tenant is marked deleted in the config store (`mark_tenant_deleted`, see [common.md](common.md)), so from then on every runtime process refuses its schema deploys and memory writes; then a `tenant_deleted` cluster event makes every worker process and replica release the tenant (`release_deleted_tenant`): its existence-cache entry, its cached per-tenant state — gateway agent, generic A2A agents, orchestrator agent, search agents, content-rail chains, `GraphManager`, `ArtifactManager` — in every registered `TenantLRUCache` via `evict_tenant_from_registered_caches` (see [Foundation Module](./foundation.md#tenant-scoped-caching)), its warm `Mem0MemoryManager` and its queued background memory writes. The delete waits for every worker's acknowledgement before the schemas go and answers with `workers_released`. It then cancels the tenant's running and queued tasks wherever they run (`TaskEventStore.cancel_tenant`, see [events.md](events.md), with the reason `tenant <id> was deleted`): a workflow stops at its next phase, an ingestion run before its next video, and a queued ingestion job settles `cancelled` without running. A task event store that does not answer is logged at ERROR naming the tenant and the delete stays pending, so its retry or the next create of the tenant cancels them. A marker the store cannot write answers 503 `tenant_delete_marker_unavailable` with nothing changed; a worker that does not confirm within `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the event, answers 503 `tenant_delete_incomplete` with the tenant marked and nothing dropped, and a retry completes the delete. The delete is recorded pending with its marker and complete once every step has run (`complete_tenant_delete`); the marker stays until the daily cleanup forgets the tenant (`forget_deleted_tenants`: marks and lease, `DELETED_TENANT_RETENTION_DAYS` after the last create or delete of it, 7 by default) or `POST /admin/tenants` creates the tenant again, which first finishes a delete still pending and then clears the annotation queue's deletion mark, then the ingestion state's, before the config store's marker (`_free_deleted_tenant_id`); a store that does not answer then fails the create with 503 `annotation_queue_unavailable` or `ingest_state_unavailable` and nothing created, the tenant still marked deleted. A delete that found nothing clears the marks the same way, answering the same 503s.
+**POST /admin/graph/merge-article-nodes?dry_run={true|false}&tenant_id=...&exclude=...** - Merge KG nodes whose id is `the_<id>`, `a_<id>` or `an_<id>` into the same tenant's `<id>` node (`cogniverse_agents.graph.article_node_migration`). `dry_run=true` (default) reports per tenant; no `tenant_id` runs every tenant with a deployed graph; `exclude` (repeatable or comma-separated article ids such as `the_who`) is never merged and is reported as `excluded`, 400 when an entry is not an article node id; 404 when the tenant has none. A graph read Vespa answers degraded (`root.errors`, degraded coverage, or a hit without `doc_id`, as a node or edge deleted between match and summary fill comes back) raises `VespaSearchDegraded` before any write.
 
 **POST /admin/reconcile-orphans?dry_run={true|false}&remove_tenant_orphans={true|false}** - Report two orphan classes and optionally drop each.
 
@@ -1471,6 +1487,10 @@ The registry-orphan half: A schema whose activation is in flight in another proc
 **POST /admin/messaging/invite** — Generate an invite token for messaging-gateway registration. Body: `{"tenant_id": str, "expires_in_hours": int = 24}`. Response: `{token, tenant_id}`; the token is what a user sends to the gateway bot (e.g. `/start <token>`) to link an account to the tenant.
 
 **POST /admin/messaging/send** — Enqueue a message for delivery to a tenant's linked messaging chats. Body: `{"tenant_id": str, "message": str}`. Resolves the tenant's linked telegram chats from the SYSTEM mem0 mapping and enqueues one `OutboundMessage` per chat; response `{"enqueued": N}` (0 when the tenant has no linked chats). A backend outage while resolving surfaces as 503.
+
+**POST /admin/messaging/register** — Body `{platform, external_user_id, token}`. Claims the invite token for that user, stores the user to tenant mapping and consumes the token; response `{tenant_id}`. 404 for an invalid, expired or used token, 503 when the config store or Mem0 is out.
+
+**GET /admin/messaging/resolve?platform=&external_user_id=** — `{tenant_id}`, `null` for an unregistered user; 503 when the mapping store does not answer.
 
 **GET /admin/messaging/outbound/drain** — Return and clear the pending outbound messages for the gateway to deliver (it polls this). Response `{"messages": [{tenant_id, chat_id, text, platform, created_at}, ...]}`.
 
@@ -1530,7 +1550,7 @@ Response: `{memory_id, new_score: float, endorsements: int}`. The target is reso
 Body: `{"actor_role": "tenant_admin"|"org_admin", "actor_id": str}`. Sensitivity-gated: `tenant_private` kinds always refused; other kinds require `Pinnable` role authority. 403 on `FederationDeniedError`.
 Response: `{source_tenant_id, source_memory_id, promoted_memory_id, org_trunk_tenant_id}`.
 
-**POST /admin/tenants/{tenant_id}/memories/{memory_id}/restore** — Clear the `metadata.archived=true` flag set by the soft-delete sweep. Returns 404 once 2*TTL hard-delete has run.
+**POST /admin/tenants/{tenant_id}/memories/{memory_id}/restore** — Clear the `metadata.archived=true` flag set by the soft-delete sweep. Returns 404 once 2*TTL hard-delete has run, and 502 `memory_restore_failed` when the store cannot be read or written; the memory then stays archived.
 
 **Tenant self-service memory management** (`libs/runtime/cogniverse_runtime/routers/tenant.py`, mounted at `/admin/tenant` — see [Router Architecture](#router-architecture)). The `tenant_id` path param on the memory routes is canonicalized at route entry, so simple and colon forms address the same mem0 partition.
 
@@ -1566,6 +1586,14 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 
 **POST /admin/tenant/{tenant_id}/optimize** — `{mode, lookback_hours, optimizers, options}` submits a one-off Workflow running `optimization_cli --mode <mode>` for the tenant. `lookback_hours` (above 0, at most 8760, default 48) is the run's `lookback-hours`. `optimizers` is required for `synthetic`, whose generated examples are submitted for review (at or above the auto-approval threshold they are approved at once), and becomes its `agents` argument; it is refused for every other mode. `options` are the run options of the `synthetic` (`SyntheticRunOptions`: `count`, `vespa_sample_size`, `strategy`, `max_profiles`, `human_review`) and the `routing`, `workflow` and `unified` modes (`ModuleRunOptions`: `max_iterations`, `use_synthetic_data`, `dataset_name`, a dataset named `<name>-<tenant>`), and the `router-adapter` mode (`RouterAdapterRunOptions`: `question`, `min_router_examples`, `router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`, `head_learning_rate`, `lora_r`, `lora_alpha`, `lora_dropout`, `seed`), all in `cogniverse_runtime.optimization_options`; validated there (422 naming the field), passed to the run as its `options` argument (the CLI's `--options`) and refused for every other mode (400). `routing` runs `gateway-thresholds`, `entity-extraction` and `profile` in one pod; `unified` runs those, then `workflow`. 400 for an unknown mode or optimizer.
 
+**PUT / GET / DELETE /admin/tenant/{tenant_id}/instructions** — The tenant's agent instructions, body `{text}`; GET answers `{text, updated_at}` or 404.
+
+**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor` and stores the job only once it is accepted.
+
+**POST /admin/tenant/{tenant_id}/optimize/runs/{workflow_name}/cancel** and **/retry** — Argo `stop` (the exit handler restores what a teacher run stopped) or `retry` of the failed nodes; both answer the run's status.
+
+**POST /admin/tenant/{tenant_id}/profile-selection/train** (`{lookback_days}`, 1-90, default 30), **GET .../profile-selection/model** and **POST .../profile-selection/predict** (`{query}`) — Train the XGBoost profile recommender on the tenant's search and evaluation spans, report whether one is stored, and predict `{profile, confidence, features}`. Too few samples is 422; predict without a model is 404.
+
 **GET /admin/tenant/{tenant_id}/optimize/runs** — List the tenant's optimization Workflows from Argo, newest first. Query param `limit` (1–100, default 20) caps the response. Response: `{runs: [{workflow_name, mode, trigger, phase, started_at, finished_at}, ...]}`. `phase` is Argo's, except `Cancelled` for a finished run that was shut down (`spec.shutdown` set), which Argo itself ends `Succeeded` or `Failed`; `GET .../optimize/runs/{workflow_name}` reports the same phase, with `steps` (each pod step's phase; a step Argo omitted reads `Skipped`) and `step_outcomes` (per pod step, the results in the outcome document its optimizer wrote: `[{name, status, reason, decision, served_score, skip_above_score, baseline_score, current_score, candidate_score, rollback_version, error}]`, `name` being the optimizer, agent or module step inside a document that carries several). A step that succeeded without compiling because its served score was already at the tenant's ceiling reads `status: "skipped"`, `reason: "served_score_at_ceiling"`; the web client's Optimization runs view shows it in the step's Outcome column. A step that wrote no document, or one that is not JSON, has no entry.
 
 Two label selectors feed it, because Argo does not copy a CronWorkflow's labels onto the Workflows it spawns: on-demand runs from `POST /admin/tenant/{tenant_id}/optimize` carry `cogniverse.ai/tenant`, and scheduled runs are found by the `workflows.argoproj.io/cron-workflow` label the controller stamps. Both lists are then narrowed to Workflows whose raw `tenant-id` argument is this tenant and whose spec references the optimization `WorkflowTemplate` — scheduled tenant *jobs* carry a `tenant-id` argument too, so the tenant tag alone cannot tell them apart.
@@ -1588,7 +1616,7 @@ Generated examples the confidence extractor did not auto-approve wait in the ten
 
 **GET /admin/tenant/{tenant_id}/approvals** — The items awaiting review (`pending_review` or `regenerated`). Response: `{items: [{item_id, batch_id, status, confidence, data, metadata, created_at, schema_name, correction_template, corrections_required, reasoning}, ...]}`. `schema_name` and `correction_template` (the correctable fields with their current values) are `null` for data no synthetic example schema describes; such an item can be approved or rejected but not corrected. A store read failure answers **502** `approval_store_unavailable`; a store the system config cannot build answers **503** with the same code.
 
-**POST /admin/tenant/{tenant_id}/approvals/{batch_id}/{item_id}** — Body `{approved, reviewer, feedback?, corrections?}`. Response: `{status, item}`.
+**POST /admin/tenant/{tenant_id}/approvals/{batch_id}/{item_id}** — Body `{approved, reviewer, feedback?, corrections?}`. Response: `{status, item}`. The request reads the tenant's batches once; a regeneration also reads the replacement events.
 
 - An approval appends the item to the tenant's approved training dataset and answers `approved`.
 - A rejection of an item of a synthetic example schema regenerates it with the tenant's primary LM, which needs `feedback` (**400** otherwise), and answers `regenerated` with the replacement awaiting review; any other item answers `rejected`, with or without feedback. No LM for the tenant answers **503** `regeneration_unavailable`.
@@ -1714,7 +1742,7 @@ Per-tenant wiki knowledge pages (`libs/runtime/cogniverse_runtime/routers/wiki.p
 **GET /wiki/lint?tenant_id=...** — Return orphan, stale, empty, and malformed
 page lists plus `total_pages` and `issues_found`.
 
-**DELETE /wiki/topic/{slug}?tenant_id=...** — Delete a topic page by slug.
+**DELETE /wiki/topic/{slug}?tenant_id=...** — Delete a topic page by slug and rebuild the index. 500 `wiki_delete_failed` when the delete fails or Vespa lists the remaining pages from part of its documents; a repeat finishes.
 
 ### Graph Endpoints
 
@@ -2017,10 +2045,13 @@ Processing profiles are defined in the backend configuration:
 
 ```yaml
 backend:
-  default_profile: video_colpali_mv_frame
+  default_profiles:
+    video:
+      profile: video_embeddinggemma2_sv_chunk_30s
   profiles:
-    video_colpali_mv_frame:
-      type: multi_vector
+    video_colpali_smol500_mv_frame:
+      type: video
+      embedding_type: multi_vector
       embedding_model: TomoroAI/tomoro-colqwen3-embed-4b
       strategies:
         segmentation:
@@ -2032,17 +2063,18 @@ backend:
         transcription:
           class: AudioTranscriptionStrategy
           params:
-            model: whisper-large-v3
+            model: openai/whisper-large-v3-turbo
         description:
-          class: NoDescriptionStrategy
-          params: {}
+          class: VLMDescriptionStrategy
+          params:
+            vlm_endpoint: ""
         embedding:
           class: MultiVectorEmbeddingStrategy
-          params:
-            model_name: TomoroAI/tomoro-colqwen3-embed-4b
+          params: {}
 
     video_embeddinggemma2_sv_chunk_6s:
-      type: single_vector
+      type: video
+      embedding_type: single_vector
       embedding_model: google/embeddinggemma-2
       strategies:
         segmentation:
@@ -2060,8 +2092,7 @@ backend:
           params: {}
         embedding:
           class: SingleVectorEmbeddingStrategy
-          params:
-            model_name: google/embeddinggemma-2
+          params: {}
 ```
 
 ### Agent Configuration
@@ -2407,7 +2438,7 @@ POST /admin/tenants
 {
     "tenant_id": "acme:production",
     "created_by": "admin",
-    "base_schemas": ["video_colpali_mv_frame"]
+    "base_schemas": ["video_embeddinggemma2_sv_chunk_30s"]
 }
 
 # List tenants for organization
@@ -2424,7 +2455,8 @@ DELETE /admin/tenants/acme:production
 | `validate_org_id(org_id)` | Validate org ID format (alphanumeric + underscore) |
 | `validate_tenant_name(tenant_name)` | Validate tenant name format |
 | `get_backend()` | Resolve the metadata backend through `BackendRegistry.get_metadata_backend` (per call) |
-| `metadata_backend()` | Context manager: resolve + hold the backend for one operation |
+| `metadata_backend()` | Context manager: resolve + hold the backend for one operation; blocking, for code on a worker thread |
+| `metadata_backend_off_loop()` | The same as an async context manager for handlers: resolving and releasing run on a worker thread, and a cancelled caller gives its checkout back |
 | `assert_tenant_exists(tenant_id)` | 404 for an unregistered tenant, 503 when the registry read fails; positive results cached 30 s |
 | `invalidate_tenant_exists(tenant_id)` | Drop a deleted tenant from the existence cache |
 | `set_schema_loader(schema_loader)` | Inject SchemaLoader during app startup |
@@ -2435,7 +2467,8 @@ it hands out and closes the instance on eviction, on an overwriting `set` and
 on `clear_instances()`. tenant_manager therefore keeps no handle: `get_backend()`
 resolves through the registry on every call — a warm resolve is a SystemConfig
 read plus a lookup in the registry's LRU, measured at ~415us median — and each
-operation runs inside `metadata_backend()`, which holds a checkout so eviction
+operation runs inside `metadata_backend()`, or `metadata_backend_off_loop()` on
+the event loop, which holds a checkout so eviction
 cannot close the instance mid-operation. The checkout also covers the multi-step
 tenant create, whose rollback path uses the same backend. A backend injected
 with `set_backend()` is returned as-is: the registry does not hold it, so
@@ -2487,14 +2520,18 @@ from pydantic import BaseModel
 class ProfileCreateRequest(BaseModel):
     profile_name: str          # Unique identifier
     tenant_id: str              # Required: tenant identifier for isolation
-    type: str = "video"        # video, image, audio, document, code
+    type: str = "video"        # video, image, audio, document, code, wiki
     description: str = ""
     schema_name: str           # Base schema (must have template)
     embedding_model: str       # e.g., "TomoroAI/tomoro-colqwen3-embed-4b"
     pipeline_config: Dict      # keyframe extraction, transcription, etc.
     strategies: Dict           # segmentation, embedding strategies
-    embedding_type: str        # frame_based, video_chunks, direct_video_segment, single_vector
+    embedding_type: str        # multi_vector or single_vector
     schema_config: Dict        # dimensions, model_name, patches
+    model_specific: Optional[Dict] = None
+    model_loader: str = ""      # required for embedded types
+    process_type: Optional[str] = None
+    extra_config: Dict = {}     # further profile keys (default_ranking, inference_services, ...)
     deploy_schema: bool = False  # Deploy to Vespa immediately
 
 class ProfileDetail(BaseModel):
@@ -2509,6 +2546,9 @@ class ProfileDetail(BaseModel):
     embedding_type: str
     schema_config: Dict[str, Any]
     model_specific: Optional[Dict[str, Any]] = None
+    model_loader: str
+    process_type: Optional[str]
+    extra_config: Dict[str, Any]
     schema_deployed: bool
     tenant_schema_name: Optional[str]
     created_at: str
@@ -2593,7 +2633,7 @@ generator = EmbeddingGeneratorFactory.create(
 # Via convenience function
 generator = create_embedding_generator(
     config=config,
-    schema_name="video_colpali_mv_frame",
+    schema_name="video_embeddinggemma2_sv_chunk_30s",
     tenant_id="acme",
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -2672,10 +2712,10 @@ All factory methods require explicit dependency injection:
 | Value | Effect |
 |---|---|
 | `REQUIRED` | Refuse to start (`SandboxGatewayUnavailableError`). Use for production compliance. |
-| `OPTIONAL` | Log a warning and continue without sandbox enforcement. Default for dev. |
+| `OPTIONAL` | Log a warning and continue without sandbox enforcement. |
 | `DISABLED` | Skip entirely; `SandboxManager.available` is permanently False. |
 
-Resolution order: `COGNIVERSE_SANDBOX_POLICY` env var → `config["sandbox"]["policy"]` → default `optional`.
+Resolution order: `COGNIVERSE_SANDBOX_POLICY` env var → `config["sandbox"]["policy"]` → `optional` when `config["sandbox"]["enabled"]`, `COGNIVERSE_SANDBOX_ENABLED` or `OPENSHELL_GATEWAY_ENDPOINT` is set, else `disabled`.
 
 ### Multi-agent policy wiring
 
@@ -2748,7 +2788,8 @@ interpreter or repository checkout. Validation resolves symlinks and checks both
 roots before any cleanup. Omitted required Python arguments raise `TypeError`.
 The CLI resolves cleanup environment values once: `LOG_RETENTION_DAYS` (7),
 `MEMORY_RETENTION_DAYS` (30), `TEMP_RETENTION_DAYS` (1),
-`COGNIVERSE_SCHEMAS_DIR` (`configs/schemas`), and `CONFIG_KEEP_VERSIONS` (10).
+`COGNIVERSE_SCHEMAS_DIR` (`configs/schemas`), `CONFIG_KEEP_VERSIONS` (10), and
+`DELETED_TENANT_RETENTION_DAYS` (7).
 `--log-retention-days` and `--memory-retention-days` override their environment
 values. `run_cleanup` receives the roots, all three retention ages, schema path,
 and config version count explicitly; its file reports include the resolved root,

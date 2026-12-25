@@ -162,6 +162,31 @@ def _workflow_logs(name: str) -> str:
     return read.stdout or read.stderr or ""
 
 
+def _step_images(name: str) -> dict[str, str]:
+    """Image of each step pod's main container, keyed by the step's own name."""
+    read = _require_kubectl(
+        _kubectl(
+            "get",
+            "pods",
+            "-n",
+            NAMESPACE,
+            "-l",
+            f"workflows.argoproj.io/workflow={name}",
+            "-o",
+            "json",
+        ),
+        f"reading the step pods of workflow {name}",
+    )
+    return {
+        pod["metadata"]["annotations"]["workflows.argoproj.io/node-name"].rsplit(
+            ".", 1
+        )[-1]: container["image"]
+        for pod in json.loads(read.stdout)["items"]
+        for container in pod["spec"]["containers"]
+        if container["name"] == "main"
+    }
+
+
 def _step_phases(status: dict, declared_steps: list[str]) -> dict[str, str]:
     """Phase of each declared pipeline step, keyed by the step's own name."""
     phases: dict[str, str] = {}
@@ -197,15 +222,10 @@ def provisioned_tenant():
     submitted = dict(spec)
     submitted["arguments"] = {
         "parameters": [
-            {
-                "name": name,
-                "value": {
-                    "tenant-id": tenant,
-                    "tenant-name": tenant,
-                    "runtime-image": _deployed_runtime_image(),
-                }.get(name, value),
-            }
-            for name, value in parameters.items()
+            {"name": declared["name"], "value": tenant}
+            if declared["name"] in {"tenant-id", "tenant-name"}
+            else declared
+            for declared in spec["arguments"]["parameters"]
         ]
     }
     manifest = {
@@ -248,6 +268,7 @@ def provisioned_tenant():
             "workflow": workflow_name,
             "status": status,
             "logs": _workflow_logs(workflow_name),
+            "step_images": _step_images(workflow_name),
             "tenant": tenant,
             "canonical": canonical,
             "namespace": tenant_namespace,
@@ -318,6 +339,31 @@ def test_the_provisioning_workflow_completes_every_declared_step(provisioned_ten
         f"{provisioned_tenant['logs'][-6000:]}"
     )
     assert phases == {step: "Succeeded" for step in declared}, phases
+
+
+def test_the_steps_run_in_the_deployed_runtimes_image(provisioned_tenant):
+    """The image parameter reads the ConfigMap the chart writes, so every step
+    asking for the runtime image runs the code the cluster serves."""
+    spec = provisioned_tenant["spec"]
+    pipeline = next(t for t in spec["templates"] if t["name"] == spec["entrypoint"])
+    image_by_template = {
+        template["name"]: template["container"]["image"]
+        for template in spec["templates"]
+        if "container" in template
+    }
+    runtime_steps = [
+        step["name"]
+        for group in pipeline["steps"]
+        for step in group
+        if image_by_template.get(step["template"])
+        == "{{workflow.parameters.runtime-image}}"
+    ]
+    images = provisioned_tenant["step_images"]
+
+    assert "deploy-schemas" in runtime_steps
+    assert {step: images.get(step) for step in runtime_steps} == dict.fromkeys(
+        runtime_steps, _deployed_runtime_image()
+    )
 
 
 def test_the_schema_step_deploys_each_profiles_tenant_schema(provisioned_tenant):

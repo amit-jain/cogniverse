@@ -28,6 +28,8 @@ direct external dependencies (`pyvespa`, `numpy`, `pydantic`, and `requests`).
 | `backend.py` | Registry-facing `VespaBackend` for ingestion, search, schema operations, raw document operations, and lifecycle management |
 | `ingestion_client.py` | `VespaPyClient` document mapping plus synchronous and asynchronous pyvespa feeds |
 | `search_backend.py` | Profile-aware queries, result conversion, connection pooling, metrics, health checks, and embedding export |
+| `query_inputs.py` | Which encoder fills each query tensor of a rank profile |
+| `search_timeout.py` | `SearchTimedOut`: a query that ran out of its time budget |
 | `vespa_schema_manager.py` | Application-package deployment and tenant schema creation, discovery, and deletion |
 | `json_schema_parser.py` and `metadata_schemas.py` | Conversion of repository JSON schemas to pyvespa objects and assembly of the four management schemas |
 | `ranking_strategy_extractor.py` and `strategy_aware_processor.py` | Ranking-profile inspection and selection of the embedding fields required during ingestion and search |
@@ -182,7 +184,9 @@ results = backend.search(
 
 The result is a list of `cogniverse_sdk.document.SearchResult` values in Vespa
 ranking order. Missing or malformed hits, root-level Vespa errors, and
-degraded coverage raise; they are not converted into an empty result set.
+degraded coverage raise; they are not converted into an empty result set. A query that
+runs out of its time budget raises `SearchTimedOut`, which is neither retried
+nor counted against the endpoint.
 
 Tenant profile definitions override same-named global profiles. The search
 request uses one immutable profile snapshot, so a concurrent profile update

@@ -196,7 +196,7 @@ nav:
     - Ensemble Composition: architecture/ensemble-composition.md
     - Intelligent Query Routing: architecture/intelligent-query-routing.md
     - Evaluation & Optimization Loop: architecture/evaluation-optimization-loop.md
-    - Frame Boundary Algorithm: processing/frame_boundary_algorithm.md
+    - Keyframe Extraction: processing/frame_boundary_algorithm.md
 
   - System Components:
     - Configuration System: CONFIGURATION_SYSTEM.md

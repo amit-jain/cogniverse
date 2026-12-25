@@ -11,7 +11,7 @@ The configuration system provides centralized management for all system configur
 - **Multi-tenant isolation**: Complete configuration separation per tenant
 - **Versioning**: Full history tracking with rollback capability
 - **Pluggable backends**: VespaConfigStore (default), or custom implementations via ConfigStore interface
-- **Hot reload**: Configuration changes apply immediately without restart
+- **Hot reload**: Configuration changes apply without restart (a process serves another process's system-config write within 60s)
 - **Type-safe schemas**: Strongly typed configuration dataclasses
 - **DSPy integration**: Dynamic optimizer and module configuration
 
@@ -58,7 +58,7 @@ Global, deployment-wide infrastructure settings shared across all agents (`Syste
 - Backend connection settings (`search_backend`, `backend_url`, `backend_port`, `application_name`)
 - Telemetry endpoints (`telemetry_url`, `telemetry_collector_endpoint`)
 - Agent service URLs and registry (`agents` dict, `agent_registry_url`, `summarizer_agent_url`, `ingestion_api_url`)
-- Inference service URLs (`inference_service_urls`, `colpali_inference_url`)
+- Inference service URLs (`inference_service_urls`, `colpali_inference_url`) and the text embedding model (`embedding_model`)
 - Iterative-retrieval budgets (`iter_retrieval_max_iter`, `iter_retrieval_token_budget`, `iter_retrieval_wall_clock_ms`)
 - Cross-pod messaging, finetuning cache, and ingestion-upload endpoints (`redis_url`, `adapter_cache_dir`, `minio_endpoint`)
 
@@ -198,6 +198,7 @@ CLI equivalent:
 ```bash
 uv run python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id default \
+  --llm-base-url http://localhost:29010/v1 \
   --llm-model google/gemma-4-12B-it-qat-w4a16-ct \
   --golden-interval 7200 \
   --live-interval 14400 \
@@ -458,9 +459,8 @@ from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 manager = create_default_config_manager()
 
 # Configure per-tenant routing for Tenant A. "tiered" is the only
-# routing_mode implemented end-to-end (fast + slow + fallback path with
-# enable_* flags) — other string values are accepted by the schema for
-# forward-compat but produce no behavior change at dispatch time.
+# routing_mode implemented end-to-end; other string values are accepted by
+# the schema but produce no behavior change at dispatch time.
 routing_a = RoutingConfigUnified(
     tenant_id="tenant_a",
     routing_mode="tiered",
@@ -714,7 +714,8 @@ router_config = SemanticRouterConfig(
 When enabled, `cogniverse_foundation.config.semantic_router` rewrites the
 endpoint's `api_base` to `semantic_router_url` and `model` to
 `routed_model` (default `"openai/auto"` — the router resolves models by
-its own catalog and rejects raw provider model ids), and attaches two
+its own catalog and rejects raw provider model ids; written answers use
+`answer_model`, default `"openai/cogniverse-answer"`), and attaches two
 authz headers per request: the tenant identity (`user_id_header`, default
 `x-authz-user-id`) and the tenant tier (`tier_header`, default
 `x-authz-user-groups`, the tenant's stored tier
@@ -760,7 +761,7 @@ for name, profile in profiles.items():
 
 # Get a specific profile
 profile = manager.get_backend_profile(
-    profile_name="video_colpali_smol500_mv_frame",
+    profile_name="video_embeddinggemma2_sv_chunk_30s",
     tenant_id="acme"
 )
 

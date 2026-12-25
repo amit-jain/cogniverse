@@ -75,14 +75,14 @@ spec:
             {{- with $profile := $.Values.config.defaultProfiles.video }}
             echo "=== Deploying schemas for tenant: {{ $tenant.id }} ==="
             echo "  Deploying profile: {{ $profile }}"
-            RESPONSE=$(curl -sSf --max-time {{ $attemptSeconds }} -X POST "$RUNTIME_URL/admin/profiles/{{ $profile }}/deploy" \
+            DEPLOYED=yes
+            RESPONSE=$(curl -sS --fail-with-body --max-time {{ $attemptSeconds }} -X POST "$RUNTIME_URL/admin/profiles/{{ $profile }}/deploy" \
               -H "Content-Type: application/json" \
-              -d '{"tenant_id": "{{ $tenant.id }}", "force": false}')
+              -d '{"tenant_id": "{{ $tenant.id }}", "force": false}') || DEPLOYED=no
             echo "  Response: $RESPONSE"
-            case "$RESPONSE" in
-              *'"deployment_status":"success"'*|*'"deployment_status":"already_deployed"'*) ;;
-              *) echo "Schema deployment failed for tenant {{ $tenant.id }}"; exit 1 ;;
-            esac
+            if [ "$DEPLOYED" = no ]; then
+              echo "Schema deployment failed for tenant {{ $tenant.id }}"; exit 1
+            fi
             {{- end }}
             {{- end }}
 

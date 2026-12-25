@@ -15,7 +15,7 @@ Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and
 | `search_agent` | 8002 | yes | Multi-modal retrieval agent (video/image/text/audio/document) against Vespa, with DSPy query rewriting, multi-query and multi-profile RRF ensemble fusion, and optional RLM synthesis over large result sets |
 | `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_embeddinggemma2_sv`); a `SearchAgent` instance |
 | `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
-| `image_search_agent` | 8006 (code default 8005 standalone) | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes plus image-to-image lookup |
+| `image_search_agent` | 8006 (code default 8005 standalone) | yes | Image search on the tenant's photo profile: MaxSim over stored patches for a multi-vector (ColPali) profile, nearest-neighbour search for a single-vector one |
 | `document_agent` | 8008 (code default 8007 standalone) | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection |
 | `text_analysis_agent` | 8003 (code `DEFAULT_PORT` 8005 standalone) | yes | Runtime-configurable DSPy text analysis agent (sentiment/summary/entities) with per-tenant persisted config and a FastAPI `/analyze` endpoint |
 | `audio_analysis_agent` | 8007 (code default 8006 standalone) | yes | Whisper transcription plus Vespa audio search agent supporting transcript (BM25), acoustic (CLAP nearest-neighbor), and hybrid modes |
@@ -24,7 +24,7 @@ Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and
 
 | Agent | Port | Enabled | Description |
 |---|---|---|---|
-| `gateway_agent` | 8000 (code default 8014 standalone) | yes | LLM-free A2A entry point that classifies queries via GLiNER plus deterministic modality keywords and routes simple queries directly, complex ones to the orchestrator |
+| `gateway_agent` | 8000 (code default 8014 standalone) | yes | A2A entry point that classifies each query (router service, GLiNER and modality keywords, no LLM call) and dispatches it: one search directly, a several-step search to the planned search, other complex queries to the orchestrator |
 | `orchestrator_agent` | 8013 | yes | Autonomous coordinator that plans a multi-agent workflow with DSPy (`_create_plan`), then executes it (`_execute_plan`) by calling sub-agents over A2A HTTP |
 | `summarizer_agent` | 8004 (code default 8003 standalone) | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 (code default 8004 standalone) | yes | Generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
@@ -172,9 +172,9 @@ sequenceDiagram
     participant Search as SearchAgent
     participant Backend as VespaSearchBackend
 
-    User->>Gateway: POST /agents/gateway_agent/process<br/>{query: "show me robots playing soccer"}
+    User->>Gateway: POST /agents/gateway_agent/process<br/>{query: "find robots playing soccer<br/>and summarize the matches"}
 
-    Note over Gateway: GLiNER-based entity check +<br/>deterministic classification (simple vs. complex, no LLM)
+    Note over Gateway: Router service, GLiNER and keywords<br/>classify the query (no LLM)
 
     alt Simple query
         Gateway->>Search: in-process dispatch<br/>{query, modality: "video"}
@@ -182,7 +182,11 @@ sequenceDiagram
         Backend-->>Search: Results
         Search-->>Gateway: {results: [...]}
         Gateway-->>User: {results: [...], gateway: {complexity: "simple", routed_to: "search_agent", fast_path_confidence_threshold: ..., gliner_threshold: ...}}
-    else Complex query
+    else Several-step search
+        Gateway->>Search: planned search in-process (search_plan_agent)
+        Search-->>Gateway: Results, then the written answer
+        Gateway-->>User: results + answer + gateway
+    else Other complex query
         Gateway->>Orch: in-process handoff with gateway_context<br/>{modality, generation_type, confidence}
 
         Note over Orch: DSPy OrchestrationSignature plans a<br/>per-query agent_sequence + parallel_steps<br/>from available_agents (never fixed)
@@ -191,7 +195,7 @@ sequenceDiagram
             par Profile Selection (if planned)
                 Orch->>Prof: POST /agents/profile_selection_agent/process<br/>{query, available_profiles}
                 Note over Prof: LLM Reasoning<br/>(DSPy ChainOfThought)
-                Prof-->>Orch: {selected_profile: "colpali",<br/>confidence: 0.85, alternatives: [...], modality: "video"}
+                Prof-->>Orch: {selected_profile: "video_embeddinggemma2_sv_chunk_30s",<br/>confidence: 0.85, alternatives: [...], modality: "video"}
             and Entity Extraction (if planned)
                 Orch->>Entity: POST /agents/entity_extraction_agent/process<br/>{query}
                 Entity->>Entity: Extract entities (GLiNER + DSPy)
@@ -202,19 +206,19 @@ sequenceDiagram
         Note over Orch: Execute planned execution agent<br/>(search_agent, summarizer_agent, etc.)
 
         alt Ensemble Mode (profiles specified)
-            Orch->>Search: POST /agents/search_agent/process<br/>{query, profiles: ["colpali", "embeddinggemma2"], modality: "video"}
+            Orch->>Search: POST /agents/search_agent/process<br/>{query, profiles: ["video_colpali_smol500_mv_frame",<br/>"video_embeddinggemma2_sv_chunk_30s"]}
 
             Note over Search: Parallel Profile Execution
-            par Profile 1: ColPali
-                Search->>Backend: search(query_dict)<br/>{profile: "colpali", query_embedding}
-                Backend-->>Search: Results 1 (ranked by ColPali similarity)
+            par Profile 1: ColQwen3
+                Search->>Backend: search(query_dict)<br/>{profile: "video_colpali_smol500_mv_frame", query_embedding}
+                Backend-->>Search: Results 1 (ranked by MaxSim)
             and Profile 2: EmbeddingGemma 2
-                Search->>Backend: search(query_dict)<br/>{profile: "embeddinggemma2", query_embedding}
+                Search->>Backend: search(query_dict)<br/>{profile: "video_embeddinggemma2_sv_chunk_30s", query_embedding}
                 Backend-->>Search: Results 2 (ranked by EmbeddingGemma 2 similarity)
             end
 
             Search->>Search: RRF Fusion<br/>score(doc) = Σ 1/(k+rank)
-            Search-->>Orch: {results: [...fused_results...],<br/>metadata: {profiles_used, rrf_scores}}
+            Search-->>Orch: {results: [...fused_results...],<br/>search_mode: "ensemble", profiles, rrf_k, degraded_profiles}
         else Single Profile Mode (single profile)
             Orch->>Search: POST /agents/search_agent/process<br/>{query, modality: "video"}
             Search->>Backend: search(query_dict)
@@ -223,107 +227,36 @@ sequenceDiagram
         end
 
         Orch->>Orch: _aggregate_results() + metadata
-        Orch-->>Gateway: {results: [...],<br/>metadata: {planning_time, search_time, profiles_used}}
-        Gateway-->>User: {results: [...],<br/>metadata: {...}}
+        Orch-->>Gateway: Orchestration output
+        Gateway-->>User: {agent: "orchestrator_agent", message,<br/>orchestration_result, gateway_context, gateway}
     end
 ```
-
-### Timeline Analysis
-
-**Gateway Classification**: ~20-50ms (in-process GLiNER entity check + deterministic rules, no LLM call, target <100ms)
-
-**Planning Phase (when the query is routed to the orchestrator)**:
-
-- The DSPy `OrchestrationSignature` plans the agent sequence per query; preprocessing agents it selects (profile selection, entity extraction, query enhancement) run in the parallel groups it specifies
-- Profile Selection: ~100-150ms (DSPy LLM inference), when planned
-- Entity Extraction: ~50-100ms (DSPy LLM inference), when planned
-- **Total**: ~150-200ms when both preprocessing agents are planned in parallel; 0ms when the plan skips preprocessing entirely
-
-**Action Phase (Sequential or Parallel)**:
-
-- Single Profile Search: ~400-600ms
-- Ensemble Search (2-3 profiles): ~500-700ms (parallel execution)
-- RRF Fusion: ~5-10ms
-- **Total**: ~500-700ms
-
-**End-to-End Latency**: ~450-900ms depending on gateway classification and whether the orchestrator plans preprocessing agents
 
 ---
 
 ## 3. ProfileSelectionAgent Decision Flow
 
-This flowchart shows how the ProfileSelectionAgent makes intelligent decisions about which profile to select based on query characteristics.
+The agent gives the LLM the query and the candidate profile names; the modality comes from the selected profile's configured type.
 
 ```mermaid
 flowchart TD
-    Start[<span style='color:#000'>A2A Task Received</span>] --> Parse[<span style='color:#000'>Parse Task Message</span>]
-    Parse --> Extract[<span style='color:#000'>Extract Query Features</span>]
-
-    Extract --> Entities[<span style='color:#000'>Count Entities</span>]
-    Extract --> EntityTypes[<span style='color:#000'>Entity Types</span>]
-    Extract --> Length[<span style='color:#000'>Query Length</span>]
-    Extract --> Keywords[<span style='color:#000'>Visual/Temporal Keywords</span>]
-
-    Entities --> Features[<span style='color:#000'>Aggregate Features</span>]
-    EntityTypes --> Features
-    Length --> Features
-    Keywords --> Features
-
-    Features --> LLM[<span style='color:#000'>LLM Reasoning via DSPy ChainOfThought</span>]
-
-    LLM --> Reasoning{<span style='color:#000'>LLM Output</span>}
-    Reasoning --> Profile[<span style='color:#000'>Selected Profile<br/>selected_profile</span>]
-    Reasoning --> Confidence[<span style='color:#000'>Confidence Score</span>]
-    Reasoning --> Explanation[<span style='color:#000'>Reasoning Text</span>]
-    Reasoning --> Intent[<span style='color:#000'>Query Intent</span>]
-    Reasoning --> Modality[<span style='color:#000'>Modality</span>]
-
-    Profile --> Alternatives[<span style='color:#000'>Generate Alternatives<br/>alternatives list</span>]
-    Confidence --> Alternatives
-    Modality --> Alternatives
-
-    Alternatives --> Response[<span style='color:#000'>Build A2A Response</span>]
-    Intent --> Response
-    Explanation --> Response
-
-    Response --> Return[<span style='color:#000'>Return to Orchestrator</span>]
+    Start["<span style='color:#000'>Query</span>"] --> Candidates["<span style='color:#000'>Resolve candidate profiles<br/>(tenant's usable profiles)</span>"]
+    Candidates --> LLM["<span style='color:#000'>DSPy ChainOfThought<br/>selected_profile, confidence, reasoning,<br/>query_intent, modality, complexity</span>"]
+    LLM --> Guard["<span style='color:#000'>Unknown profile name: first candidate<br/>Modality: the selected profile's type</span>"]
+    Guard --> Alternatives["<span style='color:#000'>Alternative profiles</span>"]
+    Alternatives --> Span["<span style='color:#000'>cogniverse.profile_selection span</span>"]
+    Span --> Response["<span style='color:#000'>ProfileSelectionOutput</span>"]
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
-    style Parse fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Extract fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Entities fill:#ffcc80,stroke:#ef6c00,color:#000
-    style EntityTypes fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Length fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Keywords fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Features fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Candidates fill:#ffcc80,stroke:#ef6c00,color:#000
     style LLM fill:#81d4fa,stroke:#0288d1,color:#000
-    style Reasoning fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Profile fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Confidence fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Explanation fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Intent fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Modality fill:#a5d6a7,stroke:#388e3c,color:#000
+    style Guard fill:#ffcc80,stroke:#ef6c00,color:#000
     style Alternatives fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Span fill:#a5d6a7,stroke:#388e3c,color:#000
     style Response fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Return fill:#ce93d8,stroke:#7b1fa2,color:#000
 ```
 
-### Decision Criteria
-
-**Profile Selection Factors**:
-
-- Query complexity (simple/medium/complex)
-- Query intent (multi_modal_search, video_search, image_search, text_search, audio_search, document_search, relationship_aware_search, ensemble_search, code_search, wiki_search)
-- Target modality (video, image, text, audio)
-- Entity count and types
-- LLM confidence score (0.0-1.0)
-
-**Profile Selection Output**:
-
-- Single selected_profile (best match)
-- Confidence score
-- Alternative profiles (ranked by relevance)
-- Query analysis (intent, modality, complexity)
+**Output**: `selected_profile`, `confidence`, `reasoning`, `query_intent`, `modality`, `complexity` (`simple`/`medium`/`complex`) and `alternatives`.
 
 ---
 
@@ -333,30 +266,30 @@ This diagram shows the detailed execution flow for ensemble search with Reciproc
 
 ```mermaid
 flowchart TB
-    Start[<span style='color:#000'>User Query</span>] --> Encode{<span style='color:#000'>For Each Selected Profile</span>}
+    Start["<span style='color:#000'>User Query</span>"] --> Encode{"<span style='color:#000'>For Each Selected Profile</span>"}
 
-    Encode -->|Profile 1| Enc1[<span style='color:#000'>Encode with ColPali</span>]
-    Encode -->|Profile 2| Enc2[<span style='color:#000'>Encode with EmbeddingGemma 2</span>]
-    Encode -->|Profile 3| Enc3[<span style='color:#000'>Encode with Qwen</span>]
+    Encode -->|Profile 1| Enc1["<span style='color:#000'>Encode with ColQwen3</span>"]
+    Encode -->|Profile 2| Enc2["<span style='color:#000'>Encode with EmbeddingGemma 2</span>"]
+    Encode -->|Profile 3| Enc3["<span style='color:#000'>Encode with CLAP</span>"]
 
-    Enc1 --> Search1[<span style='color:#000'>Backend Search<br/>Profile: colpali</span>]
-    Enc2 --> Search2[<span style='color:#000'>Backend Search<br/>Profile: embeddinggemma2</span>]
-    Enc3 --> Search3[<span style='color:#000'>Backend Search<br/>Profile: qwen</span>]
+    Enc1 --> Search1["<span style='color:#000'>Backend Search<br/>Profile: video_colpali_smol500_mv_frame</span>"]
+    Enc2 --> Search2["<span style='color:#000'>Backend Search<br/>Profile: video_embeddinggemma2_sv_chunk_30s</span>"]
+    Enc3 --> Search3["<span style='color:#000'>Backend Search<br/>Profile: audio_clap_semantic</span>"]
 
-    Search1 --> Results1[<span style='color:#000'>Results 1<br/>Ranked by ColPali</span>]
-    Search2 --> Results2[<span style='color:#000'>Results 2<br/>Ranked by EmbeddingGemma 2</span>]
-    Search3 --> Results3[<span style='color:#000'>Results 3<br/>Ranked by Qwen</span>]
+    Search1 --> Results1["<span style='color:#000'>Results 1<br/>Ranked by MaxSim</span>"]
+    Search2 --> Results2["<span style='color:#000'>Results 2<br/>Ranked by EmbeddingGemma 2</span>"]
+    Search3 --> Results3["<span style='color:#000'>Results 3<br/>Ranked by CLAP</span>"]
 
-    Results1 --> RRF[<span style='color:#000'>RRF Fusion Algorithm</span>]
+    Results1 --> RRF["<span style='color:#000'>RRF Fusion Algorithm</span>"]
     Results2 --> RRF
     Results3 --> RRF
 
-    RRF --> Calc[<span style='color:#000'>For each document:<br/>score = Σ 1/(k + rank_in_profile)</span>]
-    Calc --> Sort[<span style='color:#000'>Sort by RRF Score<br/>Descending</span>]
-    Sort --> TopN[<span style='color:#000'>Select Top N Results</span>]
+    RRF --> Calc["<span style='color:#000'>For each document:<br/>score = Σ 1/(k + rank_in_profile)</span>"]
+    Calc --> Sort["<span style='color:#000'>Sort by RRF Score<br/>Descending</span>"]
+    Sort --> TopN["<span style='color:#000'>Select Top N Results</span>"]
 
-    TopN --> Metadata[<span style='color:#000'>Add Fusion Metadata</span>]
-    Metadata --> Final[<span style='color:#000'>Return Fused Results</span>]
+    TopN --> Metadata["<span style='color:#000'>Add Fusion Metadata</span>"]
+    Metadata --> Final["<span style='color:#000'>Return Fused Results</span>"]
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style Encode fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -387,7 +320,6 @@ score(document) = Σ_profiles (1 / (k + rank_in_profile))
 **Parameters**:
 
 - `k = 60` (default) - Controls weight of top-ranked documents
-- Profiles: 2-3 profiles maximum for optimal performance
 - Rank: 0-indexed position in each profile's result list
 
 **Example Calculation**:
@@ -400,8 +332,6 @@ RRF score = 1/(60+2) + 1/(60+5) + 1/(60+1)
          = 0.0161 + 0.0154 + 0.0164
          = 0.0479
 ```
-
-**Complexity**: O(n_profiles × n_results) ~ 5-10ms for typical case
 
 ---
 
@@ -464,23 +394,23 @@ This diagram shows the lifecycle of an agent running as its own standalone FastA
 
 ```mermaid
 flowchart TB
-    Start((<span style='color:#000'>Start</span>)) --> Initializing[<span style='color:#000'>Initializing</span>]
+    Start(("<span style='color:#000'>Start</span>")) --> Initializing["<span style='color:#000'>Initializing</span>"]
 
-    Initializing --> ConfigLoading[<span style='color:#000'>Config Loading</span>]
-    ConfigLoading --> DSPySetup[<span style='color:#000'>DSPy Setup</span>]
-    DSPySetup --> ServerStartup[<span style='color:#000'>Server Startup<br/>uvicorn.run(app)</span>]
-    ServerStartup --> Ready[<span style='color:#000'>Ready</span>]
+    Initializing --> ConfigLoading["<span style='color:#000'>Config Loading</span>"]
+    ConfigLoading --> DSPySetup["<span style='color:#000'>DSPy Setup</span>"]
+    DSPySetup --> ServerStartup["<span style='color:#000'>Server Startup<br/>uvicorn.run(app)</span>"]
+    ServerStartup --> Ready["<span style='color:#000'>Ready</span>"]
 
-    Ready --> Processing[<span style='color:#000'>Processing<br/>POST /process</span>]
-    Processing --> DSPyProcessing[<span style='color:#000'>DSPy Processing</span>]
-    DSPyProcessing --> ResponseSent[<span style='color:#000'>Response Sent</span>]
+    Ready --> Processing["<span style='color:#000'>Processing<br/>POST /process</span>"]
+    Processing --> DSPyProcessing["<span style='color:#000'>DSPy Processing</span>"]
+    DSPyProcessing --> ResponseSent["<span style='color:#000'>Response Sent</span>"]
     ResponseSent --> Ready
 
-    Ready --> HealthCheck[<span style='color:#000'>Health Check<br/>GET /health</span>]
+    Ready --> HealthCheck["<span style='color:#000'>Health Check<br/>GET /health</span>"]
     HealthCheck --> Ready
 
-    Ready --> Shutdown[<span style='color:#000'>Shutdown</span>]
-    Shutdown --> End((<span style='color:#000'>End</span>))
+    Ready --> Shutdown["<span style='color:#000'>Shutdown</span>"]
+    Shutdown --> End(("<span style='color:#000'>End</span>"))
 
     style Start fill:#b0bec5,stroke:#546e7a,color:#000
     style Initializing fill:#90caf9,stroke:#1565c0,color:#000
@@ -539,22 +469,22 @@ All agents support multi-tenant isolation using tenant_id for data and telemetry
 
 ```mermaid
 flowchart TD
-    Request[<span style='color:#000'>A2A Task with tenant_id</span>] --> Extract[<span style='color:#000'>Extract tenant_id from task</span>]
+    Request["<span style='color:#000'>A2A Task with tenant_id</span>"] --> Extract["<span style='color:#000'>Extract tenant_id from task</span>"]
 
-    Extract --> Validate{<span style='color:#000'>tenant_id valid?</span>}
-    Validate -->|No| Error[<span style='color:#000'>Return 400 Bad Request</span>]
-    Validate -->|Yes| TenantContext[<span style='color:#000'>Create tenant context</span>]
+    Extract --> Validate{"<span style='color:#000'>tenant_id valid?</span>"}
+    Validate -->|No| Error["<span style='color:#000'>Return 400 Bad Request</span>"]
+    Validate -->|Yes| TenantContext["<span style='color:#000'>Create tenant context</span>"]
 
-    TenantContext --> Telemetry[<span style='color:#000'>Telemetry<br/>Project: cogniverse-{tenant_id}</span>]
-    TenantContext --> Config[<span style='color:#000'>Load tenant configuration</span>]
-    TenantContext --> Memory[<span style='color:#000'>Memory isolation</span>]
+    TenantContext --> Telemetry["<span style='color:#000'>Telemetry<br/>Project: cogniverse-{tenant_id}</span>"]
+    TenantContext --> Config["<span style='color:#000'>Load tenant configuration</span>"]
+    TenantContext --> Memory["<span style='color:#000'>Memory isolation</span>"]
 
-    Telemetry --> Process[<span style='color:#000'>Process with DSPy</span>]
+    Telemetry --> Process["<span style='color:#000'>Process with DSPy</span>"]
     Config --> Process
     Memory --> Process
 
-    Process --> Results[<span style='color:#000'>Return results</span>]
-    Results --> Trace[<span style='color:#000'>Export telemetry trace<br/>to tenant-specific project</span>]
+    Process --> Results["<span style='color:#000'>Return results</span>"]
+    Results --> Trace["<span style='color:#000'>Export telemetry trace<br/>to tenant-specific project</span>"]
 
     style Request fill:#90caf9,stroke:#1565c0,color:#000
     style Extract fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -571,22 +501,7 @@ flowchart TD
 
 ---
 
-## Performance Characteristics
-
-### Latency Breakdown (Typical Query)
-
-| Phase | Component | Latency | Parallelizable |
-|-------|-----------|---------|----------------|
-| Planning | Profile Selection | 100-150ms | ✅ Yes |
-| Planning | Entity Extraction | 50-100ms | ✅ Yes |
-| **Planning Total** | **Both agents** | **150-200ms** | **Parallel** |
-| Action | Single Profile Search | 400-600ms | ❌ No |
-| Action | Ensemble Search (2-3) | 500-700ms | ✅ Yes (profiles) |
-| Action | RRF Fusion | 5-10ms | ❌ No |
-| **Action Total** | **Search + Fusion** | **500-710ms** | **Profiles parallel** |
-| **End-to-End** | **Complete flow** | **650-910ms** | **Planning + Action** |
-
-### Network Calls
+## Network Calls
 
 `AgentRegistry` is shared in-process between `AgentDispatcher` and `OrchestratorAgent` (passed as a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. Only the Orchestrator's calls out to specialized agents (`httpx.post` to each `agent_endpoint.url + process_endpoint`) are real HTTP.
 

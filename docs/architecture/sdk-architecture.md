@@ -74,7 +74,7 @@ members = ["libs/*"]
 [project]
 name = "cogniverse"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 ```
 
 **Key Points**:
@@ -203,19 +203,20 @@ cogniverse_foundation/
 ```text
 cogniverse_core/
 ├── __init__.py
+├── adapters/    # AdapterRegistry, adapter models, storage and inference lookup
 ├── agents/      # AgentBase, A2AAgent, mixins (a2a_mixin, tenant_aware_mixin, rlm_options)
 ├── approval/    # Human-in-the-loop approval interfaces
 ├── backends/    # Backend implementations
 ├── common/      # Utilities, cache/, models/, media/, health_mixin, dynamic_dspy_mixin
-├── config/      # Configuration utilities
+├── durable/     # Pipeline checkpoints
 ├── events/      # Event queue system with backends
 ├── factories/   # Backend factory patterns
+├── ingestion/   # Ingestion exceptions
 ├── interfaces/  # Interface definitions
 ├── memory/      # Mem0MemoryManager, vector store
 ├── query/       # Query encoders (ColBERT, ColPali/ColQwen, EmbeddingGemma 2, CLAP, dense)
 ├── registries/  # Agent, backend, DSPy, schema, adapter_store, workflow_store registries
 ├── schemas/     # Filesystem schema loader
-├── telemetry/   # Telemetry utilities
 └── validation/  # Profile validation
 ```
 
@@ -223,7 +224,7 @@ cogniverse_core/
 
 #### Dependencies
 
-> See `libs/core/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-foundation, cogniverse-evaluation
+> See `libs/core/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-foundation
 
 #### Key Responsibilities
 
@@ -261,7 +262,7 @@ cogniverse_evaluation/
 
 #### Dependencies
 
-> See `libs/evaluation/pyproject.toml` - Depends on: cogniverse-foundation, cogniverse-sdk
+> See `libs/evaluation/pyproject.toml` - Depends on: cogniverse-foundation, cogniverse-sdk, cogniverse-core
 
 #### Key Responsibilities
 
@@ -294,7 +295,7 @@ cogniverse_telemetry_phoenix/
 
 #### Dependencies
 
-> See `libs/telemetry-phoenix/pyproject.toml` - Depends on: cogniverse-core, cogniverse-evaluation
+> See `libs/telemetry-phoenix/pyproject.toml` - Depends on: cogniverse-foundation, cogniverse-core, cogniverse-evaluation
 
 #### Entry Points
 
@@ -332,8 +333,8 @@ cogniverse_synthetic/
 ├── __init__.py
 ├── *.py           # API, service, DSPy modules/signatures, profile selector, registry
 ├── approval/      # Confidence extraction, feedback handling
-├── generators/    # Modality, routing, cross-modal, workflow generators
-└── utils/         # Agent inference, pattern extraction
+├── generators/    # Routing, router query, entity, query enhancement, profile, workflow generators
+└── utils/         # Agent inference, profile servability
 ```
 
 > See `libs/synthetic/cogniverse_synthetic/` for complete structure
@@ -341,7 +342,7 @@ cogniverse_synthetic/
 
 #### Key Responsibilities
 
-- **Synthetic Data Generation**: Generate training data for DSPy optimizers via modality, routing, cross-modal, and workflow generators
+- **Synthetic Data Generation**: Generate training data for DSPy optimizers via routing, router query, entity extraction, query enhancement, profile and workflow generators
 - **Profile Selection**: LLM-based profile selection using DSPy modules
 - **Content Sampling**: Sample real content from backends for synthetic generation
 - **Approval Workflow**: Confidence extraction and feedback handling for data quality
@@ -371,7 +372,7 @@ cogniverse_agents/
 ├── graph/              # Knowledge-graph extraction (claim/entity/face/code extractors, GraphManager)
 ├── inference/          # RLM inference with instrumentation
 ├── mixins/             # Agent mixins (RLM-aware)
-├── optimizer/          # DSPy optimization with local/Modal providers
+├── optimizer/          # DSPy optimization, training examples and ground truth
 ├── orchestrator/       # Checkpoint storage/types, sufficient-context signature
 ├── routing/            # Routing subsystem (annotation queue/storage, xgboost meta-models, evaluators)
 ├── search/             # Rerankers (hybrid, learned, multi-modal) and RRF fusion
@@ -383,11 +384,11 @@ cogniverse_agents/
 
 #### Dependencies
 
-> See `libs/agents/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-core, cogniverse-synthetic
+> See `libs/agents/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
 #### Agent Catalog (25 agents)
 
-All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base`. Ports below are the effective `agents.<name>.url` values in `configs/config.json`; several code-level `__init__` defaults differ from the deployed port and are overridden by config at startup.
+All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_agent`. Ports below are the effective `agents.<name>.url` values in `configs/config.json`; several code-level `__init__` defaults differ from the deployed port and are overridden by config at startup.
 
 | Group | Agent | Port | Enabled | Description |
 |---|---|---|---|---|
@@ -424,7 +425,7 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base
 - **Agent Implementations**: 25 A2A agents across Search & Analysis, Generation & Routing, Research & Coding, Knowledge-Graph & Reasoning, and Multi-Tenant & Federation groups (see Agent Catalog above)
 - **Query Processing**: Modality detection, entity extraction with GLiNER, query enhancement
 - **Search Enhancement**: Multi-modal, hybrid, and learned reranking with relevance scoring
-- **Optimization**: DSPy agent optimization with local and Modal GPU providers
+- **Optimization**: DSPy agent optimization, training examples and ground truth
 - **A2A Protocol**: Agent-to-agent communication gateway and routing
 - **Knowledge Graph**: Claim/entity/face/code extraction and graph traversal (`graph/`)
 - **Result Processing**: Aggregation and enhancement of search results
@@ -481,11 +482,11 @@ cogniverse_runtime/
 ├── main.py            # FastAPI application with lifespan handler
 ├── config_loader.py   # Configuration loading
 ├── admin/             # Tenant management, admin models
-├── inference/         # Modal inference service
 ├── ingestion/         # VideoIngestionPipeline, processors/ (video, audio, embedding)
-├── instrumentation/   # Phoenix observability
-├── routers/           # FastAPI routers (admin, agents, events, health, ingestion, search)
-└── search/            # Search service
+├── ingestion_worker/  # Redis Streams ingestion worker
+├── acp/               # Agent Client Protocol surface
+├── routers/           # FastAPI routers (admin, agents, events, health, ingestion, search, knowledge, graph, wiki, ...)
+└── *.py               # Agent dispatcher, A2A, optimization CLI, quality monitor
 ```
 
 > See `libs/runtime/cogniverse_runtime/` for complete structure
@@ -496,8 +497,7 @@ cogniverse_runtime/
 - **API Server**: FastAPI endpoints for multi-modal search, ingestion, health checks
 - **Tenant Management**: CRUD operations for organizations and tenants via `admin/tenant_manager.py`
 - **Ingestion Pipeline**: Process video (frames/chunks), audio (transcription), images, documents, text with configurable profiles
-- **Inference Services**: Modal inference service for remote processing
-- **Dynamic Backend Loading**: Load backends (Vespa, agents) based on configuration with optional dependencies
+- **Dynamic Backend Loading**: Load backends based on configuration
 - **Multi-Modal Processing**: Support video (ColPali, ColQwen, EmbeddingGemma 2), audio (Whisper, faster-whisper), images, documents, text
 
 ---
@@ -519,7 +519,6 @@ cogniverse_finetuning/
 ├── dataset/         # Trace conversion, preference/triplet extraction, formatters
 ├── training/        # SFT/DPO trainers with LoRA, Modal GPU integration
 ├── evaluation/      # Adapter vs base model comparison
-└── registry/        # Adapter registration, storage (HF Hub, S3, local), inference
 ```
 
 > See `libs/finetuning/cogniverse_finetuning/` for complete structure
@@ -532,7 +531,7 @@ cogniverse_finetuning/
 - **LoRA Training**: Fine-tune LLMs with LoRA/PEFT for routing, profile selection, entity extraction agents
 - **Embedding Fine-Tuning**: Contrastive learning for embedding model adaptation
 - **Modal GPU Integration**: Remote GPU training on Modal infrastructure
-- **Adapter Registry**: Register, version, and manage trained adapters
+- **Adapter Registration**: Register trained adapters in `cogniverse_core.adapters.AdapterRegistry`
 - **Evaluation**: Compare adapter performance against base models
 
 #### Usage Example
@@ -577,9 +576,7 @@ print(f"Adapter saved to: {result.adapter_path}")
 cogniverse_messaging/
 ├── __init__.py
 ├── gateway.py          # MessagingGateway (polling or webhook)
-├── auth.py             # InviteTokenManager, UserTenantMapper
 ├── command_router.py   # /search, /summarize, /report, /research, /code, /wiki commands
-├── conversation.py     # Conversation history via Mem0
 ├── runtime_client.py   # Async client for runtime API
 └── telegram_handler.py # Response formatting
 ```
@@ -590,9 +587,8 @@ cogniverse_messaging/
 #### Key Responsibilities
 
 - **Telegram Gateway**: Polling and webhook modes for Telegram bot integration
-- **Invite Auth**: Token-based invite system mapping users to tenants
+- **Registration**: Claims invite tokens and resolves users to tenants through the runtime API
 - **Command Routing**: Parse and dispatch slash commands and plain-text/media messages
-- **Conversation Memory**: Multi-turn conversation history via Mem0
 - **Runtime Dispatch**: Async HTTP client for forwarding requests to the runtime API
 
 ---
@@ -672,9 +668,10 @@ flowchart TD
     %% Core Layer dependencies
     evaluation --> foundation
     evaluation --> sdk
+    evaluation --> core
     core --> sdk
     core --> foundation
-    core --> evaluation
+    phoenix --> foundation
     phoenix --> core
     phoenix --> evaluation
     synthetic --> sdk
@@ -684,23 +681,31 @@ flowchart TD
 
     %% Implementation Layer dependencies
     agents --> sdk
+    agents --> foundation
     agents --> core
     agents --> synthetic
+    agents --> vespa
+    agents --> evaluation
     vespa --> sdk
+    vespa --> foundation
     vespa --> core
 
     %% Application Layer dependencies
     runtime --> sdk
+    runtime --> foundation
     runtime --> core
+    runtime --> evaluation
     runtime --> synthetic
     runtime --> vespa
     runtime --> agents
     runtime --> phoenix
-    finetuning --> sdk
     finetuning --> core
     finetuning --> foundation
     finetuning --> agents
     finetuning --> synthetic
+    messaging --> foundation
+    cli --> foundation
+    cli --> agents
 
     %% Styling
     classDef foundationStyle fill:#90caf9,stroke:#1565c0,color:#000
@@ -718,15 +723,14 @@ flowchart TD
 
 - **SDK is Pure Foundation**: Zero internal Cogniverse dependencies (bottom layer)
 - **Foundation depends on SDK**: Cross-cutting concerns build on SDK interfaces
-- **Evaluation depends on Foundation + SDK**: Provider-agnostic evaluation framework
-- **Core depends on SDK + Foundation + Evaluation**: Central package with base classes
-- **Telemetry-Phoenix is a Plugin**: Depends on Core + Evaluation, auto-discovered via entry points
+- **Evaluation depends on Foundation + SDK + Core**: Provider-agnostic evaluation framework
+- **Core depends on SDK + Foundation**: Central package with base classes
+- **Telemetry-Phoenix is a Plugin**: Depends on Foundation + Core + Evaluation, auto-discovered via entry points
 - **Synthetic depends on SDK + Foundation + Core**: consumed by agents (Implementation) and finetuning (Application) layers
-- **Implementation Layer depends on Core**: Agents and Vespa build on Core
-- **Application Layer depends on lower layers**: Runtime depends on SDK + Core + Agents + Synthetic + Telemetry-Phoenix (with optional Vespa); Finetuning depends on SDK + Core + Foundation + Agents + Synthetic
+- **Implementation Layer**: Vespa builds on Core; Agents build on Core, Synthetic, Vespa and Evaluation
+- **Application Layer depends on lower layers**: Runtime depends on SDK + Foundation + Core + Synthetic + Vespa + Agents + Telemetry-Phoenix + Evaluation; Finetuning depends on Core + Foundation + Agents + Synthetic
 - **Messaging and CLI talk to the runtime over HTTP**: `cogniverse-messaging` declares only `cogniverse-foundation`; `cogniverse-cli` declares `cogniverse-foundation` and `cogniverse-agents`, whose graph extractors `cogniverse index` runs locally
 - **No Circular Dependencies**: Clean layered hierarchy with dependencies flowing upward
-- **Optional Dependencies**: Runtime can work without Vespa; agents is required because mounted routers import it when the application starts
 - **Workspace References**: Packages reference each other via `{ workspace = true }`
 
 ### Workspace Dependency Declaration
@@ -900,14 +904,14 @@ tests/
 ├── events/              # Event queue tests
 │   ├── unit/
 │   └── integration/
-├── finetuning/          # Fine-tuning tests (files at root + integration/)
+├── finetuning/          # Fine-tuning tests (files at root + unit/, integration/)
+│   ├── unit/
 │   └── integration/
 ├── synthetic/           # Synthetic data generation tests
+│   ├── unit/
 │   └── integration/
 ├── system/              # System integration tests
-├── ui/                  # UI tests
-│   └── integration/
-└── unit/                # Miscellaneous unit tests
+└── charts/, cli/, core/, e2e/, foundation/, messaging/, modal_inference/
 ```
 
 ### Running Tests
@@ -945,7 +949,7 @@ uv run pytest tests/agents/unit/test_orchestrator_agent.py -v
 uv run pytest tests/memory/unit/test_mem0_memory_manager.py::TestMem0MemoryManager -v
 
 # Run single test method
-uv run pytest tests/agents/unit/test_orchestrator_agent.py::TestOrchestratorAgent::test_route_query -v
+uv run pytest tests/agents/unit/test_orchestrator_agent.py::TestOrchestratorAgent::test_create_plan -v
 ```
 
 ### Test Fixtures
@@ -1020,8 +1024,8 @@ cd libs/core
 uv build
 
 # Creates:
-# dist/cogniverse_core-0.1.0-py3-none-any.whl
-# dist/cogniverse_core-0.1.0.tar.gz
+# cogniverse_core-<version>-py3-none-any.whl
+# cogniverse_core-<version>.tar.gz
 ```
 
 ### Building All Packages
@@ -1048,7 +1052,7 @@ uv pip install -e libs/agents
 
 ```bash
 # Install from wheel
-uv pip install dist/cogniverse_core-0.1.0-py3-none-any.whl
+uv pip install dist/cogniverse_core-*-py3-none-any.whl
 
 # Install with dependencies
 uv pip install cogniverse_core[dev]
@@ -1156,44 +1160,32 @@ from cogniverse_runtime.ingestion.pipeline_builder import VideoIngestionPipeline
 
 ### Cross-Package Imports
 
-**Agents using Core and Vespa**:
+**Agents using Core**:
 
 ```python
 # In cogniverse_agents/orchestrator_agent.py (located at package root)
 
-from cogniverse_core.agents.base import A2AAgent
+from cogniverse_core.agents.a2a_agent import A2AAgent
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
-from cogniverse_foundation.telemetry.manager import TelemetryManager
 
 class OrchestratorAgent(
     MemoryAwareMixin, A2AAgent[OrchestratorInput, OrchestratorOutput, OrchestratorDeps]
 ):
     """
-    Orchestrator agent using core base classes and telemetry.
+    Orchestrator agent using core base classes.
 
-    Vespa backend injected at runtime via AgentRegistry, not imported directly.
+    The dispatcher constructs it with an AgentRegistry and sets
+    `telemetry_manager` on the instance. It imports no Vespa code.
     """
-
-    def __init__(self, deps: OrchestratorDeps, registry: "AgentRegistry", config_manager=None, port: int = 8013):
-        super().__init__(deps=deps)
-        self.registry = registry
-        self.telemetry = TelemetryManager()  # Singleton
 ```
 
-**Runtime using Agents and Vespa**:
+**Runtime using Core, Foundation and Agents**:
 
 ```python
 # In cogniverse_runtime/main.py
 
-from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
-
-# Optional imports (only if extras installed)
-try:
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent
-    AGENTS_AVAILABLE = True
-except ImportError:
-    AGENTS_AVAILABLE = False
+from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_foundation.config.utils import get_config
 
 # FastAPI app is created at module level
 from fastapi import FastAPI
@@ -1204,67 +1196,7 @@ app = FastAPI(title="Cogniverse Runtime")
 
 ## Package Versioning
 
-### Current Versioning
-
-All packages use **synchronized versioning** at `0.1.0`:
-
-```toml
-# All libs/*/pyproject.toml
-[project]
-version = "0.1.0"
-```
-
-### Versioning Strategy
-
-**Pre-1.0 (Current)**:
-
-- All packages at same version (`0.1.0`)
-- Breaking changes allowed without major version bump
-- Fast iteration without version compatibility constraints
-
-**Post-1.0 (Future)**:
-
-- Packages can version independently
-- Core follows semantic versioning strictly
-- Dependent packages specify version ranges:
-
-```toml
-# Future: cogniverse-agents/pyproject.toml
-dependencies = [
-    "cogniverse-core>=1.0.0,<2.0.0",  # Major version compatibility
-]
-```
-
-### Version Bumping
-
-**Manual version bumps**:
-
-```bash
-# Update all packages to 0.2.0
-for pkg in libs/*/pyproject.toml; do
-    sed -i 's/version = "0.1.0"/version = "0.2.0"/' $pkg
-done
-```
-
-**Automated version bumps** (future):
-
-```bash
-# Using bump2version or similar tool
-bump2version minor  # 0.1.0 -> 0.2.0
-```
-
-### Compatibility Matrix
-
-| Core Version | Agents | Vespa | Runtime |
-|-------------|--------|-------|---------|
-| 0.1.0       | 0.1.0  | 0.1.0 | 0.1.0   |
-
-**Future independent versioning**:
-
-| Core Version | Agents | Vespa | Runtime |
-|-------------|--------|-------|---------|
-| 1.2.0       | 1.0.0  | 1.1.0 | 1.0.0   |
-| 1.3.0       | 1.1.0  | 1.1.0 | 1.1.0   |
+Every package declares `dynamic = ["version"]` and derives its version from git tags through `hatch-vcs`, so all packages built from one commit share one version. The release build pins each internal requirement to that version. See [publishing-guide.md](../development/publishing-guide.md#version-management).
 
 ---
 
@@ -1289,12 +1221,11 @@ bump2version minor  # 0.1.0 -> 0.2.0
 **DO**:
 
 - Declare workspace dependencies with `{ workspace = true }`
-- Pin minimum versions for external dependencies (`>=1.0.0`)
+- Pin external dependencies to exact versions (`==1.0.0`)
 - Use optional dependencies for optional features
 
 **DON'T**:
 
-- Hard-pin exact versions (`==1.0.0`) unless necessary
 - Declare workspace packages in `dependencies` and forget `[tool.uv.sources]`
 - Duplicate heavy dependencies across multiple packages
 
@@ -1488,7 +1419,7 @@ Cogniverse SDK uses a **UV workspace** with a layered architecture for multi-mod
 3. **cogniverse-core**: Core functionality (base agent classes, registries, memory with Mem0, caching, tenant utilities)
 4. **cogniverse-evaluation**: Provider-agnostic evaluation framework (core tasks, scorers, metrics, providers)
 5. **cogniverse-telemetry-phoenix**: Phoenix telemetry provider (plugin with entry points for auto-discovery)
-6. **cogniverse-synthetic**: Synthetic data generation (routing, modality, workflow generators with DSPy)
+6. **cogniverse-synthetic**: Synthetic data generation (routing, profile, workflow and other generators with DSPy)
 
 **Implementation Layer:**
 
@@ -1499,7 +1430,7 @@ Cogniverse SDK uses a **UV workspace** with a layered architecture for multi-mod
 
 9. **cogniverse-runtime**: FastAPI server (multi-modal ingestion, tenant management, per-request tenant validation)
 10. **cogniverse-finetuning**: LLM/embedding fine-tuning infrastructure (LoRA/PEFT, DPO, contrastive learning, Modal GPU integration)
-11. **cogniverse-messaging**: Telegram messaging gateway (invite auth, command routing, Mem0 conversation history)
+11. **cogniverse-messaging**: Telegram messaging gateway (command routing, runtime dispatch)
 12. **cogniverse-cli**: cogniverse CLI (`up`, `status`, `index`, `graph`, `code` commands)
 
 **Key Characteristics**:

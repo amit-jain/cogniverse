@@ -41,14 +41,12 @@ libs/agents/cogniverse_agents/search/
 ├── second_pass.py             # Late-interaction second pass on the agent path
 ├── temporal_query.py          # Query temporal-range extraction (extract_time_range)
 ├── types.py                   # Shared types (QueryModality, RerankerSearchResult)
-└── rerankers/                 # Reserved for future reranker implementations
+└── rerankers/                 # Empty package
     └── __init__.py
 ```
 
 `SearchResult` and `SearchBackend` are **not** defined in this package — `__init__.py`
-re-exports them from `cogniverse_sdk` (the canonical home). Earlier byte-identical
-duplicates in `cogniverse_agents.search.base` and `cogniverse_runtime.search.base`
-have been removed.
+re-exports them from `cogniverse_sdk`.
 
 ---
 
@@ -140,7 +138,7 @@ flowchart TB
 
 ## Core Components
 
-### 1. SearchResult (cogniverse_sdk/document.py:229)
+### 1. SearchResult (cogniverse_sdk/document.py)
 
 ```python
 class SearchResult:
@@ -176,51 +174,26 @@ class SearchResult:
 
 ---
 
-### 2. SearchBackend (cogniverse_sdk/interfaces/backend.py:109)
+### 2. SearchBackend (cogniverse_sdk/interfaces/backend.py)
 
 ```python
 class SearchBackend(ABC):
     """Abstract base class for search backends"""
 
     @abstractmethod
-    def initialize(self, config: Dict[str, Any]) -> None:
-        """Initialize the search backend with configuration."""
-
-    @abstractmethod
-    def search(
-        self,
-        query_embeddings: Optional[np.ndarray],
-        query_text: Optional[str],
-        top_k: int = 10,
-        filters: Optional[Dict[str, Any]] = None,
-        ranking_strategy: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        Execute a search query.
-
-        Args:
-            query_embeddings: Optional query embeddings for vector search
-            query_text: Optional text query for keyword search
-            top_k: Number of results to return
-            filters: Optional filters to apply
-            ranking_strategy: Optional ranking strategy to use
-
-        Returns:
-            List of search results with scores and metadata
-        """
+    def search(self, query_dict: Dict[str, Any]) -> List[SearchResult]:
+        """Run a query. Keys include query (or query_embeddings), type,
+        tenant_id (required) and top_k (default 10)."""
 ```
 
-**Key Methods:**
+**Other Methods:**
 
-- `initialize(config: Dict[str, Any]) -> None`: Initialize the backend with configuration
-
-- `get_document(document_id: str) -> Optional[Document]`: Retrieve a specific document
-
-- `batch_get_documents(document_ids: List[str]) -> List[Optional[Document]]`: Retrieve multiple documents by ID
-
+- `initialize(config)`: Initialize the backend with configuration
+- `get_document(document_id) -> Optional[Document]`: Retrieve a specific document
+- `batch_get_documents(document_ids) -> List[Optional[Document]]`: Retrieve multiple documents by ID
 - `get_statistics() -> Dict[str, Any]`: Backend statistics (document count, index size, etc.)
-
-- `count_sources(profile: str, tenant_id: str) -> int`: Distinct sources (videos, images, documents) the tenant holds in the profile's index, each counted once however many segments it has; raises `SchemaNotDeployedError` when the tenant has not deployed the profile's schema
+- `count_sources(profile, tenant_id) -> int`: Distinct sources (videos, images, documents) the tenant holds in the profile's index, each counted once however many segments it has; raises `SchemaNotDeployedError` when the tenant has not deployed the profile's schema
+- `health_check() -> bool` and `get_embedding_requirements(schema_name)`
 
 ---
 
@@ -257,14 +230,14 @@ class RerankerSearchResult:
 ```
 
 `QueryModality` is a closed taxonomy shared with the offline routing/optimization
-pipeline (`routing/modality_*` modules, `routing/xgboost_meta_models.py`,
-`runtime/quality_monitor.py`) — it doubles as a dict key for per-modality
+pipeline (`routing/xgboost_meta_models.py`,
+`cogniverse_runtime/quality_monitor.py`) — it doubles as a dict key for per-modality
 analytics buckets and XGBoost feature schemas, so adding or removing a value is a
 training-contract change for the offline optimization pipeline, not a local edit.
 
 ---
 
-### 4. SearchService (service.py:18-280)
+### 4. SearchService (service.py)
 
 ```python
 class SearchService:
@@ -305,7 +278,8 @@ def search(
     top_k: int = 10,
     filters: Optional[Dict[str, Any]] = None,
     ranking_strategy: Optional[str] = None,
-) -> List[SearchResult]:
+    result_granularity: Optional[str] = None,
+) -> SearchResultBatch:
     """
     Search for videos matching the query.
 
@@ -319,7 +293,8 @@ def search(
             profile's ``default_ranking``, or the schema's only rank profile.
 
     Returns:
-        List of SearchResult objects
+        SearchResultBatch: a list of SearchResult carrying backend result
+        metadata (ranking_strategy, result_granularity, total_count)
     """
 
 def get_document(
@@ -347,7 +322,7 @@ def get_document(
 
 ---
 
-### 5. MultiModalReranker (multi_modal_reranker.py:21-383)
+### 5. MultiModalReranker (multi_modal_reranker.py)
 
 ```python
 class MultiModalReranker:
@@ -418,13 +393,13 @@ async def rerank_results(
 
 **Scoring Logic:**
 
-1. **Cross-Modal Score** (multi_modal_reranker.py:145-186):
+1. **Cross-Modal Score**:
    - Direct modality match: 1.0
    - Compatible modalities (video↔image): 0.7
    - Mixed query accepts all: 0.8
    - Unrelated modalities: 0.3
 
-2. **Temporal Score** (multi_modal_reranker.py:188-236):
+2. **Temporal Score**:
    - Result timestamps and context range bounds must be timezone-aware;
      naive datetimes are rejected instead of being silently interpreted as UTC.
    - Inside time range (centered): 0.7-1.0
@@ -433,18 +408,18 @@ async def rerank_results(
    - >365 days: 0.1
    - The time range is supplied by `rerank_service` via `temporal_query.extract_time_range(query)`, which returns a `(start, end)` UTC window only for queries matching one of its recognized patterns: `last/past/previous N day(s)/week(s)/month(s)/year(s)`, `last/past/previous day/week/month/year`, `this week/month/year`, `yesterday`, `today`, or `in/from/since/during <YYYY>`. Non-temporal queries get no range, so the score stays neutral (0.5).
 
-3. **Complementarity Score** (multi_modal_reranker.py:238-277):
+3. **Complementarity Score**:
    - Keyword overlap analysis
    - Low overlap = high complementarity
    - Score = 1.0 - avg_overlap
 
-4. **Diversity Score** (multi_modal_reranker.py:279-312):
+4. **Diversity Score**:
    - First result from modality: 1.0
    - Second: 0.8, Third: 0.6, Fourth: 0.4, Fifth+: 0.2
 
 ---
 
-### 6. LearnedReranker (learned_reranker.py:28-245)
+### 6. LearnedReranker (learned_reranker.py)
 
 ```python
 class LearnedReranker:
@@ -529,7 +504,7 @@ async def rerank(
 
 ---
 
-### 7. HybridReranker (hybrid_reranker.py:26-286)
+### 7. HybridReranker (hybrid_reranker.py)
 
 ```python
 class HybridReranker:
@@ -548,7 +523,9 @@ class HybridReranker:
         learned_reranker: Optional[LearnedReranker] = None,
         strategy: Optional[str] = None,
         learned_weight: Optional[float] = None,
-        heuristic_weight: Optional[float] = None
+        heuristic_weight: Optional[float] = None,
+        tenant_id: str = None,
+        config_manager: "ConfigManager" = None
     ):
         """
         Loads from config.json if parameters are None
@@ -581,9 +558,9 @@ async def rerank(
     """
 ```
 
-**Strategy Implementations** (all reached via `rerank_hybrid`, hybrid_reranker.py:129-158):
+**Strategy Implementations** (all reached via `rerank_hybrid`):
 
-1. **Weighted Ensemble** (hybrid_reranker.py:160-205):
+1. **Weighted Ensemble**:
 ```python
 # Both rerankers run in parallel
 heuristic_results = await self.heuristic_reranker.rerank_results(...)
@@ -598,7 +575,7 @@ final_score = (
 # Metadata includes: heuristic_score, learned_score, fusion_strategy
 ```
 
-2. **Cascade** (hybrid_reranker.py:207-234):
+2. **Cascade**:
 ```python
 # Step 1: Heuristic filtering (top 50% or min 10)
 heuristic_results = await self.heuristic_reranker.rerank_results(...)
@@ -609,7 +586,7 @@ filtered = heuristic_results[:top_k]
 final_results = await self.learned_reranker.rerank(query, filtered)
 ```
 
-3. **Consensus** (hybrid_reranker.py:236-286):
+3. **Consensus**:
 ```python
 # Get both rankings
 heuristic_results = await self.heuristic_reranker.rerank_results(...)
@@ -736,7 +713,6 @@ numbers.
 ```json
 {
   "reranking": {
-    "enabled": true,
     "model": "heuristic"
   }
 }
@@ -746,7 +722,6 @@ numbers.
 ```json
 {
   "reranking": {
-    "enabled": true,
     "model": "cohere",
     "supported_models": {
       "cohere": "cohere/rerank-english-v3.0"
@@ -761,7 +736,6 @@ numbers.
 ```json
 {
   "reranking": {
-    "enabled": true,
     "model": "bge",
     "supported_models": {
       "bge": "openai/bge-reranker-v2-m3"
@@ -777,7 +751,6 @@ The hybrid settings below apply to requests that select the `hybrid` strategy.
 ```json
 {
   "reranking": {
-    "enabled": true,
     "model": "cohere",
     "hybrid_strategy": "weighted_ensemble",
     "learned_weight": 0.7,
@@ -790,7 +763,6 @@ The hybrid settings below apply to requests that select the `hybrid` strategy.
 ```json
 {
   "reranking": {
-    "enabled": true,
     "model": "bge",
     "supported_models": {
       "bge": "openai/bge-reranker-v2-m3"
@@ -804,6 +776,12 @@ The hybrid settings below apply to requests that select the `hybrid` strategy.
 ---
 
 ## Usage Examples
+
+`search_results` and `large_result_set` below are lists of
+`RerankerSearchResult`. The shipped `reranking.model` is `heuristic`, so building
+a `LearnedReranker` without `model=` (and therefore a `HybridReranker` without
+`learned_reranker=`, as in examples 3 to 6) raises `ValueError` until the
+tenant's config names a learned model.
 
 ### Example 1: Basic Search with SearchService
 
@@ -990,7 +968,7 @@ else:  # "multi_modal" — heuristic base, no config needed
 
     reranker = MultiModalReranker()
 
-# rerank() is async and has the same signature on all three reranker classes
+# rerank(query, results) is async on all three reranker classes
 reranked = asyncio.run(
     reranker.rerank(query="deep learning frameworks", results=search_results)
 )
@@ -1060,7 +1038,7 @@ these as starting points to validate against your own deployment.
 
 - Latency: 50-150ms for 100→50 results
 - Best balance of speed and quality
-- Reduces learned model calls by 50%
+- Sends half the results (at least 10) to the learned model
 
 ### Scalability Strategies
 
@@ -1089,12 +1067,13 @@ reranked_batches = await asyncio.gather(*tasks)
 4. **Caching Reranking Results**:
 ```python
 # Cache reranked results for frequent queries
-cache_key = f"rerank:{query_hash}:{result_ids_hash}"
-cached = await cache.get(cache_key)
-if cached:
-    return cached
-reranked = await reranker.rerank(query, results)
-await cache.set(cache_key, reranked, ttl=3600)
+async def cached_rerank(cache, reranker, query, results, cache_key):
+    cached = await cache.get(cache_key)
+    if cached:
+        return cached
+    reranked = await reranker.rerank(query, results)
+    await cache.set(cache_key, reranked, ttl=3600)
+    return reranked
 ```
 
 ### Monitoring and Metrics
@@ -1109,7 +1088,7 @@ with search_span(
     top_k=100,
     ranking_strategy="hybrid_weighted"
 ) as span:
-    reranked = await reranker.rerank(query, results, modalities, context)
+    reranked = await hybrid_reranker.rerank(query, results, modalities, context)
 
     # Add metrics to span
     span.set_attribute("reranked_count", len(reranked))
@@ -1151,6 +1130,7 @@ except Exception as e:
 - `tests/routing/unit/test_learned_reranker.py`: `LearnedReranker` config loading, `rerank`/`rerank_sync`/`get_model_info` (mocked LiteLLM)
 - `tests/routing/unit/test_learned_reranker_integration.py`: End-to-end learned + hybrid reranking scenarios (`TestLearnedRerankingIntegration`, `TestHybridRerankingIntegration`, `TestRerankingOAICompat`, `TestRerankingCorrectsRetrievalOrder`) — named "integration" but lives in `unit/` and mocks LiteLLM
 - `tests/runtime/unit/test_trace_reranking.py`: `apply_reranking_to_traces` evaluation bridge (reorders trace results, no-op on unknown strategy, timestamp parsing)
+- `tests/routing/unit/test_learned_reranker_auth.py`: the bearer key sent to a reranker behind `api_base`
 
 **Example Test** (adapted from `tests/routing/unit/test_multi_modal_reranker.py::test_cross_modal_score`):
 ```python
@@ -1263,7 +1243,7 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 ## Related Modules
 
 - **[runtime.md](runtime.md)**: `routers/search.py` (the `/search` route) and `agent_dispatcher.py` construct `SearchService` directly — `SearchAgent` (`cogniverse_agents/search_agent.py`) does its own encoding/backend calls and does not go through `SearchService`
-- **[routing.md](routing.md)**: Routes queries to search and selects the reranking strategy
+- **[routing.md](routing.md)**: Routes queries to search
 - **[backends.md](backends.md)**: Vespa `SearchBackend` implementation provides the initial search results this module reranks
 - **[cache.md](cache.md)**: General-purpose caching infrastructure (filesystem/S3/MinIO backends) that can be used to cache reranked results, as shown in Scalability Strategies above — reranking has no dedicated built-in cache
 - **[telemetry.md](telemetry.md)**: `search_span`, `encode_span`, and `backend_search_span` instrument the search/rerank path
@@ -1282,7 +1262,3 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 4. Compare `HybridReranker` strategies with A/B tests
 
 5. Monitor production performance with telemetry spans
-
----
-
-**Total Lines:** ~1260

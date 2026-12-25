@@ -743,7 +743,7 @@ def test_the_wiki_lists_a_tenants_pages_on_its_own_budget(stack):
 
     pages = wiki._list_pages()
 
-    assert sorted((p["doc_id"], p["page_type"], p["title"]) for p in pages) == [
+    assert [(p["doc_id"], p["page_type"], p["title"]) for p in pages] == [
         ("wiki_session_paddling", "session", "Session — where to paddle"),
         ("wiki_topic_kayaks", "topic", "Kayaks"),
     ]
@@ -751,9 +751,10 @@ def test_the_wiki_lists_a_tenants_pages_on_its_own_budget(stack):
     assert body == {
         "yql": (
             f"select * from {WIKI_TENANT_SCHEMA} "
-            f'where tenant_id contains "{SLOW_TENANT}"'
+            f'where tenant_id contains "{SLOW_TENANT}" order by doc_id'
         ),
         "hits": 500,
+        "offset": 0,
         "maxHits": 500,
         "maxOffset": 500,
         "ranking": "unranked",

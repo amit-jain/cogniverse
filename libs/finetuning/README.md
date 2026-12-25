@@ -4,11 +4,12 @@ End-to-end fine-tuning pipeline for LLM agents and embedding models with automat
 
 ## Features
 
-- **Auto-Selection**: Automatically chooses SFT vs DPO vs embedding training based on available data
+- **Auto-Selection**: Automatically chooses SFT vs DPO for LLM training based on available data
 - **Dataset Extraction**: Extracts training data from Phoenix telemetry (spans + annotations)
 - **Synthetic Integration**: Generates synthetic data via existing `cogniverse-synthetic` service with **mandatory** human approval
+- **Router Adapters**: Trains the GLiClass router classifiers (`OrchestrationConfig(model_type="classifier")`)
 - **LoRA Training**: Parameter-efficient fine-tuning with PEFT/LoRA adapters
-- **Modal GPU**: Cloud GPU training on Modal (T4, A10G, A100, H100)
+- **Modal GPU**: Cloud GPU training on Modal (T4, A10, A100, H100)
 - **Multiple Formats**: Alpaca, ShareGPT, ChatML for LLM, triplet loss for embeddings
 
 ## Quick Start
@@ -69,13 +70,15 @@ modal deploy libs/finetuning/cogniverse_finetuning/training/modal_app.py
 
 ## Modal GPU Options
 
+GPU-only rates from [Modal pricing](https://modal.com/pricing) on 2026-12-24:
+
 | GPU | VRAM | Use Case | Cost (approx) |
 |-----|------|----------|---------------|
-| T4 | 16GB | SmolLM 135M/360M | $0.50/hr |
-| A10G | 24GB | SmolLM 1.7B, Qwen 3B | $1.10/hr |
-| A100-40GB | 40GB | Qwen 7B | $3.00/hr |
-| A100-80GB | 80GB | Large models | $5.00/hr |
-| H100 | 80GB | Fastest training | $8.00/hr |
+| T4 | 16GB | SmolLM 135M/360M | $0.54/hr |
+| A10 | 24GB | SmolLM 1.7B, Qwen 3B | $0.99/hr |
+| A100-40GB | 40GB | Qwen 7B | $2.19/hr |
+| A100-80GB | 80GB | Large models | $2.69/hr |
+| H100 | 80GB | Fastest training | $4.29/hr |
 
 ## Training Methods
 

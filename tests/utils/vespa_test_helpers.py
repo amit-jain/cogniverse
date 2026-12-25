@@ -26,7 +26,7 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List
 from urllib.parse import parse_qs, urlsplit
 
 from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -228,6 +228,29 @@ def stored_document_ids(http_port: int, schema: str) -> set:
         continuation = body.get("continuation")
         if not continuation:
             return ids
+
+
+def answer_partially(body: Dict[str, Any], hidden: Callable[[Dict], bool]) -> None:
+    """Turn a ``/search/`` answer into the one Vespa gives when half its
+    documents were not searched: HTTP 200 and no ``root.errors``, the
+    ``hidden`` hits gone from the hits and the total, coverage degraded."""
+    root = body["root"]
+    hits = root.pop("children", [])
+    kept = [hit for hit in hits if not hidden(hit)]
+    if kept:
+        root["children"] = kept
+    root["fields"]["totalCount"] -= len(hits) - len(kept)
+    root["coverage"].update(
+        coverage=50,
+        full=False,
+        resultsFull=0,
+        degraded={
+            "match-phase": False,
+            "timeout": False,
+            "adaptive-timeout": False,
+            "non-ideal-state": True,
+        },
+    )
 
 
 def feed_text_documents(

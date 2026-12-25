@@ -60,6 +60,10 @@ _CONFIG_STORE_READ_MISSING_HTTP_STATUS = 404
 # Per-attempt budget for a single-document read; the same one
 # list_immutable_configs uses for its bounded page.
 _CONFIG_STORE_DOCUMENT_READ_TIMEOUT_SECONDS = 5
+# Buckets a visit reads at a time. Vespa applies the selection to every
+# document of the content cluster, so a visit's time grows with all tenants'
+# content and not with the rows it returns.
+_CONFIG_STORE_VISIT_CONCURRENCY = 4
 
 
 def _raise_if_degraded(response: Any, config_id: str) -> None:
@@ -408,7 +412,10 @@ class VespaConfigStore(ImmutableConfigStore):
                 f"{self.schema_name}.config_key = "
                 f"{yql_quote(f'*{_literal_glob_suffix(config_key_suffix)}')}"
             )
-        params: Dict[str, Any] = {"wantedDocumentCount": 1000}
+        params: Dict[str, Any] = {
+            "wantedDocumentCount": 1000,
+            "concurrency": _CONFIG_STORE_VISIT_CONCURRENCY,
+        }
         if selection_parts:
             params["selection"] = " and ".join(selection_parts)
 
@@ -486,13 +493,24 @@ class VespaConfigStore(ImmutableConfigStore):
         config_key: str,
     ) -> Optional[ConfigEntry]:
         config_id = self._create_document_id(tenant_id, scope, service, config_key)
-        # Same bounded reader as list_immutable_configs: this read sits on the
-        # request path (harness key resolution) and a backend that accepts and
-        # never answers must end as an outage, not as an open request.
+        fields = self._read_document(
+            f"{self.schema_name}::{config_id}::1", what=f"Immutable config {config_id}"
+        )
+        return None if fields is None else self._entry_from_fields(fields)
+
+    def _read_document(
+        self, data_id: str, *, what: str, namespace: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """One stored document's fields, or None when it does not exist.
+
+        Bounded like ``list_immutable_configs``: these reads sit on request
+        paths, and a backend that accepts and never answers must end as an
+        outage, not as an open request.
+        """
         path = self.vespa_app.url + self.vespa_app.get_document_v1_path(
-            id=f"{self.schema_name}::{config_id}::1",
+            id=data_id,
             schema=self.schema_name,
-            namespace=self.schema_name,
+            namespace=namespace or self.schema_name,
         )
         payload = _config_store_read_json(
             path,
@@ -505,9 +523,9 @@ class VespaConfigStore(ImmutableConfigStore):
         fields = payload.get("fields")
         if not isinstance(fields, dict):
             raise ConfigStoreUnavailableError(
-                f"Immutable config {config_id} came back without fields: {payload}"
+                f"{what} came back without fields: {payload}"
             )
-        return self._entry_from_fields(fields)
+        return fields
 
     def put_immutable_config(
         self,
@@ -610,14 +628,14 @@ class VespaConfigStore(ImmutableConfigStore):
     ) -> int:
         """The config's latest stored version, 0 when it has none.
 
-        Read by visiting the config's stored versions, as ``get_config`` does,
-        so the answer never depends on the coverage a search query reports;
-        Vespa answers a query with partial coverage while a concurrent write
-        lands. A visit the store does not answer raises
+        Read by visiting the config's stored versions, which the version
+        counter is created from, so the answer never depends on the coverage a
+        search query reports; Vespa answers a query with partial coverage while
+        a concurrent write lands. A visit the store does not answer raises
         ``ConfigStoreUnavailableError`` rather than reading as no versions,
         which would make ``set_config`` write version 1 below the real latest.
         """
-        latest = self.get_config(tenant_id, scope, service, config_key)
+        latest = self._visited_config(tenant_id, scope, service, config_key)
         return 0 if latest is None else latest.version
 
     def set_config(
@@ -1033,26 +1051,71 @@ class VespaConfigStore(ImmutableConfigStore):
         Returns:
             ConfigEntry if found, None otherwise
         """
-        config_id = self._create_document_id(tenant_id, scope, service, config_key)
         try:
-            matches = [
-                entry
-                for visited_id, entry in self._visit_config_entries(
-                    tenant_id=tenant_id,
-                    scope=scope,
-                    service=service,
-                    config_key=config_key,
-                    latest_only=version is None,
-                )
-                if visited_id == config_id
-                and (version is None or entry.version == int(version))
-            ]
-            if not matches:
-                return None
-            return max(matches, key=lambda entry: entry.version)
+            if version is None:
+                counted = self._counted_config(tenant_id, scope, service, config_key)
+                if counted is not None:
+                    return counted
+            return self._visited_config(
+                tenant_id, scope, service, config_key, version=version
+            )
         except Exception as e:
             logger.error(f"Failed to retrieve config from Vespa: {e!r}")
             raise
+
+    def _counted_config(
+        self, tenant_id: str, scope: ConfigScope, service: str, config_key: str
+    ) -> Optional[ConfigEntry]:
+        """The version the config's counter names, read by document id.
+
+        None when that does not settle the latest version: the config has no
+        counter, or the counter names a version whose document is not stored
+        (reserved and not written yet, or removed by a failed import).
+        """
+        config_id = self._create_document_id(tenant_id, scope, service, config_key)
+        counter = self._read_document(
+            config_id,
+            what=f"Version counter of config {config_id}",
+            namespace=_VERSION_COUNTER_NAMESPACE,
+        )
+        if counter is None:
+            return None
+        version = int(counter["version"])
+        fields = self._read_document(
+            f"{self.schema_name}::{config_id}::{version}",
+            what=f"Config {config_id} v{version}",
+        )
+        if fields is None:
+            return None
+        entry = self._entry_from_fields(fields)
+        # Parts holding ":" can join to another config's id.
+        named = (entry.tenant_id, entry.scope, entry.service, entry.config_key)
+        return entry if named == (tenant_id, scope, service, config_key) else None
+
+    def _visited_config(
+        self,
+        tenant_id: str,
+        scope: ConfigScope,
+        service: str,
+        config_key: str,
+        *,
+        version: Optional[int] = None,
+    ) -> Optional[ConfigEntry]:
+        """``version`` of the config, or its latest, among every stored version."""
+        config_id = self._create_document_id(tenant_id, scope, service, config_key)
+        matches = [
+            entry
+            for visited_id, entry in self._visit_config_entries(
+                tenant_id=tenant_id,
+                scope=scope,
+                service=service,
+                config_key=config_key,
+                latest_only=version is None,
+            )
+            if visited_id == config_id
+            and (version is None or entry.version == int(version))
+        ]
+        return max(matches, key=lambda entry: entry.version, default=None)
 
     def get_config_history(
         self,

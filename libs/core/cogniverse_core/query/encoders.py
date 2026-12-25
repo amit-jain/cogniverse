@@ -84,12 +84,9 @@ class ColPaliFamilyQueryEncoder(QueryEncoder):
     """Query encoder for the ColPali model family (ColPali, ColQwen,
     ColSmol, etc.).
 
-    All members share the same multi-vector embedding contract (128-d
-    patches) and the same vLLM ``/pooling`` HTTP API when run via the
-    deployed sidecar — only the model name + the ``model_loader``
-    string differ. This single class replaces the previous
-    byte-identical ``ColPaliQueryEncoder`` + ``ColQwenQueryEncoder``
-    pair.
+    All members return one vector per patch and share the vLLM ``/pooling``
+    HTTP API when run via the deployed sidecar — only the model name and the
+    ``model_loader`` string differ.
 
     When ``inference_service_url`` is set the encoder POSTs to the
     deployed sidecar and never imports ``colpali_engine``. Local

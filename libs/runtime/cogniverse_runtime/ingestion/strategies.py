@@ -810,10 +810,10 @@ class DocumentTextEmbeddingStrategy(BaseStrategy):
 
 
 class DocumentVisualEmbeddingStrategy(BaseStrategy):
-    """Generate Tomoro ColQwen3 embeddings (320 dimensions per PDF-page patch).
+    """Embed each rendered PDF page image with the profile's model.
 
-    Each rendered page image is embedded by EmbeddingGeneratorImpl through the
-    ColPali-family loader. This strategy wraps the page list and delegates
+    EmbeddingGeneratorImpl embeds the pages through the profile's
+    ``model_loader``. This strategy wraps the page list and delegates
     embedding generation to the pipeline's embedding generator.
     """
 

@@ -216,6 +216,7 @@ def test_cleanup_success_dispatch(monkeypatch, tmp_path):
     monkeypatch.setenv("MEMORY_RETENTION_DAYS", "45")
     monkeypatch.setenv("TEMP_RETENTION_DAYS", "2")
     monkeypatch.setenv("CONFIG_KEEP_VERSIONS", "8")
+    monkeypatch.setenv("DELETED_TENANT_RETENTION_DAYS", "3")
     monkeypatch.setenv("COGNIVERSE_SCHEMAS_DIR", "configs/schemas")
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, "run_cleanup", rec)
@@ -241,6 +242,7 @@ def test_cleanup_success_dispatch(monkeypatch, tmp_path):
         "temp_retention_days": 2,
         "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 8,
+        "deleted_tenant_retention_days": 3,
     }
 
 
@@ -866,6 +868,7 @@ def test_cleanup_resolves_environment_once(monkeypatch, tmp_path):
         "TEMP_RETENTION_DAYS": "3",
         "COGNIVERSE_SCHEMAS_DIR": "configs/schemas",
         "CONFIG_KEEP_VERSIONS": "6",
+        "DELETED_TENANT_RETENTION_DAYS": "11",
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -888,6 +891,7 @@ def test_cleanup_resolves_environment_once(monkeypatch, tmp_path):
         "temp_retention_days": 3,
         "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 6,
+        "deleted_tenant_retention_days": 11,
     }
     assert reads == dict.fromkeys(values, 1)
 

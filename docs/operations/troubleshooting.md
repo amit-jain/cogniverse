@@ -61,7 +61,7 @@ If you still see segfaults:
 
 - Don't override threading environment variables
 
-- Use smaller models in tests (e.g. ColPali `TomoroAI/tomoro-colqwen3-embed-4b` rather than larger ColQwen variants)
+- Tests reach models served remotely and load none in-process
 
 ---
 
@@ -107,7 +107,7 @@ example = dspy.Example(
 
 - Validate training data before optimization (see docs/modules/optimization.md)
 
-- Use example templates from `libs/agents/cogniverse_agents/optimizer/dspy_agent_optimizer.py:328-386`
+- Use example templates from `libs/agents/cogniverse_agents/optimizer/dspy_agent_optimizer.py:339-425`
 
 - Run unit tests for training data loading
 
@@ -125,21 +125,14 @@ Fetching 5 files: 100%|██████████| 5/5 [00:00<00:00, 80000.0
 Large models (1B+ parameters) can cause threading issues or memory exhaustion in test environment.
 
 **Solution:**
-Use the provisioned production encoder endpoint; do not load a different model in
-the test process:
-
-```python
-# The integration fixture verifies this exact identity through /v1/models.
-model_name = "TomoroAI/tomoro-colqwen3-embed-4b"
-```
+Use a served encoder endpoint; tests load no model in-process
+(see [Testing Guide](../testing/TESTING_GUIDE.md)).
 
 **Default Models:**
 
-- ColPali: `TomoroAI/tomoro-colqwen3-embed-4b` (recommended)
+- EmbeddingGemma 2: `google/embeddinggemma-2` (text, video, image, audio)
 
-- EmbeddingGemma 2: `google/embeddinggemma-2`
-
-- ColQwen: `TomoroAI/tomoro-colqwen3-embed-4b`
+- ColPali and ColQwen profiles (off by default): `TomoroAI/tomoro-colqwen3-embed-4b`
 
 **Prevention:**
 
@@ -249,8 +242,8 @@ First-time model downloads from HuggingFace can be large (several GB).
 
 2. **Check disk space**: Models cache in `~/.cache/huggingface/`
 
-3. **Reuse the verified inference service**: the test fixture discovers the
-   exact deployed endpoint and starts the same model only when none is available
+3. **Tests download nothing**: they resolve `INFERENCE_SERVICE_URLS`, the e2e
+   cluster, then Modal
 
 **Model Sizes:**
 
@@ -282,7 +275,7 @@ Clear the HuggingFace cache:
 
 ```bash
 # Remove corrupted cache for the affected model
-rm -rf ~/.cache/huggingface/hub/models--TomoroAI--tomoro-colqwen3-embed-4b
+rm -rf ~/.cache/huggingface/hub/models--google--embeddinggemma-2
 
 # Re-run ingestion or tests to re-download
 uv run pytest
@@ -586,7 +579,7 @@ kubelet does not kill proton mid-flush.
 **Cause:**
 Backend profiles are stored per-tenant under the config service's `backend`
 service namespace (`ConfigManager.get_backend_profile` / `list_backend_profiles`
-/ `create_backend_profile` all default to `service="backend"`). A 404 usually
+/ `add_backend_profile` all default to `service="backend"`). A 404 usually
 means the profile was created for a different `tenant_id`, or it was never
 created for this tenant at all.
 
@@ -623,7 +616,7 @@ cogniverse-runtime-xxxxx   0/1     Running   0          12m
 The runtime's FastAPI lifespan waits for Vespa, bootstraps the metadata
 schemas, and blocks on deploy convergence before binding port 8000 —
 worst case ~810s on a loaded cluster. The startupProbe budget
-(30s initial delay + 80 × 15s = 1230s, ~21 min) is sized for exactly
+(30s initial delay + 300 × 15s = 4530s, ~75 min) is sized for
 this, so `Running` + `0/1 Ready` inside that window is a pod doing its
 job, not a hung one.
 
@@ -737,15 +730,15 @@ GET /agents/kg_traversal_agent -> 404 {"detail": "Agent 'kg_traversal_agent' not
 ```
 
 **Cause:**
-Agents self-register with the runtime by calling `POST /agents/register` on
-startup; `GET /agents/{agent_name}` 404s for any name that hasn't registered.
+The runtime registers the enabled agents from `configs/config.json` at startup
+(`POST /agents/register` adds others); `GET /agents/{agent_name}` 404s for any
+name that isn't registered.
 Of the 25 agents defined in `configs/config.json` under `agents.*`, 8 (the
 knowledge-graph and federation agents — `citation_tracing_agent`,
 `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`,
 `kg_traversal_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`,
 `temporal_reasoning_agent`, `knowledge_summarization_agent`) ship with
-`enabled: false` by default, so their processes are not started and they
-never register.
+`enabled: false` by default and are not registered.
 
 **Solution:**
 
@@ -755,8 +748,8 @@ curl http://localhost:8000/agents/
 ```
 
 2. **Check the agent's `enabled` flag** in `configs/config.json` under
-   `agents.<agent_name>.enabled` — flip it to `true` and start that agent's
-   process if you need it.
+   `agents.<agent_name>.enabled` — set it to `true` and restart the runtime
+   if you need it.
 
 3. **Discover by capability** instead of by name if you're unsure which agent
    provides it:
@@ -796,7 +789,7 @@ tail -f outputs/logs/*.log
 
 2. **Verify dependencies**:
 
-- Backend (Vespa/Elasticsearch) running and accessible
+- Backend (Vespa) running and accessible
 - Environment variables set (BACKEND_URL, BACKEND_PORT)
 - Configuration manager initialized
 

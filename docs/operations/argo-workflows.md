@@ -18,7 +18,7 @@ Two chart-installed `WorkflowTemplate`s are the shared execution primitive; ever
 flowchart LR
     subgraph triggers["Triggers"]
         API["<span style='color:#000'><b>Runtime admin API</b><br/>POST /admin/tenant/{id}/jobs<br/>POST /admin/tenant/{id}/optimize</span>"]
-        CRONS["<span style='color:#000'><b>Chart CronWorkflows</b><br/>agent-optimization, daily-gateway,<br/>synthetic-generation, tenant-job-*</span>"]
+        CRONS["<span style='color:#000'><b>Chart CronWorkflows</b><br/>agent-optimization, daily-gateway,<br/>serving-pause-reaper, tenant-job-*</span>"]
     end
 
     subgraph templates["Shared WorkflowTemplates"]
@@ -37,6 +37,8 @@ flowchart LR
         DISTILL["<span style='color:#000'><b>cogniverse-scheduled-distillation</b></span>"]
         QBANK["<span style='color:#000'><b>cogniverse-question-bank</b></span>"]
         REPORTS["<span style='color:#000'><b>cogniverse-monthly-reports</b></span>"]
+        SYNTH["<span style='color:#000'><b>cogniverse-synthetic-generation</b></span>"]
+        ANNOT["<span style='color:#000'><b>cogniverse-annotation-cycle/feedback</b></span>"]
     end
 
     STORES[("<span style='color:#000'><b>Vespa / Phoenix / MinIO</b></span>")]
@@ -54,6 +56,8 @@ flowchart LR
     DISTILL --> STORES
     QBANK --> STORES
     REPORTS --> STORES
+    SYNTH --> STORES
+    ANNOT --> STORES
 
     style triggers fill:#90caf9,stroke:#1565c0,color:#000
     style templates fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -70,6 +74,8 @@ flowchart LR
     style DISTILL fill:#ffb74d,stroke:#ef6c00,color:#000
     style QBANK fill:#ffb74d,stroke:#ef6c00,color:#000
     style REPORTS fill:#ffb74d,stroke:#ef6c00,color:#000
+    style SYNTH fill:#ffb74d,stroke:#ef6c00,color:#000
+    style ANNOT fill:#ffb74d,stroke:#ef6c00,color:#000
     style STORES fill:#90caf9,stroke:#1565c0,color:#000
 ```
 
@@ -88,14 +94,13 @@ For local testing of Argo Workflows, use K3s:
 cogniverse up  # Deploys k3d cluster with all services
 
 # This installs:
-# - K3s (lightweight Kubernetes)
-# - Argo Workflows controller (as the argo-workflows subchart, in the cogniverse namespace)
+# - a k3d cluster
+# - Argo Workflows (standalone install, in the argo namespace)
 # - Cogniverse with Helm
 # - All workflow templates
 
-# Access Argo UI (the subchart deploys argo-workflows-server in the cogniverse namespace)
-kubectl port-forward -n cogniverse svc/cogniverse-argo-workflows-server 2746:2746
-open http://localhost:2746
+# Argo UI: `up` port-forwards argo-server to localhost
+open https://localhost:2746
 ```
 
 **Why K3s for local Argo testing?**
@@ -157,11 +162,15 @@ Standalone workflow files for ad-hoc use live in `workflows/`:
 # Apply standalone workflow templates (ad-hoc use only)
 kubectl apply -f workflows/video-ingestion.yaml
 kubectl apply -f workflows/tenant-provisioning.yaml
-kubectl apply -f workflows/scheduled-maintenance.yaml
 
 # Verify templates
 argo template list -n cogniverse
 ```
+
+`video-ingestion` and `tenant-provisioning` run in the deployed runtime's
+image: their `runtime-image` parameter reads the
+`cogniverse-workflow-runtime-image` ConfigMap, which the chart writes when
+`argo.enabled` is true.
 
 ### Runtime env vars wired by the chart
 
@@ -183,32 +192,43 @@ The runtime reads them via `get_workflow_settings()` in `libs/runtime/cogniverse
 ## Video Ingestion Workflow
 
 ### Purpose
-Bulk ingestion of videos with multi-profile support.
+Bulk ingestion of a directory of videos through the running runtime.
 
-### Workflow Steps
-1. **Validate Input**: Check tenant and video directory
-2. **Prepare Videos**: Create batch manifest
-3. **Ingest Videos**: Process videos with embeddings
-4. **Verify Ingestion**: Confirm documents in Vespa
-5. **Notify Completion**: Send status notification
+### How it works
+
+One step runs `python -m cogniverse_runtime.upload_videos` over a directory of
+an existing `PersistentVolumeClaim`. It posts each video to
+`/ingestion/upload`, once per profile, and follows every ingest to its end.
+One line per upload names the file, its profiles and, when it failed, the
+reason; the step fails when any upload did not complete. A video the tenant
+already ingested is not ingested again.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `videos-claim` | required | The claim holding the videos, in the workflow's namespace |
+| `tenant-id` | required | A registered tenant |
+| `video-dir` | `.` | Directory within the claim, searched recursively |
+| `profiles` | empty | Comma-separated video profiles; empty uses the tenant's default video profiles |
+| `max-workers` | `4` | Uploads in flight |
+| `runtime-url` | `http://cogniverse-runtime:8000` | The runtime's Service |
 
 ### Submit Workflow
 
 ```bash
-# Basic ingestion (using the standalone workflows/ template)
-argo submit workflows/video-ingestion.yaml \
-  -n cogniverse \
-  --parameter video-dir="/data/videos" \
-  --parameter tenant-id="acme_corp" \
-  --parameter profiles="video_colpali_smol500_mv_frame"
+kubectl apply -f workflows/video-ingestion.yaml
 
-# With custom parameters
-argo submit workflows/video-ingestion.yaml \
+argo submit --from workflowtemplate/video-ingestion \
   -n cogniverse \
-  --parameter video-dir="/data/acme_corp/videos" \
+  --parameter videos-claim="acme-videos" \
+  --parameter tenant-id="acme_corp"
+
+# Named profiles, one directory of the claim, more uploads at once
+argo submit --from workflowtemplate/video-ingestion \
+  -n cogniverse \
+  --parameter videos-claim="acme-videos" \
+  --parameter video-dir="2026/launch" \
   --parameter tenant-id="acme_corp" \
-  --parameter profiles="video_colpali_smol500_mv_frame,video_embeddinggemma2_sv_chunk_6s" \
-  --parameter batch-size="20" \
+  --parameter profiles="video_embeddinggemma2_sv_chunk_30s,video_embeddinggemma2_sv_chunk_6s" \
   --parameter max-workers="8"
 ```
 
@@ -243,7 +263,7 @@ The `{release}-optimization-runner` `WorkflowTemplate`'s entrypoint `optimize` r
 2. `run-optimizer`: one runtime-image pod running `python -m cogniverse_runtime.optimization_cli --mode <mode> --tenant-id <tenant-id> --lookback-hours <lookback-hours> --stage train --run <workflow name>`. The profile step trains on the labels saved under the run and deletes them once it reports a result that is not a failure.
 3. `golden-eval` (mode `triggered`): `--stage eval` scores the tenant's golden set through the runtime's search, each row on the tenant's default profile for the row's modality (skipped when it selected none for a modality the rows name, or has no golden set), moves the baseline when the MRR beat it, and grows the golden set from the trigger dataset's high-scoring queries.
 
-When the teacher is on demand (`inference.vllm_llm_teacher` enabled at `replicaCount: 0`, as `values.rocm.yaml` ships it), a mode in `argo.optimization.teacherRun.modes` (`entity-extraction`, `profile`, `routing`, `simba`, `triggered`, `unified`: the modes whose optimizer calls the teacher) trains as `teacher-run` instead, holding the `optimization-teacher` mutex: `make-room-for-teacher` records the pause (`optimization_cli --mode pause-serving`), scales the `ingestor` in `argo.optimization.teacherRun.pauses` to 0 and waits until its pods have exited (`kubectl wait --for=delete pod`) while the model services it calls still serve, so a job it is running finishes or stays queued, then does the same for the model services there (`vllm_colpali`, `vllm_llm_pro`, `denseon`, `vllm_asr`, `code_colbert_pylate`, `pplx_page_embed`; one the stack does not run is left out; the render fails when one serves `config.embeddingModel`, which the run embeds text with), scales the teacher to 1 and waits until it is ready (`kubectl rollout status`), then `run-optimizer` runs. The `restore-serving` step follows: under the same mutex it scales the teacher to 0 and waits until its pod has exited, scales the model services back to their chart replica counts and waits until each is ready, then does the same for the ingestor, and clears the pause (`--mode resume-serving`); `golden-eval` runs after it. Every lease-mode run runs `restore-serving` again from its exit handler `restore-after-optimize`: a run stopped between its steps (the cancel route, a tenant deletion) skips its own restore and still ends `Succeeded`, and each restore step is idempotent. Holding the mutex for the restore means one run's restore never stops the teacher under another run. A run deleted before it ends never runs its exit handler, so the `serving-pause-reaper` CronWorkflow (`argo.optimization.servingPauseReaper.schedule`, every 10 minutes, rendered with any lease mode) runs `restore-recorded-pause`: `check-serving-pause` (`--mode serving-pause-check`), then `restore-serving` when it printed `paused`. Each wait fails its step after `argo.optimization.teacherRun.readyTimeout` (30m). The steps run `argo.kubectlImage`; the workflow service account may `get`/`patch` `deployments/scale` and `list`/`watch` `deployments` on exactly those deployments, and read pods. On the unified-memory ROCm host the teacher's GPU share must come out of those encoders: what stays resident during a run (student, teacher, `vllm_omni_embed`, and `colbert_pylate` when it is on) fits the host beside the other reservations `tests/charts/test_gpu_memory_budget.py` makes (`test_a_teacher_run_fits_beside_every_service_it_does_not_pause`). While a run holds the teacher, uploads queue until the ingestors return, and a search on a profile whose encoder is paused (the ColPali, pplx page-band, transcription-backed and LateOn-Code profiles) answers that it is paused (see `degraded_profiles` in [runtime.md](../modules/runtime.md)). The weekly agent optimization derives the profile labels first, holds the same mutex from making room until its teacher-backed optimizers exit, restores serving, then runs the workflow optimizer and restarts the runtime; its exit handler restores serving after every run, for the same reason. A mode in `argo.optimization.gpuRun.modes` (`router-adapter`) trains on the node's GPU as `gpu-run`, rendered when `argo.optimization.gpuRun.enabled` (`values.rocm.yaml` enables it) and the `gliclass` router service runs in the cluster: under the same `optimization-teacher` mutex, `make-room` records the pause and stops the same paused services as `make-room-for-teacher` without starting the teacher, then `run-trainer` runs `optimization_cli` with the same arguments in the trainer image (`argo.optimization.gpuRun.image`, built by `cogniverse up`; see [models-and-inference.md](models-and-inference.md)) with `/dev/kfd` and `/dev/dri`, the `gpuRun.supplementalGroups`, `gpuRun.resources` (requests equal limits), the `gliclass` service's model cache mounted read-only as `HF_HOME` (`HF_HUB_OFFLINE=1`), and MinIO credentials: it publishes the adapter to `s3://<minio.adapterBucket>` (`COGNIVERSE_ADAPTER_STORAGE_URI`) and reads published adapters back through an emptyDir (`COGNIVERSE_ADAPTER_CACHE`). `restore-serving` follows as for a teacher run; with a resident teacher it only restarts the paused services. The chart refuses a GPU run without MinIO. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
+When the teacher is on demand (`inference.vllm_llm_teacher` enabled at `replicaCount: 0`, as `values.rocm.yaml` ships it), a mode in `argo.optimization.teacherRun.modes` (`entity-extraction`, `profile`, `routing`, `simba`, `triggered`, `unified`: the modes whose optimizer calls the teacher) trains as `teacher-run` instead, holding the `optimization-teacher` mutex: `make-room-for-teacher` records the pause (`optimization_cli --mode pause-serving`), scales the `ingestor` in `argo.optimization.teacherRun.pauses` to 0 and waits until its pods have exited (`kubectl wait --for=delete pod`) while the model services it calls still serve, so a job it is running finishes or stays queued, then does the same for the model services there (`vllm_colpali`, `vllm_llm_pro`, `denseon`, `vllm_asr`, `code_colbert_pylate`, `pplx_page_embed`; one the stack does not run is left out; the render fails when one serves `config.embeddingModel`, which the run embeds text with), scales the teacher to 1 and waits until it is ready (`kubectl rollout status`), then `run-optimizer` runs. The `restore-serving` step follows: under the same mutex it scales the teacher to 0 and waits until its pod has exited, scales the model services back to their chart replica counts and waits until each is ready, then does the same for the ingestor, and clears the pause (`--mode resume-serving`); `golden-eval` runs after it. Every lease-mode run runs `restore-serving` again from its exit handler `restore-after-optimize`: a run stopped between its steps (the cancel route, a tenant deletion) skips its own restore and still ends `Succeeded`, and each restore step is idempotent. Holding the mutex for the restore means one run's restore never stops the teacher under another run. A run deleted before it ends never runs its exit handler, so the `serving-pause-reaper` CronWorkflow (`argo.optimization.servingPauseReaper.schedule`, every 10 minutes, rendered with any lease mode) runs `restore-recorded-pause`: `check-serving-pause` (`--mode serving-pause-check`), then `restore-serving` when it printed `paused`. Each wait fails its step after `argo.optimization.teacherRun.readyTimeout` (30m). The steps run `argo.kubectlImage`; the workflow service account may `get`/`patch` `deployments/scale` and `list`/`watch` `deployments` on exactly those deployments, and read pods. On the unified-memory ROCm host the teacher's GPU share must come out of those encoders: what stays resident during a run (student, teacher, `vllm_omni_embed`, and `colbert_pylate` when it is on) fits the host (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run` in `tests/charts/test_memory_qos_budget.py`). While a run holds the teacher, uploads queue until the ingestors return, and a search on a profile whose encoder is paused (the ColPali, pplx page-band, transcription-backed and LateOn-Code profiles) answers that it is paused (see `degraded_profiles` in [runtime.md](../modules/runtime.md)). The weekly agent optimization derives the profile labels first, holds the same mutex from making room until its teacher-backed optimizers exit, restores serving, then runs the workflow optimizer and restarts the runtime; its exit handler restores serving after every run, for the same reason. A mode in `argo.optimization.gpuRun.modes` (`router-adapter`) trains on the node's GPU as `gpu-run`, rendered when `argo.optimization.gpuRun.enabled` (`values.rocm.yaml` enables it) and the `gliclass` router service runs in the cluster: under the same `optimization-teacher` mutex, `make-room` records the pause and stops the same paused services as `make-room-for-teacher` without starting the teacher, then `run-trainer` runs `optimization_cli` with the same arguments in the trainer image (`argo.optimization.gpuRun.image`, built by `cogniverse up`; see [models-and-inference.md](models-and-inference.md)) with `/dev/kfd` and `/dev/dri`, the `gpuRun.supplementalGroups`, `gpuRun.resources` (requests equal limits), the `gliclass` service's model cache mounted read-only as `HF_HOME` (`HF_HUB_OFFLINE=1`), and MinIO credentials: it publishes the adapter to `s3://<minio.adapterBucket>` (`COGNIVERSE_ADAPTER_STORAGE_URI`) and reads published adapters back through an emptyDir (`COGNIVERSE_ADAPTER_CACHE`). `restore-serving` follows as for a teacher run; with a resident teacher it only restarts the paused services. The chart refuses a GPU run without MinIO. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
 
 ### Submit Workflow
 
@@ -350,7 +370,7 @@ If a runtime is already live for the target cluster, the lighter-weight alternat
 kubectl apply -f workflows/tenant-provisioning.yaml
 
 # Run the workflow for a new tenant
-argo submit workflows/tenant-provisioning.yaml \
+argo submit --from workflowtemplate/tenant-provisioning \
   -n cogniverse \
   --parameter tenant-id="newcorp_inc"
 ```
@@ -359,7 +379,7 @@ argo submit workflows/tenant-provisioning.yaml \
 
 ```bash
 # Deploy profile schemas
-python -m cogniverse_runtime.provision_tenant --tenant-id newcorp_inc --step schemas --profiles video_colpali_smol500_mv_frame
+python -m cogniverse_runtime.provision_tenant --tenant-id newcorp_inc --step schemas --profiles video_embeddinggemma2_sv_chunk_30s
 
 # Initialize memory schema
 python -m cogniverse_runtime.provision_tenant --tenant-id newcorp_inc --step memory
@@ -384,7 +404,7 @@ curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   -d '{"tenant_id": "newcorp_inc"}'
 
 # Deploy profile schemas
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -sfX POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "newcorp_inc"}'
 ```
@@ -450,8 +470,6 @@ argo submit --from cronwf/cogniverse-backup-vespa -n cogniverse
 argo list -n cogniverse --selector workflows.argoproj.io/cron-workflow=cogniverse-backup-vespa
 ```
 
-A standalone `daily-backup` `CronWorkflow` (2 AM UTC, `find -mtime +30 -delete` retention) also exists in `workflows/scheduled-maintenance.yaml` for ad-hoc `kubectl apply` use outside the chart; it is not installed by `cogniverse up` / Helm and is independent of `hostStorage.backup.*`.
-
 ### Weekly Agent Optimization (`{release}-agent-optimization`, default Sunday 3 AM UTC)
 
 Chart `CronWorkflow` (`argo.optimization.agentOptimization`, schedule `0 3 * * 0`, tenant `"default"`) that runs the DSPy-based per-agent optimizers, then the workflow optimizer, then restarts the runtime deployment to pick up the new artifacts. Every optimizer step is a `templateRef` to `{release}-optimization-runner`'s `run-optimizer`:
@@ -474,8 +492,6 @@ argo submit --from cronwf/cogniverse-agent-optimization -n cogniverse
 argo cron suspend cogniverse-agent-optimization -n cogniverse
 argo cron resume cogniverse-agent-optimization -n cogniverse
 ```
-
-A standalone `weekly-dspy-optimization` `CronWorkflow` (also `workflows/scheduled-maintenance.yaml`) runs a simpler `--mode simba` loop over a hardcoded tenant list (`default`, `acme_corp`, `globex_inc`) for ad-hoc / non-Helm clusters; it is not what `cogniverse up` installs.
 
 ### Daily Gateway Threshold Tuning (`{release}-daily-gateway`, default 4 AM UTC)
 
@@ -515,12 +531,13 @@ argo submit --from cronwf/cogniverse-scheduled-distillation -n cogniverse
 
 ### Daily Cleanup (`cogniverse-daily-cleanup`, 4 AM UTC)
 
-Chart `CronWorkflow` (`argo.maintenance.cleanup`, schedule `0 4 * * *`) running `python -m cogniverse_runtime.optimization_cli --mode cleanup`. Four sections run in one pod:
+Chart `CronWorkflow` (`argo.maintenance.cleanup`, schedule `0 4 * * *`) running `python -m cogniverse_runtime.optimization_cli --mode cleanup`. Five sections run in one pod:
 
 - **Memory cleanup** — per-tenant `Mem0MemoryManager.cleanup_with_schema(build_default_registry())` (schema-driven TTLs from `KnowledgeRegistry`); sweeps every org / tenant from `organization_metadata` + `tenant_metadata`.
 - **Log rotation** — required `LOG_DIR=/logs`, the container image's writable log directory; files older than `--log-retention-days` (chart `argo.maintenance.cleanup.logRetentionDays`, default 7) are removed.
 - **Temp file cleanup** — required `TEMP_DIR=/tmp/cogniverse-cleanup`, an `emptyDir` mounted in the cleanup pod; files older than `TEMP_RETENTION_DAYS` (default 1) are removed. `TMPDIR` points to the same directory for Python temporary files.
 - **Config metadata vacuum** — `VespaConfigStore.prune_all_configs(keep=CONFIG_KEEP_VERSIONS)` (default 10) — drains legacy `config_metadata` row bloat down to the latest N per `config_id`.
+- **Deleted tenants** — `tenant_manager.forget_deleted_tenants` removes the deletion marks and the operation lease of tenants whose delete completed `DELETED_TENANT_RETENTION_DAYS` ago or earlier (chart `argo.maintenance.cleanup.deletedTenantRetentionDays`, default 7, at least 1). The marks refuse writes by work that began before the delete; a tenant whose delete never completed keeps them and is listed as `pending`.
 
 Each section reports exact counts in the result dict — see [optimization.md `--mode cleanup`](../modules/optimization.md#17-mode-cleanup-memory-logs-temp-config-vacuum).
 
@@ -629,8 +646,7 @@ argo list -n cogniverse --selector workflows.argoproj.io/cron-workflow=cognivers
 # Follow a specific run's logs
 argo logs <workflow-name> -n cogniverse -f
 
-# Inspect its node statuses (the optimization_cli process's stdout/exit code
-# is the source of truth; the WorkflowTemplate declares no output parameters)
+# Inspect its node statuses
 argo get <workflow-name> -n cogniverse -o json | jq '.status.nodes'
 ```
 

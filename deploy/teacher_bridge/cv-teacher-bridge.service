@@ -1,0 +1,20 @@
+[Unit]
+Description=Cogniverse teacher bridge (Claude Code CLI signed in on this host)
+Documentation=https://github.com/amit-jain/cogniverse/blob/main/docs/modules/cli.md#teacher-bridge
+# Retry without limit: BRIDGE_HOST is a Docker network address, which can
+# appear after login.
+StartLimitIntervalSec=0
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BRIDGE_HOST=172.21.0.1
+Environment=BRIDGE_PORT=28450
+Environment=BRIDGE_MODEL=claude-opus-5-6
+Environment=BRIDGE_EFFORT=medium
+Environment=BRIDGE_DAILY_CALLS=500
+ExecStart=%Y/../../.venv/bin/cogniverse teacher-bridge serve --token-file %h/.cogniverse/teacher-bridge.token --host ${BRIDGE_HOST} --port ${BRIDGE_PORT} --model ${BRIDGE_MODEL} --effort ${BRIDGE_EFFORT} --daily-calls ${BRIDGE_DAILY_CALLS}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -6,7 +6,10 @@ from __future__ import annotations
 import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import Any, Coroutine
+
+import httpx
 
 from cogniverse_agents.approval import HumanApprovalAgent
 from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl
@@ -63,6 +66,34 @@ def run_in_own_loop(coroutine: Coroutine[Any, Any, Any]) -> Any:
     so callers inside a running loop (sync Playwright holds one) can use it."""
     with ThreadPoolExecutor(max_workers=1) as executor:
         return executor.submit(asyncio.run, coroutine).result()
+
+
+# What phoenix_reads records for a whole batch, and for replacement events only.
+BATCH_READ = ("spans", ("approval_batch", "approval_item", "approval_item_replacement"))
+REPLACEMENT_READ = ("spans", ("approval_item_replacement",))
+
+
+@contextmanager
+def phoenix_reads(storage: ApprovalStorageImpl):
+    """Every span and annotation request the running loop sends Phoenix, in
+    order: the span names asked for, or how many spans' annotations."""
+    reads = []
+
+    async def record(request):
+        if request.method != "GET":
+            return
+        params = httpx.QueryParams(request.url.query)
+        if request.url.path.endswith("/spans"):
+            reads.append(("spans", tuple(params.get_list("name"))))
+        elif request.url.path.endswith("/span_annotations"):
+            reads.append(("annotations", len(params.get_list("span_ids"))))
+
+    hooks = storage.provider.traces._get_client()._client.event_hooks["request"]
+    hooks.append(record)
+    try:
+        yield reads
+    finally:
+        hooks.remove(record)
 
 
 def review_config_manager(phoenix, redis_url, *, telemetry_url=None) -> ConfigManager:

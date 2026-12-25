@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
+from cogniverse_core.common.tenant_utils import TenantDeletedError
 from cogniverse_runtime.routers import admin as admin_router
 
 
@@ -422,6 +423,38 @@ class TestRestoreMemory:
             "detail": "memory mem-gone not found or not in archived state"
         }
         mm.restore_archived_memory.assert_called_once_with("mem-gone")
+
+    def test_restore_answers_502_when_the_memory_store_fails(self, client, monkeypatch):
+        mm = MagicMock(name="memory_manager")
+        mm.restore_archived_memory.side_effect = RuntimeError("store is down")
+        monkeypatch.setattr(
+            admin_router,
+            "_get_pin_service",
+            lambda tenant_id, admin_overrides=None: SimpleNamespace(_mm=mm),
+        )
+
+        resp = client.post("/admin/tenants/acme:prod/memories/mem-77/restore")
+        assert resp.status_code == 502
+        detail = resp.json()["detail"]
+        assert detail["error"] == "memory_restore_failed"
+        assert detail["message"] == (
+            "Memory mem-77 of tenant 'acme:prod' could not be restored; the "
+            "runtime log names the cause."
+        )
+
+    def test_restore_for_a_deleted_tenant_keeps_its_own_error(
+        self, client, monkeypatch
+    ):
+        mm = MagicMock(name="memory_manager")
+        mm.restore_archived_memory.side_effect = TenantDeletedError("acme:prod")
+        monkeypatch.setattr(
+            admin_router,
+            "_get_pin_service",
+            lambda tenant_id, admin_overrides=None: SimpleNamespace(_mm=mm),
+        )
+
+        with pytest.raises(TenantDeletedError, match="'acme:prod' has been deleted"):
+            client.post("/admin/tenants/acme:prod/memories/mem-77/restore")
 
 
 def test_get_pin_service_surfaces_lazy_init_failure(monkeypatch):

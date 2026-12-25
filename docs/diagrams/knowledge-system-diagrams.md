@@ -294,7 +294,7 @@ flowchart TD
     Connect["<span style='color:#000'>_connect()<br/>if OPENSHELL_GATEWAY_ENDPOINT:<br/>  _probe_gateway_endpoint(endpoint)<br/>  SandboxClient(endpoint=...)<br/>else:<br/>  SandboxClient.from_active_cluster()</span>"]
     Available{"<span style='color:#000'>connect succeeded?<br/>(probe + client construct)</span>"}
 
-    Optional["<span style='color:#000'>OPTIONAL + available=False<br/>log warning 'will execute without sandbox'<br/>continue boot</span>"]
+    Optional["<span style='color:#000'>OPTIONAL + available=False<br/>log warning 'Agents will execute<br/>without sandbox isolation.'<br/>continue boot</span>"]
     OptionalOK["<span style='color:#000'>OPTIONAL + available=True<br/>continue boot</span>"]
     Required["<span style='color:#fff'>REQUIRED + available=False<br/>raise SandboxGatewayUnavailableError<br/>(refuse to start)</span>"]
     RequiredOK["<span style='color:#000'>REQUIRED + available=True<br/>continue boot</span>"]
@@ -385,23 +385,26 @@ using credentials from the `{fullname}-minio` Secret.
 flowchart TD
     Cron["<span style='color:#000'>CronWorkflow {fullname}-daily-cleanup<br/>schedule (UTC), Forbid concurrency<br/>image=runtime, args=[--mode cleanup,<br/>--log-retention-days, --memory-retention-days]</span>"]
 
-    Mem["<span style='color:#000'>1) Memory cleanup (per tenant)<br/>list_organizations_internal +<br/>list_tenants_for_org_internal<br/>for each tid:<br/>  Mem0MemoryManager(tid)<br/>  lazy_init_memory(mm, tid, cfg)<br/>  mm.cleanup_with_schema(build_default_registry())</span>"]
+    Mem["<span style='color:#000'>1) Memory cleanup (per tenant)<br/>list_organizations_internal +<br/>list_tenants_for_org_internal<br/>for each tid with a deployed agent_memories schema:<br/>  Mem0MemoryManager(tid)<br/>  lazy_init_memory(mm, tid, cfg, auto_create_schema=False)<br/>  mm.cleanup_with_schema(registry, pinned_ids)</span>"]
 
-    Logs["<span style='color:#000'>2) Log rotation<br/>LOG_DIR (env, default /logs)<br/>_prune_aged_files(older_than_days=<br/>--log-retention-days)</span>"]
+    Logs["<span style='color:#000'>2) Log rotation<br/>LOG_DIR (env, required; chart sets /logs)<br/>_prune_aged_files(older_than_days=<br/>--log-retention-days)</span>"]
 
-    Temp["<span style='color:#000'>3) Temp purge<br/>TEMP_DIR (env, default /tmp)<br/>TEMP_RETENTION_DAYS (env, default 1)<br/>_prune_aged_files(temp_dir, temp_age_days)</span>"]
+    Temp["<span style='color:#000'>3) Temp purge<br/>TEMP_DIR (env, required; chart sets<br/>/tmp/cogniverse-cleanup)<br/>TEMP_RETENTION_DAYS (env, default 1)<br/>_prune_aged_files(temp_dir, temp_age_days)</span>"]
 
     Vacuum["<span style='color:#000'>4) Config vacuum<br/>CONFIG_KEEP_VERSIONS (env, default 10)<br/>VespaConfigStore.prune_all_configs(<br/>keep=keep_versions)</span>"]
 
-    Result["<span style='color:#000'>results dict:<br/>memory_cleanup, tenants_processed,<br/>log_cleanup, temp_cleanup, config_vacuum</span>"]
+    Forget["<span style='color:#000'>5) Deleted tenants (global sweep)<br/>DELETED_TENANT_RETENTION_DAYS (env, default 7)<br/>tenant_manager.forget_deleted_tenants(<br/>older_than=retention)</span>"]
 
-    Cron --> Mem --> Logs --> Temp --> Vacuum --> Result
+    Result["<span style='color:#000'>results dict:<br/>memory_cleanup, memory_cleanup_summary,<br/>tenants_processed, log_cleanup, temp_cleanup, config_vacuum,<br/>deleted_tenants</span>"]
+
+    Cron --> Mem --> Logs --> Temp --> Vacuum --> Forget --> Result
 
     style Cron fill:#90caf9,stroke:#1565c0,color:#000
     style Mem fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Logs fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Temp fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Vacuum fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Forget fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Result fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -411,7 +414,7 @@ flowchart LR
 
     subgraph Pipeline["<span style='color:#000'>reports-pipeline (sequential steps, shared PVC reports-stage)</span>"]
         Generate["<span style='color:#000'>Step 1: generate-reports pod<br/>image=runtime<br/>python -m cogniverse_runtime.optimization_cli<br/>--mode monthly-reports<br/>--reports-output-dir /reports<br/>--lookback-hours {value}<br/>writes usage-YYYYMM.json,<br/>performance-YYYYMM.json</span>"]
-        Upload["<span style='color:#000'>Step 2: upload-reports pod<br/>image=minio.mcImage<br/>env MINIO_ENDPOINT, MINIO_BUCKET,<br/>REPORTS_PREFIX,<br/>MINIO_ACCESS_KEY (secret rootUser),<br/>MINIO_SECRET_KEY (secret rootPassword)<br/>mc alias set dest $ENDPOINT $AK $SK<br/>mc cp /reports/*.json<br/>dest/$BUCKET/$REPORTS_PREFIX/</span>"]
+        Upload["<span style='color:#000'>Step 2: upload-reports pod<br/>image=minio.mcImage<br/>env MINIO_ENDPOINT, MINIO_BUCKET,<br/>REPORTS_PREFIX,<br/>MINIO_ACCESS_KEY (secret rootUser),<br/>MINIO_SECRET_KEY (secret rootPassword)<br/>mc alias set dest $ENDPOINT $AK $SK<br/>mc mb --ignore-existing dest/$BUCKET<br/>mc cp /reports/*.json<br/>dest/$BUCKET/$REPORTS_PREFIX/</span>"]
     end
 
     PVC["<span style='color:#000'>PVC reports-stage<br/>ReadWriteOnce, 1Gi<br/>mounted at /reports in both pods</span>"]

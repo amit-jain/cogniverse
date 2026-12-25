@@ -557,20 +557,21 @@ async def test_save_batch_retry_after_mid_export_is_exactly_readable():
 @pytest.mark.asyncio
 async def test_replacement_visibility_wait_uses_every_backoff(monkeypatch):
     storage = object.__new__(ApprovalStorageImpl)
-    storage._replacement_event_exists = AsyncMock(
-        side_effect=[False, False, False, False, False, True]
+    event = object()
+    storage._find_replacement_event = AsyncMock(
+        side_effect=[None, None, None, None, None, event]
     )
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
-    visible = await storage._wait_for_replacement_event(
+    found = await storage._wait_for_replacement_event(
         batch_id="batch-1",
         original_item_id="original-1",
         selected_json='{"item_id":"replacement-1"}',
         selected_sha256="a" * 64,
     )
 
-    assert visible is True
+    assert found is event
     assert [call.args for call in sleep.await_args_list] == [
         (0.25,),
         (0.5,),

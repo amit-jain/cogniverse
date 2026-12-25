@@ -587,13 +587,30 @@ class TestBuildRlmFromOptions:
         )
         assert set(read) == {"acme:prod"}
 
-    def test_explicit_llm_config_wins_over_options(self):
+    def test_the_requests_model_wins_over_the_agents_endpoint(self):
+        from cogniverse_agents.inference.rlm_inference import build_rlm_from_options
+
+        cfg = LLMEndpointConfig(model="openai/student", api_base="http://student/v1")
+        opts = RLMOptions(
+            backend="openai",
+            model="gemma-4-12b",
+            api_base="http://pro/v1",
+            api_key="request-key",
+        )
+        rlm = build_rlm_from_options(cfg, opts)
+
+        assert (
+            rlm.model,
+            rlm.llm_config.api_base,
+            rlm.llm_config.api_key,
+        ) == ("openai/gemma-4-12b", "http://pro/v1", "request-key")
+
+    def test_the_agents_endpoint_serves_a_request_naming_no_model(self):
         from cogniverse_agents.inference.rlm_inference import build_rlm_from_options
 
         cfg = LLMEndpointConfig(model="anthropic/claude-sonnet-4-6")
         opts = RLMOptions(
             backend="openai",
-            model="gpt-4o-mini",
             max_iterations=9,
             max_llm_calls=4,
             timeout_seconds=11,

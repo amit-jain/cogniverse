@@ -1,6 +1,6 @@
 # Cogniverse
 
-Multi-agent platform for search and analysis over video, audio, image, and document content. Content is embedded with ColQwen3 (ColPali-style), EmbeddingGemma 2, LateOn, DenseOn, and CLAP models and retrieved from Vespa. Agents use DSPy for reasoning and coordinate over the A2A protocol, with streaming responses and Phoenix tracing. 12-package uv workspace with multi-tenant isolation.
+Multi-agent platform for search and analysis over video, audio, image, and document content. Content is embedded with EmbeddingGemma 2, pplx-embed page vectors, and CLAP, and retrieved from Vespa. Agents use DSPy for reasoning and coordinate over the A2A protocol, with streaming responses and Phoenix tracing. 12-package uv workspace with multi-tenant isolation.
 
 ## Features
 
@@ -8,7 +8,7 @@ Multi-agent platform for search and analysis over video, audio, image, and docum
 - **Multi-modal**: Ingestion and search profiles for video, images, audio, documents, code, and wiki pages
 - **Multi-agent orchestration**: DSPy 3.4 agents coordinated over the A2A protocol
 - **Cross-modal fusion**: The orchestrator combines results from agents working on different modalities
-- **Embedding models**: ColQwen3 (`TomoroAI/tomoro-colqwen3-embed-4b`) for video frames, images, and visual documents; EmbeddingGemma 2 (`google/embeddinggemma-2`) for 6 s video chunks (frames plus audio) and audio; LateOn, LateOn-Code, and DenseOn for text and code; CLAP for audio
+- **Embedding models**: EmbeddingGemma 2 (`google/embeddinggemma-2`) for video chunks (frames plus audio), images, audio, text, code, and wiki pages; `pplx-embed-v2-context-0.6b` page vectors for documents; CLAP for audio acoustics. ColQwen3, LateOn, LateOn-Code, and pplx-embed text profiles are configured too, with their services off by default
 - **Multi-tenant**: Schema-per-tenant Vespa isolation, per-tenant Phoenix projects, and per-tenant memory
 - **Observability**: Phoenix traces and experiments, plus the Cogniverse web client (chat with every agent and operations views)
 - **Evaluation**: Provider-agnostic reference-free, visual LLM, and classical retrieval metrics
@@ -38,11 +38,11 @@ Multi-agent platform for search and analysis over video, audio, image, and docum
 - Python 3.12
 - uv 0.12.19: `curl -LsSf https://astral.sh/uv/0.12.19/install.sh | sh`
 - Docker, kubectl, helm, and k3d (`cogniverse up` checks for them and offers to install missing ones)
-- An AMD (ROCm) or NVIDIA (CUDA) GPU for the in-cluster visual embedding model; the CPU overlay deploys none
+- An AMD (ROCm) or NVIDIA (CUDA) GPU, or a CPU-only host with the CPU overlay
 - PyTorch backend extra: `rocm`, `cuda`, or `cpu` on Linux x86_64; none on Apple Silicon (MPS)
 
 The reference deployment is `values.k3s.yaml` + `values.rocm.yaml` + `values.modal-llm.yaml` (`COGNIVERSE_LLM_SERVING=modal`) on one AMD Ryzen AI Max+ 395 (Strix Halo, gfx1151) machine:
-k3d runs Vespa, Phoenix, the runtime and the ColQwen3, Whisper and DenseOn vLLM services on ROCm, and the two chat LLMs (`google/gemma-4-12B-it-qat-w4a16-ct`, `RedHatAI/Qwen3.8-27B-INT4`) run on Modal.
+k3d runs Vespa, Phoenix, the runtime and the EmbeddingGemma 2, page-embedding, Whisper and CLAP services on ROCm, and the two chat LLMs (`google/gemma-4-12B-it-qat-w4a16-ct`, `RedHatAI/Qwen3.8-27B-INT4`) run on Modal.
 Without the Modal overlay, `values.rocm.yaml` serves the chat LLM locally with vLLM and starts the teacher for optimization runs; `values.cuda.yaml` and `values.cpu.yaml` cover NVIDIA and CPU-only hosts.
 
 ### Installation
@@ -82,19 +82,19 @@ curl -X POST http://localhost:28000/admin/tenants \
   -H "Content-Type: application/json" \
   -d '{"tenant_id": "default", "created_by": "admin"}'
 
-# Ingest videos into the frame-level visual profile
+# Ingest videos into the default video profile
+# (its chunk descriptions need the chat model)
 uv run python scripts/run_ingestion.py \
     --tenant-id default \
     --video_dir data/testset/evaluation/sample_videos \
-    --profile video_colpali_smol500_mv_frame
+    --profile video_embeddinggemma2_sv_chunk_30s
 
 # Several profiles in one run (--content-type selects video, image, audio, or document)
 uv run python scripts/run_ingestion.py \
     --tenant-id default \
     --content-dir data/testset/evaluation/sample_videos \
-    --profile video_colpali_smol500_mv_frame \
-               video_embeddinggemma2_sv_chunk_6s \
-               video_colqwen_omni_mv_chunk_30s
+    --profile video_embeddinggemma2_sv_chunk_30s \
+               video_embeddinggemma2_sv_chunk_6s
 ```
 
 #### 2. Multi-Modal Search
@@ -107,7 +107,7 @@ curl -X POST http://localhost:28000/agents/gateway_agent/process \
 # Direct API query
 curl -X POST http://localhost:28000/search/ \
   -H "Content-Type: application/json" \
-  -d '{"query": "machine learning tutorial", "tenant_id": "default", "profile": "video_colpali_smol500_mv_frame", "top_k": 10}'
+  -d '{"query": "machine learning tutorial", "tenant_id": "default", "profile": "video_embeddinggemma2_sv_chunk_30s", "top_k": 10}'
 ```
 
 #### 3. Evaluation & Optimization
@@ -116,7 +116,7 @@ curl -X POST http://localhost:28000/search/ \
 uv run python scripts/run_experiments_with_visualization.py \
     --tenant-id default \
     --dataset-name golden_eval_v1 \
-    --profiles video_colpali_smol500_mv_frame \
+    --profiles video_embeddinggemma2_sv_chunk_30s \
     --all-strategies \
     --quality-evaluators
 
@@ -158,8 +158,8 @@ cogniverse/
 │   │       └── mixins/           # RLM-aware mixin
 │   ├── vespa/                    # cogniverse_vespa (Implementation Layer)
 │   │   └── cogniverse_vespa/
-│   │       ├── config/           # Backend config
-│   │       ├── registry/         # Schema/backend registry
+│   │       ├── config/           # Config store
+│   │       ├── registry/         # Adapter store
 │   │       └── backend.py        # Vespa backend (flat module)
 │   ├── synthetic/                # cogniverse_synthetic (Implementation Layer)
 │   │   └── cogniverse_synthetic/
@@ -203,24 +203,23 @@ cogniverse/
 ```text
 Foundation Layer:
   cogniverse_sdk (zero internal dependencies)
-    ↓
   cogniverse_foundation (depends on sdk)
 
 Core Layer:
   cogniverse_core (depends on sdk, foundation)
-  cogniverse_evaluation (depends on sdk, foundation)
-  cogniverse_telemetry_phoenix (plugin - depends on core, evaluation)
+  cogniverse_evaluation (depends on sdk, foundation, core)
+  cogniverse_telemetry_phoenix (plugin - depends on foundation, core, evaluation)
 
 Implementation Layer:
-  cogniverse_agents (depends on sdk, foundation, core, synthetic, vespa)
+  cogniverse_agents (depends on sdk, foundation, core, synthetic, vespa, evaluation)
   cogniverse_vespa (depends on sdk, foundation, core)
-  cogniverse_synthetic (depends on sdk, foundation, core)
-  cogniverse_finetuning (depends on sdk, core, agents, synthetic, foundation)
+  cogniverse_synthetic (depends on sdk, foundation, core, vespa)
+  cogniverse_finetuning (depends on core, agents, synthetic, foundation)
 
 Application Layer:
-  cogniverse_runtime (depends on sdk, foundation, core, synthetic, agents, telemetry_phoenix; vespa is an optional extra)
-  cogniverse_cli (depends on foundation)
-  cogniverse_messaging (no internal package dependencies)
+  cogniverse_runtime (depends on sdk, foundation, core, synthetic, vespa, agents, telemetry_phoenix, evaluation)
+  cogniverse_cli (depends on foundation, agents)
+  cogniverse_messaging (depends on foundation)
 ```
 
 ## Architecture
@@ -230,7 +229,7 @@ Application Layer:
 ```mermaid
 flowchart TD
     User(("<span style='color:#000'>User Query</span>"))
-    Gateway["<span style='color:#000'><b>Gateway Agent</b><br/>:8000 · GLiNER classification<br/>A2A entry point</span>"]
+    Gateway["<span style='color:#000'><b>Gateway Agent</b><br/>:8000 · router / GLiNER classification<br/>A2A entry point</span>"]
     Orchestrator["<span style='color:#000'><b>Orchestrator Agent</b><br/>:8013 · DSPy-based planner</span>"]
     Admin["<span style='color:#000'><b>Knowledge REST routes</b><br/>/admin/tenants/.../knowledge/*</span>"]
 
@@ -246,6 +245,8 @@ flowchart TD
     subgraph SA["<span style='color:#000'>Search &amp; Analysis Agents</span>"]
         direction LR
         sa1["<span style='color:#000'>search_agent<br/>:8002</span>"]
+        sa6["<span style='color:#000'>code_search_agent<br/>:8002</span>"]
+        sa7["<span style='color:#000'>wiki_search_agent<br/>:8002</span>"]
         sa2["<span style='color:#000'>image_search_agent<br/>:8006</span>"]
         sa3["<span style='color:#000'>document_agent<br/>:8008</span>"]
         sa4["<span style='color:#000'>text_analysis_agent<br/>:8003</span>"]
@@ -296,16 +297,16 @@ flowchart TD
     class Gateway gatewayStyle
     class Orchestrator orchStyle
     class Admin adminStyle
-    class sa1,sa2,sa3,sa4,sa5 saStyle
+    class sa1,sa2,sa3,sa4,sa5,sa6,sa7 saStyle
     class gr1,gr2,gr3,gr4,gr5 grStyle
     class rc1,rc2 rcStyle
     class kg1,kg2,kg3,kg4,kg5,kg6,kg7 kgStyle
     class mt1,mt2 mtStyle
 ```
 
-The Gateway Agent classifies each query with GLiNER zero-shot NER and either routes it directly to the appropriate specialized agent (fast path) or hands it to the Orchestrator Agent for complex, multi-step handling. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the conditional complex-query handoff and the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
+The Gateway Agent classifies each query with the GLiClass router, or GLiNER zero-shot NER when the router is off, and either routes it directly to the appropriate specialized agent (fast path) or hands it to the Orchestrator Agent for complex, multi-step handling. Memory is provided via `MemoryAwareMixin` composed into individual agents, not a standalone memory agent. Dashed arrows above mark the conditional complex-query handoff and the knowledge-graph and federation agents, which are reached through REST routes rather than the main orchestration path.
 
-### The 23 Agents
+### The 25 Agents
 
 Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed groups above (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) are mostly `enabled: false` by default and are reached via `/admin/tenants/{tenant_id}/knowledge/*` REST routes rather than the main orchestration path.
 
@@ -314,16 +315,18 @@ Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed 
 | Agent | Port | Status | What it does |
 |---|---|---|---|
 | `search_agent` | 8002 | enabled | Multi-modal retrieval across video/image/text/audio/document via Vespa, with DSPy query rewriting and RRF ensemble fusion across profiles. |
-| `image_search_agent` | 8006 | enabled | ColPali multi-vector image similarity search (semantic or BM25+ColPali hybrid) plus image-to-image lookup. |
-| `document_agent` | 8008 | enabled | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection. |
+| `code_search_agent` | 8002 | enabled | The search agent's search on the tenant's code profile. |
+| `wiki_search_agent` | 8002 | enabled | The search agent's search on the tenant's wiki profile. |
+| `image_search_agent` | 8006 | enabled | Image search on the tenant's photo profile (`semantic` or `hybrid`) plus image-to-image lookup. |
+| `document_agent` | 8008 | enabled | Document search over page and text profiles: `visual`, `text`, `hybrid`, or keyword-based `auto`. |
 | `text_analysis_agent` | 8003 | enabled | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config. |
-| `audio_analysis_agent` | 8007 | enabled | Vespa audio search in transcript (BM25), semantic (ColBERT, default), acoustic (CLAP nearest-neighbor), or hybrid (ColBERT + BM25) mode; Whisper transcription for audio-to-audio similarity. |
+| `audio_analysis_agent` | 8007 | enabled | Vespa audio search in `transcript` (BM25), `semantic`, `acoustic` (nearest-neighbor over audio embeddings), or `hybrid` mode, defaulting to the profile's ranking; Whisper transcription. |
 
 **Generation & Routing Agents**
 
 | Agent | Port | Status | What it does |
 |---|---|---|---|
-| `gateway_agent` | 8000 | enabled | LLM-free A2A entry point; classifies queries via GLiNER and routes simple ones directly, complex ones to the orchestrator. |
+| `gateway_agent` | 8000 | enabled | LLM-free A2A entry point; classifies queries with the router or GLiNER and routes simple ones directly, complex ones to the orchestrator. |
 | `orchestrator_agent` | 8013 | enabled | Plans a multi-agent workflow with DSPy, runs it through an iterative retrieval loop that calls sub-agents over HTTP, and fuses results across modalities. |
 | `summarizer_agent` | 8004 | enabled | Turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | enabled | Generates reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
@@ -363,6 +366,7 @@ Ports and `enabled` status come from `configs/config.json` (`agents.*`); dashed 
 
 | Video profile | Model | Segments | Dimensions |
 |---------------|-------|----------|------------|
+| `video_embeddinggemma2_sv_chunk_30s` (default) | EmbeddingGemma 2 (google/embeddinggemma-2) | 30 s chunks, frames plus audio | 768 |
 | `video_colpali_smol500_mv_frame` | ColQwen3 (TomoroAI/tomoro-colqwen3-embed-4b) | Keyframes at 0.5 fps | 320 (patch vector) |
 | `video_colqwen_omni_mv_chunk_30s` | ColQwen3 (TomoroAI/tomoro-colqwen3-embed-4b) | 30 s chunks | 320 (patch vector) |
 | `video_embeddinggemma2_sv_chunk_6s` | EmbeddingGemma 2 (google/embeddinggemma-2) | 6 s chunks, frames at 1 fps plus audio | 768 |
@@ -402,12 +406,12 @@ deps = SearchAgentDeps(backend_url=config.backend_url, backend_port=config.backe
 agent = SearchAgent(deps=deps, schema_loader=schema_loader, config_manager=config_manager)
 
 # Search with per-request tenant_id and profile
-# Agent automatically targets schema: video_colpali_smol500_mv_frame_acme_corp
+# Agent automatically targets schema: video_embeddinggemma2_sv_chunk_30s_acme_corp
 result = await agent.process(
     SearchInput(
         query="machine learning tutorial",
         tenant_id="acme:corp",
-        profiles=["video_colpali_smol500_mv_frame"],
+        profiles=["video_embeddinggemma2_sv_chunk_30s"],
         top_k=10,
     )
 )
@@ -522,7 +526,7 @@ See [docs/operations/deployment.md](docs/operations/deployment.md) (Unified Depl
 
 ## Performance
 
-Measured 2026-10-01 on the reference host (AMD Ryzen AI Max+ 395, gfx1151, 123 GiB RAM, ROCm, k3d, one replica of each service) with the 125 golden-set queries through `POST /search/`, one warm client. The corpus is small: 10 sample videos (11.7 min) giving 361 frame documents, 34 30-second chunks and 81 text documents. The default strategies score every document, so Vespa time grows with corpus size.
+Measured 2026-10-01 on the reference host (AMD Ryzen AI Max+ 395, gfx1151, 123 GiB RAM, ROCm, k3d, one replica of each service) with the 125 golden-set queries through `POST /search/`, one warm client. The `video_colpali`/`video_colqwen` rows need the `vllm_colpali` service and `document_text_semantic` needs `colbert_pylate`. The corpus is small: 10 sample videos (11.7 min) giving 361 frame documents, 34 30-second chunks and 81 text documents. The default strategies score every document, so Vespa time grows with corpus size.
 
 | Profile | Strategy | P50 | P95 | Query encoding (P50) | Vespa (P50) |
 |---|---|---|---|---|---|
@@ -531,9 +535,11 @@ Measured 2026-10-01 on the reference host (AMD Ryzen AI Max+ 395, gfx1151, 123 G
 | `video_colqwen_omni_mv_chunk_30s` | `default` | 88 ms | 101 ms | 63 ms | 17 ms |
 | `document_text_semantic` | `default` | 28 ms | 33 ms | 15 ms | 5 ms |
 
-Throughput on the default video profile levels off at about 17 requests/s from 4 concurrent clients up, with no errors in 3,980 requests. The ColQwen3 query encoder (`--max-num-seqs 1`) is the limit; Vespa P50 stays under 45 ms. P95 doubles between 2 and 4 clients (159 ms to 343 ms).
+Throughput on `video_colpali_smol500_mv_frame` levels off at about 17 requests/s from 4 concurrent clients up, with no errors in 3,980 requests. The ColQwen3 query encoder (`--max-num-seqs 1`) is the limit; Vespa P50 stays under 45 ms. P95 doubles between 2 and 4 clients (159 ms to 343 ms).
 
-Not yet measured: ingestion throughput, LLM token throughput, and orchestrated multi-agent latency.
+Ingestion times are in [Scripts & Operations](docs/development/scripts-operations.md#1-performance-optimization).
+
+Not yet measured: LLM token throughput and orchestrated multi-agent latency.
 
 ## Contributing
 

@@ -130,6 +130,7 @@ def _inject_memory(agent, mm, agent_name: str) -> None:
 # ----- MultiDocumentSynthesisAgent --------------------------------------
 
 
+@pytest.mark.requires_lm
 @pytest.mark.asyncio
 async def test_multi_doc_synthesis_real_vespa(primary_mm, dspy_lm):
     """Real multi-doc synthesis must (a) not be a verbatim copy of any

@@ -264,7 +264,6 @@ def test_the_rendered_hook_registers_and_deploys_every_listed_tenant(
         "tenant_id": "default",
         "schema_name": schema,
         "tenant_schema_name": f"{schema}_default_default",
-        "error_message": None,
     }
     assert result.stdout.rstrip().endswith("Schema deployment completed!")
 

@@ -607,6 +607,7 @@ schema_name = schema_manager.get_tenant_schema_name(
 
 **Usage**:
 ```python
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend  # Implementation layer
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -620,6 +621,7 @@ backend = VespaSearchBackend(
     config=backend_config,        # carries url/port/profiles
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # tenant_id and type are REQUIRED in query_dict; search() raises if either is missing.
@@ -862,10 +864,9 @@ organization — `org_trunk_tenant_id("acme:production")` returns
   `subject_key` — the tenant's own memory wins over a trunk entry on the
   same subject.
 - **Promotion** (`promote_to_org_trunk(...)`): copies one tenant's memory
-  into the org trunk so every tenant in the org can see it. Requires the
-  actor's role to be `tenant_admin` or `org_admin` (checked against the
-  knowledge schema's `pinnable_by` floor); `tenant_private` memories are
-  never eligible — only memories classified `org_shared` can be promoted.
+  into the org trunk so every tenant in the org can see it. The
+  actor's role must be at or above the `pinnable_by` floor of the memory's
+  kind. A memory without a kind, or whose kind is `tenant_private`, is refused.
 
 ### cross_tenant_comparison_agent and federated_query_agent
 

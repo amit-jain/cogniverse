@@ -71,15 +71,9 @@ ONE_LOOKUP = Counter(
         ("list_all_configs", INTENTS_SERVICE): 1,
     }
 )
-# A tenant's first search also reads its scoped configs, which ConfigManager
+# A tenant's first search also reads its backend config, which ConfigManager
 # then serves from memory for its scoped_config_refresh_s.
-FIRST_SEARCH_READS = ONE_LOOKUP + Counter(
-    {
-        ("get_config", "backend"): 1,
-        ("get_config", "telemetry"): 1,
-        ("get_config", "gateway_agent"): 1,
-    }
-)
+FIRST_SEARCH_READS = ONE_LOOKUP + Counter({("get_config", "backend"): 1})
 
 
 def _config_manager(http_port):

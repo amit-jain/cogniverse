@@ -1,7 +1,7 @@
 # Cogniverse Synthetic Data Generation
 
 **Package**: `cogniverse-synthetic`
-**Layer**: Implementation Layer (Yellow/Green)
+**Layer**: Implementation Layer
 **Version**: Derived from VCS metadata
 
 Generates schema-validated optimizer training data from tenant-scoped backend
@@ -18,7 +18,7 @@ The `cogniverse-synthetic` package provides:
 - **Validated Generation**: Preserves production labeling outputs and validates
   source-grounded workflow plans and DSPy-generated routing queries
 - **Backend-Agnostic Sampling**: Works with any backend implementing the `Backend` interface (VespaBackend ships today)
-- **Optimizer Support**: Generates data for `query_enhancement`, `entity_extraction`, `profile`, `routing`, `workflow`, `unified`, and `cross_modal`
+- **Optimizer Support**: Generates data for `query_enhancement`, `entity_extraction`, `profile`, `routing`, `router_queries`, `workflow`, `unified`, and `cross_modal`
 - **Validated Output**: Pydantic schemas for every optimizer plus routing retry metadata
 - **REST API**: FastAPI router for HTTP endpoints
 
@@ -98,7 +98,7 @@ from cogniverse_synthetic import SyntheticDataService
 from cogniverse_synthetic.schemas import SyntheticDataRequest
 
 service = SyntheticDataService(
-    backend=vespa_backend,
+    backend_resolver=lambda: vespa_backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -132,7 +132,7 @@ vespa_backend = VespaBackend(
     config_manager=config_manager,
 )
 service = SyntheticDataService(
-    backend=vespa_backend,
+    backend_resolver=lambda: vespa_backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -145,9 +145,9 @@ service = SyntheticDataService(
 
 ### 3. Optimizer Support
 
-Supports all seven optimizers registered in `OPTIMIZER_REGISTRY`
-(`query_enhancement`, `entity_extraction`, `profile`, `routing`, `workflow`,
-`unified`, `cross_modal`):
+Supports all eight optimizers registered in `OPTIMIZER_REGISTRY`
+(`query_enhancement`, `entity_extraction`, `profile`, `routing`,
+`router_queries`, `workflow`, `unified`, `cross_modal`):
 
 ```python
 # Profile Optimizer
@@ -181,6 +181,13 @@ request = SyntheticDataRequest(
 # Workflow Optimizer
 request = SyntheticDataRequest(
     optimizer="workflow",
+    count=100,
+    tenant_id="acme:production",
+)
+
+# Router-Queries Optimizer (queries written from the tenant's items)
+request = SyntheticDataRequest(
+    optimizer="router_queries",
     count=100,
     tenant_id="acme:production",
 )
@@ -275,7 +282,7 @@ backend = VespaBackend(
 
 # Initialize service
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -363,23 +370,29 @@ libs/synthetic/cogniverse_synthetic/
 ├── api.py                   # FastAPI router
 ├── profile_selector.py      # LLM/rule-based profile selection
 ├── backend_querier.py       # Backend-agnostic content sampling
-├── dspy_signatures.py       # DSPy signatures (GenerateModalityQuery, GenerateEntityQuery, InferAgentFromModality)
+├── dspy_signatures.py       # DSPy signatures (GenerateModalityQuery, GenerateEntityQuery, InferAgentFromModality, WriteRouterQueries)
 ├── dspy_modules.py          # Validated DSPy module (ValidatedEntityQueryGenerator)
+├── grounding.py             # Source-grounding checks
+├── topics.py                # Topic extraction
 ├── generators/              # Concrete generator implementations
 │   ├── __init__.py
 │   ├── base.py              # Base generator interface
 │   ├── entity_extraction.py # Entity-extraction generator
 │   ├── profile.py           # Profile selection generator
 │   ├── query_enhancement.py # Query-enhancement generator
+│   ├── router_queries.py    # Index-router query generator
 │   ├── routing.py           # Routing strategy generator
 │   └── workflow.py          # Workflow generator
 ├── approval/                # Human-in-the-loop approval workflow
 │   ├── __init__.py
 │   ├── confidence_extractor.py
-│   └── feedback_handler.py
+│   ├── corrections.py       # Reviewer corrections
+│   ├── feedback_handler.py
+│   └── uploads.py           # Uploaded ground truth
 └── utils/                   # Utilities
     ├── __init__.py
-    └── agent_inference.py
+    ├── agent_inference.py
+    └── profile_servability.py # Tenant profile servability readers
 ```
 
 ---
@@ -459,7 +472,7 @@ generator_config = SyntheticGeneratorConfig.from_dict(
 )
 
 service = SyntheticDataService(
-    backend=backend,
+    backend_resolver=lambda: backend,
     backend_config=backend_config,
     generator_config=generator_config,
     agents_config=agents_config,
@@ -481,10 +494,11 @@ to sample. Profile training labels come from the configured production
 
 ### Query Generation Signatures
 
-Three signatures are defined in `dspy_signatures.py`:
+Query-writing and agent-inference signatures in `dspy_signatures.py`:
 
 - `GenerateModalityQuery` — generates a natural search query for a given content modality
-- `GenerateEntityQuery` — generates a query that must contain every provided entity as a complete span
+- `GenerateEntityQuery` — generates a query that must contain every provided entity as a complete span and every topic content word
+- `WriteRouterQueries` — writes a question, short phrase, request and description query for one item
 - `InferAgentFromModality` — infers the correct agent for a modality/query pair
 
 ```python
@@ -511,7 +525,8 @@ from cogniverse_synthetic.dspy_modules import ValidatedEntityQueryGenerator
 
 generator = ValidatedEntityQueryGenerator(max_retries=3)
 
-# Automatically retries up to 3 times until every entity appears in the query
+# Retries up to 3 times until the query holds every entity and every topic
+# content word
 result = generator.forward(
     topics="machine learning, neural networks",
     entities=["PyTorch", "TensorFlow"],
@@ -548,8 +563,8 @@ for name, description in list_optimizers().items():
 
 # Direct registry access
 print(list(OPTIMIZER_REGISTRY.keys()))
-# ['query_enhancement', 'entity_extraction', 'routing', 'workflow',
-#  'profile', 'unified', 'cross_modal']
+# ['entity_extraction', 'router_queries', 'query_enhancement', 'routing',
+#  'workflow', 'profile', 'unified', 'cross_modal']
 ```
 
 ---
@@ -582,7 +597,7 @@ backend_config = BackendConfig(
 )
 
 querier = BackendQuerier(
-    backend=your_backend,
+    backend_resolver=lambda: your_backend,
     backend_config=backend_config,
     field_mappings=FieldMappingConfig(),
 )

@@ -124,6 +124,10 @@ libs/foundation/cogniverse_foundation/telemetry/
   enhancement and `heuristic_fallback` for the heuristic expansion, so served
   rows stay machine-readable when the LM echoes the query or returns empty
   fields.
+  `cogniverse.search_plan` (`SearchPlanAgent`, operation `search_plan`) records
+  what was found and the plan; `cogniverse.cited_answer` (`CitedAnswerAgent`,
+  operation `cited_answer`) records the items read, the sentences written and
+  `check`: `accepted`, or why the citation check rejected the reply.
   Also holds the annotation constants (`RESULT_RELEVANCE`, `RESULT_CLICK`,
   `RESULT_ID_META_KEY`, `RELEVANCE_POSITIVE_THRESHOLD`,
   `PREFERENCE_CHOSEN_THRESHOLD`) that `TripletExtractor`,
@@ -1411,10 +1415,8 @@ schedule_delay_millis: int = 500     # Export interval
 use_sync_export: bool = False        # Must be set explicitly on BatchExportConfig
 ```
 
-**Note:** `use_sync_export` has no environment-variable binding — despite a
-`TELEMETRY_SYNC_EXPORT` env var appearing in some test fixtures, nothing in
-`cogniverse_foundation.telemetry` reads it; only `TELEMETRY_OTLP_ENDPOINT` is
-read (by `get_telemetry_manager()`). To enable sync export, construct
+**Note:** `use_sync_export` has no environment-variable binding; only
+`TELEMETRY_OTLP_ENDPOINT` is read (by `get_telemetry_manager()`). To enable sync export, construct
 `TelemetryConfig(batch_config=BatchExportConfig(use_sync_export=True))`
 explicitly.
 
@@ -1519,6 +1521,7 @@ SPAN_NAME_QUERY_ENHANCEMENT = "cogniverse.query_enhancement"
 SPAN_NAME_GATEWAY = "cogniverse.gateway"
 SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
+SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
 
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"
 ```

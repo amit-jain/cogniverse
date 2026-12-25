@@ -1,7 +1,7 @@
 """Integration tests for ``VespaConfigStore`` against a real Vespa instance.
 
-The read path uses the Document v1 visit API (read-after-write consistent
-with feeds) rather than a YQL ``/search/`` query (eventually consistent),
+The read path uses the Document v1 read and visit APIs (read-after-write
+consistent with feeds) rather than a YQL ``/search/`` query (eventually consistent),
 so cross-process schema_registry writes become visible immediately on the
 next read. Version allocation feeds with a conditional write so two
 concurrent writers can never persist the same version number. These tests
@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.parse import unquote
 
 import pytest
 import requests
@@ -148,12 +149,12 @@ class TestVespaConfigStoreListAllConfigs:
                 config_key=key,
             )
 
-    def test_point_and_filtered_reads_propagate_visit_timeout(
+    def test_point_and_filtered_reads_propagate_a_timeout(
         self, vespa_config_store, monkeypatch
     ):
         expected_message = (
-            "Failed to read Vespa config visit after 5 attempts over 3.751s: "
-            "Timeout: Document visit timed out"
+            "Failed to read Vespa config {} after 5 attempts over 3.751s: "
+            "Timeout: Document read timed out"
         )
         monotonic_values = iter([100.0, 103.751, 200.0, 203.751])
         monkeypatch.setattr(
@@ -163,7 +164,7 @@ class TestVespaConfigStoreListAllConfigs:
         monkeypatch.setattr(
             requests,
             "get",
-            Mock(side_effect=requests.Timeout("Document visit timed out")),
+            Mock(side_effect=requests.Timeout("Document read timed out")),
         )
 
         with pytest.raises(RuntimeError) as error:
@@ -173,7 +174,7 @@ class TestVespaConfigStoreListAllConfigs:
                 "runtime",
                 "key",
             )
-        assert str(error.value) == expected_message
+        assert str(error.value) == expected_message.format("document")
         assert requests.get.call_count == 5
 
         with pytest.raises(RuntimeError) as error:
@@ -182,7 +183,7 @@ class TestVespaConfigStoreListAllConfigs:
                 scope=ConfigScope.SYSTEM,
                 service="runtime",
             )
-        assert str(error.value) == expected_message
+        assert str(error.value) == expected_message.format("visit")
         assert requests.get.call_count == 10
 
     def test_concurrent_writers_allocate_distinct_versions(self, vespa_config_store):
@@ -1694,6 +1695,126 @@ class TestAPointReadParsesOnlyItsOwnKey:
         # A pinned version still reads the whole history to find it.
         assert pinned.config_value == {"revision": 1}
         assert sorted(decoded) == [1, 2, 3]
+
+
+@pytest.mark.integration
+class TestTheLatestVersionIsReadByDocumentId:
+    """A visit walks every tenant's documents, so ``get_config`` reads the
+    latest version by the id its version counter names."""
+
+    @pytest.fixture
+    def written(self, vespa_config_store):
+        coordinates = (
+            f"latestread:{uuid.uuid4().hex[:8]}",
+            ConfigScope.BACKEND,
+            "latest_read",
+            "the key/with?reserved&characters",
+        )
+        entries = [
+            vespa_config_store.set_config(*coordinates, {"revision": revision})
+            for revision in (1, 2, 3)
+        ]
+        yield coordinates, entries
+        vespa_config_store.delete_config(*coordinates)
+
+    def _through(self, vespa_instance, intercept=None):
+        from tests.utils.http_fault_proxy import InterceptFaultProxy
+
+        return InterceptFaultProxy(
+            f"http://localhost:{vespa_instance['http_port']}", intercept
+        )
+
+    def test_the_latest_takes_two_document_reads(self, vespa_instance, written):
+        coordinates, entries = written
+        tenant, scope, service, key = coordinates
+        config_id = f"{tenant}:{scope.value}:{service}:{key}"
+
+        with self._through(vespa_instance) as proxy:
+            store = VespaConfigStore(
+                backend_url="http://127.0.0.1", backend_port=proxy.port
+            )
+            try:
+                latest = store.get_config(*coordinates)
+                asked = [(method, unquote(path)) for method, path, _ in proxy.requests]
+            finally:
+                store.close()
+
+        assert latest == entries[-1]
+        assert asked == [
+            (
+                "GET",
+                f"/document/v1/config_version_counter/config_metadata/docid/{config_id}",
+            ),
+            ("GET", f"{_VERSION_DOCUMENTS}config_metadata::{config_id}::3"),
+        ]
+
+    @pytest.mark.parametrize("refused", ["config_version_counter", "config_metadata"])
+    def test_a_refused_document_read_raises(self, vespa_instance, written, refused):
+        coordinates, _ = written
+
+        def refuse(method, path, _body):
+            if path.startswith(f"/document/v1/{refused}/"):
+                return 503, {"message": "document reads refused"}
+            return None
+
+        with self._through(vespa_instance, refuse) as proxy:
+            store = VespaConfigStore(
+                backend_url="http://127.0.0.1", backend_port=proxy.port
+            )
+            try:
+                with pytest.raises(
+                    ConfigStoreUnavailableError,
+                    match="^Failed to read Vespa config document after 5 attempts",
+                ):
+                    store.get_config(*coordinates)
+            finally:
+                store.close()
+
+    def test_a_config_whose_id_joins_to_the_same_text_is_not_returned(
+        self, vespa_config_store
+    ):
+        """Service ``a:b`` key ``c`` and service ``a`` key ``b:c`` share one
+        document id."""
+        store, tenant = vespa_config_store, f"joined:{uuid.uuid4().hex[:8]}"
+        stored = store.set_config(tenant, ConfigScope.BACKEND, "a:b", "c", {"n": 1})
+        try:
+            assert store.get_config(tenant, ConfigScope.BACKEND, "a:b", "c") == stored
+            assert store.get_config(tenant, ConfigScope.BACKEND, "a", "b:c") is None
+        finally:
+            store.delete_config(tenant, ConfigScope.BACKEND, "a:b", "c")
+
+    def test_readers_beside_a_writer_never_go_back_or_find_nothing(
+        self, vespa_config_store, written
+    ):
+        coordinates, _ = written
+        store, readers = vespa_config_store, 4
+        done = threading.Event()
+        together = threading.Barrier(readers + 1)
+
+        def read(_):
+            together.wait(timeout=30)
+            seen = []
+            while not done.is_set():
+                entry = store.get_config(*coordinates)
+                seen.append((entry.version, entry.config_value["revision"]))
+            seen.append((store.get_config(*coordinates).version, "last"))
+            return seen
+
+        with ThreadPoolExecutor(readers) as pool:
+            reading = [pool.submit(read, reader) for reader in range(readers)]
+            together.wait(timeout=30)
+            try:
+                for revision in range(4, 24):
+                    store.set_config(*coordinates, {"revision": revision})
+            finally:
+                done.set()
+            observed = [each.result(timeout=60) for each in reading]
+
+        for *during, last in observed:
+            versions = [version for version, _ in during]
+            assert versions == sorted(versions)
+            assert [value for _, value in during] == versions
+            assert last == (23, "last")
 
 
 @pytest.mark.integration

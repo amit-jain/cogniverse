@@ -3,7 +3,7 @@
 **Package**: `cogniverse-sdk`
 **Import Name**: `cogniverse_sdk`
 **Layer**: Foundation Layer
-**Version**: 0.1.0
+**Version**: derived from git tags (`hatch-vcs`)
 **Last Updated**: 2026-07-05
 
 ---
@@ -86,7 +86,7 @@ flowchart TB
     style SDK fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
-**SDK is the foundation** - every other workspace package that touches backends, config, schemas, or workflow/adapter storage depends on it directly (`agents`, `core`, `evaluation`, `finetuning`, `foundation`, `runtime`, `synthetic`, `vespa`), but it depends on nothing except numpy. (`cli`, `messaging`, and `telemetry-phoenix` have no direct dependency on `cogniverse-sdk`.)
+**SDK is the foundation** - every other workspace package that touches backends, config, schemas, or workflow/adapter storage depends on it directly (`agents`, `core`, `evaluation`, `foundation`, `runtime`, `synthetic`, `vespa`), but it depends on nothing except numpy. (`cli`, `finetuning`, `messaging`, and `telemetry-phoenix` have no direct dependency on `cogniverse-sdk`.)
 
 ---
 
@@ -1068,6 +1068,11 @@ result_dict = result.to_dict()
 # }
 ```
 
+`result_similarity(result, profile_config)` returns
+`{"model": profile_config["embedding_model"], "measure": ..., "value": ...}`
+for a hit whose ranking reported a similarity, else `None`; two are comparable
+when model and measure match.
+
 `HIT_TEXT_FIELDS` names every text field a shipped schema returns on a hit
 (`segment_description`, `audio_transcript`, `full_text`, `image_description`,
 `source_code`, `content`), in the order an answer reads them; the dispatcher's
@@ -1725,12 +1730,11 @@ def test_my_interface():
 
 ```bash
 # Build package
-cd libs/sdk
-uv build
+uv build --package cogniverse-sdk
 
 # Outputs:
-# dist/cogniverse_sdk-0.1.0-py3-none-any.whl
-# dist/cogniverse_sdk-0.1.0.tar.gz
+# dist/cogniverse_sdk-<version>-py3-none-any.whl
+# dist/cogniverse_sdk-<version>.tar.gz
 
 # Publish to PyPI (if needed)
 uv publish --token $PYPI_TOKEN
@@ -1750,9 +1754,7 @@ uv publish --token $PYPI_TOKEN
 
 ### Package Stats
 
-- **Total Lines**: ~1,577
-- **Files**: 8 Python files
-- **Interfaces**: 6 main interfaces (Backend, ConfigStore, SchemaLoader, WorkflowStore, AdapterStore, Document)
+- **Interfaces**: Backend, ConfigStore, SchemaLoader, WorkflowStore, AdapterStore
 - **Dependencies**: 1 external (numpy)
 
 ### Next Steps

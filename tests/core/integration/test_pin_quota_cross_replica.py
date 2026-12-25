@@ -117,7 +117,7 @@ async def test_quota_store_outage_raises_instead_of_enforcing_defaults(tenant):
         dead.close()
 
     assert str(caught.value).startswith(
-        "Failed to read Vespa config visit after 5 attempts over "
+        "Failed to read Vespa config document after 5 attempts over "
     )
 
 

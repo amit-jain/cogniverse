@@ -1001,41 +1001,24 @@ async def deploy_profile_schema(
                 deployed_at=datetime.now(timezone.utc).isoformat(),
             )
 
-        try:
-            # Blocking deploy + convergence sleeps — off the loop.
-            await asyncio.to_thread(
-                backend.schema_registry.deploy_schema,
-                tenant_id=request.tenant_id,
-                base_schema_name=profile.schema_name,
-                force=request.force,
-            )
+        # Blocking deploy + convergence sleeps — off the loop.
+        await asyncio.to_thread(
+            backend.schema_registry.deploy_schema,
+            tenant_id=request.tenant_id,
+            base_schema_name=profile.schema_name,
+            force=request.force,
+        )
 
-            tenant_schema_name = backend.get_tenant_schema_name(
+        return SchemaDeploymentResponse(
+            profile_name=profile_name,
+            tenant_id=request.tenant_id,
+            schema_name=profile.schema_name,
+            tenant_schema_name=backend.get_tenant_schema_name(
                 request.tenant_id, profile.schema_name
-            )
-
-            return SchemaDeploymentResponse(
-                profile_name=profile_name,
-                tenant_id=request.tenant_id,
-                schema_name=profile.schema_name,
-                tenant_schema_name=tenant_schema_name,
-                deployment_status="success",
-                deployed_at=datetime.now(timezone.utc).isoformat(),
-            )
-
-        except TenantDeletedError as e:
-            raise _tenant_deleted(e, profile_name) from e
-        except Exception as e:
-            logger.error(f"Schema deployment failed: {e}")
-            return SchemaDeploymentResponse(
-                profile_name=profile_name,
-                tenant_id=request.tenant_id,
-                schema_name=profile.schema_name,
-                tenant_schema_name="",
-                deployment_status="failed",
-                deployed_at=datetime.now(timezone.utc).isoformat(),
-                error_message=str(e),
-            )
+            ),
+            deployment_status="success",
+            deployed_at=datetime.now(timezone.utc).isoformat(),
+        )
 
     except HTTPException:
         raise
@@ -1367,7 +1350,8 @@ async def _resolve_outbound_queue():
 
     redis_url = ""
     if _config_manager is not None:
-        redis_url = _config_manager.get_system_config().redis_url
+        system_config = await asyncio.to_thread(_config_manager.get_system_config)
+        redis_url = system_config.redis_url
     if redis_url:
         from cogniverse_core.messaging_redis import get_redis_outbound_queue
 
@@ -2519,7 +2503,20 @@ async def restore_memory(tenant_id: str, memory_id: str) -> RestoreMemoryRespons
     """clear the archived flag on a soft-deleted memory."""
     tenant_id = canonical_tenant_or_400(tenant_id)
     source_mm = (await _pin_service_for(tenant_id))._mm  # reuse the lazy-init path
-    ok = await asyncio.to_thread(source_mm.restore_archived_memory, memory_id)
+    try:
+        ok = await asyncio.to_thread(source_mm.restore_archived_memory, memory_id)
+    except TenantDeletedError:
+        raise
+    except Exception as exc:
+        raise failure_response(
+            502,
+            "memory_restore_failed",
+            f"Memory {memory_id} of tenant '{tenant_id}' could not be restored; "
+            "the runtime log names the cause.",
+            exc,
+            tenant_id=tenant_id,
+            memory_id=memory_id,
+        ) from exc
     if not ok:
         raise HTTPException(
             404,

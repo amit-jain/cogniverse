@@ -34,7 +34,7 @@ The Scripts & Operations module provides command-line tools for:
 
 ### Key Features
 - **Builder Pattern Ingestion**: Fluent API for configurable pipeline construction
-- **Multi-Profile Support**: Process videos with multiple embedding strategies simultaneously
+- **Multi-Profile Support**: Process videos with several embedding strategies in one run, one profile after another
 - **Tenant-Aware Processing**: Per-tenant schema isolation and configuration
 - **Async Processing**: Concurrent video processing with configurable limits
 - **Phoenix Integration**: Per-tenant experiment tracking with visual analytics
@@ -51,7 +51,7 @@ scripts/
 │   └── backfill_source_url.py        # Backfill source URLs on existing documents
 │
 ├── Deployment & Setup
-│   ├── deploy_json_schema.py         # Deploy single JSON schema
+│   ├── deploy_json_schema.py         # One JSON schema onto an empty Vespa
 │   ├── provision_tenant.py           # Entry point for cogniverse_runtime.provision_tenant
 │   └── setup_gliner.py               # GLiNER setup
 │   (bulk schema deploy flows through the runtime admin API:
@@ -77,6 +77,12 @@ scripts/
 │
 ├── Utilities & Operations
 │   ├── check_embedding_integrity.py  # Check a vespa visit export: vector length vs schema dimension, NaN/inf, all-zero
+│   ├── check_offline_model_pods.py   # Check deployed inference pods start without network access
+│   ├── ci_local.py                   # Run each module's CI test selections locally
+│   ├── migrate_blob_ring_slots.py    # Copy base-name serving blobs into ring slot 0
+│   ├── record_model_references.py    # Record reference model outputs for the parity tests
+│   ├── record_open_router_queries.py # Record the router queries the open corpus replays
+│   ├── record_whisper_answers.py     # Record Whisper answers for the replay tests
 │   ├── discover_tenants.py           # Tenant discovery
 │   ├── export_backend_embeddings.py  # Backend embedding export (tenant-aware)
 │   ├── manage_phoenix_data.py        # Phoenix data management
@@ -213,7 +219,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     subgraph Single["<span style='color:#000'>Single Schema Deployment</span>"]
-        Single1["<span style='color:#000'>deploy_json_schema.py<br/>Single Schema Deployment</span>"]
+        Single1["<span style='color:#000'>deploy_json_schema.py<br/>Empty Vespa only</span>"]
         Parser["<span style='color:#000'>JsonSchemaParser<br/>• Load JSON schema file<br/>• Parse to Vespa Schema object<br/>• Validate structure</span>"]
         Package1["<span style='color:#000'>ApplicationPackage<br/>• Create package<br/>• Add schema<br/>• Generate ZIP</span>"]
         Deploy1["<span style='color:#000'>HTTP Deployment<br/>• POST to config server<br/>• Port: 19071<br/>• Endpoint: prepareandactivate</span>"]
@@ -252,10 +258,10 @@ flowchart TB
 
 **Purpose:** Main entry point for video ingestion pipeline with builder pattern configuration
 
-**Location:** `scripts/run_ingestion.py` (286 lines)
+**Location:** `scripts/run_ingestion.py` (291 lines)
 
 **Command Line Arguments:**
-```python
+```text
 --tenant-id TENANT       # Tenant ID for schema isolation (required — no default)
 --video_dir PATH         # Directory containing content files
 --content-dir PATH       # Directory containing content files (alias for --video_dir)
@@ -278,7 +284,7 @@ flowchart TB
 pipeline = build_test_pipeline(
     tenant_id="acme_corp",
     video_dir=Path("data/testset/evaluation/sample_videos"),
-    schema="video_colpali_smol500_mv_frame",
+    schema="video_embeddinggemma2_sv_chunk_30s",
     max_frames=10
 )
 ```
@@ -289,7 +295,7 @@ pipeline = build_test_pipeline(
 pipeline = build_simple_pipeline(
     tenant_id="acme_corp",
     video_dir=Path("data/testset/evaluation/sample_videos"),
-    schema="video_colpali_smol500_mv_frame",
+    schema="video_embeddinggemma2_sv_chunk_30s",
     backend="vespa",
     debug=False
 )
@@ -314,7 +320,7 @@ pipeline = (create_pipeline()
     .with_tenant_id("acme_corp")
     .with_config_manager(config_manager)
     .with_config(config)
-    .with_schema("video_colpali_smol500_mv_frame")
+    .with_schema("video_embeddinggemma2_sv_chunk_30s")
     .with_debug(True)
     .with_concurrency(5)
     .build())
@@ -322,11 +328,11 @@ pipeline = (create_pipeline()
 
 **Multi-Profile Processing (Tenant-Aware):**
 ```python
-# Process with multiple profiles simultaneously for specific tenant
+# Process several profiles in turn for a specific tenant
 # Uses builder pattern from runtime package
 from cogniverse_runtime.ingestion.pipeline_builder import build_simple_pipeline
 
-for profile in ["video_colpali_smol500_mv_frame",
+for profile in ["video_embeddinggemma2_sv_chunk_30s",
                 "video_embeddinggemma2_sv_chunk_6s"]:
     pipeline = build_simple_pipeline(
         tenant_id="acme_corp",  # Tenant-specific processing
@@ -354,12 +360,17 @@ for profile in ["video_colpali_smol500_mv_frame",
 
 ### 2. deploy_json_schema.py
 
-**Purpose:** Deploy individual JSON schema files to Vespa
+**Purpose:** Deploy one JSON schema file to an empty Vespa
 
-**Location:** `scripts/deploy_json_schema.py` (196 lines)
+The application package holds only that schema, under its bare name, and
+carries no validation override: an instance that serves other schemas refuses
+the deploy, and the app searches tenant-suffixed schemas, not this one. For a
+running app use the [runtime admin API](#3-bulk-per-tenant-schema-deployment-runtime-admin-api).
+
+**Location:** `scripts/deploy_json_schema.py`
 
 **Command Line Arguments:**
-```python
+```text
 schema_file              # Path to JSON schema file (required)
 --config-host HOST       # Vespa config server host (default: localhost)
 --config-port PORT       # Config server port (default: 19071)
@@ -388,7 +399,7 @@ def deploy_json_schema(schema_file, vespa_host, config_port, data_port):
 
     # 4. Deploy via HTTP
     deploy_url = f"http://{vespa_host}:{config_port}/application/v2/tenant/default/prepareandactivate"
-    app_zip = app_package.to_zip()
+    app_zip = app_package.to_zip().getvalue()
     response = requests.post(deploy_url, headers={"Content-Type": "application/zip"},
                             data=app_zip, timeout=60)
 
@@ -397,17 +408,11 @@ def deploy_json_schema(schema_file, vespa_host, config_port, data_port):
 ```
 
 **Verification:**
-```python
-def verify_deployment(schema_name, vespa_host, data_port):
-    # Check application status endpoint
-    response = requests.get(
-        f"http://{vespa_host}:{data_port}/ApplicationStatus",
-        timeout=5
-    )
-    return response.status_code == 200
-```
+`verify_deployment()` queries the schema on the data endpoint until Vespa
+answers without errors, for up to 60 seconds. The script exits 1 when it
+never does.
 
-**Example Usage:**
+**Example Usage** (each needs its own empty Vespa):
 ```bash
 # Deploy agent memories schema
 python scripts/deploy_json_schema.py \
@@ -415,7 +420,7 @@ python scripts/deploy_json_schema.py \
 
 # Deploy video schema
 python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
+  configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
 
 # Deploy to remote Vespa instance
 python scripts/deploy_json_schema.py \
@@ -451,20 +456,17 @@ curl -X POST "$RUNTIME_URL/admin/profiles/{{ $profile }}/deploy" \
 **Local path:**
 
 ```bash
-RUNTIME_URL=http://localhost:8080
+RUNTIME_URL=http://localhost:28000
 # Register tenant (deploys tenant_metadata etc.)
 curl -X POST "$RUNTIME_URL/admin/tenants" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production"}'
 
 # Deploy a profile's content schema for that tenant
-curl -X POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -X POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "force": false}'
 ```
-
-For a single-schema JSON deploy from the filesystem (dev workflow),
-`scripts/deploy_json_schema.py` still works.
 
 ---
 
@@ -484,8 +486,11 @@ cogniverse admin reconcile-orphans
 # Confirm: drop every orphan tenant in ONE atomic Vespa redeploy
 cogniverse admin reconcile-orphans --confirm
 
+# Also drop the schemas of tenants that no longer have a tenant_metadata record
+cogniverse admin reconcile-orphans --confirm --tenant-orphans
+
 # Point at a non-default runtime
-cogniverse admin reconcile-orphans --runtime-url http://runtime.cogniverse.svc:28000
+cogniverse admin reconcile-orphans --runtime-url http://cogniverse-runtime:8000
 ```
 
 The CLI is a thin client over `POST /admin/reconcile-orphans?dry_run=…`,
@@ -495,6 +500,7 @@ The endpoint reports:
 - `orphan_schemas` — Vespa-deployed names with no registry record
 - `orphan_tenants` — implied tenant ids (recovered by stripping known base prefixes)
 - `unrecovered_schemas` — orphans whose base prefix isn't in `KNOWN_BASES`; need operator review
+- `tenant_orphan_schemas` — registered schemas whose tenant record is gone
 
 See [`operations/multi-tenant-ops.md#orphan-reconciliation`](../operations/multi-tenant-ops.md#orphan-reconciliation)
 for the full operator workflow and JSON shapes.
@@ -575,7 +581,7 @@ def init_telemetry(tenant_id: str) -> None:
 
 **Purpose:** Per-agent optimization CLI, cluster maintenance sweep, and reporting jobs, all driven by DSPy `BootstrapFewShot` over Phoenix spans
 
-**Location:** `libs/runtime/cogniverse_runtime/optimization_cli.py` (3598 lines)
+**Location:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
 **What Gets Optimized (`--mode`):**
 
@@ -595,7 +601,7 @@ def init_telemetry(tenant_id: str) -> None:
 
 - `online-routing-eval` - Scores routing spans against ground truth without retraining anything
 
-- `synthetic` - Generates pending review batches for one or more optimizer types (`--agents`, default `query_enhancement,profile,routing,entity_extraction`)
+- `synthetic` - Generates pending review batches for one or more optimizer types (`--agents`, default `query_enhancement,profile,routing,entity_extraction,router_queries`)
 
 - `rollback` - Restores a single agent's prompts/demonstrations to a prior version (`--agent`, `--prompts-version`/`--demos-version`)
 
@@ -604,6 +610,18 @@ def init_telemetry(tenant_id: str) -> None:
 - `egress-netpol` - Generates Kubernetes `NetworkPolicy` manifests from `configs/agent_policies/*.yaml` (no tenant, no Phoenix — pure codegen)
 
 - `monthly-reports` - Aggregates usage/performance data into JSON reports under `--reports-output-dir`
+
+- `routing` / `unified` - Routing and unified optimization
+
+- `online-eval` / `llm-annotate` - Scores and annotates recorded spans
+
+- `profile-ground-truth-check` - Reports whether the tenant has uploaded profile ground truth
+
+- `router-adapter` - Trains the router adapter on the GPU
+
+- `pause-serving` / `resume-serving` / `serving-pause-check` - Stop and restore serving pods around a training run
+
+- `hold-quality-triggers` / `release-quality-triggers` - Hold the quality monitor's triggers while a run works
 
 **How Optimization Works:**
 
@@ -636,8 +654,12 @@ uv run python -m cogniverse_runtime.optimization_cli \
 **Command Line Options:**
 ```bash
 --mode CHOICE                # cleanup|triggered|simba|workflow|gateway-thresholds|
-                             # online-routing-eval|profile|entity-extraction|synthetic|
-                             # rollback|ab-compare|egress-netpol|monthly-reports (required)
+                             # online-routing-eval|llm-annotate|online-eval|profile|
+                             # profile-ground-truth-check|entity-extraction|synthetic|
+                             # routing|unified|rollback|ab-compare|egress-netpol|
+                             # monthly-reports|pause-serving|resume-serving|
+                             # serving-pause-check|hold-quality-triggers|
+                             # release-quality-triggers|router-adapter (required)
 --tenant-id ID               # Tenant identifier (required for every mode except cleanup,
                              # egress-netpol, and monthly-reports; if omitted under
                              # --mode cleanup the sweep runs globally across every tenant
@@ -676,10 +698,12 @@ The web client's Optimization runs view can also submit a one-off run of the sam
 CronWorkflow schedules are set in `charts/cogniverse/values.yaml` under `argo.optimization` / `argo.maintenance` and rendered by `charts/cogniverse/templates/optimization-workflows.yaml`:
 
 - **Daily cleanup** (`0 4 * * *`, 4 AM UTC): `--mode cleanup`
-- **Daily gateway tuning** (`0 4 * * *`, 4 AM UTC): `--mode gateway-thresholds` (48h lookback), then restarts the runtime deployment
-- **Weekly agent optimization** (`0 3 * * 0`, Sunday 3 AM UTC): `gateway-thresholds`, `entity-extraction`, `simba`, `profile` in parallel (48h lookback, 168h for `simba`), then `workflow`, then restarts the runtime deployment
-- **Saturday synthetic generation** (`0 1 * * 6`, 1 AM UTC): `--mode synthetic --agents query_enhancement,profile,routing,entity_extraction`
+- **Daily gateway tuning** (`0 4 * * *`, 4 AM UTC): `--mode gateway-thresholds` for `__system__` (24h lookback); warm runtime pods reload the thresholds without a restart
+- **Weekly agent optimization** (`0 3 * * 0`, Sunday 3 AM UTC): `gateway-thresholds`, `entity-extraction`, `simba`, `profile` in parallel (48h lookback, 168h for `simba`), then `workflow`, then restarts the runtime deployment; `profile` runs only when ground truth is uploaded, and an on-demand teacher's run pauses serving pods around the four ([Argo Workflows](../operations/argo-workflows.md))
+- **Saturday synthetic generation** (`0 1 * * 6`, 1 AM UTC): `--mode synthetic --agents profile`
 - **Daily scheduled distillation** (`0 5 * * *`, 5 AM UTC): runs `cogniverse_runtime.quality_monitor_cli --once`, a separate CLI, not `optimization_cli`
+- **GPU router-adapter run** (`0 2 * * 6`): `--mode router-adapter`
+- **Serving-pause reaper** (`*/10 * * * *`), **annotation cycle** (`*/30 * * * *`) and **annotation feedback** (`*/15 * * * *`)
 - **Monthly reports** (`0 5 1 * *`, 1st of month 5 AM UTC): `--mode monthly-reports`, uploaded to MinIO by a follow-up step
 
 ---
@@ -688,7 +712,7 @@ CronWorkflow schedules are set in `charts/cogniverse/values.yaml` under `argo.op
 
 **Purpose:** Run Phoenix experiments with comprehensive visualization and quality evaluators
 
-**Location:** `scripts/run_experiments_with_visualization.py` (155 lines)
+**Location:** `scripts/run_experiments_with_visualization.py` (157 lines)
 
 **Architecture:** This script is a thin CLI wrapper that delegates to `ExperimentTracker` from the `cogniverse_evaluation` SDK package.
 
@@ -756,7 +780,7 @@ def main():
 
 - JSON detailed results
 
-- HTML integrated report (if quantitative tests exist)
+- HTML integrated report
 
 **Command Line Arguments:**
 ```bash
@@ -765,8 +789,8 @@ def main():
 python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:acme \
   --dataset-name golden_eval_v1 \
-  --dataset-path data/testset/evaluation/video_search_queries.csv \
-  --profiles video_colpali_smol500_mv_frame \
+  --dataset-path <queries.csv> \
+  --profiles video_embeddinggemma2_sv_chunk_30s \
   --quality-evaluators \
   --llm-evaluators \
   --evaluator visual_judge \
@@ -791,10 +815,9 @@ python scripts/manage_datasets.py --tenant-id acme:acme --list
 # Registered datasets:
 #
 # Name: golden_eval_v1
-#   Dataset ID: ds_abc123
-#   Created: 2025-10-07 10:30:00
-#   Examples: 50
-#   Description: Golden evaluation dataset
+#   id: golden_eval_v1
+#   dataframe: <the rows, printed as a pandas DataFrame>
+#   loaded_at: 2025-10-07 10:30:00+00:00
 ```
 
 **Create Dataset:**
@@ -814,10 +837,9 @@ python scripts/manage_datasets.py --tenant-id acme:acme --info golden_eval_v1
 
 # Output:
 # Dataset: golden_eval_v1
-#   dataset_id: ds_abc123
-#   created_at: 2025-10-07 10:30:00
-#   num_examples: 50
-#   description: Golden evaluation dataset
+#   id: golden_eval_v1
+#   dataframe: <the rows, printed as a pandas DataFrame>
+#   loaded_at: 2025-10-07 10:30:00+00:00
 ```
 
 **Implementation:**
@@ -895,8 +917,7 @@ flowchart TB
 ### 2. Schema Deployment Flow
 
 Per-tenant deployment flows through the runtime admin API rather than a
-bulk script; single-schema JSON deploys continue to work via
-``deploy_json_schema.py`` for dev iteration.
+bulk script.
 
 ```mermaid
 flowchart TB
@@ -908,10 +929,8 @@ flowchart TB
     Package["<span style='color:#000'>ApplicationPackage<br/>allow_schema_removal=False<br/>(refuses to drop peer-tenant schemas)</span>"]
     VespaDeploy["<span style='color:#000'>_deploy_package → Vespa config server<br/>POST /application/v2/tenant/default/prepareandactivate</span>"]
     Converge["<span style='color:#000'>_wait_for_schema_convergence<br/>(serviceconverge generation wait + per-new-schema feed round-trip; raises on timeout)</span>"]
-    DevDeploy["<span style='color:#000'>Single-schema dev deploy:<br/>deploy_json_schema.py → ApplicationPackage → Vespa</span>"]
 
     Start --> Post --> Deploy --> Transform --> Merge --> Package --> VespaDeploy --> Converge
-    Start -.->|dev iteration| DevDeploy
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style Post fill:#b0bec5,stroke:#546e7a,color:#000
@@ -921,7 +940,6 @@ flowchart TB
     style Package fill:#ce93d8,stroke:#7b1fa2,color:#000
     style VespaDeploy fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Converge fill:#a5d6a7,stroke:#388e3c,color:#000
-    style DevDeploy fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
 ### 3. Experiment Workflow Flow
@@ -943,8 +961,8 @@ flowchart TB
     end
 
     Viz["<span style='color:#000'>Generate Visualizations<br/>Profile summary, strategy comparison,<br/>detailed results (tabulate)</span>"]
-    Export["<span style='color:#000'>Export Results<br/>CSV/JSON under outputs/experiment_results/,<br/>HTML report if quantitative tests exist</span>"]
-    Links["<span style='color:#000'>Print Phoenix UI Links<br/>dataset, experiments project, default project</span>"]
+    Export["<span style='color:#000'>Export Results<br/>CSV/JSON under outputs/experiment_results/,<br/>HTML report</span>"]
+    Links["<span style='color:#000'>Print UI Links<br/>dataset, experiments project</span>"]
     Exit(["<span style='color:#000'>Exit with Summary Statistics</span>"])
 
     Start --> Entry --> Init --> Dataset --> Config --> PerCombo
@@ -997,58 +1015,54 @@ flowchart TB
 ```bash
 # Process videos with default profile
 uv run python scripts/run_ingestion.py \
+  --tenant-id acme:acme \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa
 
 # Output:
 # ============================================================
-# 🎯 Processing with profile: video_colpali_smol500_mv_frame
+# Processing with profile: video_embeddinggemma2_sv_chunk_30s
 # ============================================================
-# 🎬 Starting Video Processing Pipeline
-# 📁 Video directory: data/testset/evaluation/sample_videos
-# 📂 Output directory: outputs/ingestion/video_colpali_smol500_mv_frame
-# 🔧 Backend: vespa
-# 📹 Found 3 videos to process
-#
-# ✅ Profile video_colpali_smol500_mv_frame completed!
-#    Time: 45.32 seconds
-#    Videos: 3/3 successful
-#    Documents fed: 180
-#    Throughput: 4.0 docs/sec
-#    Avg per video: 15.11 seconds
+# Content type: video
+# Input source: data/testset/evaluation/sample_videos
+# Output directory: <pipeline output directory>
+# Backend: vespa
+# Profile: video_embeddinggemma2_sv_chunk_30s
+# Found 3 video item(s) to process
+# ...
+# Profile video_embeddinggemma2_sv_chunk_30s completed!
+#    Time: <elapsed> seconds
+#    Items: 3/3 successful
+#    Documents fed: <count>
+#    Throughput: <documents fed / elapsed> docs/sec
 ```
 
 ### Example 2: Multi-Profile Ingestion
 
 ```bash
-# Process with multiple profiles simultaneously
+# Process several profiles, one after another
 uv run python scripts/run_ingestion.py \
+  --tenant-id acme:acme \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
-  --profile video_colpali_smol500_mv_frame \
+  --profile video_embeddinggemma2_sv_chunk_30s \
            video_embeddinggemma2_sv_chunk_6s \
            video_colqwen_omni_mv_chunk_30s
 
 # Output shows processing for each profile:
 # ============================================================
-# 🎯 Processing with profile: video_colpali_smol500_mv_frame
+# Processing with profile: video_embeddinggemma2_sv_chunk_30s
 # ============================================================
 # ...
-# ✅ Profile video_colpali_smol500_mv_frame completed!
-#
-# ============================================================
-# 🎯 Processing with profile: video_embeddinggemma2_sv_chunk_6s
-# ============================================================
+# Profile video_embeddinggemma2_sv_chunk_30s completed!
 # ...
-# ✅ Profile video_embeddinggemma2_sv_chunk_6s completed!
-#
 # ============================================================
-# 📊 Overall Summary
+# Overall Summary
 # ============================================================
 # Processed 3 profiles
-# ✅ video_colpali_smol500_mv_frame: 3/3 videos succeeded, <docs> docs in <secs>s
-# ✅ video_embeddinggemma2_sv_chunk_6s: 3/3 videos succeeded, <docs> docs in <secs>s
-# ⚠️ video_colqwen_omni_mv_chunk_30s: 2/3 videos succeeded, <docs> docs in <secs>s
+#   video_embeddinggemma2_sv_chunk_30s: 3/3 succeeded, <docs> docs in <secs>s
+#   video_embeddinggemma2_sv_chunk_6s: 3/3 succeeded, <docs> docs in <secs>s
+#   video_colqwen_omni_mv_chunk_30s: 2/3 succeeded, <docs> docs in <secs>s
 ```
 
 ### Example 3: Test Mode Ingestion
@@ -1056,43 +1070,39 @@ uv run python scripts/run_ingestion.py \
 ```bash
 # Quick validation with limited frames
 uv run python scripts/run_ingestion.py \
+  --tenant-id acme:acme \
   --video_dir data/testset/evaluation/sample_videos \
   --backend vespa \
   --test-mode \
   --max-frames 10
 
-# Output:
-# 🧪 Using test pipeline builder...
-# 🖼️ Max frames: 10
-# ✅ Profile video_colpali_smol500_mv_frame completed!
-#    Time: 12.45 seconds
-#    Videos: 3/3 successful
-#    Documents fed: 30  # Only 10 frames per video
+# --test-mode builds the pipeline with build_test_pipeline, processing
+# at most --max-frames frames per video (10 when omitted)
 ```
 
 ### Example 4: Schema Deployment
 
 ```bash
-# Deploy single schema
+# Deploy one schema to an empty Vespa
 python scripts/deploy_json_schema.py \
-  configs/schemas/video_colpali_smol500_mv_frame_schema.json
+  configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
 
 # Output:
 # ============================================================
 # Vespa JSON Schema Deployment
 # ============================================================
-# Schema file: configs/schemas/video_colpali_smol500_mv_frame_schema.json
+# Schema file: configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
 # Config server: localhost:19071
 # Data endpoint: localhost:8080
 #
-# 📄 Loading schema from video_colpali_smol500_mv_frame_schema.json
-# 📦 Processing schema: video_colpali_smol500_mv_frame
+# 📄 Loading schema from configs/schemas/video_embeddinggemma2_sv_chunk_30s_schema.json
+# 📦 Processing schema: video_embeddinggemma2_sv_chunk_30s
 # 🚀 Deploying to http://localhost:19071/application/v2/tenant/default/prepareandactivate...
-# ✅ Schema 'video_colpali_smol500_mv_frame' deployed successfully!
+# ✅ Schema 'video_embeddinggemma2_sv_chunk_30s' deployed successfully!
 #
 # ⏳ Waiting for deployment to propagate...
 #
-# 🔍 Verifying 'video_colpali_smol500_mv_frame' deployment...
+# 🔍 Verifying 'video_embeddinggemma2_sv_chunk_30s' deployment...
 # ✅ Vespa is running and responding
 #
 # ============================================================
@@ -1100,11 +1110,11 @@ python scripts/deploy_json_schema.py \
 # ============================================================
 
 # Deploy tenant schemas via the runtime admin API (single profile)
-RUNTIME_URL=http://localhost:8080
+RUNTIME_URL=http://localhost:28000
 curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production"}'
-curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deploy" \
+curl -sfX POST "$RUNTIME_URL/admin/profiles/video_embeddinggemma2_sv_chunk_30s/deploy" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "force": false}'
 ```
@@ -1116,40 +1126,34 @@ curl -sfX POST "$RUNTIME_URL/admin/profiles/video_colpali_smol500_mv_frame/deplo
 uv run python scripts/run_experiments_with_visualization.py \
   --tenant-id acme:acme \
   --dataset-name golden_eval_v1 \
-  --dataset-path data/testset/evaluation/video_search_queries.csv \
-  --profiles video_colpali_smol500_mv_frame \
+  --dataset-path <queries.csv> \
+  --profiles video_embeddinggemma2_sv_chunk_30s \
   --quality-evaluators
 
-# Output:
+# Output (abridged):
 # ================================================================================
 # PHOENIX EXPERIMENTS WITH VISUALIZATION
 # ================================================================================
 #
 # Timestamp: 2025-10-07 14:30:00
-# Experiment Project: experiments (separate from default traces)
+# Experiment Project: experiments
+# Dataset: golden_eval_v1
 # Quality Evaluators: ✅ ENABLED (relevance, diversity, distribution, temporal coverage)
 # LLM Evaluators: ❌ DISABLED
 #
-# Preparing experiment dataset...
-# ✅ Dataset ready: http://localhost:6006/datasets/ds_abc123
-#
 # ============================================================
-# Profile: video_colpali_smol500_mv_frame
+# Profile: video_embeddinggemma2_sv_chunk_30s
 # ============================================================
 #
-# [1/6] Frame Based Colpali - Binary
+# [1/5] Video Embeddinggemma2 Sv Chunk 30S - Text Only
+#   Strategy: bm25_only
+#   ✅ Success
+#
+# [2/5] Video Embeddinggemma2 Sv Chunk 30S - Binary
 #   Strategy: binary_binary
 #   ✅ Success
 #
-# [2/6] Frame Based Colpali - Float
-#   Strategy: float_float
-#   ✅ Success
-#
-# [3/6] Frame Based Colpali - Phased
-#   Strategy: phased
-#   ✅ Success
-#
-# ...
+# ... float_binary, phased, hybrid_binary_bm25
 #
 # ================================================================================
 # EXPERIMENT RESULTS VISUALIZATION
@@ -1157,49 +1161,36 @@ uv run python scripts/run_experiments_with_visualization.py \
 #
 # 📊 PROFILE SUMMARY
 # ------------------------------------------------------------
-# +---------------------+-------+---------+--------+---------------+
-# | Profile             | Total | Success | Failed | Success Rate  |
-# +=====================+=======+=========+========+===============+
-# | video_colpali_smol500_mv_frame |     6 |       6 |      0 | 100.0%        |
-# +---------------------+-------+---------+--------+---------------+
+# <table: Profile, Total, Success, Failed, Success Rate>
 #
 # 🔍 STRATEGY COMPARISON BY PROFILE
 # ------------------------------------------------------------
+# <one table per profile: Strategy, Description, Status>
 #
-# video_colpali_smol500_mv_frame:
-# Strategy              Description         Status
-# --------------------  ------------------  -------------
-# binary_binary         Binary              ✅ Success
-# float_float           Float               ✅ Success
-# float_binary          Float-Binary        ✅ Success
-# phased                Phased              ✅ Success
-# hybrid_binary_bm25    Hybrid + Desc       ✅ Success
-# bm25_only             Text Only           ✅ Success
+# 📋 DETAILED EXPERIMENT RESULTS (First 10)
+# ------------------------------------------------------------
+# <table>
 #
 # ================================================================================
 # SUMMARY STATISTICS
 # ================================================================================
 #
-# Total Experiments Attempted: 6
-# Successful: 6 (100.0%)
+# Total Experiments Attempted: 5
+# Successful: 5 (100.0%)
 # Failed: 0 (0.0%)
 #
 # ================================================================================
-# VIEW IN PHOENIX UI
+# VIEW IN EVALUATION UI
 # ================================================================================
 #
-# 🔗 Dataset: http://localhost:6006/datasets/ds_abc123
-# 🔗 Experiments Project: http://localhost:6006/projects/experiments
-# 🔗 Default Project (spans): http://localhost:6006/projects/default
-#
-# ℹ️  Notes:
-#   - Experiments are in separate 'experiments' project
-#   - Each experiment has its own traces with detailed spans
-#   - Use Phoenix UI to compare experiments side-by-side
-#   - Evaluation scores are attached to each experiment
+# 🔗 Dataset: <dataset URL>
+# 🔗 Experiments Project: <experiments project URL>
 #
 # 💾 Results saved to: outputs/experiment_results/experiment_summary_20251007_143000.csv
 # 💾 Detailed results saved to: outputs/experiment_results/experiment_details_20251007_143000.json
+#
+# 📊 Generating integrated HTML report...
+# 📄 HTML report saved to: <path>
 #
 # ✅ All experiments completed!
 ```
@@ -1224,20 +1215,7 @@ uv run python -m cogniverse_runtime.optimization_cli --mode cleanup --log-retent
 # List all datasets
 python scripts/manage_datasets.py --tenant-id acme:acme --list
 
-# Output:
-# Registered datasets:
-#
-# Name: golden_eval_v1
-#   Dataset ID: ds_abc123
-#   Created: 2025-10-05 10:30:00
-#   Examples: 50
-#   Description: Golden evaluation dataset v1
-#
-# Name: video_search_test
-#   Dataset ID: ds_def456
-#   Created: 2025-10-06 14:15:00
-#   Examples: 25
-#   Description: Test queries for video search
+# Output: one "Name:" block per dataset, as in section 7
 
 # Create new dataset
 python scripts/manage_datasets.py \
@@ -1252,11 +1230,7 @@ python scripts/manage_datasets.py \
 python scripts/manage_datasets.py --tenant-id acme:acme --info golden_eval_v1
 
 # Output:
-# Dataset: golden_eval_v1
-#   dataset_id: ds_abc123
-#   created_at: 2025-10-05 10:30:00
-#   num_examples: 50
-#   description: Golden evaluation dataset v1
+# Output: the dataset's id, dataframe and loaded_at
 ```
 
 ### Example 8: Web Client
@@ -1267,7 +1241,7 @@ open http://localhost:28400
 
 # The sidebar lists every agent (chat) and the Operations views:
 # Tenants, Backend profiles, Configuration, Ingestion, Optimization runs,
-# Memory, Approvals, Annotation queue, Workflow reviews, Profile metrics,
+# Optimization framework, Memory, Approvals, Annotation queue, Workflow reviews, Profile metrics,
 # RLM A/B, Analytics, Evaluation, Embedding atlas, Routing evaluation
 ```
 
@@ -1280,15 +1254,25 @@ See [Web Client](../modules/web-client.md) to run it locally.
 ### 1. Performance Optimization
 
 **Ingestion Throughput:**
-```python
+```text
 # Adjust concurrency based on available resources
 --max-concurrent 5  # More concurrent videos (CPU/memory intensive)
 --max-concurrent 1  # Serial processing (safer for limited resources)
-
-# Throughput metrics:
-# - ColPali frame-based: ~4-5 docs/sec (GPU)
-# - ColQwen chunk-based: ~3-4 docs/sec (GPU)
 ```
+
+Measured 2026-11-05 on the reference host (AMD Ryzen AI Max+ 395, ROCm, one
+replica of each service), ingesting the 13 sample videos (33 minutes) one at a
+time through `VideoIngestionPipeline`, without knowledge-graph extraction or
+keyframe upload:
+
+| Profile | Documents | Elapsed | Embedding and feeding |
+|---|---:|---:|---:|
+| `video_colpali_smol500_mv_frame` | 995 frames | 3192 s | 401 s |
+| `video_embeddinggemma2_sv_chunk_6s` | 394 chunks | 804 s | 723 s |
+| `video_colqwen_omni_mv_chunk_30s` | 86 chunks | 260 s | 159 s |
+
+All three transcribe audio; the frame profile also describes its keyframes with
+a vision model.
 
 **Async Processing:**
 ```python
@@ -1310,8 +1294,6 @@ results = await pipeline.process_videos_concurrent(
 # API — see charts/cogniverse/templates/init-jobs.yaml. The runtime
 # merges existing Vespa document types into every redeploy so peer
 # tenants never get dropped.
-
-# Dev: iterate a single schema file through deploy_json_schema.py.
 ```
 
 ### 2. Error Handling
@@ -1326,10 +1308,10 @@ result = {
 }
 
 # Overall statistics still reported:
-# ⚠️ Profile video_colpali_smol500_mv_frame partially completed!
-#    Time: 52.7 seconds
-#    Videos: 2/3 successful
-#    Failed: 1 videos
+# Profile video_embeddinggemma2_sv_chunk_30s partially completed!
+#    Time: <elapsed> seconds
+#    Items: 2/3 successful
+#    Failed: 1
 ```
 
 **Schema Deployment Errors:**
@@ -1342,14 +1324,12 @@ result = {
 # deploy_json_schema() failures (non-200 from prepareandactivate, or an
 # exception during zip/POST) DO exit non-zero:
 if deploy_json_schema(args.schema_file, args.config_host, args.config_port, args.data_port):
-    ...
+    # ...and so does a schema the data endpoint does not serve afterwards.
+    if not verify_deployment(schema_name, args.data_host, args.data_port):
+        sys.exit(1)
 else:
     print("\n❌ Deployment failed")
     sys.exit(1)
-
-# verify_deployment() is called afterward as an informational health
-# check (prints a warning on non-200) but its return value is NOT
-# checked — a failed verification does not change the exit code.
 ```
 
 **Experiment Errors:**
@@ -1369,15 +1349,12 @@ if result["status"] == "failed":
 ### 3. Monitoring and Logging
 
 **Ingestion Logs:**
-```python
-# Logs written to outputs/logs/
-# - ingestion_pipeline.log  # Main pipeline logs
-# - video_processing.log    # Per-video processing
-# - embedding_generation.log  # Embedding logs
-# - vespa_upload.log        # Upload logs
+```bash
+# One log per pipeline:
+# outputs/logs/video_processing_{schema}_{timestamp}.log
 
 # View logs:
-tail -f outputs/logs/ingestion_pipeline.log
+tail -f outputs/logs/video_processing_*.log
 ```
 
 **Experiment Logs:**
@@ -1398,47 +1375,23 @@ tail -f outputs/logs/ingestion_pipeline.log
 ### 4. Resource Management
 
 **Memory Management:**
-```python
-# Video processing is memory-intensive
-# Estimated memory per video:
-# - Frame extraction: ~200-500 MB
-# - Embedding generation: ~1-2 GB (GPU)
-# - Document building: ~50-100 MB
-
-# Total concurrent memory:
-# max_concurrent=3 → ~4-6 GB peak memory
-
-# Recommendations:
-# - 16 GB RAM minimum for production
-# - 32 GB RAM recommended for max_concurrent > 5
-```
+Each video in flight needs its own working memory, so the ingesting process's
+memory grows with `--max-concurrent`.
 
 **GPU Utilization:**
-```python
-# GPU required for:
-# - ColPali embedding generation
-# - ColQwen embedding generation
+The served models hold the GPU; the ingesting process calls them over HTTP. Pod
+memory peaks on the reference host, whose GPU shares system memory (2026-11-05):
 
-# GPU memory requirements:
-# - ColPali Smol 500M: ~2 GB VRAM
-# - ColQwen Omni: ~6 GB VRAM
-
-# For multiple profiles:
-# - Process sequentially (GPU memory limits)
-# - Or use multiple GPUs with CUDA_VISIBLE_DEVICES
-```
+| Service | Used by | Peak |
+|---|---|---:|
+| `vllm_colpali` | `video_colpali_*`, `video_colqwen_*` | 13.9 GiB |
+| `vllm_omni_embed` | `video_embeddinggemma2_*` | 6.7 GiB |
+| `vllm_asr` | transcription | 4.7 GiB |
 
 **Disk Space:**
-```python
-# Storage requirements per video:
-# - Original video: ~50-500 MB
-# - Extracted frames: ~10-50 MB
-# - Transcripts: ~10-50 KB
-# - Embeddings (binary): ~100-500 KB
-# - Embeddings (float): ~1-5 MB
-
-# Total for 1000 videos: ~100-500 GB
-```
+Each video stores its source file, extracted frames or chunks, transcript, and
+float and binary embeddings. Source files and frames grow with video length and
+resolution, embeddings with the number of frames or chunks.
 
 ### 5. Scaling Strategies
 
@@ -1450,15 +1403,15 @@ tail -f outputs/logs/ingestion_pipeline.log
 # - Each process handles different profiles
 
 # Example:
-# Process 1: --profile video_colpali_smol500_mv_frame
+# Process 1: --profile video_embeddinggemma2_sv_chunk_30s
 # Process 2: --profile video_embeddinggemma2_sv_chunk_6s
 # Process 3: --profile video_colqwen_omni_mv_chunk_30s
 ```
 
 **Vertical Scaling:**
-```python
+```text
 # Increase concurrency with more resources:
---max-concurrent 10  # Requires 32+ GB RAM, 16+ CPU cores
+--max-concurrent 10
 
 # Benefits:
 # - Faster overall throughput
@@ -1486,8 +1439,6 @@ for i in range(0, len(videos), videos_per_batch):
 2. Version-control all schema JSON files in configs/schemas/.
 3. Test schema changes in staging before production.
 4. Ranking strategies are extracted at search time (no separate step).
-5. Validate schemas before deployment with deploy_json_schema.py
-   against a local Vespa container.
 ```
 
 **Ingestion Pipeline:**
@@ -1534,7 +1485,7 @@ The Scripts & Operations module provides comprehensive tooling for:
 2. **Schema Management**: JSON-based deployment with validation
 3. **Optimization**: Complete DSPy optimization and deployment workflow
 4. **Experimentation**: Phoenix experiments with quality evaluators
-5. **Dataset Management**: CRUD operations for evaluation datasets
+5. **Dataset Management**: Create, list and inspect evaluation datasets
 6. **System Setup**: Environment initialization and dependency checking
 
 **Key Design Patterns:**
@@ -1545,15 +1496,11 @@ The Scripts & Operations module provides comprehensive tooling for:
 
 - Command pattern for CLI tool design
 
-- Context manager for experiment runner lifecycle
-
-- Factory pattern for strategy resolution
-
 **Production Features:**
 
 - Concurrent async video processing
 
-- Multi-profile simultaneous ingestion
+- Multi-profile ingestion in one run
 
 - Phoenix experiment tracking with visualization
 

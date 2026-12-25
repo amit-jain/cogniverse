@@ -15,7 +15,8 @@ import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import dspy
+from cogniverse_foundation.config.llm_factory import create_dspy_lm
+from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 # Characters of each chunk a recorded answer is streamed in.
 STREAMED_CHUNK_CHARS = 8
@@ -116,7 +117,8 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 def recorded_completion_lm(
     content, requests: list | None = None, hung_up: list | None = None
 ):
-    """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``,
+    """Yield the LM ``create_dspy_lm`` builds for a configured endpoint, the
+    class every served call goes through. It answers every call with ``content``,
     or with ``content(request body)`` when it is callable. Each request body
     the endpoint received is appended to ``requests``.
 
@@ -136,12 +138,13 @@ def recorded_completion_lm(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield dspy.LM(
-            model="openai/recorded",
-            api_base=f"http://127.0.0.1:{port}/v1",
-            api_key="not-required",
-            cache=False,
-            num_retries=0,
+        yield create_dspy_lm(
+            LLMEndpointConfig(
+                model="openai/recorded",
+                api_base=f"http://127.0.0.1:{port}/v1",
+                api_key="not-required",
+                num_retries=0,
+            )
         )
     finally:
         server.shutdown()

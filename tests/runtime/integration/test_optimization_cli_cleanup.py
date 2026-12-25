@@ -14,11 +14,20 @@ import os
 import time
 import uuid
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from cogniverse_core.common.tenant_utils import (
+    SYSTEM_TENANT_ID,
+    TENANT_DELETIONS_SERVICE,
+    clear_tenant_deleted,
+    complete_tenant_delete,
+    mark_tenant_deleted,
+    tenant_is_deleted,
+)
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_runtime.admin import tenant_manager
@@ -27,6 +36,7 @@ from cogniverse_runtime.optimization_cli import (
     _run_failed,
     run_cleanup,
 )
+from cogniverse_sdk.interfaces.config_store import ConfigScope
 
 pytestmark = pytest.mark.integration
 
@@ -43,7 +53,17 @@ def cleanup_settings(tmp_path):
         "temp_retention_days": 1,
         "schemas_dir": "configs/schemas",
         "config_keep_versions": 10,
+        "deleted_tenant_retention_days": 7,
     }
+
+
+@pytest.fixture
+def runtime_redis(config_manager, shared_state_redis_url):
+    """The Redis the system config names, as the runtime's does."""
+    held = config_manager.get_system_config()
+    config_manager.set_system_config(replace(held, redis_url=shared_state_redis_url))
+    yield shared_state_redis_url
+    config_manager.set_system_config(held)
 
 
 def _seed(
@@ -128,6 +148,22 @@ def _delete_org_and_tenant_rows(backend, org_id: str, tenant_full_id: str) -> No
             backend.delete_metadata_document(schema=schema, doc_id=doc_id)
         except Exception:
             pass
+
+
+def _mark_deleted_long_ago(store, tenant_id: str) -> None:
+    """The marker of a delete that completed 30 days ago."""
+    mark_tenant_deleted(store, tenant_id)
+    complete_tenant_delete(store, tenant_id)
+    config_id = store._create_document_id(
+        SYSTEM_TENANT_ID, ConfigScope.SYSTEM, TENANT_DELETIONS_SERVICE, tenant_id
+    )
+    store.vespa_app.update_data(
+        schema=store.schema_name,
+        data_id=f"{store.schema_name}::{config_id}::1",
+        fields={
+            "updated_at": (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        },
+    )
 
 
 def _deployed_document_types(backend) -> list[str]:
@@ -226,7 +262,12 @@ class TestRunCleanupEnforcesSchemaRetention:
 
     @pytest.mark.asyncio
     async def test_global_cleanup_enforces_schema_retention_for_all_real_tenants(
-        self, memory_manager, vespa_instance, config_manager, cleanup_settings
+        self,
+        memory_manager,
+        vespa_instance,
+        config_manager,
+        cleanup_settings,
+        runtime_redis,
     ):
         """tenant_id=None: real backend enumeration via tenant_manager
         helpers; cleanup applied per discovered tenant.
@@ -302,7 +343,7 @@ class TestRunCleanupOnlyTouchesTenantsWithMemorySchemas:
 
     @pytest.mark.asyncio
     async def test_tenant_without_memory_schema_is_skipped_and_nothing_is_deployed(
-        self, memory_manager, config_manager, cleanup_settings
+        self, memory_manager, config_manager, cleanup_settings, runtime_redis
     ):
         backend = _metadata_backend(config_manager)
         org_id = f"cli_cleanup_bare_{uuid.uuid4().hex[:8]}"
@@ -315,6 +356,8 @@ class TestRunCleanupOnlyTouchesTenantsWithMemorySchemas:
             before = _deployed_document_types(backend)
             assert memory_schema not in before, before
             assert provenance_schema not in before, before
+            forgotten = f"cli_cleanup_gone_{uuid.uuid4().hex[:8]}:t1"
+            _mark_deleted_long_ago(config_manager.store, forgotten)
 
             result = await run_cleanup(
                 **cleanup_settings,
@@ -329,6 +372,12 @@ class TestRunCleanupOnlyTouchesTenantsWithMemorySchemas:
                 f"added={sorted(set(after) - set(before))} "
                 f"removed={sorted(set(before) - set(after))}"
             )
+            assert result["deleted_tenants"] == {
+                "forgotten": 1,
+                "pending": [],
+                "failed": {},
+            }
+            assert tenant_is_deleted(config_manager.store, forgotten) is False
             assert result["memory_cleanup"][tenant_full_id] == {
                 "status": "skipped",
                 "reason": "no memory schema deployed",
@@ -340,7 +389,12 @@ class TestRunCleanupOnlyTouchesTenantsWithMemorySchemas:
 
     @pytest.mark.asyncio
     async def test_tenant_whose_cleanup_raises_is_reported_failed_and_fails_the_run(
-        self, memory_manager, config_manager, monkeypatch, cleanup_settings
+        self,
+        memory_manager,
+        config_manager,
+        monkeypatch,
+        cleanup_settings,
+        runtime_redis,
     ):
         backend = _metadata_backend(config_manager)
         org_id = f"cli_cleanup_outage_{uuid.uuid4().hex[:8]}"
@@ -482,7 +536,6 @@ class TestRunCleanupCoversLogsTempAndConfigVacuum:
         dropped count >= 10, and (b) the on-disk version count for
         that config_id is now <= 5.
         """
-        from cogniverse_sdk.interfaces.config_store import ConfigScope
         from cogniverse_vespa.config.config_store import VespaConfigStore
 
         store = VespaConfigStore(
@@ -550,6 +603,34 @@ class TestRunCleanupCoversLogsTempAndConfigVacuum:
                 service="vacuum_probe",
                 config_key="kv",
             )
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_cannot_reach_redis_fails_the_run_and_keeps_the_marks(
+    config_manager, vespa_instance, cleanup_settings
+):
+    held = config_manager.get_system_config()
+    config_manager.set_system_config(
+        replace(held, redis_url="redis://127.0.0.1:29079/0")
+    )
+    kept = f"cli_cleanup_kept_{uuid.uuid4().hex[:8]}:t1"
+    _mark_deleted_long_ago(config_manager.store, kept)
+    try:
+        result = await run_cleanup(
+            **cleanup_settings,
+            tenant_id=None,
+            log_retention_days=1,
+            memory_retention_days=1,
+        )
+        assert result["deleted_tenants"] == {
+            "failed": "SharedStateUnavailableError: shared state Redis unavailable "
+            "at redis://127.0.0.1:29079/0"
+        }
+        assert _run_failed({"deleted_tenants": result["deleted_tenants"]}) is True
+        assert tenant_is_deleted(config_manager.store, kept) is True
+    finally:
+        config_manager.set_system_config(held)
+        clear_tenant_deleted(config_manager.store, kept)
 
 
 def test_cleanup_cli_environment_round_trip(config_manager, tmp_path):

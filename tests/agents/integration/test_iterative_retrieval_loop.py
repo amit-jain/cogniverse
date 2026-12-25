@@ -34,6 +34,7 @@ import pytest
 
 from cogniverse_agents.orchestrator_agent import (
     _ITER_GATE_RLM_MAX_ITERATIONS,
+    _ITER_GATE_RLM_PROMOTION_CHARS,
     SUFFICIENCY_GATE_FIELDS,
     AccumulatedEvidence,
     AgentStep,
@@ -727,7 +728,7 @@ async def test_token_budget_breach_exits_at_iter1(
 
 
 # ---------------------------------------------------------------------------
-# RLM promotion: pre-load evidence > 6000 chars; InstrumentedRLM.run
+# RLM promotion: pre-load evidence past the one-call limit; InstrumentedRLM.run
 # child span emitted with attribute from golden
 # ---------------------------------------------------------------------------
 
@@ -751,6 +752,11 @@ async def test_rlm_promotion_emits_instrumented_rlm_child_span(
     monkeypatch.setattr(
         "cogniverse_agents.orchestrator_agent._ITER_RETRIEVAL_MAX_ITER", 2
     )
+    # Evidence past the promotion limit is past the shipped token budget too,
+    # which would end the loop before the second gate.
+    monkeypatch.setattr(
+        "cogniverse_agents.orchestrator_agent._ITER_RETRIEVAL_TOKEN_BUDGET", 100_000
+    )
     from cogniverse_agents.inference.instrumented_rlm import InstrumentedRLM
 
     # The REPL steps each promoted gate actually took, read off the
@@ -764,9 +770,8 @@ async def test_rlm_promotion_emits_instrumented_rlm_child_span(
         return prediction
 
     monkeypatch.setattr(InstrumentedRLM, "forward", counting_forward)
-    # 100 copies of the seg_3 snippet pushes the JSON serialization above
-    # _ITER_GATE_RLM_PROMOTION_CHARS (6000 chars).
-    preload = [_marie_curie_30s_seg3() for _ in range(100)]
+    preload = [_marie_curie_30s_seg3() for _ in range(180)]
+    assert len(json.dumps(preload)) > _ITER_GATE_RLM_PROMOTION_CHARS
     peer = _IterRetrievalPeer(preload=preload, first_search_only=True)
     orchestrator = _build_orchestrator(
         telemetry_manager=captured_spans, peer=peer, gliner_url=gliner_url

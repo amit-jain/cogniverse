@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import shlex
 import time
 from datetime import date
 from pathlib import Path
@@ -887,3 +889,65 @@ class TestServeCommand:
         assert (call["cwd_entries"], call["api_key"]) == ([], None)
         assert Path(call["cwd"]).name.startswith("teacher-bridge-")
         assert not Path(call["cwd"]).exists()
+
+
+class TestServiceUnit:
+    REPO = Path(__file__).resolve().parents[3]
+    UNIT = REPO / "deploy" / "teacher_bridge" / "cv-teacher-bridge.service"
+
+    def _directives(self) -> dict[str, list[str]]:
+        directives: dict[str, list[str]] = {}
+        for line in self.UNIT.read_text().splitlines():
+            if line and line[0] not in "#[":
+                key, _, value = line.partition("=")
+                directives.setdefault(key, []).append(value)
+        return directives
+
+    def _command(self, home: Path) -> list[str]:
+        """The unit's command line with systemd's specifiers and variables
+        filled in."""
+        directives = self._directives()
+        variables = dict(item.split("=", 1) for item in directives["Environment"])
+        (command,) = directives["ExecStart"]
+        command = command.replace("%Y", str(self.UNIT.parent)).replace("%h", str(home))
+        return shlex.split(
+            re.sub(r"\$\{(\w+)\}", lambda match: variables[match[1]], command)
+        )
+
+    def test_it_runs_this_checkouts_bridge_with_the_development_settings(
+        self, tmp_path
+    ):
+        token_file = tmp_path / ".cogniverse" / "teacher-bridge.token"
+        token_file.parent.mkdir()
+        token_file.write_text(TOKEN + "\n")
+
+        program, group, command, *options = self._command(tmp_path)
+
+        assert os.path.normpath(program) == str(
+            self.REPO / ".venv" / "bin" / "cogniverse"
+        )
+        serve = cli.commands[group].commands[command]
+        assert serve.make_context(command, options).params == {
+            "host": "172.21.0.1",
+            "port": 28450,
+            "token_file": token_file,
+            "model": "claude-opus-5-6",
+            "effort": "medium",
+            "context_window": 200_000,
+            "max_concurrent": 2,
+            "daily_calls": 500,
+            "call_timeout": 180.0,
+        }
+
+    def test_it_starts_with_the_session_and_keeps_retrying(self):
+        directives = self._directives()
+
+        assert {
+            key: directives[key]
+            for key in ("WantedBy", "Restart", "RestartSec", "StartLimitIntervalSec")
+        } == {
+            "WantedBy": ["default.target"],
+            "Restart": ["always"],
+            "RestartSec": ["10"],
+            "StartLimitIntervalSec": ["0"],
+        }

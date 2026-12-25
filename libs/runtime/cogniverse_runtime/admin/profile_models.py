@@ -27,7 +27,7 @@ class ProfileCreateRequest(BaseModel):
     )
     type: str = Field(
         default="video",
-        description="Profile type (video, image, audio, document, code)",
+        description="Profile type (video, image, audio, document, code, wiki)",
     )
     description: str = Field(
         default="", description="Human-readable profile description"
@@ -49,7 +49,7 @@ class ProfileCreateRequest(BaseModel):
     )
     embedding_type: EmbeddingType = Field(
         ...,
-        description="Embedding type (frame_based, video_chunks, direct_video_segment, single_vector)",
+        description="Vectors stored per document (multi_vector or single_vector)",
     )
     schema_config: Dict[str, Any] = Field(
         default_factory=dict,
@@ -61,7 +61,8 @@ class ProfileCreateRequest(BaseModel):
     model_loader: str = Field(
         default="",
         description=(
-            "Loader ingestion embeds with (colbert, colpali, colqwen, embeddinggemma2); "
+            "Loader ingestion embeds with (colbert, colpali, colqwen, "
+            "embeddinggemma2, pplx_embed, pplx_page); "
             "required for the profile types whose content is embedded"
         ),
     )
@@ -289,11 +290,8 @@ class SchemaDeploymentResponse(BaseModel):
     tenant_id: str = Field(..., description="Tenant identifier")
     schema_name: str = Field(..., description="Base schema name")
     tenant_schema_name: str = Field(..., description="Tenant-specific schema name")
-    deployment_status: str = Field(
+    deployment_status: Literal["success", "already_deployed"] = Field(
         ...,
-        description="Deployment status (success, failed, already_deployed)",
+        description="success when this request deployed the schema",
     )
     deployed_at: str = Field(..., description="Deployment timestamp (ISO 8601)")
-    error_message: Optional[str] = Field(
-        None, description="Error message if deployment failed"
-    )

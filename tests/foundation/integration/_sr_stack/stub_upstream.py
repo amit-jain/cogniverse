@@ -43,6 +43,11 @@ is exercised against one running stack:
 The sentinel travels in the request body, so it survives the router's request
 re-serialization without depending on any header being forwarded.
 
+A request with ``"stream": true`` whose last user message is ``HELD:<key>`` is
+answered as server-sent events: the piece ``<key> first``, then nothing until
+the file ``release-<key>`` appears under ``STUB_STATE_DIR``, then `` second``.
+``HELD:<key>:cut`` closes the connection at that point instead.
+
 Two files under ``STUB_STATE_DIR`` stand for the deployment state of a Modal
 app, written from outside the container with ``docker exec``:
 
@@ -78,6 +83,9 @@ _REQUESTS: list[dict] = []
 
 
 _FAULT_PREFIX = "FAULT:"
+_HELD_PREFIX = "HELD:"
+# Longer than any caller here waits for the piece before the hold.
+_HOLD_LIMIT_S = 15.0
 
 STATE_DIR = os.environ.get("STUB_STATE_DIR", "/tmp/stub-state")
 # Byte-for-byte what Modal's edge answers for an undeployed app.
@@ -231,6 +239,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._serve_fault(*fault)
             return
 
+        if body.get("stream") and prompt.startswith(_HELD_PREFIX):
+            _next_call_index()
+            self._stream_held(body, *prompt.removeprefix(_HELD_PREFIX).split(":", 1))
+            return
+
         routing_headers = {
             k.lower(): v
             for k, v in self.headers.items()
@@ -267,6 +280,46 @@ class _Handler(BaseHTTPRequestHandler):
                 "usage": usage,
             },
         )
+
+    def _stream_held(self, body: dict, key: str, ending: str = "") -> None:
+        """Stream half an answer, and the rest once the caller released it."""
+
+        def send(data: str) -> None:
+            event = f"data: {data}\n\n".encode()
+            self.wfile.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+            self.wfile.flush()
+
+        def piece(delta: dict, finish_reason: str | None) -> str:
+            return json.dumps(
+                {
+                    "id": "chatcmpl-stub-held",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": body.get("model") or BACKEND_TAG,
+                    "choices": [
+                        {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                    ],
+                }
+            )
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        send(piece({"role": "assistant", "content": f"{key} first"}, None))
+        deadline = time.monotonic() + _HOLD_LIMIT_S
+        while not os.path.exists(os.path.join(STATE_DIR, f"release-{key}")):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        if ending == "cut":
+            self.close_connection = True
+            self.connection.close()
+            return
+        send(piece({"content": " second"}, None))
+        send(piece({}, "stop"))
+        send("[DONE]")
+        self.wfile.write(b"0\r\n\r\n")
 
     def _serve_fault(self, kind: str, argument: str) -> None:
         """Fail the request in the named way instead of answering it."""

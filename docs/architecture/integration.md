@@ -50,11 +50,17 @@ graph TD
     CORE --> SDK
     CORE --> FOUND
     EVAL --> CORE
-    TELEM --> FOUND
+    TELEM --> CORE
+    TELEM --> EVAL
     AGENTS --> CORE
+    AGENTS --> VESPA
+    AGENTS --> SYNTH
     VESPA --> CORE
     SYNTH --> CORE
+    SYNTH --> VESPA
     FINE --> CORE
+    FINE --> AGENTS
+    CLI --> AGENTS
     RUNTIME --> AGENTS
     RUNTIME --> VESPA
     CLI -.->|HTTP| RUNTIME
@@ -78,7 +84,7 @@ graph TD
     style MSG fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
-The workspace has 12 packages total (`libs/*`); all are shown above. `cogniverse-cli` and `cogniverse-messaging` have no internal `cogniverse-*` package dependencies — they talk to the runtime over HTTP rather than by import.
+The workspace has 12 packages total (`libs/*`); all are shown above. `cogniverse-cli` and `cogniverse-messaging` talk to the runtime over HTTP; `cogniverse-cli` also depends on `cogniverse-foundation` and `cogniverse-agents`, and `cogniverse-messaging` on `cogniverse-foundation`.
 
 ### Test Categories
 
@@ -119,6 +125,7 @@ class TestRealVespaIntegration:
 
         # cogniverse-vespa package
         from pathlib import Path
+        from cogniverse_core.registries.schema_registry import DeployedSchemaNames
         from cogniverse_vespa.search_backend import VespaSearchBackend
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
@@ -132,6 +139,7 @@ class TestRealVespaIntegration:
             },
             config_manager=config_manager,
             schema_loader=schema_loader,
+            is_schema_deployed=DeployedSchemaNames(config_manager),
         )
 
         # cogniverse-agents package - GatewayAgent classifies simple vs.
@@ -213,6 +221,7 @@ assert result.agent_results
 ```python
 # Example: Test Vespa connection via VespaSearchBackend
 from pathlib import Path
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import create_default_config_manager
@@ -228,6 +237,7 @@ search_backend = VespaSearchBackend(
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 # Execute search query. strategy is a rank-profile name string (e.g.

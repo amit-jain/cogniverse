@@ -93,7 +93,8 @@ tests/
 │   ├── unit/
 │   └── integration/
 ├── finetuning/
-│   ├── test_*.py                    # Unit tests live at this level (no unit/ subdir)
+│   ├── test_*.py                    # Most unit tests live at this level
+│   ├── unit/
 │   ├── integration/
 │   └── conftest.py
 ├── memory/
@@ -116,7 +117,7 @@ tests/
 ├── common/
 │   ├── unit/
 │   └── integration/
-├── ui/                              # Currently empty
+├── modal_inference/                 # Modal app tests
 ├── synthetic/
 │   ├── unit/
 │   └── integration/
@@ -351,7 +352,7 @@ inference markers are registered by
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
   `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
-  `vllm_omni_embed`; `vllm_llm_student` too for
+  `vllm_omni_embed` and `colbert_pylate`; `vllm_llm_student` too for
   `vllm_omni_embed`). Cluster
   discovery reads `--revision` from rendered workload args: a pinned workload
   is tagged `identity_evidence=DEPLOYMENT`, and an unpinned one stays
@@ -770,6 +771,7 @@ class TestVespaIntegration:
     def search_backend(self, config_manager, schema_loader):
         """Create real VespaSearchBackend."""
         import os
+        from cogniverse_core.registries.schema_registry import DeployedSchemaNames
         from cogniverse_vespa.search_backend import VespaSearchBackend
         backend_url = os.getenv("BACKEND_URL", "http://localhost")
         backend_port = int(os.getenv("BACKEND_PORT", "8080"))
@@ -782,6 +784,7 @@ class TestVespaIntegration:
             },
             config_manager=config_manager,
             schema_loader=schema_loader,
+            is_schema_deployed=DeployedSchemaNames(config_manager),
         )
 
     def test_real_search(self, search_backend):
@@ -896,7 +899,9 @@ the cluster does not serve:
   The lease reads the deployed ``cogniverse-optimization-runner``
   WorkflowTemplate. A template with no ``make-room-for-teacher`` steps is a
   cluster that keeps the teacher up: the lease checks that the teacher
-  reports its model and answers a completion, and scales nothing. Otherwise
+  reports its model and answers a completion, and scales nothing. A teacher already
+  scaled up that no Workflow holds or waits on is likewise used as it is, with
+  no holder. Otherwise
   it executes the ``make-room-for-teacher`` steps, waits
   included: record the serving pause with ``optimization_cli --mode
   pause-serving`` (run from this checkout against the cluster Vespa's host
@@ -987,7 +992,7 @@ a model's output uses the cluster service that serves it (``remote_inference``,
 
 Parity tests compare the served model against reference outputs recorded once,
 on CPU, from the model's own library at the pinned revision:
-``tests/fixtures/model_references/{lateon,denseon,pplx_embed,voice_detection}.json`` carry the model,
+``tests/fixtures/model_references/{lateon,denseon,pplx_embed,embeddinggemma2,face_embed,gliclass,voice_detection}.json`` carry the model,
 revision, library versions, device and inputs beside the outputs. Tests never
 run the recorder; re-record after a pinned revision changes:
 
@@ -1092,14 +1097,16 @@ build below any specific percentage.
 
 ### GitHub Actions Workflows
 
-The project has **19 GitHub workflow files**: 14 per-module test workflows plus
-`chart-validation.yml`, `test-integrity.yml`, `docs.yml`, `publish-packages.yml`,
-and two manual/release workflows not tied to a single module:
+The project has **21 GitHub workflow files**: 15 test workflows (per module,
+plus the ColPali opt-in and the two TypeScript clients), `chart-validation.yml`,
+`test-integrity.yml`, `docs.yml`, `publish-packages.yml`, and the
+`mirror-third-party.yml` and `release-images.yml` workflows:
 
 | Workflow | Module | Tests | Docker Services |
 |----------|--------|-------|-----------------|
 | `agents-tests.yml` | cogniverse-agents | unit + integration | Vespa (ci_fast subset) |
 | `chart-validation.yml` | Helm chart (`charts/cogniverse`) | lint + template + kubeconform | None |
+| `colpali-tests.yml` | The opt-in ColPali service (`-m colpali`) | unit + integration, no served model | Vespa |
 | `cli-tests.yml` | cogniverse-cli | unit + integration | None |
 | `core-tests.yml` | cogniverse-core (incl. `tests/core/*`, `tests/memory/*` and the `ci_fast` files under `tests/utils/`; the rest of memory integration is local-tier — it needs the cluster's text embedder) | unit + integration | Vespa |
 | `evaluation-tests.yml` | cogniverse-evaluation | unit + integration | Phoenix |
@@ -1110,6 +1117,8 @@ and two manual/release workflows not tied to a single module:
 | `runtime-tests.yml` | cogniverse-runtime, cogniverse-foundation, cogniverse-cli, events, cogniverse-messaging (unit for all; integration for runtime + the small events/foundation/messaging suites; `tests/runtime/integration` runs in four parallel `integration-tests-*` jobs, `-b`, `-c` and `-d` naming their suites and `-a` running every other one; `tests/admin` and the events and foundation suites run in `admin-platform-integration-tests`; the web client's browser suites, `test_web_*.py` and `test_ag_ui_threads.py`, run in five parallel `web-ops-integration-tests-*` jobs and the Optimization framework suite in `web-ops-optimization-framework-tests`) | unit + integration | Vespa |
 | `synthetic-tests.yml` | cogniverse-synthetic | unit + integration | Phoenix |
 | `telemetry-tests.yml` | cogniverse-telemetry-phoenix | unit + integration | Phoenix |
+| `pi-client-tests.yml` | `clients/pi-cogniverse` | typecheck + `npm test` | None |
+| `web-client-tests.yml` | `clients/web` | typecheck + `npm test` + build | None |
 | `test-integrity.yml` | Whole-repo test guards (no `paths` filter) | assertion strength + CI coverage | None |
 | `vespa-tests.yml` | cogniverse-vespa | unit + integration | Vespa |
 | `docs.yml` | Documentation | mkdocs build + deploy to GitHub Pages | None |

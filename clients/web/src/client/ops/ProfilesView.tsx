@@ -48,8 +48,7 @@ interface ProfileTemplate {
 interface Deployment {
   schema_name: string;
   tenant_schema_name: string;
-  deployment_status: 'success' | 'failed' | 'already_deployed';
-  error_message?: string | null;
+  deployment_status: 'success' | 'already_deployed';
 }
 
 /** What a failed profile operation asked the runtime, for the operator to
@@ -346,10 +345,6 @@ function DeploySchema({
             } catch (error) {
               setAttempt({ route, facts: facts(force), answer: answerOf(error) });
               throw error;
-            }
-            if (result.deployment_status === 'failed') {
-              setAttempt({ route, facts: facts(force), answer: `deployment_status failed: ${result.error_message}` });
-              throw new Error(`Deploying schema ${result.schema_name} failed: ${result.error_message}`);
             }
             onDeployed(
               result.deployment_status === 'already_deployed'

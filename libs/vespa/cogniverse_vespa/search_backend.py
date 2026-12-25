@@ -98,6 +98,8 @@ _SOURCE_COLLAPSE_OVERSAMPLE_MAX = 64
 _SOURCE_GROUPING_MAX_ROWS = 10000
 # Documents asked of each document/v1 visit response.
 VISIT_PAGE_DOCUMENTS = 16
+# Buckets a visit that only lists matching documents reads at a time.
+_LISTING_VISIT_CONCURRENCY = 4
 # Bytes of a visit response read off the stream at a time.
 _VISIT_READ_BYTES = 64 * 1024
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1690,18 +1692,7 @@ class VespaSearchBackend(SearchBackend):
             f"[{correlation_id}] Applied tenant scoping: {base_schema_name} → {schema_name}"
         )
 
-        # Load ranking strategies from internal cache (not from Strategy object)
-        global _RANKING_STRATEGIES_CACHE
-        with _CACHE_LOCK:
-            if _RANKING_STRATEGIES_CACHE is None:
-                loaded = self._load_ranking_strategies()
-                if loaded:
-                    # Only cache non-empty results — a backend with an invalid
-                    # schema_loader (e.g. Mock) returns {} which must NOT poison
-                    # the global cache for other backends with valid loaders.
-                    _RANKING_STRATEGIES_CACHE = loaded
-
-        cache = _RANKING_STRATEGIES_CACHE or {}
+        cache = self.ranking_strategies()
         available_strategies = cache.get(base_schema_name, {})
         if not available_strategies:
             raise ValueError(
@@ -2595,6 +2586,7 @@ class VespaSearchBackend(SearchBackend):
         params = {
             "selection": f"id.specific =~ {yql_quote(pattern)}",
             "fieldSet": "[id]",
+            "concurrency": _LISTING_VISIT_CONCURRENCY,
         }
         for document in self._visit_documents(schema, params, None):
             yield document["id"].rsplit("::", 1)[-1]
@@ -2619,6 +2611,7 @@ class VespaSearchBackend(SearchBackend):
         params = {
             "selection": f"{schema}.{field_name} =~ {yql_quote(pattern)}",
             "fieldSet": f"{schema}:{','.join(fields)}",
+            "concurrency": _LISTING_VISIT_CONCURRENCY,
         }
         yield from self._visit_documents(schema, params, None, namespace=namespace)
 
@@ -2716,17 +2709,7 @@ class VespaSearchBackend(SearchBackend):
             This is backend-specific metadata that should NOT be exposed
             to application code. Only used internally by ingestion pipeline.
         """
-        global _RANKING_STRATEGIES_CACHE
-
-        # Load ranking strategies from schemas if not cached
-        with _CACHE_LOCK:
-            if _RANKING_STRATEGIES_CACHE is None:
-                loaded = self._load_ranking_strategies()
-                if loaded:
-                    _RANKING_STRATEGIES_CACHE = loaded
-
-        # Get strategies for this schema
-        cache = _RANKING_STRATEGIES_CACHE or {}
+        cache = self.ranking_strategies()
         schema_strategies = cache.get(schema_name, {})
 
         if not schema_strategies:
@@ -2760,6 +2743,18 @@ class VespaSearchBackend(SearchBackend):
             "float_field": next(iter(float_fields), "embedding"),
             "binary_field": next(iter(binary_fields), "embedding_binary"),
         }
+
+    def ranking_strategies(self) -> Dict[str, Dict[str, Any]]:
+        """Every schema's ranking strategies, extracted once per process.
+
+        An empty extraction, which a schema loader without a schemas folder
+        gives, is not held: another backend's loader may have one.
+        """
+        global _RANKING_STRATEGIES_CACHE
+        with _CACHE_LOCK:
+            if _RANKING_STRATEGIES_CACHE is None:
+                _RANKING_STRATEGIES_CACHE = self._load_ranking_strategies() or None
+            return _RANKING_STRATEGIES_CACHE or {}
 
     def _load_ranking_strategies(self) -> Dict[str, Dict[str, Any]]:
         """

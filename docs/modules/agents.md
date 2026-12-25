@@ -22,10 +22,9 @@
    - [SummarizerAgent](#10-summarizeragent)
    - [AudioAnalysisAgent](#11-audioanalysisagent)
    - [TextAnalysisAgent](#12-textanalysisagent)
-   - [SearchAgent (Refactored)](#13-searchagent-refactored)
-   - [QueryEnhancementAgent](#14-queryenhancementagent)
-   - [CodingAgent](#15-codingagent)
-   - [DeepResearchAgent](#16-deepresearchagent)
+   - [QueryEnhancementAgent](#13-queryenhancementagent)
+   - [CodingAgent](#14-codingagent)
+   - [DeepResearchAgent](#15-deepresearchagent)
 4. [Knowledge Agents](#knowledge-agents)
    - [AuditExplanationAgent](#auditexplanationagent)
    - [KnowledgeSummarizationAgent](#knowledgesummarizationagent)
@@ -60,14 +59,14 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 
 **Search and Orchestration Agents:**
 
-1. **GatewayAgent** - Query entry point: GLiNER-based triage classifying queries as simple or complex (<100ms, no LLM)
+1. **GatewayAgent** - Query entry point: GLiNER and router-service triage classifying queries as simple or complex (no LLM)
 2. **OrchestratorAgent** - Autonomous A2A orchestrator: DSPy planning, parallel execution, cross-modal fusion
-3. **SearchAgent** - Multi-modal video search (ColPali, EmbeddingGemma 2)
+3. **SearchAgent** - Multi-modal video search (EmbeddingGemma 2; ColPali when served)
 4. **ProfileSelectionAgent** - LLM-based intelligent backend profile selection and ensemble composition
 5. **EntityExtractionAgent** - Named entity extraction with DSPy primary path; GLiNER + SpaCy fallback (PERSON, ORGANIZATION, CONCEPT, PLACE, EVENT, TECHNOLOGY; verbatim query spans)
 6. **SearchAgent** - Enhanced with ensemble mode and RRF fusion for multi-profile queries
 7. **DetailedReportAgent** - Comprehensive report generation with VLM visual analysis
-8. **DocumentAgent** - Dual-strategy document search (visual ColPali + text semantic)
+8. **DocumentAgent** - Dual-strategy document search (page images + text)
 9. **ImageSearchAgent** - Image search on the tenant's photo profile
 10. **SummarizerAgent** - Intelligent summarization with thinking phase
 11. **AudioAnalysisAgent** - Audio search with Whisper transcription
@@ -147,7 +146,7 @@ graph TD
     RoutingDir --> DspySigs["<span style='color:#000'>dspy_routing_signatures.py</span>"]
     RoutingDir --> MoreRouting["<span style='color:#000'>... (utility files)</span>"]
 
-    Root --> SearchDir["<span style='color:#000'><b>search/</b><br/>9 files</span>"]
+    Root --> SearchDir["<span style='color:#000'><b>search/</b><br/>11 files</span>"]
     SearchDir --> SearchInit["<span style='color:#000'>__init__.py</span>"]
     SearchDir --> MMRerank["<span style='color:#000'>multi_modal_reranker.py</span>"]
     SearchDir --> HybridRerank["<span style='color:#000'>hybrid_reranker.py</span>"]
@@ -158,7 +157,7 @@ graph TD
     OrchDir --> OrchInit["<span style='color:#000'>__init__.py</span>"]
     OrchDir --> SuffContext["<span style='color:#000'>sufficient_context_signature.py</span>"]
 
-    Root --> OptDir["<span style='color:#000'><b>optimizer/</b><br/>12 files</span>"]
+    Root --> OptDir["<span style='color:#000'><b>optimizer/</b><br/>13 files</span>"]
     OptDir --> OptInit["<span style='color:#000'>__init__.py</span>"]
     OptDir --> ArtifactMgr["<span style='color:#000'>artifact_manager.py</span>"]
     OptDir --> DspyAgentOpt["<span style='color:#000'>dspy_agent_optimizer.py</span>"]
@@ -169,12 +168,12 @@ graph TD
     InferenceDir --> RlmInf["<span style='color:#000'>rlm_inference.py</span>"]
     InferenceDir --> InstrumentedRlm["<span style='color:#000'>instrumented_rlm.py</span>"]
 
-    Root --> ApprovalDir["<span style='color:#000'><b>approval/</b><br/>4 files</span>"]
+    Root --> ApprovalDir["<span style='color:#000'><b>approval/</b><br/>5 files</span>"]
     ApprovalDir --> ApprovalStorage["<span style='color:#000'>approval_storage.py</span>"]
     ApprovalDir --> HumanApproval["<span style='color:#000'>human_approval_agent.py</span>"]
     ApprovalDir --> ApprovalOrch["<span style='color:#000'>orchestrator.py</span>"]
 
-    Root --> GraphDir["<span style='color:#000'><b>graph/</b><br/>12 files</span>"]
+    Root --> GraphDir["<span style='color:#000'><b>graph/</b><br/>13 files</span>"]
     GraphDir --> GraphMgr["<span style='color:#000'>graph_manager.py</span>"]
     GraphDir --> ClaimExtract["<span style='color:#000'>claim_extractor.py</span>"]
 
@@ -184,7 +183,6 @@ graph TD
     Root --> MixinsDir["<span style='color:#000'><b>mixins/</b><br/>2 files</span>"]
     MixinsDir --> RlmMixin["<span style='color:#000'>rlm_aware_mixin.py</span>"]
 
-    Root --> ToolsDir["<span style='color:#000'><b>tools/</b></span>"]
     Root --> WorkflowDir["<span style='color:#000'><b>workflow/</b></span>"]
 
     style Root fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -199,7 +197,6 @@ graph TD
     style GraphDir fill:#81d4fa,stroke:#0288d1,color:#000
     style WikiDir fill:#81d4fa,stroke:#0288d1,color:#000
     style MixinsDir fill:#81d4fa,stroke:#0288d1,color:#000
-    style ToolsDir fill:#81d4fa,stroke:#0288d1,color:#000
     style WorkflowDir fill:#81d4fa,stroke:#0288d1,color:#000
 ```
 
@@ -218,11 +215,11 @@ of `wiki_pages_schema.json` adds `1000000 * page_tier` to a page's match score
 (`page_tier`: 2 for `saved`, 1 for `filed`, 0 for the index page), so a search
 returns the saved pages it finds before the filed ones, and the index page last.
 
-**Total Files**: 108 Python files (39 at top level + 69 in subdirectories)
+**Total Files**: 111 Python files (39 at top level + 72 in subdirectories)
 
 **Key Agent Files** (all at top level):
 
-- `gateway_agent.py`: A2A entry point with GLiNER classification
+- `gateway_agent.py`: A2A entry point with GLiNER and router classification
 - `orchestrator_agent.py`: A2A orchestrator with DSPy planning
 - `search_plan_agent.py`: plans a several-step query's further searches from its first results
 - `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited
@@ -233,7 +230,7 @@ returns the saved pages it finds before the filed ones, and the index page last.
 
 ### 1. SearchAgent
 
-**Purpose**: Text-to-video search with ColPali and EmbeddingGemma 2 embeddings
+**Purpose**: Text-to-video search with the active profile's embeddings (default `video_embeddinggemma2_sv_chunk_30s`)
 **Constructor**: `SearchAgent(deps: SearchAgentDeps, schema_loader=None, config_manager=None, port: int = 8002)`
 
 **Backend resolution**: the agent holds no backend. `_get_backend()` is the
@@ -262,7 +259,8 @@ caches one agent per tenant and profile.
 when the resolved ranking strategy needs embeddings, so `bm25_only` never
 builds or calls the encoder. `query_encoder` builds the active profile's
 encoder once, on first use, under a lock; media queries (an image or video
-file) go through it via `content_processor`. Encoder failures surface as
+file) go through it via `content_processor`; a video file is encoded from up to
+10 frames, one every `max(fps, 30)` frames. Encoder failures surface as
 `EncoderNotConfiguredError` and `EncoderUnavailableError`, which
 `/agents/{name}/process` answers as typed 500 and 503 bodies.
 
@@ -274,18 +272,11 @@ flowchart LR
     Input --> VideoFile["<span style='color:#000'>Video File</span>"]
     Input --> ImageFile["<span style='color:#000'>Image File</span>"]
 
-    TextQuery --> ColPaliEncode["<span style='color:#000'>ColPali Text Encoder</span>"]
-    TextQuery --> EmbGemmaEncode["<span style='color:#000'>EmbeddingGemma 2 Text Encoder</span>"]
+    TextQuery --> Encoder["<span style='color:#000'>Active profile's query encoder<br/>EmbeddingGemma 2 by default</span>"]
+    VideoFile --> Encoder
+    ImageFile --> Encoder
 
-    VideoFile --> FrameExtract["<span style='color:#000'>Extract Frames<br/>1 FPS</span>"]
-    FrameExtract --> VideoEncode["<span style='color:#000'>Encode Frames<br/>ColPali</span>"]
-
-    ImageFile --> ImageEncode["<span style='color:#000'>Encode Image<br/>ColPali</span>"]
-
-    ColPaliEncode --> VespaSearch["<span style='color:#000'>Vespa Search<br/>Schema: video_frames_{tenant_id}</span>"]
-    EmbGemmaEncode --> VespaSearch
-    VideoEncode --> VespaSearch
-    ImageEncode --> VespaSearch
+    Encoder --> VespaSearch["<span style='color:#000'>Vespa Search<br/>tenant-scoped profile schema</span>"]
 
     VespaSearch --> Rerank["<span style='color:#000'>Rerank Results<br/>Relationship boost</span>"]
     Rerank --> Results["<span style='color:#000'>Ranked Results</span>"]
@@ -294,11 +285,7 @@ flowchart LR
     style TextQuery fill:#90caf9,stroke:#1565c0,color:#000
     style VideoFile fill:#90caf9,stroke:#1565c0,color:#000
     style ImageFile fill:#90caf9,stroke:#1565c0,color:#000
-    style ColPaliEncode fill:#81d4fa,stroke:#0288d1,color:#000
-    style EmbGemmaEncode fill:#81d4fa,stroke:#0288d1,color:#000
-    style FrameExtract fill:#ffcc80,stroke:#ef6c00,color:#000
-    style VideoEncode fill:#81d4fa,stroke:#0288d1,color:#000
-    style ImageEncode fill:#81d4fa,stroke:#0288d1,color:#000
+    style Encoder fill:#81d4fa,stroke:#0288d1,color:#000
     style VespaSearch fill:#90caf9,stroke:#1565c0,color:#000
     style Rerank fill:#ffcc80,stroke:#ef6c00,color:#000
     style Results fill:#a5d6a7,stroke:#388e3c,color:#000
@@ -442,12 +429,12 @@ agent = SearchAgent(deps=deps, config_manager=config_manager, schema_loader=sche
 
 # Tenant A: acme
 results_acme = agent.search_by_text("cooking videos", tenant_id="acme")
-# Searches schema: video_colpali_smol500_mv_frame_acme
+# Searches schema: video_embeddinggemma2_sv_chunk_30s_acme_acme
 # Only acme's videos returned
 
 # Tenant B: startup (same agent instance)
 results_startup = agent.search_by_text("cooking videos", tenant_id="startup")
-# Searches schema: video_colpali_smol500_mv_frame_startup
+# Searches schema: video_embeddinggemma2_sv_chunk_30s_startup_startup
 # Only startup's videos returned
 
 # Physical isolation via Vespa schema naming — no cross-tenant data access possible
@@ -458,14 +445,14 @@ results_startup = agent.search_by_text("cooking videos", tenant_id="startup")
 ### Gateway: GatewayAgent
 
 **Location**: `libs/agents/cogniverse_agents/gateway_agent.py`
-**Purpose**: Query entry point — classifies queries as simple or complex using GLiNER entity detection, then routes without an LLM call
+**Purpose**: Query entry point — classifies queries as simple or complex using GLiNER entity detection and the router service, then routes without an LLM call
 **Base**: `A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]`
 **Port**: 8014 (standalone A2A server default; `cogniverse_runtime` runs GatewayAgent in-process on the runtime's own port, 8000, rather than as a separate service)
-**Target latency**: <100ms (no LLM, model inference only)
+**Target latency**: <100ms (no LLM, model inference only; GLiNER and the router are asked at once)
 
 #### What It Does
 
-GatewayAgent is the first agent to handle every incoming query. It uses GLiNER zero-shot NER to detect the content modality and generation type, then decides whether the query is simple (direct to a specialist agent) or complex (forward to OrchestratorAgent for multi-step planning). A deterministic `MODALITY_KEYWORDS` fallback (literal word matching) is merged into `_classify_modality()` so queries GLiNER misses or where the remote service times out can still route correctly via keyword detection alone. The confidence assigned to a keyword-only match (`KEYWORD_MODALITY_CONFIDENCE = 0.5`) is above `fast_path_confidence_threshold` (0.4), so obvious single-modal keyword queries stay on the simple fast path. The runtime response also copies the applied `fast_path_confidence_threshold` and `gliner_threshold` into `gateway`.
+GatewayAgent is the first agent to handle every incoming query. It uses GLiNER zero-shot NER to detect the content modality and generation type (when the tenant's router is on, the router's decision names the source instead; see [Routing](./routing.md)), then decides whether the query is simple (direct to a specialist agent) or complex (forward to OrchestratorAgent for multi-step planning). A deterministic `MODALITY_KEYWORDS` fallback (literal word matching) is merged into `_classify_modality()` so queries GLiNER misses or where the remote service times out can still route correctly via keyword detection alone. The confidence assigned to a keyword-only match (`KEYWORD_MODALITY_CONFIDENCE = 0.5`) is above `fast_path_confidence_threshold` (0.4), so obvious single-modal keyword queries stay on the simple fast path. The runtime response also copies the applied `fast_path_confidence_threshold` and `gliner_threshold` into `gateway`.
 
 #### Input / Output
 
@@ -477,16 +464,24 @@ class GatewayInput(AgentInput):
 class GatewayOutput(AgentOutput):
     query: str          # Original query (passed through)
     complexity: Literal["simple", "complex"]
-    modality: Literal["video", "text", "audio", "image", "document", "both"]
+    modality: Literal["video", "image", "audio", "document", "code", "wiki", "both"]
+    detected_modalities: List[str]  # every detected source
     generation_type: Literal["raw_results", "summary", "detailed_report"]
-    routed_to: str      # Target agent name, or "orchestrator_agent"
-    confidence: float   # min(modality_confidence, generation_confidence)
+    routed_to: str      # Target agent, "search_plan_agent" or "orchestrator_agent"
+    confidence: float   # min(modality, generation) confidence; generation only
+                        # when the router's decision is top2 or unsure
     fast_path_confidence_threshold: float  # fast-path threshold snapshot
     gliner_threshold: float  # GLiNER threshold snapshot
     reasoning: str      # Human-readable explanation of the routing decision
     entity_extraction_failed: bool  # True on a GLiNER outage (keyword-only
                                     # classification); distinguishes a sidecar
                                     # outage from genuine low confidence
+    router_decision: Optional[str]        # bound, top2, unsure, single_source, router_off, ...
+    router_probabilities: Dict[str, float]
+    steps_decision: Optional[str]         # one, several, or a failure name
+    steps_several_probability: Optional[float]
+    wants_decision: Optional[str]         # answer, items, or a failure name
+    wants_answer_probability: Optional[float]
 ```
 
 #### 5 Complexity Signals
@@ -515,13 +510,15 @@ SIMPLE_ROUTE_MAP = {
     ("document", "raw_results"):  "document_agent",
     ("audio", "raw_results"):     "audio_analysis_agent",
     ("image", "raw_results"):     "image_search_agent",
+    ("code", "raw_results"):      "code_search_agent",
+    ("wiki", "raw_results"):      "wiki_search_agent",
     ("video", "summary"):         "summarizer_agent",
     ("video", "detailed_report"): "detailed_report_agent",
     # ... all (modality, generation_type) combinations
 }
 ```
 
-Complex queries always route to `"orchestrator_agent"` regardless of modality.
+Complex queries route to `"search_plan_agent"` or `"orchestrator_agent"` (above).
 
 #### GLiNER Labels
 
@@ -561,8 +558,10 @@ loaded `router_adapter_unavailable` for the request
 class GatewayDeps(AgentDeps):
     gliner_model_name: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3           # entity detection confidence floor
+    gliner_device: str = "cpu"             # device for an in-process model
     gliner_inference_url: Optional[str] = None  # gliner sidecar URL; None = in-process
     fast_path_confidence_threshold: float = 0.4  # min confidence for simple routing
+    enable_fast_path: bool = True          # False orchestrates every query
 
 deps = GatewayDeps(fast_path_confidence_threshold=0.4)
 gateway = GatewayAgent(deps=deps, port=8014)
@@ -584,7 +583,10 @@ result = await gateway._process_impl(
 # result.routed_to == "search_agent"
 
 result = await gateway._process_impl(
-    GatewayInput(query="Compare and analyze transformer vs LSTM architectures across papers and videos")
+    GatewayInput(
+        query="Compare and analyze transformer vs LSTM architectures across papers and videos",
+        tenant_id="acme",
+    )
 )
 # result.complexity == "complex"
 # result.routed_to == "orchestrator_agent"
@@ -676,13 +678,12 @@ await close_orchestrator_http_client()
 
 #### Overview
 
-ProfileSelectionAgent uses small language models (SmolLM 3B or Qwen 2.5 3B) via DSPy to intelligently select which backend search profiles to use for a given query. It can recommend single profile searches or ensemble searches with multiple profiles.
+ProfileSelectionAgent asks the configured LM, through DSPy, which backend search profile serves a query. It names one profile and up to three alternatives of the same modality.
 
 **Key Capabilities**:
 
-- Analyze query complexity (entities, relationships, keywords)
-- Match query characteristics to profile strengths
-- Recommend single profile or ensemble mode
+- Choose among the tenant's usable profiles
+- Report query intent, modality and complexity
 - Provide reasoning and confidence scores
 
 #### Architecture
@@ -690,41 +691,15 @@ ProfileSelectionAgent uses small language models (SmolLM 3B or Qwen 2.5 3B) via 
 ```mermaid
 flowchart TB
     Query["<span style='color:#000'>User Query</span>"] --> ProfileAgent["<span style='color:#000'>ProfileSelectionAgent</span>"]
-
-    ProfileAgent --> Features["<span style='color:#000'>Extract Query Features</span>"]
-    Features --> Entities["<span style='color:#000'>Entity Count</span>"]
-    Features --> Relationships["<span style='color:#000'>Relationship Count</span>"]
-    Features --> Keywords["<span style='color:#000'>Visual/Temporal Keywords</span>"]
-    Features --> Length["<span style='color:#000'>Query Length</span>"]
-
-    Entities --> LLM["<span style='color:#000'>SmolLM 3B via DSPy</span>"]
-    Relationships --> LLM
-    Keywords --> LLM
-    Length --> LLM
-
-    LLM --> Decision{"<span style='color:#000'>LLM Reasoning</span>"}
-    Decision --> Profiles["<span style='color:#000'>Selected Profiles</span>"]
-    Decision --> Confidence["<span style='color:#000'>Confidence Score</span>"]
-    Decision --> UseEnsemble["<span style='color:#000'>Use Ensemble Flag</span>"]
-
-    Profiles --> Response["<span style='color:#000'>ProfileSelectionOutput</span>"]
-    Confidence --> Response
-    UseEnsemble --> Response
-
+    Profiles["<span style='color:#000'>Tenant's usable profiles</span>"] --> ProfileAgent
+    ProfileAgent --> LLM["<span style='color:#000'>Configured LM via DSPy<br/>ChainOfThought</span>"]
+    LLM --> Response["<span style='color:#000'>ProfileSelectionOutput</span>"]
     Response --> Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]
 
     style Query fill:#90caf9,stroke:#1565c0,color:#000
+    style Profiles fill:#b0bec5,stroke:#546e7a,color:#000
     style ProfileAgent fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Features fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Entities fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Relationships fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Keywords fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Length fill:#ffcc80,stroke:#ef6c00,color:#000
     style LLM fill:#81d4fa,stroke:#0288d1,color:#000
-    style Decision fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Profiles fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Confidence fill:#a5d6a7,stroke:#388e3c,color:#000
-    style UseEnsemble fill:#a5d6a7,stroke:#388e3c,color:#000
     style Response fill:#a5d6a7,stroke:#388e3c,color:#000
     style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
 ```
@@ -788,6 +763,7 @@ class ProfileSelectionInput(AgentInput):
     """Input for profile selection."""
     query: str = Field(..., description="Query to analyze")
     available_profiles: Optional[List[str]] = Field(None, description="Available profiles to choose from")
+    tenant_id: Optional[str] = Field(None, description="Tenant identifier")
 
 class ProfileSelectionOutput(AgentOutput):
     """Output from profile selection."""
@@ -821,8 +797,7 @@ class ProfileSelectionAgent(
     """
     Intelligent profile selection agent using DSPy and small LLMs.
 
-    Uses SmolLM 3B or Qwen 2.5 3B to analyze queries and recommend
-    optimal backend profiles for search.
+    Asks the configured LM which backend profile serves a query.
     """
 
     def __init__(self, deps: ProfileSelectionDeps, port: int = 8011):
@@ -852,70 +827,17 @@ class ProfileSelectionAgent(
         super().__init__(deps=deps, config=config, dspy_module=selection_module)
 
     async def _process_impl(self, input: ProfileSelectionInput) -> ProfileSelectionOutput:
-        """Type-safe profile selection."""
-        query = input.query
-        profiles = input.available_profiles or self.deps.available_profiles
-        profiles_str = ", ".join(profiles) if isinstance(profiles, list) else profiles
-
-        result = self.dspy_module.forward(query=query, available_profiles=profiles_str)
-        try:
-            confidence = float(result.confidence)
-        except (ValueError, AttributeError):
-            confidence = 0.5
-
-        return ProfileSelectionOutput(
-            query=query,
-            selected_profile=result.selected_profile,
-            confidence=confidence,
-            reasoning=result.reasoning,
-            query_intent=result.query_intent,
-            modality=result.modality,
-            complexity=result.complexity,
-            alternatives=[],
-        )
+        ...
 ```
 
 #### Key Methods
 
 **`_process_impl(input: ProfileSelectionInput) -> ProfileSelectionOutput`**
 
-Main processing method (required by AgentBase).
-
-```text
-async def _process_impl(
-    self,
-    input: ProfileSelectionInput
-) -> ProfileSelectionOutput:
-    """
-    Process profile selection request with typed input/output.
-
-    Args:
-        input: Typed input with query and optional available_profiles
-
-    Returns:
-        ProfileSelectionOutput with selected profile and reasoning
-    """
-    query = input.query
-    profiles = input.available_profiles or self.deps.available_profiles
-
-    # Convert profiles list to comma-separated string for DSPy
-    profiles_str = ", ".join(profiles) if isinstance(profiles, list) else profiles
-
-    # Select profile using DSPy LLM reasoning
-    result = self.dspy_module.forward(query=query, available_profiles=profiles_str)
-
-    # Parse and return typed output
-    return ProfileSelectionOutput(
-        query=query,
-        selected_profile=result.selected_profile,
-        confidence=confidence,
-        reasoning=result.reasoning,
-        query_intent=result.query_intent,
-        modality=result.modality,
-        complexity=result.complexity,
-        alternatives=[],
-    )
-```
+The candidates are `input.available_profiles`, else the tenant's usable
+profiles. A selected name outside them is replaced by the first candidate,
+`modality` is the selected profile's configured type, and `alternatives` are up
+to three other candidates of that type.
 
 #### Configuration
 
@@ -975,9 +897,9 @@ run `analyze_text` on a worker thread.
 
 - `selected_profile` — single best-matching profile name
 - `query_intent` — intent classification: `text_search`, `video_search`, `image_search`, etc.
-- `modality` — target modality: `video`, `image`, `text`, `audio`
+- `modality` — the selected profile's type: `video`, `image`, `audio`, `document`, `code`, `wiki`
 - `complexity` — literal query complexity: `simple`, `medium`, `complex`
-- `alternatives` — top 3 alternative profiles with scores and reasoning
+- `alternatives` — up to 3 other candidates of the same modality, with scores and reasoning
 
 #### API Usage
 
@@ -997,7 +919,7 @@ run `analyze_text` on a worker thread.
         {
           "type": "data",
           "data": {
-            "available_profiles": ["colpali", "embeddinggemma2", "qwen"]
+            "available_profiles": ["video_embeddinggemma2_sv_chunk_30s", "video_embeddinggemma2_sv_chunk_6s"]
           }
         }
       ]
@@ -1021,14 +943,14 @@ run `analyze_text` on a worker thread.
             "status": "success",
             "agent": "profile_selection_agent",
             "query": "show me robots playing soccer in tournaments",
-            "selected_profile": "video_colpali_smol500_mv_frame",
+            "selected_profile": "video_embeddinggemma2_sv_chunk_30s",
             "confidence": 0.85,
-            "reasoning": "Query involves visual content (robots, soccer) requiring visual embedding model. ColPali excels at frame-based visual understanding.",
+            "reasoning": "A video query about a described scene.",
             "query_intent": "video_search",
             "modality": "video",
             "complexity": "medium",
             "alternatives": [
-              {"profile_name": "video_colqwen_omni_mv_chunk_30s", "score": 0.7, "reasoning": "Alternative for video modality"}
+              {"profile_name": "video_embeddinggemma2_sv_chunk_6s", "score": 0.7, "reasoning": "Alternative profile for video modality"}
             ]
           }
         }
@@ -1401,162 +1323,50 @@ entity also carries its GLiNER `confidence` (0-1).
 
 #### Overview
 
-OrchestratorAgent coordinates complex multi-agent workflows by dividing execution into two phases:
-1. **Planning Phase**: Parallel execution of ProfileSelectionAgent and EntityExtractionAgent
-2. **Action Phase**: Sequential or parallel execution of SearchAgent based on planning results
+One request runs as follows:
 
-**Key Capabilities**:
+1. Recall past outcomes from memory while reading the agents the tenant can use.
+2. Plan with `OrchestrationModule` (DSPy), then apply `bind_retrieval`.
+3. When the gateway named modalities, run one coverage retrieval per modality.
+4. Run the iterative retrieval loop: execute the plan, ask the sufficient-context gate, reformulate the query and repeat.
+5. Aggregate the step results and export the `cogniverse.orchestration` span; the outcome is stored in memory after the response.
 
-- Two-phase workflow orchestration (planning → action)
-- Parallel agent execution in planning phase
-- Agent discovery via AgentRegistry
-- Result aggregation and metadata tracking
-- Multi-tenant support
-
-#### Architecture
+`synthesis_depth="deep"` runs the deep-synthesis workflow instead. An empty query returns an error result.
 
 ```mermaid
 sequenceDiagram
     participant User
     participant Orch as OrchestratorAgent
     participant Registry as AgentRegistry
-    participant Prof as ProfileSelectionAgent
-    participant Entity as EntityExtractionAgent
-    participant Search as SearchAgent
+    participant Agents as Planned agents
+    participant Gate as Sufficient-context gate
 
-    User->>Orch: POST /tasks/send<br/>{query: "robots playing soccer"}
-
-    Note over Orch: PLANNING PHASE (Parallel)
-
-    par Profile Selection
-        Orch->>Registry: GET /agents/by-capability/profile_selection
-        Registry-->>Orch: [ProfileSelectionAgent @ :8011]
-        Orch->>Prof: POST /tasks/send
-        Prof-->>Orch: {selected_profile, query_intent, modality, confidence}
-    and Entity Extraction
-        Orch->>Registry: GET /agents/by-capability/entity_extraction
-        Registry-->>Orch: [EntityExtractionAgent @ :8010]
-        Orch->>Entity: POST /tasks/send
-        Entity-->>Orch: {entities, entity_count, has_entities, dominant_types}
+    User->>Orch: {query, tenant_id}
+    Orch->>Registry: registered agents
+    Orch->>Orch: plan (DSPy), bind_retrieval
+    loop up to iter_retrieval_max_iter
+        Orch->>Agents: ready steps, in parallel
+        Agents-->>Orch: results
+        Orch->>Gate: accumulated evidence
+        Gate-->>Orch: sufficient, missing_aspects
     end
-
-    Note over Orch: Planning Complete (~150-200ms)
-    Note over Orch: ACTION PHASE
-
-    Orch->>Registry: GET /agents/by-capability/search
-    Registry-->>Orch: [SearchAgent @ :8002]
-
-    Orch->>Search: POST /tasks/send<br/>{query, profile, modality}
-    Search-->>Orch: {results, metadata}
-
-    Orch->>Orch: Aggregate results + metadata
-    Orch-->>User: {results, planning_time, search_time}
+    Orch->>Orch: aggregate results
+    Orch-->>User: OrchestratorOutput
 ```
 
-#### Class Definition
+The loop is bounded by `SystemConfig.iter_retrieval_max_iter` (3),
+`iter_retrieval_token_budget` (8000) and `iter_retrieval_wall_clock_ms` (30000).
+The first round runs the query as asked. `sufficient` is honoured from the
+second round, and from the second round the loop also ends when every retrieval
+step returned evidence. Entity extraction and profile selection run once;
+summary and report steps run once, after the loop, on the last round's results.
 
-```text
-from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
-from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
-from pydantic import Field
-from typing import Any, Dict, Optional
-import asyncio
-
-class OrchestratorInput(AgentInput):
-    """Type-safe input for orchestration."""
-    query: str = Field(..., description="Query to orchestrate")
-    tenant_id: str = Field(..., description="Tenant identifier (per-request, required)")
-    session_id: Optional[str] = Field(default=None, description="Session identifier (per-request)")
-    modality: Optional[str] = Field(default=None, description="The gateway's modality")
-    detected_modalities: Optional[List[str]] = Field(default=None, description="The gateway's ordered modality set")
-    router_decision: Optional[str] = Field(default=None, description="The gateway's index-router decision")
-
-class OrchestratorOutput(AgentOutput):
-    """Type-safe output from orchestration."""
-    query: str = Field(..., description="Original query")
-    workflow_id: str = Field("", description="Unique workflow identifier")
-    plan_steps: List[Dict[str, Any]] = Field(default_factory=list, description="Orchestration plan steps")
-    parallel_groups: List[List[int]] = Field(default_factory=list, description="Parallel execution groups")
-    plan_reasoning: str = Field("", description="Plan reasoning")
-    agent_results: Dict[str, Any] = Field(default_factory=dict, description="Results from each agent")
-    final_output: Dict[str, Any] = Field(default_factory=dict, description="Aggregated final output")
-    execution_summary: str = Field("", description="Summary of execution")
-    metadata: Dict[str, Any] = Field(default_factory=dict, description="Side-channel structured metadata")
-
-class OrchestratorDeps(AgentDeps):
-    """Dependencies for orchestrator agent (tenant-agnostic at startup)."""
-    pass
-
-class OrchestratorAgent(
-    MemoryAwareMixin,
-    A2AAgent[OrchestratorInput, OrchestratorOutput, OrchestratorDeps],
-):
-    """
-    Multi-agent workflow orchestrator with planning and action phases.
-
-    Coordinates agents via AgentRegistry discovery and A2A protocol.
-    tenant_id and session_id arrive per-request in task payload.
-    """
-
-    def __init__(
-        self,
-        deps: OrchestratorDeps,
-        registry: "AgentRegistry",
-        config_manager: "ConfigManager" = None,
-        port: int = 8013,
-        workflow_intelligence: Optional["WorkflowIntelligence"] = None,
-        http_client: Optional[httpx.AsyncClient] = None,
-        source_counter: Optional[Callable[[str, str], int]] = None,
-    ):
-        """
-        Initialize orchestrator agent.
-
-        Args:
-            deps: OrchestratorDeps (infrastructure only, no tenant_id)
-            registry: AgentRegistry for dynamic agent discovery (REQUIRED)
-            config_manager: ConfigManager for tenant memory initialization
-            port: A2A HTTP server port
-            workflow_intelligence: template matching for the planner
-            http_client: client for sub-agent calls (the policy-enforcing
-                transport when given)
-            source_counter: (profile, tenant_id) -> distinct sources the
-                tenant holds in the profile; the runtime passes
-                AgentDispatcher._count_sources
-        """
-        self.registry = registry
-
-        # Initialize DSPy module
-        orchestration_module = OrchestrationModule()
-
-        config = A2AAgentConfig(
-            agent_name="orchestrator_agent",
-            agent_description="Type-safe orchestration with planning and action phases",
-            capabilities=["orchestration", "planning", "multi_agent_coordination",
-                          "parallel_execution", "result_aggregation"],
-            port=port,
-        )
-        super().__init__(deps=deps, config=config, dspy_module=orchestration_module)
-
-        # Memory initialized lazily per-tenant on first request
-        self._memory_initialized_tenants: set = set()
-
-    async def _process_impl(self, input: OrchestratorInput) -> OrchestratorOutput:
-        """Type-safe orchestration — tenant_id/session_id from input."""
-        # Lazily initialize memory for this tenant
-        if hasattr(input, "tenant_id") and input.tenant_id:
-            self._ensure_memory_for_tenant(input.tenant_id)
-
-        result = await self.orchestrate(input.query)
-        return OrchestratorOutput(
-            query=result.query,
-            plan_steps=result.plan_steps,
-            parallel_groups=result.parallel_groups,
-            plan_reasoning=result.plan_reasoning,
-            agent_results=result.agent_results,
-            final_output=result.final_output,
-            execution_summary=result.execution_summary,
-        )
-```
+`OrchestratorInput` also carries `session_id`, `conversation_history`,
+`modality`, `detected_modalities`, `router_decision`, `generation_type` and
+`synthesis_depth`. `OrchestratorOutput` holds `query`, `workflow_id`,
+`plan_steps`, `parallel_groups`, `plan_reasoning`, `agent_results`,
+`final_output` (with `iterative_loop`), `execution_summary` and `metadata`.
+`OrchestratorDeps` adds no field to `AgentDeps`.
 
 #### Key Methods
 
@@ -1570,71 +1380,6 @@ for either routed modality and makes any other the first one's, and a step that
 would repeat a retrieval agent is dropped with its dependents re-pointed; the
 plan's `retrieval_bound_by` is then `"router"`. Any other decision leaves the
 planner's choice.
-
-```text
-async def _process_impl(
-    self,
-    input: Union[OrchestratorInput, Dict[str, Any]]
-) -> OrchestratorOutput:
-    """
-    Process orchestration request with typed input/output.
-
-    Args:
-        input: Typed input with query field (or dict)
-
-    Returns:
-        OrchestratorOutput with plan, agent results, and final output
-    """
-    # Handle dict input for backward compatibility with tests
-    if isinstance(input, dict):
-        input = self.validate_input(input)
-
-    query = input.query
-
-    # Planning, with the agents that can serve this tenant
-    planning_agents, withheld_agents = await self._tenant_planning(tenant_id)
-    agent_notes = await self._agent_notes(tenant_id, planning_agents)
-    plan = await self._create_plan(
-        query,
-        available_agents=planning_agents,
-        agent_notes=agent_notes,
-        withheld_agents=withheld_agents,
-        requested_modalities=[*input.detected_modalities, input.modality],
-    )
-
-    # One retrieval per detected modality, before the plan runs
-    coverage = await self._collect_detected_modality_evidence(
-        query=query,
-        tenant_id=tenant_id,
-        detected_modalities=input.detected_modalities,
-    )
-
-    # Action: the retrieval loop runs the plan, its gate seeded with the
-    # coverage evidence
-    agent_results = await self._execute_plan(plan)
-
-    # A coverage agent the plan did not run is a step of the run
-    for name, result in coverage.agent_results.items():
-        agent_results.setdefault(name, result)
-
-    # Aggregate results
-    final_output = self._aggregate_results(query, agent_results)
-
-    # Generate summary: the plan's steps, then the coverage legs
-    execution_summary = self._generate_summary(
-        plan, planned_step_results, coverage_legs=coverage.legs
-    )
-
-    return OrchestratorOutput(
-        query=query,
-        plan_steps=[...],
-        parallel_groups=plan.parallel_groups,
-        plan_reasoning=plan.reasoning,
-        agent_results=agent_results,
-        final_output=final_output,
-        execution_summary=execution_summary
-    )
-```
 
 **`_planning_agents(tenant_id) -> List[str]`**
 
@@ -1701,63 +1446,21 @@ orchestrator takes the field out of the reply and records them for its request
 (a plan step, a coverage search, a graph expansion, a deep-synthesis
 question), so the request's `cogniverse.gateway_request` span names them.
 
-```text
-async def _create_plan(
-    self,
-    query: str,
-    conversation_context: str = "",
-    gateway_context: str = "",
-    *,
-    past_outcomes: str = "",
-    available_agents: List[str],
-    agent_notes: Optional[Mapping[str, str]] = None,
-) -> OrchestrationPlan:
-    registered_agents = list(available_agents)
-    notes = agent_notes or {}
-
-    result = await self.call_dspy(
-        self.dspy_module,
-        output_field="agent_sequence",
-        query=query,
-        available_agents="\n".join(
-            f"{name}: {notes[name]}" if name in notes else name
-            for name in registered_agents
-        ),
-        conversation_context=conversation_context,
-        gateway_context=gateway_context,
-        past_outcomes=past_outcomes,
-    )
-
-    # Normalize the LM output into an executable plan:
-    #   - "name" / "name_agent" aliases resolve to the offered name
-    #   - an agent not offered is dropped and listed in unavailable_agents;
-    #     a retrieval agent withheld from the tenant is dropped without being
-    #     listed when requested_modalities are known and include none it
-    #     retrieves; an agent withheld retrieving nothing (profile selection
-    #     for a one-profile tenant) is always dropped without being listed
-    #   - a repeated agent keeps its first step only (results are keyed
-    #     by agent name)
-    #   - parallel_steps / dependency indices are remapped from the raw
-    #     sequence to the surviving step positions
-    #   - a plan left with no execution agent ends with a search_agent step
-    #     when search_agent was offered
-    ...
-    return OrchestrationPlan(
-        query=query,
-        steps=steps,
-        parallel_groups=parallel_groups,
-        reasoning=result.reasoning,
-        unavailable_agents=unavailable_agents,
-    )
-```
+The planner's output is normalized into an executable plan: `name` and
+`name_agent` aliases resolve to the offered name; an agent not offered is
+dropped and listed in `unavailable_agents` (a withheld agent is dropped without
+being listed when it retrieves nothing, or none of the requested modalities); a
+repeated agent keeps its first step; dependency and parallel-group indices are
+remapped; a plan left with no execution agent ends with a `search_agent` step
+when that was offered.
 
 **`_collect_detected_modality_evidence(*, query, tenant_id, detected_modalities, top_k=10) -> ModalityCoverage`**
 
 Modality coverage: for each modality the gateway detected (`video`,
-`document`, `text` resolving to the document family, `audio`, `image`), one
-retrieval through the tenant's agent for that modality
+`image`, `audio`, `document`, `code`, `wiki`), one retrieval through the tenant's agent for that modality
 (`_resolve_detected_modality_endpoint`), whatever the planner chose. The
-returned `ModalityCoverage` carries:
+retrievals run at the same time; `legs` and `evidence` keep the order the
+modalities were detected in. The returned `ModalityCoverage` carries:
 
 - `evidence` — the hits as gate evidence, each tagged with its modality; it
   seeds the retrieval loop.
@@ -1780,58 +1483,12 @@ registered, or an unreadable agents config, raises.
 
 **`_execute_plan(plan: OrchestrationPlan) -> Dict[str, Any]`**
 
-Action Phase: Execute orchestration plan with parallel execution support.
-Emits streaming progress events per step and checks for cancellation between
-steps.
-
-```text
-async def _execute_plan(
-    self,
-    plan: OrchestrationPlan,
-    tenant_id: str,
-    workflow_id: str = "",
-    session_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    agent_results = {}
-    executed = [False] * len(plan.steps)
-
-    while not all(executed):
-        # Check for cancellation
-        if workflow_id and workflow_id in self._cancelled_workflows:
-            break
-
-        ready_steps = [
-            (i, step) for i, step in enumerate(plan.steps)
-            if not executed[i]
-            and all(executed[dep] for dep in step.depends_on)
-        ]
-
-        async def execute_step(step_index: int, step: AgentStep):
-            self.emit_progress("executing", f"Step {step_index}: {step.agent_name}")
-            agent_endpoint = self.registry.get_agent(step.agent_name)
-            if not agent_endpoint:
-                return step.agent_name, {"status": "error", "message": "not found"}
-
-            agent_input = step.input_data.copy()
-            agent_input["tenant_id"] = tenant_id
-            async with httpx.AsyncClient(timeout=60.0) as http_client:
-                response = await http_client.post(
-                    f"{agent_endpoint.url}/process",
-                    json={"query": agent_input.pop("query", ""), **agent_input},
-                )
-                response.raise_for_status()
-            self.emit_progress("step_complete", f"Step {step_index} complete")
-            return step.agent_name, response.json()
-
-        results = await asyncio.gather(
-            *[execute_step(idx, step) for idx, step in ready_steps]
-        )
-        for (step_idx, _), (name, result) in zip(ready_steps, results):
-            agent_results[name] = result
-            executed[step_idx] = True
-
-    return agent_results
-```
+Runs the plan's steps over HTTP (`POST <agent url><process_endpoint>`), each
+group of ready steps concurrently, with the agent's own timeout. Each step gets
+the enrichment of the steps completed before it, and a summary or report step
+gets the search hits as `context["search_results"]`. A step that fails is kept
+as `{"status": "error", "message": ...}`. Each step emits `executing` and
+`step_complete` progress events. Cancellation is checked between groups.
 
 **`_aggregate_results(query: str, agent_results: Dict) -> Dict[str, Any]`**
 
@@ -1865,66 +1522,10 @@ renders the answer the completed steps produced. Success memory is written
 only for `success`, in the background after the response returns; a write
 still pending when the process is killed is lost.
 
-```text
-def _aggregate_results(
-    self, query: str, agent_results: Dict[str, Any]
-) -> Dict[str, Any]:
-    # Fuse only the steps that answered; keep every step in ``results``
-    answered = {
-        name: result for name, result in agent_results.items()
-        if result.get("status") not in FAILED_STEP_STATUSES
-    }
-    if not answered:
-        return {
-            "query": query, "status": FAILED_STATUS,
-            "message": "No orchestration step completed successfully",
-            "results": ..., "aggregated_content": "", "fusion_quality": ...,
-        }
-    fusion_strategy = self._select_fusion_strategy(query, agent_modalities)
+**`_generate_summary(plan, agent_results, coverage_legs=()) -> str`**
 
-    # Dispatch to fusion method
-    if fusion_strategy == FusionStrategy.SCORE_BASED:
-        fused = self._fuse_by_score(task_results)
-    elif fusion_strategy == FusionStrategy.HIERARCHICAL:
-        fused = self._fuse_hierarchically(task_results, agent_modalities)
-    else:
-        fused = self._fuse_simple(task_results)
-
-    return {
-        "query": query,
-        "status": PARTIAL_STATUS if degraded else "success",
-        "results": ...,
-        "fusion_strategy": fusion_strategy.value,
-        "fusion_quality": ...,
-        "aggregated_content": fused["content"],
-    }
-```
-
-**`_generate_summary(plan: OrchestrationPlan, agent_results: Dict) -> str`**
-
-Generate execution summary.
-
-```text
-def _generate_summary(
-    self,
-    plan: OrchestrationPlan,
-    agent_results: Dict[str, Any]
-) -> str:
-    """Generate execution summary"""
-    executed_steps = len(agent_results)
-    successful_steps = sum(
-        1 for result in agent_results.values()
-        if not (isinstance(result, dict) and result.get("status") == "error")
-    )
-    total_steps = len(plan.steps)
-
-    return (
-        f"Executed {executed_steps}/{total_steps} steps "
-        f"({successful_steps} successful). "
-        f"Agents: {', '.join(step.agent_name for step in plan.steps)}. "
-        f"Plan: {plan.reasoning}"
-    )
-```
+The executed and successful step counts, the planned agents and the plan's
+reasoning, then one `modality via agent (status)` entry per coverage leg.
 
 Each plan-then-act request exports one checked `cogniverse.orchestration` span.
 `agent_sequence` is the planned sequence, while `execution_order` records the
@@ -1944,119 +1545,22 @@ answer. Unexpected failures are re-raised after the checked export. The runtime
 must inject a telemetry manager; an unavailable exporter is a request failure
 because these outcomes are the training source for orchestration evaluation.
 
-#### Workflow Types
-
-The orchestrator supports different workflow patterns:
-
-**1. Simple Query Flow** (Single profile, no planning):
-```text
-User Query → EntityExtraction → Search (single profile) → Results
-```
-
-**2. Complex Query Flow** (Ensemble with planning):
-```text
-User Query → [ProfileSelection + EntityExtraction] (parallel) → Search (ensemble) → RRF Fusion → Results
-```
-
-**3. Sequential Dependencies**:
-```text
-User Query → Planning Phase → Action Phase → Post-processing → Results
-```
-
-#### Configuration
-
-```python
-# Orchestrator agent configuration
-{
-    "orchestrator_agent": {
-        "port": 8013,
-        "agent_registry_url": "http://localhost:8000",
-        "planning_timeout_seconds": 10.0,
-        "action_timeout_seconds": 30.0,
-        "enable_parallel_planning": True,
-        "enable_result_caching": False
-    }
-}
-```
-
 #### API Usage
 
-**A2A Task Message**:
-
-```json
-{
-  "id": "task_003",
-  "messages": [
-    {
-      "role": "user",
-      "parts": [
-        {
-          "type": "text",
-          "text": "show me robots playing soccer in tournaments"
-        },
-        {
-          "type": "data",
-          "data": {
-            "modality": "video",
-            "top_k": 20
-          }
-        }
-      ]
-    }
-  ]
-}
-```
-
-**Response**:
-
-```text
-{
-  "id": "task_003",
-  "messages": [
-    {
-      "role": "assistant",
-      "parts": [
-        {
-          "type": "data",
-          "data": {
-            "results": [
-              {"document_id": "video_001", "relevance_score": 0.92, ...},
-              {"document_id": "video_002", "relevance_score": 0.87, ...}
-            ],
-            "metadata": {
-              "planning_time_ms": 185,
-              "action_time_ms": 620,
-              "total_time_ms": 805,
-              "selected_profile": "video_colpali_smol500_mv_frame",
-              "entities": [...],
-              "dominant_types": ["CONCEPT"],
-              "confidence": 0.85
-            }
-          }
-        }
-      ]
-    }
-  ]
-}
-```
+`POST /agents/orchestrator_agent/process` with `agent_name`, `query` and
+`context` (`tenant_id`, optional `session_id`); see [Runtime](./runtime.md).
 
 ---
 
 ### 6. SearchAgent (Ensemble Mode)
 
 **Location**: `libs/agents/cogniverse_agents/search_agent.py`
-**Enhancement**: Added ensemble search with RRF fusion
 
 #### Overview
 
-SearchAgent was enhanced to support ensemble mode, allowing it to query multiple backend profiles in parallel and fuse results using Reciprocal Rank Fusion (RRF).
-
-**New Capabilities**:
-
-- Parallel profile execution (2-3 profiles)
-- RRF score calculation and fusion
-- Ensemble metadata tracking
-- Supports both single-profile and multi-profile (ensemble) mode
+A request naming several profiles (`SearchInput.profiles`) searches them in
+parallel and fuses the hits with Reciprocal Rank Fusion, `SearchInput.rrf_k`
+(default `60`).
 
 A leg is one profile under one rank profile (`search_legs`): a profile whose
 config lists `search_strategies` (two or more of its schema's rank profiles)
@@ -2142,45 +1646,19 @@ under the envelope's `query_rewrite` block (see `docs/modules/runtime.md`).
 #### Ensemble Architecture
 
 ```mermaid
-flowchart TB
-    Input["<span style='color:#000'>Query</span>"] --> Encode{"<span style='color:#000'>For Each Profile</span>"}
-
-    Encode -->|Profile 1| Enc1["<span style='color:#000'>ColPali Encoder</span>"]
-    Encode -->|Profile 2| Enc2["<span style='color:#000'>EmbeddingGemma 2 Encoder</span>"]
-    Encode -->|Profile 3| Enc3["<span style='color:#000'>Qwen Encoder</span>"]
-
-    Enc1 --> Search1["<span style='color:#000'>Vespa Search<br/>Profile: colpali</span>"]
-    Enc2 --> Search2["<span style='color:#000'>Vespa Search<br/>Profile: embeddinggemma2</span>"]
-    Enc3 --> Search3["<span style='color:#000'>Vespa Search<br/>Profile: qwen</span>"]
-
-    Search1 --> Results1["<span style='color:#000'>Results 1<br/>Ranked by ColPali</span>"]
-    Search2 --> Results2["<span style='color:#000'>Results 2<br/>Ranked by EmbeddingGemma 2</span>"]
-    Search3 --> Results3["<span style='color:#000'>Results 3<br/>Ranked by Qwen</span>"]
-
-    Results1 --> RRF["<span style='color:#000'>RRF Fusion<br/>score = Σ 1/(k+rank)</span>"]
-    Results2 --> RRF
-    Results3 --> RRF
-
-    RRF --> Sort["<span style='color:#000'>Sort by RRF Score</span>"]
-    Sort --> TopN["<span style='color:#000'>Select Top N</span>"]
-    TopN --> Rerank["<span style='color:#000'>MultiModalReranker</span>"]
-    Rerank --> Final["<span style='color:#000'>Fused Results</span>"]
+flowchart LR
+    Input["<span style='color:#000'>Query</span>"] --> Legs["<span style='color:#000'>search_legs<br/>one per profile and rank profile</span>"]
+    Legs --> Leg1["<span style='color:#000'>Leg 1: profile encoder + search</span>"]
+    Legs --> Leg2["<span style='color:#000'>Leg 2: profile encoder + search</span>"]
+    Leg1 --> RRF["<span style='color:#000'>RRF Fusion<br/>score = sum 1/(k+rank)</span>"]
+    Leg2 --> RRF
+    RRF --> Final["<span style='color:#000'>Top N</span>"]
 
     style Input fill:#90caf9,stroke:#1565c0,color:#000
-    style Encode fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Enc1 fill:#81d4fa,stroke:#0288d1,color:#000
-    style Enc2 fill:#81d4fa,stroke:#0288d1,color:#000
-    style Enc3 fill:#81d4fa,stroke:#0288d1,color:#000
-    style Search1 fill:#90caf9,stroke:#1565c0,color:#000
-    style Search2 fill:#90caf9,stroke:#1565c0,color:#000
-    style Search3 fill:#90caf9,stroke:#1565c0,color:#000
-    style Results1 fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Results2 fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Results3 fill:#a5d6a7,stroke:#388e3c,color:#000
+    style Legs fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Leg1 fill:#81d4fa,stroke:#0288d1,color:#000
+    style Leg2 fill:#81d4fa,stroke:#0288d1,color:#000
     style RRF fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Sort fill:#ffcc80,stroke:#ef6c00,color:#000
-    style TopN fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Rerank fill:#ffcc80,stroke:#ef6c00,color:#000
     style Final fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -2219,176 +1697,14 @@ under one `model` and one `measure`. A `document_agent` hit carries the
 similarity of its text window, `None` when only its pages were found; an
 `image_search_agent` hit carries `None` on a profile ranked here by MaxSim.
 
-#### Key Methods (New/Enhanced)
-
-**`_search_ensemble(query, profiles, modality, limit) -> List[SearchResult]`** (Internal)
-
-Execute ensemble search across multiple profiles.
-
-```text
-async def _search_ensemble(
-    self,
-    query: str,
-    profiles: List[str],
-    modality: str = "video",
-    top_k: int = 10,
-    rrf_k: int = 60
-) -> List[Dict[str, Any]]:
-    """
-    Execute ensemble search with RRF fusion.
-
-    Args:
-        query: Search query
-        profiles: List of profile names (2-3 profiles)
-        modality: Content modality
-        top_k: Number of results to return
-        rrf_k: RRF constant (default: 60)
-
-    Returns:
-        Fused and reranked search results
-    """
-    # Execute searches in parallel
-    profile_results = await self._execute_parallel_searches(
-        query=query,
-        profiles=profiles,
-        modality=modality,
-        top_k=top_k * 2  # Get more results for fusion
-    )
-
-    # Fuse results with RRF
-    fused_results = self._fuse_results_rrf(
-        profile_results=profile_results,
-        k=rrf_k,
-        top_k=top_k
-    )
-
-    # Optional: Rerank with MultiModalReranker
-    if self.enable_reranking:
-        fused_results = await self._rerank(fused_results, query)
-
-    return fused_results
-```
-
-**`_execute_parallel_searches(query, profiles) -> Dict[str, List[SearchResult]]`**
-
-Execute searches across all profiles concurrently.
-
-```text
-async def _execute_parallel_searches(
-    self,
-    query: str,
-    profiles: List[str],
-    modality: str,
-    limit: int
-) -> Dict[str, List[SearchResult]]:
-    """
-    Execute searches in parallel with connection pooling.
-    """
-    tasks = [
-        self._search_single(query, profile, modality, limit)
-        for profile in profiles
-    ]
-
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-
-    # Build profile -> results mapping
-    profile_results = {}
-    for profile, result in zip(profiles, results):
-        if isinstance(result, Exception):
-            logger.warning(f"Profile {profile} failed: {result}")
-            profile_results[profile] = []
-        else:
-            profile_results[profile] = result
-
-    return profile_results
-```
-
-**`_fuse_results_rrf(profile_results, k, limit) -> List[SearchResult]`**
-
-Fuse results using Reciprocal Rank Fusion.
-
-```text
-def _fuse_results_rrf(
-    self,
-    profile_results: Dict[str, List[SearchResult]],
-    k: int = 60,
-    limit: int = 20
-) -> List[SearchResult]:
-    """
-    Fuse results from multiple profiles using RRF.
-
-    Algorithm:
-    For each document across all profiles:
-        RRF_score = Σ_profiles (1 / (k + rank_in_profile))
-
-    Complexity: O(n_profiles × n_results) ~ 5-10ms typical
-    """
-    rrf_scores = {}
-    doc_objects = {}
-
-    # Calculate RRF scores
-    for profile, results in profile_results.items():
-        for rank, result in enumerate(results, start=1):
-            doc_id = result.document_id
-
-            # Accumulate RRF score
-            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0) + 1 / (k + rank)
-
-            # Store document object (first occurrence)
-            if doc_id not in doc_objects:
-                doc_objects[doc_id] = result
-
-    # Sort by RRF score (descending)
-    sorted_docs = sorted(
-        rrf_scores.items(),
-        key=lambda x: x[1],
-        reverse=True
-    )
-
-    # Return top results with updated scores
-    return [
-        doc_objects[doc_id]._replace(
-            relevance_score=rrf_score,
-            metadata={
-                **doc_objects[doc_id].metadata,
-                "rrf_score": rrf_score,
-                "fusion_method": "rrf",
-                "profiles_used": list(profile_results.keys())
-            }
-        )
-        for doc_id, rrf_score in sorted_docs[:limit]
-    ]
-```
-
-#### Configuration
-
-Ensemble search is selected per request: a multi-element `SearchInput.profiles`
-list runs every profile in parallel and fuses them with RRF using
-`SearchInput.rrf_k` (default `60`).
-
-#### Performance Characteristics
-
-| Configuration | Latency | Quality (NDCG@10) | Notes |
-|--------------|---------|-------------------|-------|
-| Single profile | 400-600ms | 0.72 | Baseline |
-| Ensemble (2 profiles) | 500-700ms | 0.78 | +100-150ms overhead |
-| Ensemble (3 profiles) | 550-750ms | 0.83 | +150-200ms overhead |
-| RRF fusion | 5-10ms | N/A | Negligible overhead |
-
-**Key Insight**: Parallel execution keeps ensemble latency close to single-profile (not 2x or 3x).
-
 #### API Usage
-
-**Single Profile Mode**:
 
 ```text
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 
-# Note: schema_loader is REQUIRED, config_manager is optional
-deps = SearchAgentDeps()  # tenant_id is per-request, not in deps
+deps = SearchAgentDeps()  # tenant_id is per-request
 search_agent = SearchAgent(deps=deps, schema_loader=schema_loader, config_manager=config_manager)
 
-# Use search_by_text for text queries (tenant_id required)
 results = search_agent.search_by_text(
     query="robots playing soccer",
     tenant_id="acme",
@@ -2397,15 +1713,8 @@ results = search_agent.search_by_text(
 )
 ```
 
-**Ensemble Mode** (Internal):
-
-Ensemble search is handled internally via `_search_ensemble()`. The SearchAgent automatically uses ensemble when multiple profiles are configured:
-
-```python
-# Ensemble is triggered internally based on configuration
-# The _search_ensemble method uses RRF fusion across profiles
-# See search_agent.py:691 for implementation details
-```
+`schema_loader` and `config_manager` are both required. An ensemble is a
+`SearchInput` with two or more `profiles` passed to `process`.
 
 ---
 
@@ -2563,7 +1872,7 @@ A text hit carries the start of its matched window as `content_preview`, the who
 flowchart LR
     Query["<span style='color:#000'>Query</span>"] --> Strategy{"<span style='color:#000'>Strategy<br/>Selection</span>"}
 
-    Strategy -->|Visual| ColPali["<span style='color:#000'>ColPali<br/>Page-as-Image</span>"]
+    Strategy -->|Visual| ColPali["<span style='color:#000'>Page profile<br/>page as image</span>"]
     Strategy -->|Text| TextEmbed["<span style='color:#000'>Text Extraction<br/>+ Embeddings</span>"]
     Strategy -->|Hybrid| Both["<span style='color:#000'>Both Strategies</span>"]
     Strategy -->|Auto| AutoSelect["<span style='color:#000'>Auto-detect<br/>Best Strategy</span>"]
@@ -2593,7 +1902,7 @@ class DocumentAgent(MemoryAwareMixin, A2AAgent[DocumentSearchInput, DocumentSear
 ```
 
 **Strategies:**
-- **Visual (ColPali):** Treats document pages as images for visual understanding
+- **Visual:** Treats document pages as images for visual understanding
 - **Text:** Traditional text extraction + semantic embeddings
 - **Hybrid:** Combines both strategies with fusion
 - **Auto:** Automatically selects best strategy based on query type; a choice whose schema the tenant has not deployed searches what is deployed instead
@@ -3040,53 +2349,7 @@ print(f"Result: {result}")
 
 ---
 
-### 13. SearchAgent (Refactored)
-
-
-Refactored video search agent using the unified search service architecture. Provides a simpler interface compared to the original SearchAgent.
-
-**Constructor:**
-```text
-SearchAgent(
-    deps: SearchAgentDeps,
-    schema_loader=None,     # REQUIRED
-    config_manager=None,
-    port: int = 8002,
-)
-```
-
-**Methods:**
-```text
-def search_by_text(
-    query: str,
-    *,
-    tenant_id: str,             # Required per-request
-    modality: str = "video",
-    top_k: int = 10,
-    **kwargs,
-) -> List[Dict[str, Any]]
-```
-
-**Usage:**
-```python
-from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
-from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from pathlib import Path
-
-config_manager = create_default_config_manager()
-schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-deps = SearchAgentDeps()
-agent = SearchAgent(deps=deps, config_manager=config_manager, schema_loader=schema_loader)
-
-results = agent.search_by_text("cooking tutorial", tenant_id="acme", top_k=10)
-for result in results:
-    print(result)
-```
-
----
-
-### 14. QueryEnhancementAgent
+### 13. QueryEnhancementAgent
 
 **Location:** `libs/agents/cogniverse_agents/query_enhancement_agent.py`
 
@@ -3117,7 +2380,7 @@ print(output.enhanced_query, output.expansion_terms)
 
 ---
 
-### 15. CodingAgent
+### 14. CodingAgent
 
 **Location:** `libs/agents/cogniverse_agents/coding_agent.py`
 
@@ -3178,7 +2441,7 @@ print(output.plan, output.summary)
 
 ---
 
-### 16. DeepResearchAgent
+### 15. DeepResearchAgent
 
 **Location:** `libs/agents/cogniverse_agents/deep_research_agent.py`
 
@@ -3271,7 +2534,7 @@ class A2AAgentConfig(BaseModel):
     """Configuration for A2A agents."""
     agent_name: str
     agent_description: str
-    capabilities: list[str] = []
+    capabilities: list[str]          # required
     port: int = 8000
     version: str = "1.0.0"
 class A2AAgent(AgentBase[InputT, OutputT, DepsT]):
@@ -3333,6 +2596,9 @@ class A2AAgent(AgentBase[InputT, OutputT, DepsT]):
 - **Abstract _process_impl()**: Clear contract with type-safe signature
 - **A2A Protocol**: HTTP server endpoints handled by the runtime's `A2AStarletteApplication` (official a2a-sdk), not embedded in each agent
 
+`get_agent_skills()` returns the agent's one `process` skill descriptor with its
+input and output JSON schemas.
+
 ### MemoryAwareMixin
 
 **Location**: `libs/agents/cogniverse_agents/memory_aware_mixin.py`
@@ -3377,7 +2643,8 @@ class MemoryAwareMixin:
         ...  # Implementation in cogniverse_agents.memory_aware_mixin
 
     def get_relevant_context(self, query: str, top_k: Optional[int] = 5) -> Optional[str]:
-        """Retrieve relevant memories for query. Returns None if memory not initialized."""
+        """Retrieve relevant memories for query. Returns None if memory is not
+        initialized or nothing matches; a failed search raises."""
         ...
 
     def inject_context_into_prompt(self, prompt: str, query: str) -> str:
@@ -3390,7 +2657,7 @@ class MemoryAwareMixin:
         """
         ...
 
-    def update_memory(self, content: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
+    def update_memory(self, content: str, metadata: Optional[Dict[str, Any]] = None, infer: bool = True) -> bool:
         """Add content to agent's memory. Returns success status."""
         ...
 
@@ -3415,8 +2682,30 @@ class MemoryAwareMixin:
         ...
 
     def get_memory_summary(self) -> Dict[str, Any]:
-        """Get summary of memory status (enabled, agent_name, tenant_id, initialized)."""
+        """enabled, agent_name, tenant_id, initialized and, when enabled,
+        total_memories."""
         ...
+
+    # Per-request state
+    def set_tenant_for_context(self, tenant_id: str) -> None: ...
+    def set_session_id(self, session_id: Optional[str]) -> None:
+        """update_memory stamps it on writes that carry no session_id."""
+    def get_session_id(self) -> Optional[str]: ...
+    def set_dispatched_artefact(self, overlay: Optional[Dict[str, Any]]) -> None:
+        """The dispatcher's per-request prompt overlay (canary, active or default)."""
+    def get_dispatched_artefact(self) -> Optional[Dict[str, Any]]: ...
+    def get_dispatched_prompts(self) -> Optional[Dict[str, str]]: ...
+
+    # Reads and maintenance
+    async def inject_context_into_prompt_async(self, prompt: str, query: str) -> str:
+        """inject_context_into_prompt on a worker thread; use it from async code."""
+    def get_strategies(self, query: str, top_k: int = 5) -> Optional[str]:
+        """Learned org and user strategies for the query."""
+    def enable_org_trunk_federation(self, enabled: bool = True) -> None:
+        """Also read the org trunk, deduplicated by subject_key (tenant wins)."""
+    def get_memory_state(self) -> Optional[Dict[str, Any]]: ...
+    def get_memory_stats(self) -> Optional[Dict[str, Any]]: ...
+    def clear_memory(self) -> bool: ...
 ```
 
 ### Wiki and graph backend resolution
@@ -3431,10 +2720,17 @@ instance the registry may close.
 the upsert mentions and keeps those of every other source. Each node is a
 conditional write on the version read, repeated when another writer got in
 between, so concurrent uploads naming one entity keep each other's mentions.
+It returns `{nodes_upserted, edges_upserted, failed_ids}`.
 
 `GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
-from one source and returns the count. A failed query or delete raises and a
+from one source and returns the count. A failed query or delete raises, as does
+a query Vespa answers from part of its documents (`VespaSearchDegraded`), and a
 repeat deletes the rest.
+
+`WikiManager.delete_page(doc_id)` deletes one page and rebuilds the index from
+the pages left. When Vespa lists those from part of its documents it raises and
+leaves the index as it was; a repeat rebuilds it. The index and `lint` read
+every page of the wiki, 500 at a time in `doc_id` order.
 
 `GraphManager.delete_mentions_of(source_doc_id)` removes the source's mentions
 from every node and deletes each node left with none, returning
@@ -3511,11 +2807,10 @@ Agents that bind *multiple* managers (`FederatedQueryAgent`,
 `CrossTenantComparisonAgent`) keep their own plural `set_graph_managers`
 and do **not** use this mixin.
 
-**Binding at dispatch (complementary to Mem0).** `set_graph_manager` is
-called on every request path, not only in tests:
-`agent_dispatcher._bind_graph_manager` binds it on the orchestrator-routing
-path, and `routers/knowledge.py::_bind_graph` binds it on the
-`/admin/.../knowledge/...` routes. With the graph bound, the agent's
+**Binding at dispatch (complementary to Mem0).** The dispatcher
+(`AgentDispatcher._bind_graph_manager`, when it builds an agent from its config)
+and the `/admin/.../knowledge/...` routes (`routers/knowledge.py::_bind_graph`)
+bind the tenant's graph. With the graph bound, the agent's
 `_process_impl` walks its own Mem0 memory **and** consults the shared,
 provenance-rich Vespa KG, merging the KG result into a dedicated typed
 `kg_*` output field — the two stores are complementary, not competing:
@@ -3537,287 +2832,59 @@ the agent returns its Mem0-only answer.
 
 **Location**: `libs/core/cogniverse_core/agents/tenant_aware_mixin.py`
 
-Provides standardized multi-tenant support for all agents, eliminating ~10 lines of duplicated validation code per agent:
+Constructor-time tenant binding for an agent that holds one tenant for its
+lifetime; `TextAnalysisAgent` uses it. The typed `A2AAgent` agents do not: their
+`tenant_id` arrives with each request.
 
 ```text
-class TenantAwareAgentMixin:
-    """
-    Mixin class that adds multi-tenant capabilities to agents.
-
-    Design Philosophy:
-    - REQUIRED tenant_id: No defaults, explicit tenant identification
-    - Fail-fast validation: Raises ValueError immediately on invalid tenant_id
-    - Context helpers: Provides utilities for tenant-scoped operations
-    - Config integration: loads tenant-specific configuration through the
-      injected ConfigManager
-
-    Key Benefits:
-    - Eliminates ~10 lines of duplicated validation code per agent
-    - Consistent error messages across all agents
-    - Standardized tenant context API
-    - Easy to extend with additional tenant utilities
-    """
-
-    def __init__(
-        self,
-        tenant_id: str,
-        config: Optional[SystemConfig] = None,
-        config_manager: Optional["ConfigManager"] = None,
-        **kwargs
-    ):
-        """
-        Initialize tenant-aware agent mixin.
-
-        Args:
-            tenant_id: Tenant identifier (REQUIRED - no default)
-            config: Optional system configuration
-            config_manager: Injected ConfigManager (REQUIRED - bound via
-                bind_config_manager)
-            **kwargs: Passed to other base classes in MRO chain
-
-        Raises:
-            ValueError: If tenant_id is empty, None, or invalid format
-            AgentConfigurationError: If config_manager is None
-        """
-        # Validate tenant_id (fail fast)
-        if not tenant_id:
-            raise ValueError(
-                "tenant_id is required - no default tenant. "
-                "Agents must be explicitly initialized with a valid tenant identifier."
-            )
-
-        # Strip whitespace and validate again
-        tenant_id = tenant_id.strip()
-        if not tenant_id:
-            raise ValueError(
-                "tenant_id cannot be empty or whitespace only. "
-                "Provide a valid tenant identifier (e.g., 'customer_a', 'acme:production')."
-            )
-
-        # Store tenant_id
-        self.tenant_id = tenant_id
-
-        # Store or load configuration
-        self.config = config
-        if config is None:
-            try:
-                self.config = get_config()
-            except Exception as e:
-                logger.warning(f"Failed to load system config for tenant {tenant_id}: {e}")
-                self.config = None
-
-        # Initialize tenant-aware flag
-        self._tenant_initialized = True
-
-        logger.debug(f"Tenant context initialized: {tenant_id}")
-
-        # Call super for MRO chain (if needed)
-        if hasattr(super(), '__init__'):
-            super().__init__(**kwargs)
-
-    def get_tenant_context(self) -> Dict[str, Any]:
-        """
-        Get tenant context for operations.
-
-        Returns a dictionary with tenant information useful for:
-        - Logging and debugging
-        - Telemetry span attributes
-        - Database query filtering
-        - Cache key prefixes
-
-        Returns:
-            Dictionary with tenant context information
-        """
-        context = {"tenant_id": self.tenant_id}
-
-        # Add environment if available from config
-        if self.config:
-            if hasattr(self.config, 'environment'):
-                context["environment"] = self.config.environment
-            elif hasattr(self.config, 'get') and callable(self.config.get):
-                env = self.config.get('environment')
-                if env:
-                    context["environment"] = env
-
-        # Add agent type and name if available
-        if hasattr(self, '__class__'):
-            context["agent_type"] = self.__class__.__name__
-        if hasattr(self, 'agent_name'):
-            context["agent_name"] = self.agent_name
-
-        return context
-
-    def validate_tenant_access(self, resource_tenant_id: str) -> bool:
-        """
-        Validate that this agent can access a resource owned by a tenant.
-
-        Used for:
-        - Cross-tenant data access checks
-        - Security validation
-        - Resource authorization
-
-        Returns:
-            True if agent's tenant matches resource tenant, False otherwise
-        """
-        if not resource_tenant_id:
-            logger.warning(
-                f"Attempted to validate access to resource with no tenant_id "
-                f"(agent tenant: {self.tenant_id})"
-            )
-            return False
-
-        return self.tenant_id == resource_tenant_id
-
-    def get_tenant_scoped_key(self, key: str) -> str:
-        """
-        Generate a tenant-scoped key for caching, storage, etc.
-
-        Example:
-            agent.get_tenant_scoped_key("embeddings/video_123")
-            # Returns: "customer_a:embeddings/video_123"
-        """
-        return f"{self.tenant_id}:{key}"
-
-    def log_tenant_operation(
-        self,
-        operation: str,
-        details: Optional[Dict[str, Any]] = None,
-        level: str = "info"
-    ):
-        """
-        Log an operation with tenant context.
-
-        Example:
-            agent.log_tenant_operation(
-                "search_completed",
-                {"query": "machine learning", "results": 10}
-            )
-            # Logs: [customer_a] [OrchestratorAgent] search_completed: {'query': 'machine learning', 'results': 10}
-        """
-        log_func = getattr(logger, level, logger.info)
-
-        agent_info = f"[{self.tenant_id}]"
-        if hasattr(self, '__class__'):
-            agent_info += f" [{self.__class__.__name__}]"
-
-        message = f"{agent_info} {operation}"
-        if details:
-            message += f": {details}"
-
-        log_func(message)
-```
-
-#### Usage in Agents
-
-**With Type-Safe A2AAgent (Recommended)**:
-
-```text
-# libs/agents/cogniverse_agents/orchestrator_agent.py
-
-from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
-from cogniverse_core.agents.base import AgentDeps
-from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
-
-class OrchestratorDeps(AgentDeps):
-    """Infrastructure dependencies — no tenant_id (it's per-request)"""
-    ...
-
-class OrchestratorAgent(A2AAgent[OrchestratorInput, OrchestratorOutput, OrchestratorDeps], MemoryAwareMixin):
-    """Orchestrator agent with type-safe deps and memory support"""
-
-    def __init__(self, deps: OrchestratorDeps, registry: AgentRegistry, ...):
-        config = A2AAgentConfig(agent_name="orchestrator_agent", ...)
-        super().__init__(deps=deps, config=config, dspy_module=None)
-
-        logger.info("OrchestratorAgent initialized (tenant-agnostic)")
-```
-
-#### Key Methods
-
-**Note**: All examples below assume agent is initialized with deps (tenant-agnostic):
-```text
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
-from cogniverse_core.registries.agent_registry import AgentRegistry
-
-registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
-# tenant_id arrives per-request in A2A task payload
-```
-
-**`get_tenant_context() -> Dict[str, Any]`**
-
-Returns tenant context for logging, telemetry, and debugging:
-
-```text
-context = agent.get_tenant_context()
-# {
-#     "tenant_id": "acme",
-#     "agent_type": "OrchestratorAgent",
-#     "agent_name": "orchestrator_agent"
-# }
-```
-
-**`validate_tenant_access(resource_tenant_id: str) -> bool`**
-
-Validates cross-tenant access attempts:
-
-```text
-# Same tenant - allow
-assert agent.validate_tenant_access("acme") is True
-
-# Different tenant - deny
-assert agent.validate_tenant_access("startup") is False
-```
-
-**`get_tenant_scoped_key(key: str) -> str`**
-
-Generates tenant-scoped keys for caching/storage:
-
-```text
-cache_key = agent.get_tenant_scoped_key("embeddings/video_123")
-# "acme:embeddings/video_123"
-```
-
-**`log_tenant_operation(operation: str, details: Dict, level: str)`**
-
-Logs operations with full tenant context:
-
-```text
-agent.log_tenant_operation(
-    "search_completed",
-    {"query": "machine learning", "results": 10},
-    level="info"
+TenantAwareAgentMixin.__init__(
+    self,
+    tenant_id: str,
+    config: Optional[SystemConfig] = None,
+    config_manager: Optional["ConfigManager"] = None,
+    **kwargs,
 )
-# Logs: [acme] [OrchestratorAgent] search_completed: {'query': 'machine learning', 'results': 10}
 ```
+
+`tenant_id` is stripped, and an empty or blank one raises `ValueError`.
+`config_manager` is bound through `bind_config_manager`, so `None` raises
+`AgentConfigurationError`. Without `config`, the tenant's config is loaded
+through the manager; a failed load logs a warning and leaves `config` as `None`.
+`**kwargs` go on to the next class in the MRO.
+
+| Method | Result |
+|---|---|
+| `get_tenant_context()` | `{tenant_id, agent_type}` plus `environment` and `agent_name` when known |
+| `validate_tenant_access(resource_tenant_id)` | `True` only for the agent's own tenant; an empty id is `False` |
+| `get_tenant_scoped_key(key)` | `"<tenant_id>:<key>"` |
+| `is_tenant_initialized()` | Whether a tenant is bound |
+| `get_tenant_id()` | The tenant id |
+| `log_tenant_operation(operation, details=None, level="info")` | Logs `[<tenant>] [<Class>] <operation>: <details>` |
 
 ---
 
 ## Routing Execution Paths
 
-`AgentDispatcher` processes queries through two paths based on complexity classification:
+`AgentDispatcher` routes on `GatewayAgent`'s triage (GLiNER plus the router service, no LLM).
 
 ### Non-Orchestration Path (Single Agent)
 
-When `GatewayAgent` classifies the query as `simple`:
-
-1. **GatewayAgent** detects clear entities/modality via GLiNER (<100ms, no LLM)
-2. `_execute_downstream_agent` dispatches directly to the execution agent
-3. `conversation_history` is threaded through, enabling query rewrite on multi-turn conversations
-4. Response includes the agent output with `plan_steps`, `agent_results`, and `execution_summary` from `OrchestratorOutput`
+A `simple` query goes to the retrieval agent of its source; the reply carries that
+agent's payload under `downstream_result` and the triage under `gateway`.
+`conversation_history` is passed to the downstream agent, so a follow-up is
+resolved against it. A query
+the router judged to need several steps goes to `search_plan_agent`: it is
+searched as typed and the further searches are planned from what that found.
 
 ### Orchestration Path (Multi-Agent)
 
-When `GatewayAgent` classifies the query as `complex`:
-
-1. **GatewayAgent** classifies the query using GLiNER entity detection (no LLM, <100ms)
-2. If no entities, low confidence, or multi-modal → `complexity="complex"`, forward to OrchestratorAgent
-3. **OrchestratorAgent** plans a workflow using DSPy, executes agents via A2A HTTP, and aggregates results
-4. A `cogniverse.orchestration` telemetry span is persisted through a checked
-   synchronous exporter while ordinary observability spans retain the configured
-   batch exporter. The blocking export runs off the request event loop. A
-   rejected export raises with tenant and workflow context, so a completed
-   response cannot hide the loss of the execution record used for learning.
+Every other `complex` query is forwarded to `OrchestratorAgent`, which plans a
+workflow with DSPy, executes agents over HTTP and aggregates the results.
+A `cogniverse.orchestration` telemetry span is persisted through a checked
+synchronous exporter while ordinary observability spans retain the configured
+batch exporter. The blocking export runs off the request event loop. A
+rejected export raises with tenant and workflow context, so a completed
+response cannot hide the loss of the execution record used for learning.
 
 ### Key orchestration-related components
 
@@ -3914,7 +2981,7 @@ sequenceDiagram
 **Key Points**:
 
 - Each agent instance is tenant-scoped
-- Vespa schemas are tenant-specific (`video_frames_acme`)
+- Vespa schemas are tenant-specific (`video_embeddinggemma2_sv_chunk_30s_acme_acme`)
 - Memory managers are per-tenant singletons
 - Telemetry projects are per-tenant (`acme_orchestrator_agent`)
 
@@ -3929,8 +2996,8 @@ registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
 agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
 
 # Memory is initialized lazily per-tenant on first request via MemoryAwareMixin:
-# - Tenant "acme" → agent_memories_acme schema (first request initializes)
-# - Tenant "startup" → agent_memories_startup schema (first request initializes)
+# - Tenant "acme" → agent_memories_acme_acme schema (first request initializes)
+# - Tenant "startup" → agent_memories_startup_startup schema (first request initializes)
 # Memory namespaced by (tenant_id, agent_name) — no cross-tenant leakage
 ```
 
@@ -4057,20 +3124,26 @@ from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from pathlib import Path
 
-# Initialize agent (schema_loader is REQUIRED)
+from cogniverse_foundation.config.utils import create_default_config_manager
+
+# schema_loader and config_manager are both REQUIRED
+config_manager = create_default_config_manager()
 deps = SearchAgentDeps(
     backend_url="http://localhost",
     backend_port=8080,
 )
 schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-agent = SearchAgent(deps=deps, schema_loader=schema_loader)
+agent = SearchAgent(deps=deps, schema_loader=schema_loader, config_manager=config_manager)
 
 # Non-streaming call — tenant_id per-request in task payload
 result = await agent.process({"query": "machine learning", "top_k": 10, "tenant_id": "acme"})
 print(f"Found {result.total_results} results")
 
 # Streaming call (returns AsyncGenerator)
-async for event in agent.process({"query": "machine learning", "top_k": 10}, stream=True):
+events = await agent.process(
+    {"query": "machine learning", "top_k": 10, "tenant_id": "acme"}, stream=True
+)
+async for event in events:
     if event["type"] == "status":
         print(f"Status: {event['message']}")
     elif event["type"] == "partial":
@@ -4126,19 +3199,9 @@ class MyAgent(A2AAgent[MyInput, MyOutput, MyDeps]):
 
 ### HTTP SSE Integration
 
-The A2A endpoint `/tasks/send` supports streaming via `stream` field:
-
-```http
-# Non-streaming request
-POST /tasks/send
-{"query": "...", "context": "..."}
-→ Returns JSON
-
-# Streaming request
-POST /tasks/send
-{"query": "...", "context": "...", "stream": true}
-→ Returns Server-Sent Events (SSE)
-```
+Over HTTP, the A2A app mounted at `/a2a` streams a turn through JSON-RPC
+`message/stream` with `metadata.stream` true, and `POST /ag-ui/{agent_name}`
+streams one AG-UI turn (see [Runtime](./runtime.md)).
 
 ### Event Format
 
@@ -4223,6 +3286,10 @@ rlm_opts = RLMOptions(
     cache=True,                # False forces fresh inference for live timing
     backend="openai",          # LLM backend (openai, anthropic, litellm)
     model="gpt-4o",            # Model override
+    api_base=None,             # Endpoint of the override model
+    api_key=None,
+    include_trajectory=False,  # Attach RLMResult.trajectory
+    trajectory_max_entries=32, # 1-200
 )
 ```
 
@@ -4249,18 +3316,25 @@ print(f"Depth: {result.depth_reached}, Calls: {result.total_calls}")
 print(f"Latency: {result.latency_ms}ms")
 ```
 
+`RLMInference` also takes `cache=True`, `event_queue`, `task_id` and `tenant_id`
+(required with an `event_queue`); `process` takes `system_prompt`,
+`include_trajectory` and `trajectory_max_entries`. `RLMResult` holds `answer`,
+`depth_reached`, `total_calls`, `tokens_used`, `latency_ms`, `was_fallback`,
+`trajectory` and `metadata`. A dead interpreter pipe is retried once with a fresh
+instance; any other failure raises, and an overrun raises `RLMTimeoutError`.
+
 `build_rlm_from_options(llm_config, rlm_options, *, config_manager=None,
 tenant_id="")` (same module) is the shared constructor used by the KG
 summariser agents (`FederatedQueryAgent`, `TemporalReasoningAgent`,
 `KnowledgeGraphTraversalAgent`, `KnowledgeSummarizationAgent`,
-`MultiDocumentSynthesisAgent`). It resolves the endpoint config through
-`rlm_endpoint` — the request's `rlm.model` (with its `api_base` and
-`api_key`) when it names one, else the agent's endpoint, else the tenant's
-configured endpoint for `rlm_inference` (the primary LM unless
-`llm_config.overrides` names one), and `RLMEndpointNotConfiguredError` when
-none is available — and applies the option's iteration / call / timeout caps.
-`RLMAwareMixin.process_with_rlm` resolves its endpoint the same way, so an RLM
-run that names no model never defaults to a provider's public API. When `config_manager` and
+`MultiDocumentSynthesisAgent`). It uses the agent's endpoint when it has one and
+otherwise resolves one through `rlm_endpoint`, then applies the option's
+iteration / call / timeout / cache caps. `rlm_endpoint` picks the request's
+`rlm.model` (with its `api_base` and `api_key`) when it names one, else the
+tenant's configured endpoint for `rlm_inference` (the primary LM unless
+`llm_config.overrides` names one), and raises `RLMEndpointNotConfiguredError`
+when none is available. `RLMAwareMixin.process_with_rlm` resolves through
+`rlm_endpoint`, so an RLM run never defaults to a provider's public API. When `config_manager` and
 `tenant_id` are supplied and gateway routing is enabled for that tenant, the
 resolved endpoint is routed through the gateway (task `rlm_inference`) before
 the RLM's LM is built; `tenant_id` is also threaded onto the `RLMInference` for
@@ -4326,10 +3400,8 @@ class SearchAgent(RLMAwareMixin, MemoryAwareMixin, A2AAgent[...]):
 keyword argument (an empty one raises `ValueError`): one agent instance serves
 every tenant, so the tenant travels with the call, never on the instance.
 `get_rlm` routes the RLM endpoint through the gateway (task `rlm_inference`)
-for that tenant before building the LM, reading the host's `config_manager`
-(SearchAgent exposes `config_manager`; CodingAgent, DeepResearchAgent, and
-DetailedReportAgent store `_config_manager`); with routing disabled the endpoint
-is used unchanged. The non-event instance is reused only while the tenant, the
+for that tenant before building the LM, reading the host's bound
+`config_manager`; with routing disabled the endpoint is used unchanged. The non-event instance is reused only while the tenant, the
 routed identity (model + `api_base` + headers) and the caps match, and each
 call returns the instance built for its own key even when a concurrent request
 replaces the cached one. Concurrent first calls for one key build it once and
@@ -4377,7 +3449,7 @@ RLM results include telemetry for comparison in Phoenix dashboard:
 
 ### Orchestrator RLM promotion
 
-Before dispatching to a sub-agent, the orchestrator now estimates the
+Before dispatching to a sub-agent, the orchestrator estimates the
 projected payload size (sum of stringified field lengths). When the
 projection exceeds 75% of `RLMOptions.context_threshold` (default
 `50_000` chars × `0.75` = `37_500`), the orchestrator stamps
@@ -4401,11 +3473,11 @@ The promotion is **idempotent**: if the caller already supplied an
 `rlm` field (any value, including `None` for explicit opt-out), the
 orchestrator does not touch it.
 
-The orchestrator's iterative-retrieval sufficiency gate has a separate,
-smaller promotion threshold. When the JSON-serialized accumulated evidence
-exceeds 6,000 characters, the gate runs through `InstrumentedRLM` with a hard
-cap of three iterations; smaller evidence sets use
-`dspy.ChainOfThought(SufficientContextSignature)`. A `False` gate decision does
+The orchestrator's iterative-retrieval sufficiency gate has its own promotion
+threshold: what fits one prompt of a 16,384-token model. When the
+JSON-serialized accumulated evidence exceeds 30,000 characters, the gate runs
+through `InstrumentedRLM` with a hard cap of three iterations; smaller evidence
+sets take one `dspy.Predict(SufficientContextSignature)` call. A `False` gate decision does
 not mean the accumulated evidence is discarded: its rationale must cite
 concrete support already found and name only the facets still missing. The
 next retrieval round can therefore reformulate for the gaps without losing
@@ -4484,9 +3556,8 @@ from cogniverse_agents.inference.rlm_inference import RLMInference
 rlm = RLMInference(llm_config=llm_config, max_iterations=8)
 
 async def dispatch(query: str, sub_agent_name: str) -> str:
-    """Caller-supplied: route the sub-query to the right A2A sub-agent."""
-    out = await registry.send(sub_agent_name, query)
-    return out.answer or ""
+    """Caller-supplied: send the sub-query to that agent and return its answer."""
+    ...
 
 workflow = DeepSynthesisWorkflow(
     rlm=rlm,
@@ -4528,14 +3599,14 @@ spends budget.
 Sub-agent failures are non-fatal — the dispatcher's exception is logged
 at debug and that name is dropped from the round's evidence. The trajectory
 records every step (`subagent`, `rlm_step`, `cap_reached`,
-`stalled_no_asks`, `iteration_cap_exhausted`) so callers can audit
+`cap_blocks_asks`, `stalled_no_asks`, `iteration_cap_exhausted`) so callers can audit
 exactly how the answer was produced.
 
 ---
 
 ## Knowledge Agents
 
-Nine A2A agents that operate on the Knowledge Management Layer (schema-driven memory, provenance, trust, contradiction, federation). All live at top level in `libs/agents/cogniverse_agents/`. Each is a full `A2AAgent[InputT, OutputT, DepsT]` implementation; `Deps` carries a `tenant_id` and an optional `memory_manager_factory` for override in tests.
+Nine A2A agents that operate on the Knowledge Management Layer (schema-driven memory, provenance, trust, contradiction, federation). All live at top level in `libs/agents/cogniverse_agents/`. Each is a full `A2AAgent[InputT, OutputT, DepsT]` implementation; Their `Deps` classes add no field. The audit, summarisation, temporal, federated and cross-tenant agents take a `memory_manager_factory` constructor argument that tests override.
 
 ### AuditExplanationAgent
 
@@ -4578,6 +3649,8 @@ for c in out.contradictions_touched:
 | Source memory absent | The source row remains present with no trust metadata. |
 | Memory backend read fails | Raises `RuntimeError` with the memory and tenant identifiers instead of returning an incomplete explanation. |
 
+`explain(answer_id)` renders one graph edge's claim, source and timestamp range
+from the bound graph.
 The `explanation` field is human-readable structured text, intended to
 be rendered as-is in audit UIs without further LLM post-processing.
 Capability strings: `audit_explanation`, `audit`, `provenance_consumer`.
@@ -4626,7 +3699,7 @@ The agent auto-registers a `knowledge_summary` schema (permanent,
 | `actor_role` < `tenant_admin` + `promote=True` | Promotion refused (logged warning); summary still returned. |
 | Both `subject_keys` and `kinds` empty | Pulls every memory in the agent_name namespace (cap by `max_memories`). |
 | `since` or `until` set | Bounds must be timezone-aware ISO-8601 values; a matching memory without a valid timezone-aware `written_at` is excluded. |
-| RLM `enabled` AND context > threshold | RLM summariser fires; `used_rlm=True`. |
+| `rlm.enabled`, or `rlm.auto_detect` with context over the threshold | RLM summariser fires; `used_rlm=True`. |
 | Org-trunk promotion | Storage write runs outside the event-loop thread; a write failure propagates and no successful promotion is reported. |
 
 Capability strings: `knowledge_summarization`, `audit`,
@@ -4666,8 +3739,8 @@ The agent uses the `written_at` field that provenance stamps onto
 every metadata block — no Vespa-side time-version index is required.
 Each window emits a stable content-hash signature so a caller can detect
 whether knowledge actually changed without invoking an LLM. The
-optional RLM summariser narrates the deltas when the per-window context
-exceeds the RLM threshold.
+optional RLM summariser narrates the deltas when `rlm.enabled`, or when
+`rlm.auto_detect` and the context exceeds the threshold.
 
 | Property | Behaviour |
 |---|---|
@@ -4719,15 +3792,18 @@ print(out.summary)  # populated when RLM ran
 | `actor_role` < `tenant_admin` | Rejected. |
 | `actor_role` = `tenant_admin` / `org_admin` | Allowed. |
 | Any `tenant_ids[i]` outside caller's org | Rejected — never reads cross-org. |
-| `tenant_id=None` (admin CLI) | Cross-org check skipped. |
+| `tenant_id=None` | Rejected: the caller's org cannot be verified. |
 
 Default `agent_name_filter="_promoted"` so the agent reads from the
 canonical promoted-knowledge namespace; pass an explicit value to scope
 to a different agent's namespace. `top_k_per_tenant` (default 20) caps
 per-tenant fan-in. Federated reads run outside the event-loop thread,
 and memory-manager construction or read failures propagate instead of
-being returned as an empty hit list. The optional RLM summariser only
-fires when both `rlm.enabled` and the merged context exceeds the RLM threshold.
+being returned as an empty hit list. The optional RLM summariser
+fires when `rlm.enabled`, or when `rlm.auto_detect` and the merged context
+exceeds the threshold. `query(text, tenants_or_overlays)` reads the graphs bound
+with `set_graph_managers` and returns the nodes whose name contains `text`,
+deduplicated by `node_id`.
 Capability strings: `federated_query`, `audit`, `federation_consumer`.
 Default `port=8024`.
 
@@ -4771,6 +3847,8 @@ for view in out.tenant_views:
 callers can quickly tell agreement from disagreement. Per-tenant
 federated reads run outside the event-loop thread, and backend failures
 propagate instead of producing an apparently empty tenant view.
+`compare(tenant_a, tenant_b)` diffs the two tenants' graph node ids, and the org
+trunk's when bound with `set_graph_managers`.
 Capability strings: `cross_tenant_comparison`, `audit`,
 `federation_consumer`. Default `port=8023`.
 
@@ -4894,10 +3972,8 @@ Requested conflict members are fetched outside the event-loop thread.
 A missing memory is reported in `metadata.missing`, while a backend
 read failure propagates instead of being treated as a deleted member.
 
-V1 is deterministic: it applies `reconcile()` from
-`cogniverse_core.memory.contradiction` directly. An RLM trajectory for
-fetching extra evidence per side is not yet implemented; that enrichment is
-left as a follow-up. Capability strings: `contradiction_reconciliation`,
+Reconciliation is deterministic: it applies `reconcile()` from
+`cogniverse_core.memory.contradiction`, with no LLM call. Capability strings: `contradiction_reconciliation`,
 `audit`. Default `port=8020`.
 
 ### CitationTracingAgent
@@ -5135,14 +4211,14 @@ from cogniverse_core.registries.agent_registry import AgentRegistry
 class TestOrchestratorAgent:
     def test_initialization(self, config_manager):
         """Test agent initialization with deps (no tenant_id)"""
-        registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
+        registry = AgentRegistry(tenant_id="test:unit", config_manager=config_manager)
         agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
 
         assert agent.deps is not None
 
     async def test_process_query(self, config_manager):
         """Test query processing — tenant_id in request"""
-        registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
+        registry = AgentRegistry(tenant_id="test:unit", config_manager=config_manager)
         agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
 
         result = await agent._process_impl(
@@ -5152,11 +4228,11 @@ class TestOrchestratorAgent:
             )
         )
 
-        assert result is not None
+        assert result.query == "machine learning videos"
 
     def test_tenant_agnostic_construction(self, config_manager):
         """Agent serves all tenants — one instance, per-request tenant_id"""
-        registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
+        registry = AgentRegistry(tenant_id="test:unit", config_manager=config_manager)
         agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
 
         # Same agent handles different tenants at request time
@@ -5182,9 +4258,13 @@ class TestVideoSearchAgentIntegration:
     def agent(self, tenant_id):
         """Create agent with real Vespa connection"""
         from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
+        from pathlib import Path
+
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_foundation.config.utils import create_default_config_manager
 
         config_manager = create_default_config_manager()
+        schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 
         # Create agent — schema_loader is required
         agent = SearchAgent(
@@ -5311,8 +4391,7 @@ patterns are found.
   * Memory write paths route through one adapter (the SDK Backend
     interface), not bypassed via raw HTTP.
   * Knowledge-agent boilerplate (Deps + Input + Output Pydantic
-    classes, `memory_manager_factory` constructor parameter,
-    default-lambda `_resolve_mm`) lives in a shared base, not
+    classes, `memory_manager_factory` constructor parameter) lives in a shared base, not
     copy-pasted across each agent.
   * Test fixtures shared across files via re-export from a common
     `conftest.py`, not re-implemented per file.
@@ -5377,7 +4456,7 @@ agent = OrchestratorAgent()  # TypeError: missing deps
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_foundation.config.utils import create_default_config_manager
 
-# SearchAgent requires schema_loader; config_manager is optional
+# SearchAgent requires schema_loader and config_manager
 config_manager = create_default_config_manager()
 deps = SearchAgentDeps()
 agent = SearchAgent(deps=deps, config_manager=config_manager, schema_loader=schema_loader)
@@ -5745,9 +4824,10 @@ class RLMResult:
             "rlm_enabled": True,
             "rlm_depth_reached": self.depth_reached,
             "rlm_total_calls": self.total_calls,
+            "rlm_tokens_used": self.tokens_used,
+            "rlm_latency_ms": self.latency_ms,
             "rlm_was_fallback": self.was_fallback,
             "rlm_trajectory_length": len(self.trajectory),
-            # Additional telemetry fields are derived from metadata.
         }
 ```
 
@@ -5817,11 +4897,11 @@ validates `/v1/models` through the canonical endpoint resolver before exposing
 either URL. A configured endpoint with the wrong model, revision, or
 credentials fails immediately and never falls through to a local model.
 
-The Gemma fixture injects `openai/google/gemma-4-12B-it-qat-w4a16-ct`, the endpoint `/v1` URL, and
-the resolved bearer key into `LLMEndpointConfig`; with no Modal URL configured it
-reads the Gemma deployment through the Modal lifecycle. The Whisper fixture
-prefers a configured Modal `openai/whisper-large-v3-turbo` and otherwise uses
-the cogniverse-e2e cluster's `vllm_asr` service. No model is started on the
+The Gemma fixture (`gemma_inference_endpoint`) resolves the endpoint serving
+the config's primary model (`ensure_llm_endpoint` in `tests/utils/hermetic_llm.py`) and
+injects its model, `/v1` URL and bearer key into the `TEST_LLM_*` environment.
+The Whisper fixture prefers a configured Modal `vllm_asr` endpoint and otherwise
+uses the cogniverse-e2e cluster's `vllm_asr` service. No model is started on the
 test host.
 
 ---
@@ -5846,4 +4926,4 @@ test host.
 
 ---
 
-**Summary**: The Agents package provides tenant-aware agent implementations that integrate with the core SDK. All agents require `tenant_id`, use tenant-specific schemas, and support memory, telemetry, and health checks. The package includes intelligent profile selection (ProfileSelectionAgent), entity extraction (EntityExtractionAgent), multi-agent orchestration (OrchestratorAgent), ensemble search with RRF fusion (SearchAgent), **real-time event notifications**, **human-in-the-loop approval workflows**, **A2A protocol tools**, **video playback tools**, and **RLM inference** for large-context processing in fault-tolerant, observable workflows.
+**Summary**: The Agents package provides tenant-aware agent implementations that integrate with the core SDK. All agents require `tenant_id`, use tenant-specific schemas, and support memory, telemetry, and health checks. The package includes intelligent profile selection (ProfileSelectionAgent), entity extraction (EntityExtractionAgent), multi-agent orchestration (OrchestratorAgent), ensemble search with RRF fusion (SearchAgent), **real-time event notifications**, **human-in-the-loop approval workflows**, and **RLM inference** for large-context processing in fault-tolerant, observable workflows.

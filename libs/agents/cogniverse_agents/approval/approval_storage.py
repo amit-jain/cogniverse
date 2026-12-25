@@ -940,6 +940,8 @@ class ApprovalStorageImpl(ApprovalStorage):
 
     def _create_item_span(self, item: ReviewItem, *, batch_id: str) -> None:
         """Create telemetry span for a review item"""
+        # An item read from another batch still names that batch's span.
+        item.span_id = None
         metadata_batch_id = item.metadata.get("approval_batch_id")
         if metadata_batch_id is not None and metadata_batch_id != batch_id:
             raise ValueError(
@@ -1146,6 +1148,7 @@ class ApprovalStorageImpl(ApprovalStorage):
             metadata=metadata,
             created_at=created_at,
             reviewed_at=reviewed_at,
+            span_id=item_row.get("context.span_id"),
         )
         return item
 
@@ -1210,6 +1213,7 @@ class ApprovalStorageImpl(ApprovalStorage):
             status=status,
             created_at=created_at,
             reviewed_at=reviewed_at,
+            span_id=replacement_row.get("context.span_id"),
         )
 
     async def get_batch(
@@ -1335,6 +1339,7 @@ class ApprovalStorageImpl(ApprovalStorage):
                             f"Approval batch {batch_id!r} contains conflicting retry "
                             f"records for item {item.item_id!r}"
                         )
+                    existing_item.span_id = item.span_id
                     continue
                 items.append(item)
                 items_by_id[item.item_id] = item
@@ -1459,10 +1464,13 @@ class ApprovalStorageImpl(ApprovalStorage):
         Uses telemetry backend's annotations API for human/system feedback.
 
         Args:
-            item: Item with updated status
+            item: Item with updated status; its span is looked up unless the
+                item carries the ``span_id`` it was read from
             batch_id: Optional batch ID to help find the span
         """
-        span_id = await self.get_item_span_id(item.item_id, batch_id=batch_id)
+        span_id = item.span_id or await self.get_item_span_id(
+            item.item_id, batch_id=batch_id
+        )
 
         if not span_id:
             logger.error(f"Cannot update item {item.item_id}: span not found")
@@ -1511,20 +1519,22 @@ class ApprovalStorageImpl(ApprovalStorage):
             )
             raise
 
-    async def _replacement_event_exists(
+    async def _find_replacement_event(
         self,
         *,
         batch_id: str,
         original_item_id: str,
         selected_json: str,
         selected_sha256: str,
-    ) -> bool:
+    ) -> Optional[pd.DataFrame]:
+        """The one-row frame of the selected replacement's latest event, or
+        None while Phoenix serves none."""
         spans = await self.provider.traces.get_all_spans(
             project=self.full_project_name,
             filters={"name": "approval_item_replacement"},
         )
         if spans.empty:
-            return False
+            return None
         required_columns = {
             "attributes.batch_id",
             "attributes.original_item_id",
@@ -1543,7 +1553,7 @@ class ApprovalStorageImpl(ApprovalStorage):
             & (spans["attributes.original_item_id"] == original_item_id)
         ]
         if matches.empty:
-            return False
+            return None
 
         records = []
         for _, row in matches.iterrows():
@@ -1577,15 +1587,21 @@ class ApprovalStorageImpl(ApprovalStorage):
                 f"Found conflicting replacement event for batch={batch_id} "
                 f"original={original_item_id}"
             )
-        return True
+        if "start_time" in matches.columns:
+            matches = matches.sort_values("start_time")
+        return matches.iloc[[-1]]
 
     async def replace_item(
         self,
         batch_id: str,
         original: ReviewItem,
         replacement: ReviewItem,
-    ) -> None:
-        """Select one replacement in Redis, then persist it in Phoenix."""
+    ) -> ReviewItem:
+        """Select one replacement in Redis, then persist it in Phoenix.
+
+        Returns the selected replacement as Phoenix serves it, with the status
+        its latest review left.
+        """
         operation = (
             f"batch={batch_id} original={original.item_id} "
             f"replacement={replacement.item_id}"
@@ -1671,27 +1687,31 @@ class ApprovalStorageImpl(ApprovalStorage):
                 batch_id=batch_id,
                 original_item_id=original.item_id,
             ):
-                if await self._replacement_event_exists(
+                event = await self._find_replacement_event(
                     batch_id=batch_id,
                     original_item_id=original.item_id,
                     selected_json=selected_record.json,
                     selected_sha256=selected_record.sha256,
-                ):
-                    return
-
-                await asyncio.to_thread(self._write_replacement_span, attributes)
-
-                if await self._wait_for_replacement_event(
-                    batch_id=batch_id,
-                    original_item_id=original.item_id,
-                    selected_json=selected_record.json,
-                    selected_sha256=selected_record.sha256,
-                ):
-                    return
+                )
+                if event is None:
+                    await asyncio.to_thread(self._write_replacement_span, attributes)
+                    event = await self._wait_for_replacement_event(
+                        batch_id=batch_id,
+                        original_item_id=original.item_id,
+                        selected_json=selected_record.json,
+                        selected_sha256=selected_record.sha256,
+                    )
         except Exception as exc:
             raise RuntimeError(f"Failed to persist replacement: {operation}") from exc
 
-        raise RuntimeError(f"Replacement was not visible after export: {operation}")
+        if event is None:
+            raise RuntimeError(f"Replacement was not visible after export: {operation}")
+        annotations = await self.provider.annotations.get_annotations(
+            spans_df=event,
+            project=self.full_project_name,
+            annotation_names=["item_status_update"],
+        )
+        return self._reconstruct_replacement(event.iloc[0], annotations)
 
     def _write_replacement_span(self, attributes: Dict[str, Any]) -> None:
         with self.telemetry_manager.span(
@@ -1710,18 +1730,19 @@ class ApprovalStorageImpl(ApprovalStorage):
         original_item_id: str,
         selected_json: str,
         selected_sha256: str,
-    ) -> bool:
+    ) -> Optional[pd.DataFrame]:
         for delay in (0, 0.25, 0.5, 1, 2, 4):
             if delay:
                 await asyncio.sleep(delay)
-            if await self._replacement_event_exists(
+            event = await self._find_replacement_event(
                 batch_id=batch_id,
                 original_item_id=original_item_id,
                 selected_json=selected_json,
                 selected_sha256=selected_sha256,
-            ):
-                return True
-        return False
+            )
+            if event is not None:
+                return event
+        return None
 
     async def get_batches(self) -> List[ApprovalBatch]:
         """Every approval batch of the tenant, newest first, each with its
@@ -2566,7 +2587,8 @@ return 0
         mutated. The training dataset always stores the canonical ``APPROVED``
         status consumed by finetuning. Its write is idempotent by immutable item
         ID and record digest. Reviewer and status annotations are emitted only
-        after the dataset contains that exact record.
+        after the dataset contains that exact record. They go on the span the
+        item was read from, which is looked up for an item without one.
         """
         operation = (
             f"tenant={self.tenant_id} dataset={dataset_name} "
@@ -2593,16 +2615,17 @@ return 0
                         "Approved dataset decision timestamp differs from Redis "
                         f"selection: {operation}"
                     )
-                span_id = await self.get_item_span_id(
-                    approved.item_id,
-                    batch_id=batch_id,
-                )
-                if not span_id:
+                if not approved.span_id:
+                    approved.span_id = await self.get_item_span_id(
+                        approved.item_id,
+                        batch_id=batch_id,
+                    )
+                if not approved.span_id:
                     raise RuntimeError(
                         f"Approval item span is not visible: {operation}"
                     )
                 await self.log_approval_decision(
-                    span_id=span_id,
+                    span_id=approved.span_id,
                     item_id=approved.item_id,
                     approved=True,
                     feedback=canonical_decision.feedback,

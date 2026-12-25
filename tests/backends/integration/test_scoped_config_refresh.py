@@ -282,7 +282,7 @@ def test_outage_serves_the_last_value_read_until_the_bound_then_raises(
             assert re.fullmatch(
                 r"scoped-config: refreshing \(<ConfigScope\.ROUTING: 'routing'>, "
                 rf"'{tenant}', 'gateway_agent', 'routing_config'\) failed with "
-                r"ConfigStoreUnavailableError: Failed to read Vespa config visit "
+                r"ConfigStoreUnavailableError: Failed to read Vespa config document "
                 r"after 5 attempts over \d+\.\d{3}s: HTTPError: 503 Server Error: "
                 r"Service Unavailable for url: http://127\.0\.0\.1:\d+/document/v1/"
                 r"\S+; serving the value read \d+\.\ds ago until it is 9\.0s old",
@@ -294,7 +294,7 @@ def test_outage_serves_the_last_value_read_until_the_bound_then_raises(
             with pytest.raises(ConfigStoreUnavailableError) as caught:
                 reader.get_routing_config(tenant)
             assert str(caught.value).startswith(
-                "Failed to read Vespa config visit after 5 attempts over "
+                "Failed to read Vespa config document after 5 attempts over "
             )
             assert "HTTPError: 503 Server Error: Service Unavailable" in str(
                 caught.value
@@ -435,7 +435,7 @@ def test_a_tier_outage_serves_the_held_tier_until_the_bound_then_routes_default(
             assert len(messages) == 1
             assert re.fullmatch(
                 rf"router-tier: refreshing '{tenant}' failed with "
-                r"ConfigStoreUnavailableError: Failed to read Vespa config visit "
+                r"ConfigStoreUnavailableError: Failed to read Vespa config document "
                 r"after 5 attempts over \d+\.\d{3}s: HTTPError: 503 Server Error: "
                 r"Service Unavailable for url: http://127\.0\.0\.1:\d+/document/v1/"
                 r"\S+; serving the value read \d+\.\ds ago until it is 9\.0s old",
@@ -447,7 +447,7 @@ def test_a_tier_outage_serves_the_held_tier_until_the_bound_then_routes_default(
             with pytest.raises(ConfigStoreUnavailableError) as caught:
                 reader(tenant)
             assert str(caught.value).startswith(
-                "Failed to read Vespa config visit after 5 attempts over "
+                "Failed to read Vespa config document after 5 attempts over "
             )
 
             # The request path's own reader for this manager holds nothing, so
@@ -465,7 +465,7 @@ def test_a_tier_outage_serves_the_held_tier_until_the_bound_then_routes_default(
             assert len(warnings) == 1
             assert warnings[0].startswith(
                 f"Router tier read failed for tenant {tenant} "
-                "(ConfigStoreUnavailableError: Failed to read Vespa config visit "
+                "(ConfigStoreUnavailableError: Failed to read Vespa config document "
             )
             assert warnings[0].endswith(f"routing as {DEFAULT_ROUTER_TIER}")
 
@@ -559,7 +559,7 @@ def test_a_system_config_outage_serves_the_held_value_until_the_bound_then_raise
             assert len(messages) == 1
             assert re.fullmatch(
                 r"system-config: refreshing 'system_config' failed with "
-                r"ConfigStoreUnavailableError: Failed to read Vespa config visit "
+                r"ConfigStoreUnavailableError: Failed to read Vespa config document "
                 r"after 5 attempts over \d+\.\d{3}s: HTTPError: 503 Server Error: "
                 r"Service Unavailable for url: http://127\.0\.0\.1:\d+/document/v1/"
                 r"\S+; serving the value read \d+\.\ds ago until it is 9\.0s old",
@@ -571,7 +571,7 @@ def test_a_system_config_outage_serves_the_held_value_until_the_bound_then_raise
             with pytest.raises(ConfigStoreUnavailableError) as caught:
                 reader.get_system_config()
             assert str(caught.value).startswith(
-                "Failed to read Vespa config visit after 5 attempts over "
+                "Failed to read Vespa config document after 5 attempts over "
             )
             assert "HTTPError: 503 Server Error: Service Unavailable" in str(
                 caught.value

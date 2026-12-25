@@ -543,9 +543,9 @@ class TestCuttingExamplesToTheServedWindow:
         assert module.writer.demos == []
 
     def test_an_lm_that_knows_no_window_is_refused(self):
-        with recorded_completion_lm("unused") as lm:
-            with pytest.raises(ContextWindowUnavailableError) as raised:
-                _fit_writer_examples(_writer(2), lm, [ACCEPTED])
+        lm = create_dspy_lm(LLMEndpointConfig(model="openai/recorded"))
+        with pytest.raises(ContextWindowUnavailableError) as raised:
+            _fit_writer_examples(_writer(2), lm, [ACCEPTED])
 
         assert str(raised.value) == (
             "'openai/recorded' does not know the context window of the endpoint "

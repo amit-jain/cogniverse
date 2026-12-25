@@ -62,6 +62,28 @@ def test_degraded_coverage_warns_but_returns_hits(caplog):
     assert any("degraded" in r.getMessage().lower() for r in caplog.records)
 
 
+def test_a_caller_that_needs_every_match_gets_an_error_for_a_partial_answer():
+    children = [{"fields": {"id": "d1"}}]
+    coverage = {"coverage": 50, "full": False, "degraded": {"timeout": True}}
+    with pytest.raises(VespaSearchDegraded) as raised:
+        vespa_search_children(
+            {"root": {"coverage": coverage, "children": children}},
+            "edges of docA",
+            whole=True,
+        )
+    assert str(raised.value) == (
+        "Vespa searched only part of the documents [edges of docA]: "
+        "{'coverage': 50, 'full': False, 'degraded': {'timeout': True}}"
+    )
+    full = {"coverage": 100, "full": True}
+    assert (
+        vespa_search_children(
+            {"root": {"coverage": full, "children": children}}, whole=True
+        )
+        == children
+    )
+
+
 class _DegradedHTTPResponse:
     """HTTP 200 whose body carries root.errors — a Vespa soft-timeout."""
 

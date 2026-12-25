@@ -82,8 +82,8 @@ it (`--kernel-config '{"rdna_hybrid_w4a16_prefill_dequant":"enable"}'`,
 tokens/s instead of 503; answers are written with the 4-bit weights either
 way. The option exists on AMD only.
 
-The student then takes `--gpu-memory-utilization 0.43` (41.3 GiB, 9.9 GiB of
-it KV cache) and 24Gi of pod memory. An optimization run with the in-cluster
+The student then takes `--gpu-memory-utilization 0.43` (41.3 GiB, 8.8 GiB of
+it KV cache: 25,089 tokens) and 24Gi of pod memory. An optimization run with the in-cluster
 teacher does not fit beside it, 18.2 GiB over the host's memory
 (`tests/charts/test_gpu_memory_budget.py`), so compose it only where
 `inference.vllm_llm_teacher.externalUrl` names a teacher or the teacher is off.
@@ -149,8 +149,9 @@ served teacher does unless it is `trainingOnly`; either is reached on Envoy's
 `llm_teacher` cluster. With `trainingOnly: false`, no pro pod and no served
 teacher, the student serves `pro-reasoning` and the render prints a
 `pro_model_unavailable` warning. Claim
-extraction during ingestion keeps the direct primary LLM endpoint. The division
-of labor:
+extraction during ingestion keeps the direct primary LLM endpoint. Envoy
+passes a streamed completion through as it is generated. The division of
+labor:
 
 - **cogniverse** sends *who* the tenant is — the tenant identity
   (`x-authz-user-id` = `tenant_id`) and its tier (`x-authz-user-groups`,
@@ -313,12 +314,12 @@ chart key.
 | Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:v0.35.0` (official), `engine: vllm_token_embed` |
 | Image (CUDA) | `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `replicaCount: 3` |
 | NodePort | 29001 |
-| Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. |
+| Default state | Disabled in every values file; `inference.vllm_colpali.enabled=true` serves it. |
 | Batching (ROCm) | `--max-num-seqs 16`: up to sixteen concurrent queries share one forward pass. `--max-num-batched-tokens 1536` and `--max-model-len 1536` keep the vision encoder at one 1024-patch image per step |
 
 The k3s overlay changes neither this service's image nor its enabled state, so
-a CPU-only `cogniverse up` does not allocate a ColPali/ColQwen pod. On ROCm
-7.12+ with gfx1151 and on CUDA, the device overlay enables the service and the
+a CPU-only `cogniverse up` does not allocate a ColPali/ColQwen pod. The ROCm
+and CUDA overlays carry its GPU settings, which apply once it is enabled; the
 official vLLM pooling runner serves the `vllm_token_embed` multi-vector
 contract.
 
@@ -533,7 +534,7 @@ most nine requests per phrase checked).
 | Health | `GET /health` loads the pinned model and the voice detection models, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8000; TCP liveness on port 8000 |
 | NodePort | 29008 |
-| Default state | disabled |
+| Default state | disabled in `values.yaml`; enabled by `values.k3s.yaml`, `values.cuda.yaml` and `values.rocm.yaml` |
 
 A clip longer than CLAP's 10 s input is embedded as consecutive windows of at
 most 10 s, and `/embed/audio` returns the normalized mean of the normalized
@@ -782,7 +783,9 @@ uv run python scripts/check_offline_model_pods.py [deployment ...] \
 
 ### Modal-hosted services (`inference.<svc>.externalUrl`)
 
-Any non-LLM service can be served from Modal instead of an in-cluster pod.
+A non-LLM service that has a Modal app can be served from Modal instead of an
+in-cluster pod (`gliclass`, `vllm_omni_embed`, `pplx_embed` and
+`pplx_page_embed` have none).
 Setting a non-empty `inference.<svc>.externalUrl` (an absolute https URL, e.g.
 `https://<workspace>--cogniverse-<svc>.modal.run`):
 
@@ -810,7 +813,8 @@ left out of `INFERENCE_SERVICE_URLS` and the router sends it no served call. The
 `COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
 endpoint can be `cogniverse teacher-bridge serve` (see
 [CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
-that key and `model` set to the id the bridge serves.
+that key and `model` set to the id the bridge serves. A systemd user service
+[starts it automatically](../modules/cli.md#start-it-automatically).
 
 ### Selected default profiles (`config.defaultProfiles`)
 
@@ -839,13 +843,15 @@ beside a type's default (`backend.default_profiles.<type>.beside`): an upload
 naming no profile goes to the default and to each profile beside it that
 reads the file, so a PDF is indexed as page images and as text pieces and a
 Markdown file as text pieces only. The base values run neither the describing
-model nor the voice detector and select no video, image or audio profile;
-`values.k3s.yaml` runs `clap_embed` and selects `audio_clap_embeddinggemma2`.
+model nor the voice detector and select no video or audio profile: an upload
+of either that names no profile is refused. `values.k3s.yaml` runs
+`clap_embed` and selects `audio_clap_embeddinggemma2` and the 6-second video
+profile, which stores no chunk descriptions.
 
 | Values | `video` | `image` | `audio` | `document` (beside) |
 |---|---|---|---|---|
-| `values.yaml` | none | none | none | `document_text_embeddinggemma2_sv` |
-| `values.k3s.yaml` | none | none | `audio_clap_embeddinggemma2` | `document_text_embeddinggemma2_sv` |
+| `values.yaml` | none | `image_embeddinggemma2_sv` | none | `document_text_embeddinggemma2_sv` |
+| `values.k3s.yaml` | `video_embeddinggemma2_sv_chunk_6s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_text_embeddinggemma2_sv` |
 | `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_embeddinggemma2` | `document_pplx_page_mv` (`document_text_embeddinggemma2_sv`) |
 
@@ -964,21 +970,21 @@ the request path. The ROCm overlay sets it on `vllm_colpali` and
 `vllm_omni_embed`, whose batched step lengths vary with the mix of concurrent
 inputs: tuning one new length stalls every queued request (31 s for a new
 1,031-token image length, against 0.76 s once tuned). It also sets it on
-`vllm_llm_student` and `vllm_llm_teacher`, which run `--enforce-eager`: each
-step runs at its own token count, so every new prompt length is a new shape,
-and tuning them stalled a 176-token student answer for 75 s.
-`tests/charts/test_inference_chart.py` fails any eager-mode ROCm server that
-tunes.
+`vllm_llm_student` and `vllm_llm_pro`, whose prompt lengths vary per request
+(tuning one stalled a 176-token student answer for 75 s), and on
+`vllm_llm_teacher`, which runs `--enforce-eager`, where every new prompt length
+is a new shape. `tests/charts/test_inference_chart.py` fails any eager-mode
+ROCm server that tunes.
 
 ---
 
 ## Per-tenant Vespa schemas (separate from inference)
 
-The seven schemas you'll see in Vespa per tenant — `video_colpali_*`,
-`audio_content_*`, `document_text_*`, `image_colpali_mv_*`,
-`knowledge_graph_*`, `wiki_pages_*`, `agent_memories_*` — are NOT
-served by the inference services. They're Vespa document schemas the
-runtime feeds into directly. The inference services produce the
+A tenant's Vespa schemas (`video_embeddinggemma2_sv_chunk_30s_*`,
+`document_text_embeddinggemma2_sv_*`, `knowledge_graph_*`, `wiki_pages_*`,
+`agent_memories_*` and the other profile schemas) are NOT served by the
+inference services. They're Vespa document schemas the runtime feeds into
+directly. The inference services produce the
 embeddings; Vespa stores and ranks them. See
 [architecture/multi-tenant.md](../architecture/multi-tenant.md) for
 the schema lifecycle.
@@ -987,20 +993,19 @@ the schema lifecycle.
 
 ## Reusing k3d inference services in tests
 
-The local k3d overlay publishes Tomoro and ASR on their canonical NodePorts,
-29001 and 29005. The shared e2e cluster maps those ports to host ports 33901
-and 33905 so it can coexist with the development cluster. Integration fixtures
-inspect the live workload and Service objects, resolve the load balancer's
-published host port, and accept an endpoint only when its OpenAI
-`GET /v1/models` response lists the requested model identifier exactly. A
-reachable endpoint serving another model is rejected; the fixture then checks
-the next configured cluster or starts its own exact-model sidecar.
+The shared e2e cluster maps the chart's inference NodePorts 290NN to host
+ports 339NN (EmbeddingGemma 2 on 33903, ASR on 33905) so it can coexist with
+the development cluster. Integration fixtures resolve each model from an
+explicit `INFERENCE_SERVICE_URLS` entry, the e2e cluster, then Modal
+(`tests/fixtures/inference.py`), and accept an endpoint only when it reports
+the requested model identifier exactly. Nothing is started on the host.
 
 Warm e2e reuse is tied to both working-tree deployment content and the exact
 effective deployment inputs: detected backend, selected device overlay,
 the ordered per-image tag tuple, a content digest of the Helm chart, Helm
 values-file paths, and `--set` overrides. A stopped shared cluster is started
-and polled for Kubernetes access, runtime readiness, exact Tomoro/ASR identities,
+and polled for Kubernetes access, runtime readiness, exact EmbeddingGemma 2
+(on a GPU backend) and ASR identities, healthy sidecars, the semantic router,
 and the matching fingerprint. That poll has a 40-minute hard deadline so a
 failed model start cannot hang the test session indefinitely.
 

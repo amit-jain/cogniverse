@@ -346,7 +346,7 @@ def test_backup_enabled_defaults_to_vespa_and_phoenix():
     AND phoenix (pg_dump of the database its rows actually live in)."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     names = sorted(
         d["metadata"]["name"]
@@ -363,7 +363,7 @@ def test_phoenix_backup_dumps_the_database_and_mounts_assets_read_only():
     directory it mounts read-only — no exec into the distroless pod."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "hostStorage.enabled=true",
     )
     cw = _named(docs, "CronWorkflow", "cogniverse-backup-phoenix")
@@ -431,7 +431,7 @@ def test_phoenix_backup_uses_the_phoenix_claim_when_hoststorage_is_off():
     snapshot follows that claim instead of a host directory."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "hostStorage.enabled=false",
     )
     cw = _named(docs, "CronWorkflow", "cogniverse-backup-phoenix")
@@ -451,7 +451,7 @@ def test_role_only_renders_when_a_service_uses_kubectl_exec():
     needed → don't render the Role/RoleBinding (least privilege)."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         # Override services to phoenix-only (pg_dump, no exec).
         "hostStorage.backup.services[0].name=phoenix",
         "hostStorage.backup.services[0].mode=postgres",
@@ -465,7 +465,7 @@ def test_backup_services_list_is_configurable():
     """Operator can extend the backup set to any pod that ships ``tar``."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "hostStorage.backup.services[0].name=vespa",
         "hostStorage.backup.services[0].dataPath=/opt/vespa/var",
         "hostStorage.backup.services[0].podLabel=app.kubernetes.io/component=vespa",
@@ -485,7 +485,7 @@ def test_backup_services_list_is_configurable():
 def test_backup_workflow_dump_step_targets_configured_data_path_and_label():
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     vespa = _named(docs, "CronWorkflow", "cogniverse-backup-vespa")
     assert vespa["metadata"]["labels"]["app.kubernetes.io/component"] == "backup"
@@ -504,7 +504,7 @@ def test_backup_workflow_dump_step_targets_configured_data_path_and_label():
 def test_vespa_backup_image_executes_rendered_shell_and_kubectl():
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     vespa = _named(docs, "CronWorkflow", "cogniverse-backup-vespa")
     assert vespa["metadata"]["labels"]["app.kubernetes.io/component"] == "backup"
@@ -560,7 +560,7 @@ def test_backup_inner_subkeys_default_when_only_enabled_is_set():
         # are present, matching what ``--reuse-values`` from a release where
         # the backup block didn't exist would overlay.
         "--set-json",
-        'hostStorage.backup={"enabled":true,"existingSecret":"cogniverse-minio"}',
+        'hostStorage.backup={"enabled":true,"s3":{"existingSecret":"cogniverse-minio"}}',
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert result.returncode == 0, f"helm template failed:\n{result.stderr}"
@@ -716,7 +716,7 @@ def test_backup_upload_uses_bash_and_no_awk():
     consumes empty stdin) and snapshots accumulate forever."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     for cw_name in ("cogniverse-backup-vespa",):
         cw = _named(docs, "CronWorkflow", cw_name)
@@ -832,40 +832,47 @@ def test_backup_external_s3_endpoint_overrides_default():
     assert env["MINIO_SECRET_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "my-r2-creds"
 
 
-def test_backup_legacy_existing_secret_field_still_honored():
-    """Backward-compat: ``hostStorage.backup.existingSecret`` (legacy
-    top-level field) still wins over the chart's MinIO secret default,
-    even when the new ``s3.existingSecret`` is empty. Operators who
-    upgraded prior charts mustn't have their secret config broken."""
-    docs = _render(
-        "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=legacy-secret",
+def test_the_removed_backup_existing_secret_key_fails_the_render():
+    """Ignoring the removed key would send the backup with the in-cluster
+    MinIO credentials instead of the named ones."""
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "cogniverse",
+            str(CHART_PATH),
+            "--set",
+            "runtime.qualityMonitor.tenantId=test-tenant",
+            "--set",
+            "hostStorage.backup.enabled=true",
+            "--set",
+            "hostStorage.backup.existingSecret=my-secret",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    env = _backup_upload_env(docs, "cogniverse-backup-vespa")
-    assert (
-        env["MINIO_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "legacy-secret"
+
+    assert result.returncode == 1, result.stdout[:2000]
+    assert result.stderr.strip().splitlines()[0].split("): ", 1)[1] == (
+        "hostStorage.backup.existingSecret is removed: set "
+        "hostStorage.backup.s3.existingSecret"
     )
 
 
-def test_backup_s3_secret_takes_precedence_over_legacy():
-    """When both are set, ``s3.existingSecret`` wins (it's the explicit
-    new-style override)."""
-    docs = _render(
-        "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=legacy-secret",
-        "hostStorage.backup.s3.existingSecret=new-explicit-secret",
-    )
+def test_backup_without_a_named_secret_uses_the_charts_minio_secret():
+    docs = _render("hostStorage.backup.enabled=true")
     env = _backup_upload_env(docs, "cogniverse-backup-vespa")
-    assert (
-        env["MINIO_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"]
-        == "new-explicit-secret"
-    )
+    assert [
+        env[name]["valueFrom"]["secretKeyRef"]["name"]
+        for name in ("MINIO_ACCESS_KEY", "MINIO_SECRET_KEY")
+    ] == ["cogniverse-minio", "cogniverse-minio"]
 
 
 def test_backup_grants_pods_exec_via_role():
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     role = _named(docs, "Role", "cogniverse-backup-exec")
     assert role is not None
@@ -969,7 +976,7 @@ def test_every_mc_step_renders_the_values_pinned_image():
     """
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "minio.mcImage.repository=example.test/mc",
         "minio.mcImage.tag=pinned-by-values",
         f"minio.mcImage.digest={_MC_OVERRIDE_DIGEST}",
@@ -1066,7 +1073,7 @@ def test_phoenix_dump_rejects_an_archive_without_phoenix_tables_and_rows():
     back and fails on an archive that carries none of Phoenix's data."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
     )
     cw = _named(docs, "CronWorkflow", "cogniverse-backup-phoenix")
     (script,) = next(
@@ -1095,7 +1102,7 @@ def test_phoenix_snapshot_reads_the_working_directory_when_postgres_is_off():
     directory is the store, so the snapshot copies that instead."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "hostStorage.enabled=true",
         "phoenix.postgres.enabled=false",
     )
@@ -1165,7 +1172,7 @@ def test_backup_source_volume_honours_the_operator_supplied_claim(mode):
     host directory and the claim the chart would derive."""
     docs = _render(
         "hostStorage.backup.enabled=true",
-        "hostStorage.backup.existingSecret=cogniverse-minio",
+        "hostStorage.backup.s3.existingSecret=cogniverse-minio",
         "hostStorage.enabled=true",
         f"phoenix.postgres.enabled={'true' if mode == 'postgres' else 'false'}",
         "hostStorage.backup.services[0].name=phoenix",

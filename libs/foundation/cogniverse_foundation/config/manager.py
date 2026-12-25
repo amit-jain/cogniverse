@@ -135,8 +135,8 @@ class ConfigManager:
         # place of the persisted ones and never written to the store.
         self._pinned_inference_service_urls: Optional[Dict[str, str]] = None
         # Per-tenant scoped configs are read on every request through
-        # ConfigUtils' ensure cascade, and each store read is a document visit
-        # costing a few hundred milliseconds. The raw config_value per
+        # ConfigUtils, and a config the tenant never stored costs a visit of
+        # the store, a few hundred milliseconds. The raw config_value per
         # (scope, tenant, service, key) is held in memory and refreshed off the
         # request thread; values are deep-copied on the way out so callers
         # can't mutate shared state.

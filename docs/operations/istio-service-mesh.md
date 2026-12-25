@@ -4,6 +4,8 @@
 
 **Service Naming:** This guide assumes Helm deployment with release name "cogniverse". Service names follow the pattern `cogniverse-<component>` (e.g., `cogniverse-runtime`, `cogniverse-phoenix`, `cogniverse-vespa`). If using a different release name, adjust service names accordingly.
 
+The `charts/cogniverse/` chart ships no Istio resources; everything below is applied by the operator on top of a deployed chart. The commands and manifests target Istio 1.32.
+
 ---
 
 ## Overview
@@ -28,13 +30,13 @@ Istio provides production-grade service mesh capabilities for Cogniverse:
 
 - Canary deployments (send 10% traffic to new version)
 - A/B testing (route by headers)
-- DNS-based multi-cluster routing
+- Routing inside each cluster of a multi-cluster deployment
 
 **Observability**:
 
 - Distributed tracing via Phoenix (already deployed)
 - Service topology visualization via Kiali
-- Metrics collection (optional with default profile)
+- Metrics collection via Prometheus and Grafana (installed separately)
 
 ---
 
@@ -62,46 +64,30 @@ kubectl get nodes
 
 **Minimal Profile** (recommended for home/development):
 
-- **CPU**: 2 cores minimum
+- **Services**: Istiod (control plane); the configuration below adds an ingress gateway
 
-- **RAM**: 8-12GB total (Istio uses ~700MB)
+- **Requests**: 200m CPU and 768Mi memory for one replica of each, plus 50m CPU and 128Mi per sidecar
 
-- **Disk**: 20GB
+**Default Profile** (Istio's recommendation for production):
 
-- **Services**: Istiod (control plane), Ingress Gateway
+- **Services**: Istiod, ingress gateway; the [production configuration](#production-profile) adds an egress gateway and at least two replicas of each
 
-**Default Profile** (production-like):
+- **Requests**: 2 CPU and 6Gi memory for two replicas each of istiod and the ingress gateway, plus the egress gateway and one sidecar per pod
 
-- **CPU**: 4 cores minimum
-
-- **RAM**: 16GB total (Istio uses ~2GB)
-
-- **Disk**: 40GB
-
-- **Services**: Istiod, Ingress Gateway, Egress Gateway, Prometheus, Grafana
-
-**Production Profile** (enterprise scale):
-
-- **CPU**: 8+ cores
-
-- **RAM**: 32GB+ total (Istio uses ~4GB)
-
-- **Disk**: 100GB+
-
-- **Services**: All services with high availability (multi-replica)
+Istio measures a sidecar at about 0.20 vCPU and 60 MB for 1,000 requests per second with 1 KB payloads and two worker threads ([Performance and Scalability](https://istio.io/latest/docs/ops/deployment/performance-and-scalability/)).
 
 ---
 
 ## Minimal Profile Installation (Recommended)
 
-The minimal profile provides core service mesh features with lowest resource footprint.
+Istio's `minimal` profile installs only istiod; the configuration below adds an ingress gateway.
 
 ### Step 1: Install istioctl
 
 ```bash
-# Download Istio 1.24+
+# Download Istio 1.32
 curl -L https://istio.io/downloadIstio | sh -
-cd istio-1.*
+cd istio-1.32.*
 
 # Add istioctl to PATH
 export PATH=$PWD/bin:$PATH
@@ -201,12 +187,9 @@ spec:
           limits:
             cpu: 200m
             memory: 256Mi
-
-      # mTLS configuration
-      mtls:
-        enabled: true
-        auto: true  # Automatic mTLS (permissive mode initially)
 ```
+
+Sidecars use mTLS with each other by default and still accept plaintext until [Step 7](#step-7-enable-mtls-strict-mode).
 
 ### Step 3: Deploy Istio
 
@@ -245,10 +228,12 @@ kubectl get namespace -L istio-injection
 
 ### Step 5: Deploy Phoenix with OTLP Support (if not already deployed)
 
-The `charts/cogniverse/templates/all-resources.yaml` Phoenix `Service` and `StatefulSet` already expose both ports by default — no chart modification is needed:
+The `charts/cogniverse/templates/all-resources.yaml` Phoenix `Service` and `StatefulSet` expose both ports by default:
 
 - `http` — `6006` (`.Values.phoenix.service.port`, Phoenix UI/API)
 - `otlp-grpc` — `4317` (hardcoded container port, used for Istio tracing)
+
+Istio reads a port's protocol from `appProtocol` or from a `<protocol>-` name prefix. `otlp-grpc` has neither, so set `appProtocol` for Envoy to send OTLP over HTTP/2.
 
 **Option A: Deploy via Helm** (recommended):
 
@@ -258,6 +243,9 @@ helm upgrade --install cogniverse ./charts/cogniverse
 
 # Verify Phoenix service has both ports
 kubectl get svc cogniverse-phoenix -o yaml | grep -A 10 "ports:"
+
+# Declare the OTLP port as gRPC
+kubectl patch svc cogniverse-phoenix -p '{"spec":{"ports":[{"port":4317,"appProtocol":"grpc"}]}}'
 ```
 
 **Option B: Manual deployment** (for testing only, without the Helm chart):
@@ -280,6 +268,7 @@ spec:
   - name: otlp-grpc
     port: 4317
     targetPort: 4317
+    appProtocol: grpc
   type: ClusterIP
 ---
 apiVersion: apps/v1
@@ -345,7 +334,7 @@ kubectl get pods -l app=phoenix
 kubectl logs -l app=phoenix -f
 ```
 
-**Note**: Manual deployment uses `app: phoenix` label, while Helm uses `app.kubernetes.io/component: phoenix`. The examples in this guide assume Helm deployment with release name "cogniverse".
+**Note**: Manual deployment uses `app: phoenix` label, while Helm uses `app.kubernetes.io/component: phoenix`, and its Service is `phoenix`, so set the `phoenix-tracing` provider's `service` to `phoenix.default.svc.cluster.local`. The examples in this guide assume Helm deployment with release name "cogniverse".
 
 ### Step 6: Restart Services for Sidecar Injection
 
@@ -367,7 +356,6 @@ kubectl get pods -n default
 # cogniverse-web-xxxxx-xxxxx              2/2     Running   0          1m
 # cogniverse-vespa-0                      2/2     Running   0          1m
 # cogniverse-phoenix-0                    2/2     Running   0          1m
-# cogniverse-llm-0                        2/2     Running   0          1m
 ```
 
 **Explanation of 2/2 READY:**
@@ -443,11 +431,9 @@ kubectl port-forward svc/cogniverse-phoenix 6006:6006
 
 - Service-to-service calls with timing
 
-- HTTP headers, status codes, methods
+- HTTP method, URL and status code
 
 - Trace spans showing Envoy proxy routing
-
-- Service topology graph
 
 ---
 
@@ -455,11 +441,12 @@ kubectl port-forward svc/cogniverse-phoenix 6006:6006
 
 ### Kiali Dashboard (Service Mesh Visualization)
 
-Kiali provides real-time service mesh topology and health visualization:
+Kiali shows service mesh topology and health from the metrics Prometheus collects. The Istio addon manifests are for demonstration, not tuned for production:
 
 ```bash
-# Install Kiali
-kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.24/samples/addons/kiali.yaml
+# Install Prometheus and Kiali
+kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/prometheus.yaml
+kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/kiali.yaml
 
 # Wait for Kiali to be ready
 kubectl rollout status deployment/kiali -n istio-system
@@ -481,9 +468,9 @@ kubectl port-forward svc/kiali -n istio-system 20001:20001
 
 - Configuration validation (detect misconfigurations)
 
-- Distributed tracing integration (links to Phoenix traces)
-
 - mTLS status indicators (see which services have mTLS enabled)
+
+Kiali links to traces only in Jaeger or Grafana Tempo; view traces in Phoenix.
 
 ### Resource Monitoring
 
@@ -500,11 +487,11 @@ kubectl exec -it $(kubectl get pod -l app.kubernetes.io/component=runtime -o jso
 
 ---
 
-## DNS-Based Multi-Cluster Routing
+## Multi-Cluster Routing by Tenant
 
-Use Istio for **zero-code multi-cluster routing** based on tenant headers.
+An external load balancer picks the cluster from the tenant header, and Istio routes inside it.
 
-This is a pattern operators configure themselves on top of the base deployment — it is not part of the `charts/cogniverse/` Helm chart, which has no Istio `VirtualService`/`Gateway`/`DestinationRule`/`EnvoyFilter` resources. The `X-Tenant-ID` decision happens at the external load balancer (NGINX/HAProxy/Cloud LB), before traffic reaches Istio; the Istio `VirtualService` below then routes within a cluster by URI path, not by `X-Tenant-ID`. Cogniverse's own in-cluster Envoy proxy (`charts/cogniverse/files/semantic-router/envoy.yaml`) is unrelated to this pattern — it forwards every request to a single LLM upstream and uses `ext_proc` keyed on the `x-authz-user-id` header for per-user request classification, not tenant-based routing.
+This is a pattern operators configure themselves on top of the base deployment. The `X-Tenant-ID` decision happens at the external load balancer (NGINX/HAProxy/Cloud LB), before traffic reaches Istio; the Istio `Gateway` and `VirtualService` below then send it to the runtime, without reading `X-Tenant-ID`. Cogniverse's own in-cluster Envoy proxy (`charts/cogniverse/files/semantic-router/envoy.yaml`) is unrelated to this pattern — its `ext_proc` router picks the model each request goes to (the pro or the student upstream), identifying the caller by the `x-authz-user-id` header, not `X-Tenant-ID`.
 
 ### Architecture
 
@@ -558,49 +545,48 @@ map $http_x_tenant_id $backend {
 server {
     listen 443 ssl;
     server_name api.cogniverse.com;
+    ssl_certificate     /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
 
     location / {
         proxy_pass https://$backend;
+        # SNI must match the Istio Gateway host
+        proxy_ssl_server_name on;
+        proxy_ssl_name $host;
         proxy_set_header X-Tenant-ID $http_x_tenant_id;
         proxy_set_header Host $host;
     }
 }
 ```
 
-**Example AWS ALB config (JSON):**
+**Example AWS ALB listener rule** (`aws elbv2 create-rule --cli-input-json`), with `cluster-us` as the listener's default action:
 ```json
 {
-  "Type": "forward",
-  "ForwardConfig": {
-    "TargetGroups": [
-      {
-        "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/cluster-us",
-        "Weight": 1
-      },
-      {
-        "TargetGroupArn": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/cluster-eu",
-        "Weight": 0
-      }
-    ],
-    "TargetGroupStickinessConfig": {
-      "Enabled": false
-    }
-  },
+  "ListenerArn": "<listener ARN>",
+  "Priority": 10,
   "Conditions": [
     {
       "Field": "http-header",
       "HttpHeaderConfig": {
         "HttpHeaderName": "X-Tenant-ID",
-        "Values": ["tenant_a", "acme_corp"]
+        "Values": ["tenant_b", "globex_inc"]
       }
+    }
+  ],
+  "Actions": [
+    {
+      "Type": "forward",
+      "TargetGroupArn": "<cluster-eu target group ARN>"
     }
   ]
 }
 ```
 
+A target group belongs to the load balancer's Region. Register a cluster in another Region as `ip` targets reached over VPC peering ([target groups](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html)).
+
 ### Istio VirtualService (Per-Cluster Routing)
 
-Within each cluster, Istio routes requests to appropriate services:
+Within each cluster, the gateway sends every request to the runtime. The `cogniverse-tls-cert` secret must be in the ingress gateway's namespace, `istio-system`:
 
 ```yaml
 # Apply this in each cluster
@@ -615,30 +601,11 @@ spec:
   gateways:
   - cogniverse-gateway
   http:
-  # Route /search to runtime service
-  - match:
-    - uri:
-        prefix: /search
-    route:
+  - route:
     - destination:
         host: cogniverse-runtime
         port:
           number: 8000
-      weight: 100
-
-  # Canary deployment example (10% traffic to new version)
-  - match:
-    - uri:
-        prefix: /api
-    route:
-    - destination:
-        host: cogniverse-runtime
-        subset: v1
-      weight: 90
-    - destination:
-        host: cogniverse-runtime
-        subset: v2-canary
-      weight: 10
 ---
 apiVersion: networking.istio.io/v1
 kind: Gateway
@@ -664,12 +631,14 @@ spec:
 
 ```bash
 # Test US cluster routing (tenant_a)
-curl -H "X-Tenant-ID: tenant_a" https://api.cogniverse.com/search?q=test
+curl -X POST -H "X-Tenant-ID: tenant_a" -H "Content-Type: application/json" \
+  -d '{"query": "test", "tenant_id": "tenant_a"}' https://api.cogniverse.com/search/
 
 # Test EU cluster routing (tenant_b)
-curl -H "X-Tenant-ID: tenant_b" https://api.cogniverse.com/search?q=test
+curl -X POST -H "X-Tenant-ID: tenant_b" -H "Content-Type: application/json" \
+  -d '{"query": "test", "tenant_id": "tenant_b"}' https://api.cogniverse.com/search/
 
-# Verify in Kiali - should see traffic routing correctly
+# Each cluster's Kiali graph should show only its own tenants' requests
 ```
 
 ---
@@ -678,7 +647,7 @@ curl -H "X-Tenant-ID: tenant_b" https://api.cogniverse.com/search?q=test
 
 ### Canary Deployment (Gradual Rollout)
 
-Deploy new version alongside old, send small percentage of traffic:
+The chart runs one runtime `Deployment` without a `version` label. Add `version: v1` to its pods and run the new version as a second `Deployment` behind the same Service with `version: v2`, then send it a small percentage of traffic:
 
 ```yaml
 apiVersion: networking.istio.io/v1
@@ -782,12 +751,11 @@ spec:
 
 ## Production Profile
 
-Upgrade to production profile when you need:
+Istio has no `production` profile; this section extends `default`. Use it when you need:
 
 - ✅ High availability (multi-replica control plane)
 - ✅ Dedicated egress gateway
-- ✅ Integrated Prometheus + Grafana
-- ✅ Resource guarantees (QoS)
+- ✅ Larger resource requests
 
 ### Production Profile Installation
 
@@ -796,7 +764,7 @@ Upgrade to production profile when you need:
 istioctl install --set profile=default -y
 
 # Or use custom configuration
-cat <<EOF | istioctl install -f -
+cat <<EOF | istioctl install -y -f -
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 metadata:
@@ -858,10 +826,10 @@ EOF
 
 ```bash
 # Install Prometheus
-kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.24/samples/addons/prometheus.yaml
+kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/prometheus.yaml
 
 # Install Grafana with Istio dashboards
-kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.24/samples/addons/grafana.yaml
+kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.32/samples/addons/grafana.yaml
 
 # Access Grafana
 istioctl dashboard grafana
@@ -870,7 +838,7 @@ istioctl dashboard grafana
 # - Istio Mesh Dashboard (overall mesh health)
 # - Istio Service Dashboard (per-service metrics)
 # - Istio Workload Dashboard (per-pod metrics)
-# - Istio Performance Dashboard (latency, throughput)
+# - Istio Performance Dashboard (Istio's own resource usage)
 ```
 
 ---
@@ -929,8 +897,8 @@ kubectl top pods -n istio-system
 kubectl top pods -n default --containers | grep istio-proxy
 
 # Reduce sidecar resources if needed
-kubectl annotate deployment cogniverse-runtime sidecar.istio.io/proxyCPU="50m"
-kubectl annotate deployment cogniverse-runtime sidecar.istio.io/proxyMemory="128Mi"
+# (the annotations are read from the pod template)
+kubectl patch deployment cogniverse-runtime -p '{"spec":{"template":{"metadata":{"annotations":{"sidecar.istio.io/proxyCPU":"50m","sidecar.istio.io/proxyMemory":"128Mi"}}}}}'
 ```
 
 ### Gateway Not Accessible
@@ -962,9 +930,7 @@ kubectl port-forward -n istio-system svc/istio-ingressgateway 8080:80
 
 - ✅ Kiali for visualization
 
-- ✅ ~700MB resource usage
-
-- ✅ Single replica for all components
+- ✅ One replica of each component until load scales it
 
 **Production Profile** (enterprise scale):
 
@@ -974,15 +940,13 @@ kubectl port-forward -n istio-system svc/istio-ingressgateway 8080:80
 
 - ✅ Egress gateway
 
-- ✅ Prometheus + Grafana
-
-- ✅ ~4GB resource usage
+- ✅ Prometheus + Grafana, installed separately
 
 **Key Takeaways:**
 
 1. **Phoenix replaces Jaeger** - single telemetry stack
 
-2. **DNS-based multi-cluster** - zero code changes needed
+2. **Multi-cluster routing by tenant** - decided at the load balancer, no code changes
 
 3. **Automatic mTLS** - secure by default
 

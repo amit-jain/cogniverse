@@ -16,8 +16,8 @@ inference:
       - "--max-model-len"
       - "16384"
       # 0.43 = 41.3 GiB of the 96 GiB pool: the 4-bit weights and draft model,
-      # their unpacked copy, one 8192-token step's workspace, and 9.9 GiB of
-      # cache, about 63,000 tokens.
+      # their unpacked copy, one 8192-token step's workspace, and 8.8 GiB of
+      # cache: 25,089 tokens, one and a half full 16384-token requests.
       - "--gpu-memory-utilization"
       - "0.43"
       - "--max-num-seqs"
@@ -37,7 +37,7 @@ inference:
       - "ROCM_RDNA_ATTN"
       - "--block-size"
       - "16"
-    # Not measured with this copy; kept above the 13.3 GiB peak without it.
+    # 18.1 GiB container memory peak with the copy, file cache included.
     resources:
       limits:
         cpu: "4"

@@ -487,16 +487,18 @@ class BackendVectorStore(VectorStoreBase):
         vector: Optional[List[float]] = None,
         payload: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Update via backend"""
+        """Update via backend; raises when the backend did not store it."""
         if not vector and not payload:
             return
 
         try:
             doc = self._build_update_document(vector_id, vector, payload)
             with leased_backend(self._resolve_backend) as backend:
-                backend.update_document(
+                stored = backend.update_document(
                     vector_id, doc, schema_name=(self.profile or self.collection_name)
                 )
+            if not stored:
+                raise RuntimeError(f"the backend did not store memory {vector_id}")
             logger.debug(f"Updated memory {vector_id}")
         except Exception as e:
             logger.error(f"Failed to update {vector_id}: {e}")

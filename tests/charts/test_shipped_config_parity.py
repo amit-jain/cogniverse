@@ -145,7 +145,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
 @pytest.mark.parametrize(
     ("values", "set_args", "expected"),
     [
-        ((), (), _BASE_SOURCES),
+        ((), (), {**_SELECTED_IMAGE, **_BASE_SOURCES}),
         (
             ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
             (),
@@ -178,7 +178,12 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "config.defaultProfiles.audio=audio_clap_embeddinggemma2",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {**_SELECTED_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},
+            {
+                **_SELECTED_VIDEO,
+                **_SELECTED_IMAGE,
+                **_CLAP_AUDIO,
+                **_BASE_SOURCES,
+            },
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],

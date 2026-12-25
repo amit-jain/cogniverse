@@ -283,6 +283,7 @@ from pathlib import Path
 
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import create_default_config_manager
+from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_vespa.search_backend import VespaSearchBackend
 
 # create_default_config_manager() reads BACKEND_URL/BACKEND_PORT env vars
@@ -299,6 +300,7 @@ backend = VespaSearchBackend(
     },
     config_manager=config_manager,
     schema_loader=schema_loader,
+    is_schema_deployed=DeployedSchemaNames(config_manager),
 )
 
 results = backend.search({

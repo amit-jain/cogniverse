@@ -7,7 +7,7 @@ import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import unquote, urlparse
 
 import pytest
 from fastapi import FastAPI
@@ -16,7 +16,6 @@ from requests.exceptions import HTTPError
 
 import cogniverse_vespa  # noqa: F401 — registers the vespa backend
 from cogniverse_core.common.agent_models import AgentEndpoint
-from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -26,7 +25,6 @@ from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, document_search_target
 from cogniverse_runtime.routers import agents
 from cogniverse_sdk.interfaces.config_store import ConfigScope
-from cogniverse_vespa._yql import yql_quote
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.runtime.integration.test_schema_event_loop import assert_responsive
 from tests.utils.http_fault_proxy import HTTPFaultProxy
@@ -34,7 +32,7 @@ from tests.utils.http_fault_proxy import HTTPFaultProxy
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
 SCHEMA = "config_metadata"
-"""The store schema ``VespaConfigStore`` visits; asserted against the store."""
+"""The store schema ``VespaConfigStore`` reads; asserted against the store."""
 
 QUERY = "find PDF documents about washing dishes"
 
@@ -53,27 +51,16 @@ SESSION_ID = "loopstall-config-read"
 the error envelope's request id is the one this test sent."""
 
 
-def backend_scope_visit(method: str, path: str, _body: bytes) -> bool:
-    """THE read ``get_backend`` makes: the system tenant's backend-scope visit.
+def system_config_read(method: str, path: str, _body: bytes) -> bool:
+    """THE read ``get_backend`` makes: the system config's version counter.
 
-    ``ConfigUtils.get('backend_type')`` resolves the backend scope for the
-    ``system`` tenant the metadata backend is registered under, which
-    ``VespaConfigStore`` serves with one ``document/v1`` visit whose
-    ``selection`` names that tenant, that scope, the ``backend`` service
-    and the ``backend_config`` key. No other read in a dispatch carries it.
+    Resolving the metadata backend takes its endpoint from the system config,
+    whose latest version ``VespaConfigStore`` finds through that counter.
     """
-    parsed = urlparse(path)
-    if method != "GET":
-        return False
-    if parsed.path != f"/document/v1/{SCHEMA}/{SCHEMA}/docid/":
-        return False
-    expected = (
-        f"{SCHEMA}.tenant_id == {yql_quote(canonical_tenant_id('system'))} and "
-        f"{SCHEMA}.scope == {yql_quote(ConfigScope.BACKEND.value)} and "
-        f"{SCHEMA}.service == {yql_quote('backend')} and "
-        f"{SCHEMA}.config_key == {yql_quote('backend_config')}"
+    config_id = f"_system:{ConfigScope.SYSTEM.value}:system:system_config"
+    return method == "GET" and unquote(urlparse(path).path) == (
+        f"/document/v1/config_version_counter/{SCHEMA}/docid/{config_id}"
     )
-    return parse_qs(parsed.query).get("selection") == [expected]
 
 
 @pytest.fixture
@@ -94,7 +81,10 @@ def dispatch_env(shared_vespa, monkeypatch):
             backend_url="http://127.0.0.1", backend_port=proxy.port
         )
         assert store.schema_name == SCHEMA
-        cm = ConfigManager(store=store)
+        # The system config is never held, so every resolve reads the store.
+        cm = ConfigManager(
+            store=store, system_config_refresh_s=0, system_config_max_staleness_s=0
+        )
         cm.set_system_config(
             SystemConfig(backend_url="http://127.0.0.1", backend_port=proxy.port)
         )
@@ -142,7 +132,7 @@ async def test_document_dispatch_answers_peers_while_the_backend_config_read_is_
     "this tenant has no documents".
     """
     env = dispatch_env
-    env.proxy.arm(backend_scope_visit, failure=failure)
+    env.proxy.arm(system_config_read, failure=failure)
     async with AsyncClient(
         transport=ASGITransport(app=env.app), base_url="http://test"
     ) as client:

@@ -1352,10 +1352,11 @@ def test_ingestion_configure_does_not_start_unrequested_services(monkeypatch):
         def addinivalue_line(self, group, value):
             configured.append((group, value))
 
-    config = Config()
-    configure_inference_plugin(config)
+    configure_inference_plugin(Config())
 
-    assert config.stash[_STARTED_URLS_KEY] == started
+    assert len(Config.stash) == 1
+    assert Config.stash[_STARTED_URLS_KEY] == started
+    assert os.environ["INFERENCE_SERVICE_URLS"] == started
     assert configured == [
         (
             "markers",

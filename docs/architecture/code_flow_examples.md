@@ -31,7 +31,7 @@ schema_manager = VespaSchemaManager(
 # tenant_id, base_schema_name) is the primary path for deploying a tenant-scoped
 # schema; it loads the JSON base definition and transforms it per tenant.
 # VespaSchemaManager.get_tenant_schema_name() resolves the tenant schema name.
-schema_name = "video_colpali_smol500_mv_frame_customer_a"
+schema_name = "video_colpali_smol500_mv_frame_customer_a_customer_a"
 
 # 2. Deploy to Vespa
 from vespa.package import ApplicationPackage, Field, Schema
@@ -43,7 +43,7 @@ vespa_app = Vespa(url="http://localhost:8080")  # Example initialization
 app_package = ApplicationPackage(name=schema_name)
 app_package.schema.add_fields(
     Field("embedding", "tensor<bfloat16>(patch{}, v[320])"),
-    Field("binary_embedding", "tensor<int8>(patch{}, v[40])"),
+    Field("embedding_binary", "tensor<int8>(patch{}, v[40])"),
     Field("text", "string", indexing=["index", "summary"])
 )
 
@@ -212,29 +212,34 @@ rewritten = await self._rewrite_query_with_history(
 # rewritten = "show me longer cat videos"
 
 # 5. Search executes with rewritten query
-results = search_agent._process_impl(
+output = await search_agent.process(
     SearchInput(query="show me longer cat videos", tenant_id=tenant_id)
 )
 
-# 6. Response includes both gateway routing and search results
+# 6. The reply is the search reply under the gateway's name, with the
+# gateway's triage and the raw search payload
 # {
 #   "status": "success",
 #   "agent": "gateway_agent",
-#   "message": "Routed 'show me longer ones' to search_agent (simple)",
+#   "message": "Found 5 results for 'show me longer ones'",
+#   "results_count": 5,
+#   "results": [...],
+#   "original_query": "show me longer ones",
+#   "rewritten_query": "show me longer cat videos",
 #   "gateway": {
 #     "complexity": "simple",
 #     "modality": "video",
 #     "generation_type": "raw_results",
 #     "routed_to": "search_agent",
-#     "confidence": 0.83
+#     "confidence": 0.83,
+#     ...
 #   },
 #   "downstream_result": {
 #     "status": "success",
 #     "agent": "search_agent",
-#     "original_query": "show me longer ones",
-#     "rewritten_query": "show me longer cat videos",
 #     "results_count": 5,
-#     "results": [...]
+#     "results": [...],
+#     ...
 #   }
 # }
 ```
@@ -256,10 +261,10 @@ sequenceDiagram
     D->>DDA: execute(search_agent, query, history)
     DDA->>DDA: _rewrite_query_with_history("show me longer ones", history)
     Note over DDA: "show me longer cat videos"
-    DDA->>S: _process_impl(SearchInput(query="show me longer cat videos"))
+    DDA->>S: process(SearchInput(query="show me longer cat videos"))
     S-->>DDA: 5 results
     DDA-->>D: downstream_result
-    D-->>REST: gateway metadata + downstream_result
+    D-->>REST: search reply + gateway triage + downstream_result
     REST-->>U: JSON response
 ```
 
@@ -291,10 +296,10 @@ uv run python -m cogniverse_runtime.optimization_cli \
 
 ```python
 # optimization_cli._compute_gateway_thresholds() computes
-# optimal GLiNER confidence thresholds from Phoenix spans
+# optimal confidence thresholds from Phoenix gateway spans
 from cogniverse_runtime.optimization_cli import _compute_gateway_thresholds
 
-# spans_df: DataFrame from Phoenix with GLiNER routing spans
+# spans_df: DataFrame of gateway spans from Phoenix
 result = _compute_gateway_thresholds(spans_df)
 # Returns: {
 #   "status": "ready",
@@ -313,9 +318,9 @@ thresholds = result["thresholds"]
 ### DSPy Module Optimization (SIMBA/Profile modes)
 
 ```python
-# The "simba" and "profile" optimization_cli modes each build a DSPy
-# trainset from Phoenix spans (query_enhancement / profile_selection),
-# then compile it with a BootstrapFewShot teleprompter scaled by
+# The "simba" optimization_cli mode builds its trainset from
+# query_enhancement spans, the "profile" mode from saved profile labels and
+# approved synthetic examples; each compiles it with a BootstrapFewShot teleprompter scaled by
 # trainset size (optimization_cli._create_teleprompter):
 #   < 50 examples  → BootstrapFewShot(max_bootstrapped_demos=4, max_labeled_demos=8, max_rounds=1)
 #   >= 50 examples → BootstrapFewShot(max_bootstrapped_demos=8, max_labeled_demos=16, max_rounds=2)
@@ -374,6 +379,7 @@ agent = SearchAgent(
 
 # Initialize memory manager separately (memory is typically initialized via MemoryAwareMixin)
 memory_manager = Mem0MemoryManager(tenant_id=tenant_id)
+# memory_manager.initialize(...) runs before any read or write
 
 # 2. Retrieve user context
 user_memories = memory_manager.search_memory(
@@ -385,7 +391,7 @@ user_memories = memory_manager.search_memory(
 
 # 3. Use context to enhance query (application-level logic)
 # Query enhancement is done by the application based on retrieved memories
-context_items = [m.get("content", "") for m in user_memories]
+context_items = [m.get("memory", "") for m in user_memories]
 augmented_query = f"machine learning tutorial {' '.join(context_items)}"
 # Result: "machine learning tutorial python sklearn beginner"
 

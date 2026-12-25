@@ -194,9 +194,10 @@ def _container_env(workload: dict, template: str | None = None) -> dict[str, str
         ("LOG_DIR", "/logs"),
         ("TEMP_DIR", "/tmp/cogniverse-cleanup"),
         ("TMPDIR", "/tmp/cogniverse-cleanup"),
+        ("DELETED_TENANT_RETENTION_DAYS", "7"),
     ],
 )
-def test_cleanup_environment_names_owned_directories(name: str, value: str):
+def test_cleanup_environment(name: str, value: str):
     cron = _find_cron_workflow(_render(), "-daily-cleanup")
     assert _container_env(cron).get(name) == value
 

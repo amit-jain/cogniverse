@@ -63,16 +63,17 @@ class TenantAwareAgentMixin(ConfigManagerAware):
         Args:
             tenant_id: Tenant identifier (REQUIRED - no default)
             config: Optional system configuration
-            config_manager: Optional ConfigManager instance (if provided, will be used instead of creating new one)
+            config_manager: ConfigManager the agent reads its configuration through
             **kwargs: Passed to other base classes in MRO chain
 
         Raises:
             ValueError: If tenant_id is empty, None, or invalid format
+            AgentConfigurationError: If config_manager is None
 
         Examples:
             # Valid tenant IDs
-            TenantAwareAgentMixin.__init__(self, "customer_a")
-            TenantAwareAgentMixin.__init__(self, "acme:production")
+            TenantAwareAgentMixin.__init__(self, "customer_a", config_manager=manager)
+            TenantAwareAgentMixin.__init__(self, "acme:production", config_manager=manager)
 
             # Invalid - will raise ValueError
             TenantAwareAgentMixin.__init__(self, "")      # Empty

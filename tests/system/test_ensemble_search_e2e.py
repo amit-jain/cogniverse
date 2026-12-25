@@ -1,19 +1,9 @@
 """
-END-TO-END SYSTEM TEST for Ensemble Search with RRF Fusion.
+Ensemble search over three profiles, against Vespa and the served embedder.
 
-This test validates the ensemble search RRF-fusion plumbing end to end:
-1. Deploy 2-3 different Vespa schemas (different embedding dimensions)
-2. Ingest real test video data with real embeddings into each profile
-3. Stub the query encoders — encoder/retrieval quality is out of scope here;
-   the parallel-search + RRF-fusion plumbing is what's under test
-4. Execute parallel searches against real Vespa
-5. Validate RRF fusion combines per-profile results
-6. Measure end-to-end latency (<700ms target)
-7. Test error scenarios with real failures
-8. Validate RRF fusion ranking and result overlap (via scripted per-profile
-   results), not retrieval relevance
-
-This is a SYSTEM TEST, not an integration test.
+The profiles are three names for one deployed schema holding two ingested
+videos. The real-data tests embed the query, search every profile and fuse;
+the fusion-order and failed-profile tests script what each profile returns.
 """
 
 import logging
@@ -25,6 +15,11 @@ import pytest
 from cogniverse_agents.search_agent import SearchInput
 
 logger = logging.getLogger(__name__)
+
+# The two ingested videos: a discus throw inside its cage, and a man laying
+# and lighting a wood fire.
+DISCUS = "v_-6dz6tBH77I"
+CAMPFIRE = "v_-D1gdv_gQyw"
 
 # Ingestion embeds through the profile's inference_services.embedding
 # service; EmbeddingGemma 2, which these profiles pin, is served only there, so
@@ -68,22 +63,6 @@ def ensemble_system_setup():
 
         logger.info(f"✅ Vespa ready at http://localhost:{ensemble_http_port}")
 
-        # Ingest test data into the default schema
-        logger.info("📥 Ingesting test data into profiles...")
-
-        # Use the manager's ingest method to add test documents
-        # For ensemble testing, we simulate different profiles by using the same schema
-        # but treating it as if it were different embedding models
-        test_docs = _create_test_documents()
-
-        for doc in test_docs:
-            try:
-                manager.ingest_document(doc)
-            except Exception as e:
-                logger.warning(f"Failed to ingest document {doc.get('id')}: {e}")
-
-        logger.info(f"✅ Ingested {len(test_docs)} test documents")
-
         # The ensemble runs over the profiles the test tenant's config serves;
         # every leg's backend search reaches the one deployed schema.
         schema_name = manager.default_test_schema
@@ -101,10 +80,6 @@ def ensemble_system_setup():
             "config_manager": manager.config_manager,
         }
 
-    except Exception as e:
-        logger.error(f"❌ Failed to setup ensemble E2E test: {e}")
-        pytest.skip(f"Failed to setup: {e}")
-
     finally:
         logger.info("🧹 Tearing down ensemble E2E test...")
         manager.cleanup()
@@ -119,25 +94,6 @@ def ensemble_system_setup():
             logger.info("✅ Cleared singleton state")
         except Exception as e:
             logger.warning(f"⚠️  Error clearing state: {e}")
-
-
-def _create_test_documents():
-    """Create test documents for ensemble search testing"""
-    import numpy as np
-
-    # Create documents with random embeddings
-    # In real scenario, these would be actual video embeddings
-    docs = []
-    for i in range(10):
-        doc = {
-            "id": f"test_video_{i}",
-            "title": f"Test Video {i}",
-            "description": f"Test description for video {i}",
-            "embeddings": np.random.rand(768).tolist(),  # Fake embeddings
-        }
-        docs.append(doc)
-
-    return docs
 
 
 @pytest.fixture
@@ -177,202 +133,91 @@ class TestEnsembleSearchEndToEnd:
     """COMPREHENSIVE end-to-end system tests for ensemble search"""
 
     @pytest.mark.asyncio
-    async def test_e2e_ensemble_search_with_real_data(self, ensemble_search_agent):
-        """
-        E2E TEST: Complete ensemble search with real Vespa, real data, real queries
-
-        This is the gold standard test that validates everything works end-to-end.
-        """
+    @pytest.mark.parametrize(
+        ("query", "first", "second"),
+        [
+            ("a man throwing a discus on a field", DISCUS, CAMPFIRE),
+            ("a man building a fire with sticks and logs", CAMPFIRE, DISCUS),
+        ],
+        ids=["discus", "campfire"],
+    )
+    async def test_e2e_ensemble_search_with_real_data(
+        self, ensemble_search_agent, query, first, second
+    ):
+        """Three profiles embed the query, search the ingested videos and fuse:
+        the video the query describes comes first, from every profile."""
         agent, profiles = ensemble_search_agent
+        names = list(profiles)
 
-        logger.info("🔍 Executing E2E ensemble search test...")
-
-        # Execute ensemble search with real profile names
-        # Note: We mock encoders and profile-specific search to simulate different models
-        from unittest.mock import Mock, patch
-
-        import numpy as np
-
-        # Get actual schema name for Vespa queries
-        schema_name = list(profiles.values())[0]["schema"]
-        original_search = agent._get_backend().search
-
-        def mock_search_with_profile_mapping(query_dict):
-            """Map friendly profile names to schema and simulate different results"""
-            profile = query_dict.get("profile")
-
-            # Map friendly name to actual schema
-            query_dict_copy = query_dict.copy()
-            query_dict_copy["profile"] = schema_name
-
-            # Call real Vespa search with actual schema name
-            try:
-                results = original_search(query_dict_copy)
-                # Simulate different results per profile by filtering/modifying
-                # In real scenarios, different embedding models would naturally return different docs
-                return results
-            except Exception as e:
-                logger.warning(f"Search failed for profile {profile}: {e}")
-                return []
-
-        def mock_create_encoder(profile_name, model_name, config=None):
-            """Mock encoder but with realistic behavior"""
-            encoder = Mock()
-            encoder.encode = Mock(return_value=np.random.rand(768))
-            return encoder
-
-        agent._get_backend().search = mock_search_with_profile_mapping
-
-        try:
-            with patch(
-                "cogniverse_core.query.encoders.QueryEncoderFactory.create_encoder",
-                side_effect=mock_create_encoder,
-            ):
-                start_time = time.time()
-
-                result = await agent._process_impl(
-                    SearchInput(
-                        query="machine learning tutorial videos",
-                        tenant_id="test_tenant",
-                        profiles=list(profiles.keys()),
-                        top_k=5,
-                        rrf_k=60,
-                    )
-                )
-
-                elapsed_ms = (time.time() - start_time) * 1000
-        finally:
-            agent._get_backend().search = original_search
-
-        # VALIDATE: Ensemble mode (result is a SearchOutput pydantic model)
-        assert result.search_mode == "ensemble", "Should use ensemble mode"
-        assert set(result.profiles) == set(profiles.keys()), "Should query all profiles"
-
-        # VALIDATE: Results structure
-        assert isinstance(result.results, list)
-        assert result.total_results is not None
-
-        # VALIDATE: RRF metadata on results (if any returned)
-        if result.results:
-            first_result = result.results[0]
-            # The fusion fields are ranking, so they sit beside ``score`` in the
-            # public shape rather than in the payload.
-            assert "rrf_score" in first_result, f"Should have RRF score: {first_result}"
-            assert "profile_ranks" in first_result, (
-                f"Should have profile ranks: {first_result}"
+        result = await agent._process_impl(
+            SearchInput(
+                query=query,
+                tenant_id="test_tenant",
+                profiles=names,
+                top_k=5,
+                rrf_k=60,
             )
-            assert "num_profiles" in first_result, (
-                f"Should have profile count: {first_result}"
-            )
-            assert "rrf_score" not in first_result.get("metadata", {}), (
-                f"rrf_score must not be duplicated into metadata: {first_result}"
-            )
-
-        # VALIDATE: Latency (relaxed for E2E with mocked encoders)
-        logger.info(
-            f"⏱️  E2E ensemble search latency: {elapsed_ms:.2f}ms for {len(profiles)} profiles"
         )
 
-        # With real data but mocked encoders, should be reasonably fast
-        # Real target is <700ms with real models
-        assert elapsed_ms < 10000, f"E2E ensemble took {elapsed_ms:.2f}ms (too slow)"
-
-        logger.info(
-            f"✅ E2E ensemble search completed: {result.total_results} results in {elapsed_ms:.2f}ms"
+        assert result.search_mode == "ensemble"
+        assert result.profiles == names
+        assert result.degraded_profiles == []
+        assert [
+            (
+                r["id"],
+                r["metadata"]["source_id"],
+                r["profile_ranks"],
+                r["num_profiles"],
+            )
+            for r in result.results
+        ] == [
+            (f"{first}_seg_0", first, {name: 0 for name in names}, 3),
+            (f"{second}_seg_0", second, {name: 1 for name in names}, 3),
+        ]
+        assert [r["rrf_score"] for r in result.results] == pytest.approx(
+            [3 / 60, 3 / 61], abs=1e-12
         )
+        # The profiles read one schema, so each scores a video the same.
+        for r in result.results:
+            assert r["profile_scores"] == {name: r["score"] for name in names}
+        assert [r for r in result.results if "rrf_score" in r["metadata"]] == []
+        assert result.total_results == 2
 
     @pytest.mark.asyncio
     async def test_e2e_ensemble_latency_requirement(self, ensemble_search_agent):
-        """
-        E2E TEST: Validate ensemble search meets <700ms latency target
-
-        This test measures true end-to-end latency including:
-        - Query encoding for multiple profiles
-        - Parallel HTTP requests to Vespa
-        - RRF fusion
-        - Result formatting
-        """
+        """Three searches, each embedding its query, average under a second
+        and each finds the video it describes."""
         agent, profiles = ensemble_search_agent
+        found, latencies = [], []
 
-        from unittest.mock import Mock, patch
+        for query in (
+            "an athlete spinning inside a throwing cage",
+            "lighting a campfire outdoors",
+            "a discus thrower at a track meet",
+        ):
+            started = time.monotonic()
+            result = await agent._process_impl(
+                SearchInput(
+                    query=query,
+                    tenant_id="test_tenant",
+                    profiles=list(profiles),
+                    top_k=10,
+                    rrf_k=60,
+                )
+            )
+            latencies.append((time.monotonic() - started) * 1000)
+            assert result.degraded_profiles == []
+            found.append([r["metadata"]["source_id"] for r in result.results])
 
-        import numpy as np
-
-        # Get actual schema name and mock profile mapping
-        schema_name = list(profiles.values())[0]["schema"]
-        original_search = agent._get_backend().search
-
-        def mock_search_with_profile_mapping(query_dict):
-            """Map friendly profile names to schema"""
-            query_dict_copy = query_dict.copy()
-            query_dict_copy["profile"] = schema_name
-            try:
-                return original_search(query_dict_copy)
-            except Exception:
-                return []
-
-        agent._get_backend().search = mock_search_with_profile_mapping
-
-        # Mock encoders with realistic timing
-        def mock_create_encoder(profile_name, model_name, config=None):
-            encoder = Mock()
-
-            def encode_with_timing(query):
-                """Simulate encoding latency (real models take 10-50ms)"""
-                time.sleep(0.01)  # 10ms encoding time
-                return np.random.rand(768)
-
-            encoder.encode = encode_with_timing
-            return encoder
-
-        try:
-            with patch(
-                "cogniverse_core.query.encoders.QueryEncoderFactory.create_encoder",
-                side_effect=mock_create_encoder,
-            ):
-                # Run multiple times to get average latency
-                latencies = []
-
-                for i in range(3):
-                    start_time = time.time()
-
-                    _result = await agent._process_impl(
-                        SearchInput(
-                            query=f"test query {i}",
-                            tenant_id="test_tenant",
-                            profiles=list(profiles.keys()),
-                            top_k=10,
-                            rrf_k=60,
-                        )
-                    )
-                    assert _result is not None  # Verify execution completed
-
-                    latency_ms = (time.time() - start_time) * 1000
-                    latencies.append(latency_ms)
-        finally:
-            agent._get_backend().search = original_search
-
-        avg_latency = sum(latencies) / len(latencies)
-        max_latency = max(latencies)
-
-        logger.info(
-            f"⏱️  Latency - Avg: {avg_latency:.2f}ms, Max: {max_latency:.2f}ms, Target: <700ms"
-        )
-
-        # VALIDATE: Average latency meets target (with mocked encoders)
-        # Real target with real models is <700ms
-        # With mocked encoders and real Vespa in E2E test, allow <1000ms (includes test overhead)
-        assert avg_latency < 1000, (
-            f"Average latency {avg_latency:.2f}ms exceeds 1000ms threshold"
-        )
-
-        logger.info(f"✅ Latency requirement validated: {avg_latency:.2f}ms < 1000ms")
+        assert found == [[DISCUS, CAMPFIRE], [CAMPFIRE, DISCUS], [DISCUS, CAMPFIRE]]
+        average = sum(latencies) / len(latencies)
+        assert average < 1000, f"average {average:.0f} ms over {latencies}"
 
     @pytest.mark.asyncio
     async def test_e2e_ensemble_result_quality(self, ensemble_search_agent):
         """
-        Validate RRF fusion ranks docs appearing in multiple profiles higher,
-        using scripted per-profile results (not retrieval relevance).
+        Fusion ranks a video found by more profiles higher, over scripted
+        per-profile results.
         """
         agent, profiles = ensemble_search_agent
 
@@ -436,40 +281,35 @@ class TestEnsembleSearchEndToEnd:
                     )
                 )
 
-            results = result.results
-
-            # VALIDATE: test_video_1 should rank high (appears in all 3 profiles)
-            video1_results = [r for r in results if r["id"] == "test_video_1"]
-            assert len(video1_results) == 1, "test_video_1 should appear once"
-
-            video1 = video1_results[0]
-            assert video1.get("num_profiles") == 3, (
-                f"test_video_1 should appear in 3 profiles, got "
-                f"{video1.get('num_profiles')}"
+            first, second, third = profiles
+            ranked = [
+                (r["id"], r["profile_ranks"], r["num_profiles"]) for r in result.results
+            ]
+            # Found by all three, then by two, then by one: in rank order.
+            assert ranked[:4] == [
+                ("test_video_1", {first: 1, second: 0, third: 1}, 3),
+                ("test_video_0", {first: 0, second: 2}, 2),
+                ("test_video_4", {third: 0}, 1),
+                ("test_video_3", {second: 1}, 1),
+            ]
+            # Two videos third in one profile each tie.
+            assert sorted(ranked[4:]) == [
+                ("test_video_2", {first: 2}, 1),
+                ("test_video_5", {third: 2}, 1),
+            ]
+            assert [r["rrf_score"] for r in result.results] == pytest.approx(
+                [
+                    1 / 61 + 1 / 60 + 1 / 61,
+                    1 / 60 + 1 / 62,
+                    1 / 60,
+                    1 / 61,
+                    1 / 62,
+                    1 / 62,
+                ],
+                abs=1e-12,
             )
-
-            # VALIDATE: test_video_0 appears in 2 profiles
-            video0_results = [r for r in results if r["id"] == "test_video_0"]
-            if video0_results:
-                assert video0_results[0].get("num_profiles") == 2
-
-            # VALIDATE: Videos in more profiles rank higher (generally)
-            # Get rank of video1 (3 profiles) vs video4 (1 profile)
-            video1_rank = next(
-                (i for i, r in enumerate(results) if r["id"] == "test_video_1"), None
-            )
-            video4_rank = next(
-                (i for i, r in enumerate(results) if r["id"] == "test_video_4"), None
-            )
-
-            if video1_rank is not None and video4_rank is not None:
-                logger.info(
-                    f"📊 Result quality: video1 (3 profiles) rank={video1_rank}, video4 (1 profile) rank={video4_rank}"
-                )
-
-            logger.info(
-                f"✅ Result quality validated: {len(results)} results with proper RRF ranking"
-            )
+            assert result.degraded_profiles == []
+            assert result.total_results == 6
 
         finally:
             agent._get_backend().search = original_search

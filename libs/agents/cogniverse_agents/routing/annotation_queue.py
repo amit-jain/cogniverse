@@ -22,7 +22,7 @@ per tenant.
 that removes its first requests, and the enqueue script refuses a marked
 tenant, so no enqueue lands after a tenant's delete began clearing its queue.
 The mark stays until :meth:`AnnotationQueue.clear_tenant_deleted`, which a
-create of the tenant calls.
+create of the tenant and the daily cleanup call.
 """
 
 from __future__ import annotations
