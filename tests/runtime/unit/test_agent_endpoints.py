@@ -198,6 +198,7 @@ def _make_gateway_output(
     gliner_threshold=0.3,
     router_decision=None,
     steps_decision=None,
+    form_decision=None,
 ):
     """Build the real GatewayOutput the gateway returns.
 
@@ -216,6 +217,7 @@ def _make_gateway_output(
         gliner_threshold=gliner_threshold,
         router_decision=router_decision,
         steps_decision=steps_decision,
+        form_decision=form_decision,
         reasoning="test reasoning",
     )
 
@@ -254,6 +256,7 @@ class TestGatewayOrchestrationHandoff:
             modality="video",
             router_decision="bound",
             steps_decision="one",
+            form_decision="neither",
         )
 
         # Registry: gateway_agent has ["gateway"],
@@ -317,6 +320,7 @@ class TestGatewayOrchestrationHandoff:
             "router_decision": "bound",
             "steps_decision": "one",
             "wants_decision": None,
+            "form_decision": "neither",
         }
         assert result["gateway"]["confidence"] == 0.9
         # Assert on the SHAPE the dispatcher must build, not on the literal
@@ -435,6 +439,7 @@ class TestGatewayOrchestrationHandoff:
             "router_decision": None,
             "steps_decision": None,
             "wants_decision": None,
+            "form_decision": None,
         }
         assert result["results_count"] == 3
         assert result["results"] == downstream_answer["results"]
@@ -508,6 +513,7 @@ class TestGatewayOrchestrationHandoff:
             "router_decision": "top2",
             "steps_decision": None,
             "wants_decision": None,
+            "form_decision": None,
         }
         assert result["gateway_context"]["modality"] == "both"
         # Strong shape assertion: the dispatcher must thread through every

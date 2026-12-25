@@ -926,6 +926,9 @@ ROUTER_ONLY_FIELDS = {
     "steps_several_probability",
     "wants_decision",
     "wants_answer_probability",
+    "form_decision",
+    "form_report_probability",
+    "form_summary_probability",
     "reasoning",
 }
 # Realistic searches worded with "report", "then", "next", "merge" or repeated "and".
@@ -949,6 +952,23 @@ WORDING_THAT_IS_STILL_ONE_SEARCH = [
 ]
 
 
+# What a request records when the router's port refuses the connection, and
+# when the router cannot load ROUTER_ADAPTER.
+ROUTER_DOWN = (
+    "router_unavailable",
+    "ConnectionError: HTTPConnectionPool(host='127.0.0.1', "
+    "port=29071): Max retries exceeded with url: /classify "
+    '(Caused by NewConnectionError("HTTPConnection('
+    "host='127.0.0.1', port=29071): Failed to establish a new "
+    'connection: [Errno 111] Connection refused"))',
+)
+ROUTER_ADAPTER_GONE = (
+    "router_adapter_unavailable",
+    "GliclassAdapterUnavailable: router adapter tenant-a-v3 "
+    "(s3://router-adapters/tenant-a/v3): FileNotFoundError: gone",
+)
+
+
 def _router_labels(*indexes):
     from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
 
@@ -967,10 +987,11 @@ def _routed_gateway(
     adapter=ROUTER_ADAPTER,
     steps_adapter=STEPS_ADAPTER,
     wants_adapter=WANTS_ADAPTER,
+    **deps,
 ):
     from cogniverse_agents.gateway_agent import RouterBinding
 
-    agent = _make_gateway()
+    agent = _make_gateway(**deps)
     agent._gliner_model = gliner
     agent.telemetry_manager = RecordingTelemetryManager()
     agent.set_router(
@@ -1001,6 +1022,19 @@ def _wants_question(adapter=WANTS_ADAPTER):
         "instruction": WANTS_INSTRUCTION,
         "labels": dict(WANTS_CRITERIA),
         "adapter": _adapter_named(adapter),
+    }
+
+
+def _form_question():
+    from cogniverse_core.common.router_vocabulary import (
+        FORM_CRITERIA,
+        FORM_INSTRUCTION,
+    )
+
+    return {
+        "instruction": FORM_INSTRUCTION,
+        "labels": dict(FORM_CRITERIA),
+        "adapter": None,
     }
 
 
@@ -1159,6 +1193,7 @@ class TestIndexRouter:
                 _source_question(_router_labels(*ALL_INDEXES)),
                 _steps_question(),
                 _wants_question(),
+                _form_question(),
             )
         ]
         assert (
@@ -1173,6 +1208,10 @@ class TestIndexRouter:
             out.steps_several_probability,
             out.wants_decision,
             out.wants_answer_probability,
+            out.generation_type,
+            out.form_decision,
+            out.form_report_probability,
+            out.form_summary_probability,
         ) == (
             "video",
             ["video"],
@@ -1184,6 +1223,10 @@ class TestIndexRouter:
             "one",
             0.0,
             "items",
+            0.0,
+            "raw_results",
+            "neither",
+            0.0,
             0.0,
         )
 
@@ -1241,6 +1284,302 @@ class TestIndexRouter:
             out = await _route(_routed_gateway(client, gliner), query)
 
         assert (out.wants_decision, out.wants_answer_probability) == ("items", 0.5)
+
+    async def test_the_form_question_is_asked_of_the_base_model_in_these_words(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "write a detailed report about videos on machine learning"
+        probs = {"video": 0.97, "image": 0.01, "audio": 0.01, "document": 0.01}
+        with (
+            recorded_gliclass_router({_prefixed(query): probs}) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            await _route(_routed_gateway(client, gliner), query)
+
+        assert [request["questions"][-1] for request in sent] == [
+            {
+                "instruction": "Does this ask for a written report or a summary "
+                "of what is found?",
+                "labels": {
+                    "report": "A report: asks to write a detailed report, a "
+                    "write-up or a full analysis",
+                    "summary": "A summary: asks to summarise, give an overview "
+                    "or list the key points",
+                    "neither": "Neither: asks a question, or describes items to find",
+                },
+                "adapter": None,
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        "form, decided, routed",
+        [
+            (
+                {"report": 0.5, "summary": 0.5},
+                ("detailed_report", "report", 0.5, 0.5, 0.5),
+                ("complex", "search_plan_agent"),
+            ),
+            (
+                {"report": 0.5, "summary": 0.2},
+                ("detailed_report", "report", 0.5, 0.2, 0.5),
+                ("complex", "search_plan_agent"),
+            ),
+            (
+                {"report": 0.49, "summary": 0.3},
+                ("raw_results", "neither", 0.49, 0.3, 0.97),
+                ("simple", "search_agent"),
+            ),
+            (
+                {"report": 0.3, "summary": 0.5},
+                ("summary", "summary", 0.3, 0.5, 0.5),
+                ("simple", "summarizer_agent"),
+            ),
+            (
+                {"summary": 0.49},
+                ("raw_results", "neither", 0.0, 0.49, 0.97),
+                ("simple", "search_agent"),
+            ),
+            (
+                {},
+                ("raw_results", "neither", 0.0, 0.0, 0.97),
+                ("simple", "search_agent"),
+            ),
+        ],
+        ids=[
+            "even-report-and-summary",
+            "report-at-the-floor",
+            "report-under-the-floor",
+            "summary-at-the-floor",
+            "summary-under-the-floor",
+            "neither",
+        ],
+    )
+    async def test_the_router_decides_the_form_of_the_reply(
+        self, form, decided, routed
+    ):
+        """A form is taken at 0.5, the report before the summary; the
+        confidence is the taken form's probability under the source's, and
+        the source's alone when neither is taken."""
+        import json
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "videos on machine learning"
+        probs = {"video": 0.97, "image": 0.01, "audio": 0.01, "document": 0.01}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, form={_prefixed(query): form}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            out = await _route(agent, query)
+
+        assert (
+            out.generation_type,
+            out.form_decision,
+            out.form_report_probability,
+            out.form_summary_probability,
+            out.confidence,
+        ) == decided
+        assert (out.complexity, out.routed_to) == routed
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (
+            span["generation_type"],
+            span["form_decision"],
+            span["form_report_probability"],
+            span["form_summary_probability"],
+        ) == decided[:4]
+
+    @pytest.mark.parametrize(
+        "label, form, decided",
+        [
+            ("summary_request", {}, ("raw_results", "neither", "search_agent")),
+            (
+                "detailed_report_request",
+                {"summary": 0.8},
+                ("summary", "summary", "summarizer_agent"),
+            ),
+        ],
+        ids=["gliner-summary-router-neither", "gliner-report-router-summary"],
+    )
+    async def test_an_answering_router_decides_the_form_over_gliners_labels(
+        self, label, form, decided
+    ):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "the gist of the cooking videos"
+        entities = [
+            {"text": "gist", "label": label, "score": 0.9, "start": 4, "end": 8}
+        ]
+        probs = {"video": 0.97, "image": 0.01, "audio": 0.01, "document": 0.01}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, form={_prefixed(query): form}
+            ) as (client, _),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner), query)
+
+        assert (out.generation_type, out.form_decision, out.routed_to) == decided
+
+    @pytest.mark.parametrize(
+        "router, decision, recorded",
+        [
+            ("down", "router_unavailable", [ROUTER_DOWN]),
+            ("adapter-gone", "adapter_unavailable", [ROUTER_ADAPTER_GONE]),
+            ("off", "router_off", []),
+            ("none", None, []),
+        ],
+        ids=["service-down", "adapter-unloadable", "router-off", "no-router"],
+    )
+    async def test_gliners_labels_decide_the_form_when_the_router_does_not(
+        self, router, decision, recorded
+    ):
+        from cogniverse_agents.gateway_agent import RouterBinding
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "cooking videos report"
+        entities = [
+            {
+                "text": "cooking videos",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 0,
+                "end": 14,
+            },
+            {
+                "text": "report",
+                "label": "detailed_report_request",
+                "score": 0.78,
+                "start": 15,
+                "end": 21,
+            },
+        ]
+        with (
+            recorded_gliclass_router(
+                {},
+                unavailable_adapters={ROUTER_ADAPTER[0]: "FileNotFoundError: gone"},
+                form={_prefixed(query): {"summary": 0.9}},
+            ) as (served, sent),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+            collecting_degradations() as collected,
+        ):
+            if router == "down":
+                agent = _routed_gateway(
+                    RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL),
+                    gliner,
+                )
+            elif router == "adapter-gone":
+                agent = _routed_gateway(served, gliner)
+            else:
+                agent = _make_gateway()
+                agent._gliner_model = gliner
+                agent.telemetry_manager = RecordingTelemetryManager()
+                if router == "off":
+                    agent.set_router(
+                        RouterBinding(
+                            None,
+                            _router_labels(*ALL_INDEXES),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    )
+            out = await _route(agent, query)
+
+        assert (
+            out.modality,
+            out.generation_type,
+            out.confidence,
+            out.complexity,
+            out.routed_to,
+            out.form_decision,
+            out.form_report_probability,
+            out.form_summary_probability,
+        ) == (
+            "video",
+            "detailed_report",
+            0.78,
+            "complex",
+            "search_plan_agent",
+            decision,
+            None,
+            None,
+        )
+        assert collected == [Degradation(*kind) for kind in recorded]
+        assert len(sent) == (1 if router == "adapter-gone" else 0)
+
+    async def test_form_decisions_asked_at_once_each_answer_their_own_query(self):
+        """The router holds every request until all have arrived, so the
+        four decisions are in flight together."""
+        import threading
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        asked = [
+            ("write a full report on the drills", {"report": 0.9, "summary": 0.05}),
+            ("sum up the drills", {"report": 0.1, "summary": 0.8}),
+            ("restore drill", {"report": 0.02, "summary": 0.03}),
+            ("a write-up of every drill", {"report": 0.6, "summary": 0.3}),
+        ]
+        probs = {"video": 0.01, "image": 0.01, "audio": 0.01, "document": 0.97}
+        barrier = threading.Barrier(len(asked), timeout=10.0)
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs for query, _ in asked},
+                form={_prefixed(query): form for query, form in asked},
+                on_request=barrier.wait,
+            ) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            outs = await asyncio.gather(*(_route(agent, query) for query, _ in asked))
+
+        assert (barrier.broken, len(sent)) == (False, len(asked))
+        assert [
+            (
+                out.query,
+                out.generation_type,
+                out.form_decision,
+                out.form_report_probability,
+                out.form_summary_probability,
+                out.confidence,
+            )
+            for out in outs
+        ] == [
+            (asked[0][0], "detailed_report", "report", 0.9, 0.05, 0.9),
+            (asked[1][0], "summary", "summary", 0.1, 0.8, 0.8),
+            (asked[2][0], "raw_results", "neither", 0.02, 0.03, 0.97),
+            (asked[3][0], "detailed_report", "report", 0.6, 0.3, 0.6),
+        ]
 
     async def test_a_query_the_router_judges_several_steps_is_searched_then_planned(
         self,
@@ -1554,7 +1893,7 @@ class TestIndexRouter:
 
     @pytest.mark.parametrize(
         "score, complexity, routed_to",
-        [(0.39, "complex", "search_plan_agent"), (0.4, "simple", "summarizer_agent")],
+        [(0.59, "complex", "search_plan_agent"), (0.6, "simple", "summarizer_agent")],
         ids=["unsure", "sure"],
     )
     async def test_a_summary_the_gateway_is_unsure_of_is_planned(
@@ -1567,30 +1906,27 @@ class TestIndexRouter:
         )
 
         query = "the gist of the restore drill"
-        entities = [
-            {
-                "text": "gist",
-                "label": "summary_request",
-                "score": score,
-                "start": 4,
-                "end": 8,
-            }
-        ]
         probs = {"video": 0.01, "image": 0.01, "audio": 0.01, "document": 0.97}
         with (
-            recorded_gliclass_router({_prefixed(query): probs}) as (client, _),
-            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, form={_prefixed(query): {"summary": score}}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
         ):
-            out = await _route(_routed_gateway(client, gliner), query)
+            out = await _route(
+                _routed_gateway(client, gliner, fast_path_confidence_threshold=0.6),
+                query,
+            )
 
         assert (
             out.modality,
             out.generation_type,
+            out.form_decision,
             out.confidence,
             out.complexity,
             out.routed_to,
             out.next_source,
-        ) == ("document", "summary", score, complexity, routed_to, None)
+        ) == ("document", "summary", "summary", score, complexity, routed_to, None)
 
     @pytest.mark.parametrize(
         "probs, expected",
@@ -1656,7 +1992,14 @@ class TestIndexRouter:
         assert [
             [list(question["labels"]) for question in request["questions"]]
             for request in sent
-        ] == [[["video", "audio", "document"], ["one", "several"], ["answer", "items"]]]
+        ] == [
+            [
+                ["video", "audio", "document"],
+                ["one", "several"],
+                ["answer", "items"],
+                ["report", "summary", "neither"],
+            ]
+        ]
         assert (out.modality, out.routed_to, out.router_decision) == (
             "video",
             "search_agent",
@@ -1679,7 +2022,9 @@ class TestIndexRouter:
             )
 
         assert sent == [
-            _router_request("a yellow t", _steps_question(), _wants_question())
+            _router_request(
+                "a yellow t", _steps_question(), _wants_question(), _form_question()
+            )
         ]
         assert (
             out.modality,
@@ -1769,6 +2114,14 @@ class TestIndexRouter:
             None,
             None,
         )
+        assert [
+            (
+                out.form_decision,
+                out.form_report_probability,
+                out.form_summary_probability,
+            )
+            for out in (routed, unrouted)
+        ] == [(decision, None, None), (None, None, None)]
         span = json.loads(
             _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
                 "output.value"
@@ -1789,29 +2142,17 @@ class TestIndexRouter:
             span["wants_answer_probability"],
             span["wants_adapter_id"],
         ) == (*steps, WANTS_ADAPTER[0])
+        assert (
+            span["form_decision"],
+            span["form_report_probability"],
+            span["form_summary_probability"],
+        ) == (decision, None, None)
 
     @pytest.mark.parametrize(
         "unavailable, recorded",
         [
-            (
-                None,
-                (
-                    "router_unavailable",
-                    "ConnectionError: HTTPConnectionPool(host='127.0.0.1', "
-                    "port=29071): Max retries exceeded with url: /classify "
-                    '(Caused by NewConnectionError("HTTPConnection('
-                    "host='127.0.0.1', port=29071): Failed to establish a new "
-                    'connection: [Errno 111] Connection refused"))',
-                ),
-            ),
-            (
-                {ROUTER_ADAPTER[0]: "FileNotFoundError: gone"},
-                (
-                    "router_adapter_unavailable",
-                    "GliclassAdapterUnavailable: router adapter tenant-a-v3 "
-                    "(s3://router-adapters/tenant-a/v3): FileNotFoundError: gone",
-                ),
-            ),
+            (None, ROUTER_DOWN),
+            ({ROUTER_ADAPTER[0]: "FileNotFoundError: gone"}, ROUTER_ADAPTER_GONE),
         ],
         ids=["service-down", "adapter-unloadable"],
     )
@@ -1920,7 +2261,10 @@ class TestIndexRouter:
 
         assert sent == [
             _router_request(
-                query, _steps_question(steps_adapter), _wants_question(wants_adapter)
+                query,
+                _steps_question(steps_adapter),
+                _wants_question(wants_adapter),
+                _form_question(),
             )
         ]
         assert (
@@ -1979,6 +2323,9 @@ class TestIndexRouter:
                 "wants_decision",
                 "wants_answer_probability",
                 "wants_adapter_id",
+                "form_decision",
+                "form_report_probability",
+                "form_summary_probability",
             )
         } == {
             "router_decision": "bound",
@@ -1990,6 +2337,9 @@ class TestIndexRouter:
             "wants_decision": "items",
             "wants_answer_probability": 0.0,
             "wants_adapter_id": WANTS_ADAPTER[0],
+            "form_decision": "neither",
+            "form_report_probability": 0.0,
+            "form_summary_probability": 0.0,
         }
 
     async def test_concurrent_queries_each_get_their_own_route(self):
@@ -2013,11 +2363,14 @@ class TestIndexRouter:
             _prefixed(query): 0.8 if i % 4 < 2 else 0.2
             for i, query in enumerate(queries)
         }
+        form = {
+            _prefixed(query): [{"report": 0.7}, {"summary": 0.6}, {}][i % 3]
+            for i, query in enumerate(queries)
+        }
         with (
-            recorded_gliclass_router(answers, several=several, wants=wants) as (
-                client,
-                sent,
-            ),
+            recorded_gliclass_router(
+                answers, several=several, wants=wants, form=form
+            ) as (client, sent),
             recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
         ):
             agent = _routed_gateway(client, gliner)
@@ -2026,16 +2379,35 @@ class TestIndexRouter:
         assert sorted(
             (request["queries"][0], [len(q["labels"]) for q in request["questions"]])
             for request in sent
-        ) == sorted((_prefixed(query), [4, 2, 2]) for query in queries)
+        ) == sorted((_prefixed(query), [4, 2, 2, 3]) for query in queries)
         assert [(out.query, out.modality) for out in outs] == list(
             zip(queries, winners)
         )
         assert [(out.steps_decision, out.complexity) for out in outs] == [
-            ("several", "complex") if i % 2 else ("one", "simple")
+            (
+                "several" if i % 2 else "one",
+                "complex" if i % 2 or i % 3 == 0 else "simple",
+            )
             for i in range(len(queries))
         ]
         assert [(out.wants_decision, out.wants_answer_probability) for out in outs] == [
             ("answer", 0.8) if i % 4 < 2 else ("items", 0.2)
+            for i in range(len(queries))
+        ]
+        assert [
+            (
+                out.generation_type,
+                out.form_decision,
+                out.form_report_probability,
+                out.form_summary_probability,
+            )
+            for out in outs
+        ] == [
+            [
+                ("detailed_report", "report", 0.7, 0.0),
+                ("summary", "summary", 0.0, 0.6),
+                ("raw_results", "neither", 0.0, 0.0),
+            ][i % 3]
             for i in range(len(queries))
         ]
 

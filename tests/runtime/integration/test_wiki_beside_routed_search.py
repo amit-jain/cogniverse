@@ -94,17 +94,7 @@ ANSWERS = {
     f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {"document": 0.04, "wiki": 0.96},
     f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"document": 0.93, "wiki": 0.07},
 }
-GLINER_ANSWERS = {
-    SUMMARY_QUERY: [
-        {
-            "text": "gist",
-            "label": "summary_request",
-            "score": 0.82,
-            "start": 12,
-            "end": 16,
-        }
-    ]
-}
+FORM = {f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82}}
 THRESHOLDS = {
     "bind": 0.9,
     "top2_floor": 0.3,
@@ -308,11 +298,9 @@ def _wait_for_documents(http_port: int, schema: str, count: int) -> None:
 @pytest.fixture(scope="module")
 def services():
     with (
-        recorded_gliclass_router(ANSWERS) as (router, _),
+        recorded_gliclass_router(ANSWERS, form=FORM) as (router, _),
         recorded_gliner_client(
-            [],
-            model_name=RoutingConfigUnified(tenant_id=ALPHA).gliner_model,
-            answers=GLINER_ANSWERS,
+            [], model_name=RoutingConfigUnified(tenant_id=ALPHA).gliner_model
         ) as gliner,
     ):
         yield {"router_url": router._url, "gliner_url": gliner._url}

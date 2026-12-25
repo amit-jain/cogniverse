@@ -842,6 +842,7 @@ JSON object in `output.value` on every `cogniverse.routing` span, via `record_sp
 | `output.value.router_decision` / `router_adapter_id` / `router_probabilities` | string / string / dict | The router's source decision |
 | `output.value.steps_decision` / `steps_adapter_id` / `steps_several_probability` | string / string / float | Whether the request needs several steps |
 | `output.value.wants_decision` / `wants_adapter_id` / `wants_answer_probability` | string / string / float | Whether it asks for a written answer |
+| `output.value.form_decision` / `form_report_probability` / `form_summary_probability` | string / float / float | Whether it asks for a report, a summary or neither |
 
 `RoutingEvaluator` and `AnnotationAgent` additionally read `processing_time` and `context`
 from the same `output.value` dict defensively (`.get(..., default)`) for forward

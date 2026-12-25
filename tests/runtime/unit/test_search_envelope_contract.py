@@ -312,6 +312,7 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             "router_decision": "bound",
             "steps_decision": "one",
             "wants_decision": None,
+            "form_decision": None,
         }
         assert final["results"] == [_HIT]
         assert final["modality"] == "video"

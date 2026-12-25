@@ -530,6 +530,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "steps_several_probability": None,
             "wants_decision": None,
             "wants_answer_probability": None,
+            "form_decision": None,
+            "form_report_probability": None,
+            "form_summary_probability": None,
             "next_source": None,
         }
 
@@ -615,6 +618,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "wants_decision": None,
                 "wants_adapter_id": None,
                 "wants_answer_probability": None,
+                "form_decision": None,
+                "form_report_probability": None,
+                "form_summary_probability": None,
             },
             "operation": OP_ROUTING,
             "modality": None,

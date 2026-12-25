@@ -4586,6 +4586,7 @@ class AgentDispatcher:
             "router_decision": result.router_decision,
             "steps_decision": result.steps_decision,
             "wants_decision": result.wants_decision,
+            "form_decision": result.form_decision,
         }
 
         # Output rails on the final user-facing response (front-door exit).
