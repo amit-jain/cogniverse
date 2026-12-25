@@ -3481,7 +3481,9 @@ sets take one `dspy.Predict(SufficientContextSignature)` call. A `False` gate de
 not mean the accumulated evidence is discarded: its rationale must cite
 concrete support already found and name only the facets still missing. The
 next retrieval round can therefore reformulate for the gaps without losing
-supported facts. From the second round on, a round in which every retrieval
+supported facts. A plan's query enhancement step does that rewriting, given the
+question followed by the gaps; a plan without one runs the query analysis
+module. From the second round on, a round in which every retrieval
 step (every step but entity extraction, query enhancement and profile
 selection) returned evidence ends the loop as `sufficient` without asking the
 gate, so `final_gate_output` and the response's `missing_aspects` are empty on

@@ -278,6 +278,13 @@ _PINNED_ACROSS_ROUNDS = frozenset(
     {"entity_extraction_agent", "profile_selection_agent"}
 )
 
+
+def _focused_query(query: str, missing_aspects: List[str]) -> str:
+    """``query`` followed by the gaps or constraints to steer toward."""
+    joined = "; ".join(str(a) for a in missing_aspects if a)
+    return f"{query} (focus on: {joined})" if joined else query
+
+
 # The modalities fused answers are grouped by, in the order hierarchical
 # fusion lists them.
 _FUSION_MODALITIES = ("video", "image", "audio", "document", "text")
@@ -2806,12 +2813,7 @@ class OrchestratorAgent(
         extractor that could not answer raises: the loop does not re-run a
         search on a reformulation that never happened.
         """
-        seeded_query = query
-        if missing_aspects:
-            joined = "; ".join(str(a) for a in missing_aspects if a)
-            if joined:
-                seeded_query = f"{query} (focus on: {joined})"
-
+        seeded_query = _focused_query(query, missing_aspects)
         analysis_module = self._get_query_analysis_module()
         prediction = await asyncio.to_thread(
             analysis_module,
@@ -3211,6 +3213,11 @@ class OrchestratorAgent(
             for step in plan.steps
             if _canonical_agent_name(step.agent_name) in _ANSWER_AGENTS_CONSUMING_SEARCH
         )
+        # The plan's own query enhancement step rewrites each round's query.
+        plan_rewrites_query = any(
+            _canonical_agent_name(step.agent_name) == "query_enhancement_agent"
+            for step in plan.steps
+        )
         round_results: Dict[str, Any] = {}
         final_gate: Optional[Awaitable[Dict[str, Any]]] = None
         # Read loop-tuning caps from SystemConfig (set at runtime
@@ -3268,6 +3275,8 @@ class OrchestratorAgent(
             # the query as asked.
             if iter_idx == 0 and not missing_aspects:
                 reformulated_query = query
+            elif plan_rewrites_query:
+                reformulated_query = _focused_query(query, missing_aspects)
             else:
                 reformulated_query, _ = await self._reformulate_query(
                     query, missing_aspects
