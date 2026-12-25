@@ -170,6 +170,49 @@ def test_re_encoding_a_720p_chunk_runs_ffmpeg_on_four_threads(tmp_path):
     assert report["ffmpeg_peak_mib"] < 160, report
 
 
+@pytest.mark.parametrize(
+    ("step", "limit_mib"),
+    [
+        (
+            "from cogniverse_runtime.ingestion.processors.chunk_description_processor import frame_jpeg\n"
+            "out = frame_jpeg(clip, 2.0)\n",
+            115,
+        ),
+        (
+            "from cogniverse_core.common.models.model_loaders import _extract_segment_b64\n"
+            "out = _extract_segment_b64(clip, 0.0, 17.0)\n",
+            220,
+        ),
+    ],
+    ids=["description_frame", "embedding_frames"],
+)
+def test_reading_a_720p_chunks_frames_runs_ffmpeg_on_four_threads(step, limit_mib):
+    """Sized from a 32-core host, ffmpeg peaks at 126 MiB reading one frame and
+    306 MiB writing the frames the embedder samples; on 4 threads at 103 and
+    185 MiB."""
+    import sys
+
+    script = (
+        "import resource, sys\n"
+        "from pathlib import Path\n"
+        "clip = Path(sys.argv[1])\n"
+        "before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
+        f"{step}"
+        "peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
+        "assert before < peak and out\n"
+        "print(peak // 1024)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(TRACKED_VIDEO.resolve())],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    peak = int(done.stdout.strip().splitlines()[-1])
+    assert peak < limit_mib, peak
+
+
 @pytest.mark.asyncio
 async def test_chunk_only_profile_processes_cleanly_end_to_end(tmp_path, monkeypatch):
     # No-op telemetry so the stage spans don't need BACKEND_URL wiring.

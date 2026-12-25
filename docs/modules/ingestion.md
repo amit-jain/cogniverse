@@ -1591,7 +1591,8 @@ ffmpeg -y -threads 4 -ss 0.0 -i video.mp4 -t 30.0 -map 0:v:0 -map 0:a? \
 ```
 
 Each chunk is re-encoded so it decodes on its own. Decoding and encoding run
-on 4 threads (`FFMPEG_THREADS`); left to ffmpeg, both size their thread pools
+on 4 threads (`FFMPEG_THREADS`), as do the frames sent for a chunk's
+description and embedding; left to ffmpeg, both size their thread pools
 from the node's cores rather than the container's CPU limit.
 
 **Output**:
