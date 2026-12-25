@@ -33,6 +33,7 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, AsyncIterator, Callable, Dict, Iterator, List, Optional
 
 import redis.asyncio as aioredis
@@ -47,6 +48,7 @@ from cogniverse_agents.routing.annotation_queue import (
 )
 from cogniverse_core.common.tenant_utils import (
     SYSTEM_TENANT_ID,
+    TENANT_DELETIONS_SERVICE,
     canonical_tenant_id,
     clear_tenant_deleted,
     complete_tenant_delete,
@@ -82,7 +84,10 @@ from cogniverse_runtime.http_errors import canonical_tenant_or_400, failure_resp
 from cogniverse_runtime.ingestion_worker import idempotency
 from cogniverse_runtime.task_events import TaskEventStore, TaskEventsUnavailable
 from cogniverse_sdk.interfaces.backend import Backend
-from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+from cogniverse_sdk.interfaces.config_store import (
+    ConfigScope,
+    ConfigStoreUnavailableError,
+)
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 
 logger = logging.getLogger(__name__)
@@ -123,6 +128,14 @@ TENANT_TIER_ACK_TIMEOUT_S = 15.0
 # How long a tenant create or delete waits for another create or delete of the
 # same tenant, on any process, to finish.
 TENANT_OPERATION_WAIT_S = 600.0
+_TENANT_OPERATION_LEASE_SERVICE = "tenant_operation_lease"
+
+# The least age at which a completed delete's marks may be forgotten. They
+# refuse what began before the delete: an ingestion job is cut off after two
+# hours by default, and every worker releases the tenant before the delete
+# drops anything.
+MIN_DELETED_TENANT_RETENTION = timedelta(days=1)
+_FORGET_CONCURRENCY = 4
 
 # Built once for processes that never inject one (standalone CLIs). The
 # registry refuses a cached backend to a requester carrying a different
@@ -326,7 +339,7 @@ def _tenant_operation_lease(store, tenant_id: str) -> SchemaDeployLease:
     return SchemaDeployLease(
         store,
         wait_seconds=TENANT_OPERATION_WAIT_S,
-        service="tenant_operation_lease",
+        service=_TENANT_OPERATION_LEASE_SERVICE,
         config_key=tenant_id,
         purpose=f"Tenant {tenant_id} create or delete",
         heartbeat=True,
@@ -1431,7 +1444,8 @@ async def delete_tenant(tenant_full_id: str) -> Dict:
     first step on every runtime process refuses its memory writes and schema
     deploys, every worker process releases what it holds for it and its
     running and queued tasks are cancelled before the schemas go. The marker
-    stays until the tenant is created again.
+    stays until the tenant is created again or ``forget_deleted_tenants``
+    removes it.
     Creates and deletes of one tenant run one at a time, and a delete removes
     the tenant it found when it arrived.
 
@@ -1483,9 +1497,10 @@ def _delete_tenant_state(
     registration under it finds the schema registered and deploys it again.
 
     The deletion marker, its pending record and the tenant's operation lease
-    are kept: the marker until the tenant is created again, the lease because
-    a create or delete of the tenant contends through it. Revoked harness keys
-    are immutable and stay revoked. Returns the rows found, as
+    are kept until the tenant is created again or
+    ``forget_deleted_tenants`` removes them: the marker refuses work that began
+    before the delete, and a create or delete of the tenant contends through
+    the lease. Revoked harness keys are immutable and stay revoked. Returns the rows found, as
     ``service:key``, and whether every one was deleted. Nothing raises: a row
     that cannot be read or deleted is logged at ERROR naming the tenant and
     the row.
@@ -1495,7 +1510,6 @@ def _delete_tenant_state(
         SchemaDeploymentIntents,
     )
     from cogniverse_core.registries.schema_registry import SCHEMA_REGISTRY_SERVICE
-    from cogniverse_sdk.interfaces.config_store import ConfigScope
 
     store = config_manager.store
     found: list[str] = []
@@ -2162,6 +2176,110 @@ async def _delete_tenant(
             "organization_deleted": organization_deleted,
             "workers_released": sorted(released),
         }
+
+
+async def forget_deleted_tenants(config_manager, *, older_than: timedelta) -> Dict:
+    """Remove what completed tenant deletes keep, once it is ``older_than``:
+    the deletion marks in the config store, the annotation queue and the
+    ingestion Redis, and the tenant's operation lease.
+
+    The marks refuse writes by work that began before the delete, which none
+    does by then. An age counts from the later of the marker and the last
+    create or delete of the tenant. Each tenant is held like a create or a
+    delete of it while its marks go, so neither runs against half of them.
+
+    Kept: a tenant that exists, and one whose delete is still pending, which
+    its retry or the next create finishes.
+
+    Returns:
+        ``forgotten``, how many tenants were; ``pending``, the ids whose
+        delete never completed; ``failed``, the error of each tenant whose
+        marks are not all removed, which the next call removes.
+
+    Raises:
+        ValueError: ``older_than`` is under ``MIN_DELETED_TENANT_RETENTION``.
+        ConfigStoreUnavailableError: The marks could not be listed.
+    """
+    if older_than < MIN_DELETED_TENANT_RETENTION:
+        raise ValueError(
+            f"Deleted tenants are kept for at least {MIN_DELETED_TENANT_RETENTION}, "
+            f"got {older_than}"
+        )
+    store = config_manager.store
+    cutoff = datetime.now(timezone.utc) - older_than
+    last_touched: Dict[str, datetime] = {}
+    for scope, service in (
+        (ConfigScope.SYSTEM, TENANT_DELETIONS_SERVICE),
+        (ConfigScope.SCHEMA, _TENANT_OPERATION_LEASE_SERVICE),
+    ):
+        for entry in await asyncio.to_thread(
+            store.list_all_configs, scope=scope, service=service
+        ):
+            tenant_id = entry.config_key
+            last_touched[tenant_id] = max(
+                entry.updated_at, last_touched.get(tenant_id, entry.updated_at)
+            )
+
+    async def kept(tenant_id: str) -> Optional[str]:
+        if await asyncio.to_thread(tenant_delete_pending, store, tenant_id):
+            return "pending"
+        if await get_tenant_internal(tenant_id) is not None:
+            return "exists"
+        return None
+
+    async def forget(tenant_id: str) -> str:
+        reason = await kept(tenant_id)
+        if reason is None:
+            async with _tenant_operation(store, tenant_id, "forgotten"):
+                # A create or delete that held it first may have changed it.
+                reason = await kept(tenant_id)
+                if reason is None and not await _marked_since(store, tenant_id, cutoff):
+                    await _free_deleted_tenant_id(store, tenant_id)
+                    await asyncio.to_thread(
+                        store.delete_config,
+                        SYSTEM_TENANT_ID,
+                        ConfigScope.SCHEMA,
+                        _TENANT_OPERATION_LEASE_SERVICE,
+                        tenant_id,
+                    )
+                    return "forgotten"
+        return reason or "recent"
+
+    slots = asyncio.Semaphore(_FORGET_CONCURRENCY)
+    outcomes: Dict[str, str] = {}
+    failed: Dict[str, str] = {}
+
+    async def run(tenant_id: str) -> None:
+        async with slots:
+            try:
+                outcomes[tenant_id] = await forget(tenant_id)
+            except Exception as exc:
+                logger.error(
+                    f"Cannot forget deleted tenant {tenant_id} "
+                    f"({type(exc).__name__}: {exc}); the next cleanup does"
+                )
+                failed[tenant_id] = f"{type(exc).__name__}: {exc}"
+
+    await asyncio.gather(
+        *(run(tid) for tid, touched in last_touched.items() if touched < cutoff)
+    )
+    return {
+        "forgotten": sum(outcome == "forgotten" for outcome in outcomes.values()),
+        "pending": sorted(tid for tid, out in outcomes.items() if out == "pending"),
+        "failed": dict(sorted(failed.items())),
+    }
+
+
+async def _marked_since(store, tenant_id: str, cutoff: datetime) -> bool:
+    """Whether ``tenant_id`` was marked deleted at or after ``cutoff``."""
+    marker = await asyncio.to_thread(
+        store.get_immutable_config,
+        SYSTEM_TENANT_ID,
+        ConfigScope.SYSTEM,
+        TENANT_DELETIONS_SERVICE,
+        tenant_id,
+    )
+    return marker is not None and marker.updated_at >= cutoff
 
 
 # ============================================================================

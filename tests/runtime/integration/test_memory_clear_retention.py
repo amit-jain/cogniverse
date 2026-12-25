@@ -571,6 +571,7 @@ def retention_run(memory_store, memory_app, monkeypatch, tmp_path):
             temp_retention_days=1,
             schemas_dir="configs/schemas",
             config_keep_versions=10,
+            deleted_tenant_retention_days=7,
         )
 
     return run

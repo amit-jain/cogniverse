@@ -29,6 +29,7 @@ def cleanup_args(tmp_path):
         temp_retention_days=1,
         schemas_dir="configs/schemas",
         config_keep_versions=10,
+        deleted_tenant_retention_days=7,
     )
 
 
@@ -122,6 +123,7 @@ def test_run_cleanup_rejects_root(
         "log_retention_days",
         "memory_retention_days",
         "temp_retention_days",
+        "deleted_tenant_retention_days",
     ],
 )
 def test_cleanup_parameters_have_no_defaults(parameter, cleanup_args):

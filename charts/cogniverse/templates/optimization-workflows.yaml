@@ -49,6 +49,8 @@ spec:
           value: /logs
         - name: TEMP_DIR
           value: /tmp/cogniverse-cleanup
+        - name: DELETED_TENANT_RETENTION_DAYS
+          value: "{{ .Values.argo.maintenance.cleanup.deletedTenantRetentionDays }}"
         - name: TMPDIR
           value: /tmp/cogniverse-cleanup
         - name: BACKEND_URL

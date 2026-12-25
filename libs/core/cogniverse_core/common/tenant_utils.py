@@ -88,7 +88,7 @@ def mark_tenant_deleted(store, tenant_id: str) -> None:
 
 def complete_tenant_delete(store, tenant_id: str) -> None:
     """Record that every step of the tenant's delete has completed; the
-    marker stays until the tenant is created again. A store failure raises."""
+    marker stays until :func:`clear_tenant_deleted`. A store failure raises."""
     store.delete_config(*_pending_coordinates(tenant_id))
 
 
