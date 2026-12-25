@@ -305,6 +305,7 @@ class TestMessagingDeployment:
         ] == [("messaging-gateway", True, 0)], statuses
         log = _kubectl("logs", pod["metadata"]["name"], "--tail=-1", timeout=30)
         assert log.count(POLLING_STARTED) == 1, log[-2000:]
+        assert re.findall(r"api\.telegram\.org/bot", log) == []
         # Two programs polling one bot token: Telegram answers each with 409.
         assert (
             re.findall(r"Conflict|terminated by other getUpdates|Traceback", log) == []

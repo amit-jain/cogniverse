@@ -107,6 +107,7 @@ def _expected_e2e_sandbox_overrides() -> dict[str, str]:
             "runtime.sandbox.gatewayEndpoint": _E2E_SANDBOX_GATEWAY_ENDPOINT,
             "runtime.sandbox.hostGatewayIP": _E2E_SANDBOX_HOST_GATEWAY_IP,
             "phoenix.uiUrl": "http://localhost:33006",
+            "messaging.enabled": "true",
         }
     )
     for service in (

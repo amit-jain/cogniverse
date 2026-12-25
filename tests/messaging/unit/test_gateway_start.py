@@ -209,7 +209,8 @@ async def test_run_polling_starts_updater_and_cleans_up_on_cancel():
 
     app.initialize.assert_awaited_once()
     app.start.assert_awaited_once()
-    app.updater.start_polling.assert_awaited_once()
+    # Messages sent while the gateway was down are answered when it starts.
+    app.updater.start_polling.assert_awaited_once_with(drop_pending_updates=False)
     # The finally block must run the full teardown even though the poll loop
     # was cancelled — otherwise the updater and HTTP client leak.
     app.updater.stop.assert_awaited_once()
@@ -496,7 +497,48 @@ async def test_webhook_shutdown_survives_delete_webhook_failure():
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
+    app.updater.start_webhook.assert_awaited_once_with(
+        listen=gw.webhook_listen,
+        port=gw.webhook_port,
+        url_path=gw.webhook_path,
+        webhook_url=gw.webhook_url,
+        drop_pending_updates=False,
+    )
     app.bot.delete_webhook.assert_awaited_once()
     app.stop.assert_awaited_once()
     app.shutdown.assert_awaited_once()
     close.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+def test_the_entrypoints_log_holds_its_own_lines_and_no_request_urls():
+    """Telegram's API address carries the bot token, and the HTTP client logs
+    each request's address at INFO. The entrypoint's logging prints the
+    gateway's own lines and keeps the client's request lines out."""
+    import re
+    import subprocess
+    import sys
+
+    script = (
+        "import logging\n"
+        "from cogniverse_messaging.gateway import configure_logging\n"
+        "configure_logging()\n"
+        "logging.getLogger('httpx').info('HTTP Request: POST "
+        "https://api.telegram.org/bot1234567890:AAH-secret/getUpdates')\n"
+        "logging.getLogger('cogniverse_messaging.gateway').info("
+        "'Starting Telegram bot in polling mode')\n"
+        "logging.getLogger('httpx').warning('connect failed')\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+    )
+    assert ran.returncode == 0, ran.stderr
+    lines = [
+        re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - ", "", line)
+        for line in ran.stderr.splitlines()
+    ]
+    assert lines == [
+        "cogniverse_messaging.gateway - INFO - Starting Telegram bot in polling mode",
+        "httpx - WARNING - connect failed",
+    ]
