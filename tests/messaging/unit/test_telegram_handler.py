@@ -2,6 +2,7 @@
 
 import pytest
 from cogniverse_messaging.telegram_handler import (
+    MAX_MESSAGE_LENGTH,
     _format_results,
     chunk_message,
     format_agent_response,
@@ -11,6 +12,7 @@ from cogniverse_messaging.telegram_handler import (
     format_registration_success,
 )
 
+from cogniverse_runtime.harness_turn import extract_answer_text
 from tests.fixtures.gateway_replies import (
     CODE_FAILED,
     VIDEO_HITS,
@@ -323,3 +325,130 @@ class TestFormatAgentResponseShapeGuards:
     def test_non_dict_response_is_an_error_message(self):
         out = format_agent_response(["not", "a", "dict"])
         assert out == ["Error: agent returned an unexpected response."]
+
+
+WRITTEN = {
+    "status": "written",
+    "text": "The notes give port 8090. [1] The code binds the same port. [1][2]",
+    "sentences": [
+        {"text": "The notes give port 8090.", "cites": [1]},
+        {"text": "The code binds the same port.", "cites": [1, 2]},
+    ],
+    "sources": [
+        {"n": 1, "source": "document", "id": "port_notes", "title": "Web Client Notes"},
+        {"n": 2, "source": "code", "id": "serve_1", "title": ""},
+    ],
+    "missing": "",
+}
+MERGED_HITS = (
+    "Found 4 results for 'what port does the web client's server listen on'\n"
+    "\n"
+    "1. [document] Web Client Notes (1.00)\n"
+    "2. [code] web_server_serve_web_client_1 (8.71)\n"
+    "3. [document] Vespa Sizing Notes (0.90)\n"
+    "4. [code] vespa_sizing_config_server_jvm_args_1 (6.10)"
+)
+
+
+def _stamped(**fields) -> dict:
+    """The notes-and-code reply with ``fields``, its text stamped under
+    ``answer`` the way the dispatcher stamps every reply."""
+    reply = gateway_notes_and_code_reply()
+    reply.update(fields)
+    reply["answer"] = extract_answer_text(reply)
+    return reply
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestAReplyThatIsMoreThanItsHits:
+    """A reply holding a written answer, a deep synthesis or an agent's own
+    result reads as the text the runtime stamped under ``answer``; any other
+    reply reads as its hits."""
+
+    def test_a_written_answer_reads_with_its_cited_items(self):
+        assert format_agent_response(_stamped(written=WRITTEN)) == [
+            "The notes give port 8090. [1] The code binds the same port. [1][2]\n"
+            "\n"
+            "Sources:\n"
+            "[1] [document] Web Client Notes\n"
+            "[2] [code] Result 2"
+        ]
+
+    def test_a_written_answer_names_what_it_left_unanswered_and_the_wiki(self):
+        reply = _stamped(
+            written={**WRITTEN, "missing": "who chose the port"}, wiki=WIKI_TIMED_OUT
+        )
+        assert format_agent_response(reply) == [
+            "The notes give port 8090. [1] The code binds the same port. [1][2]\n"
+            "\n"
+            "Sources:\n"
+            "[1] [document] Web Client Notes\n"
+            "[2] [code] Result 2\n"
+            "\n"
+            "Not answered: who chose the port\n"
+            "\n"
+            f"From the wiki: unavailable ({WIKI_TIMED_OUT['degraded']})"
+        ]
+
+    def test_a_deep_synthesis_reads_as_its_answer(self):
+        reply = _stamped(
+            deep_synthesis={"status": "success", "answer": "Port 8090, set in code."}
+        )
+        assert format_agent_response(reply) == ["Port 8090, set in code."]
+
+    def test_an_agents_own_result_reads_as_its_text_not_its_message(self):
+        reply = {
+            "status": "success",
+            "agent": "summarizer_agent",
+            "message": "Generated summary for 'the port'",
+            "result": {"summary": "The server listens on port 8090."},
+        }
+        reply["answer"] = extract_answer_text(reply)
+        assert format_agent_response(reply) == ["The server listens on port 8090."]
+
+    def test_a_long_answer_is_sent_in_pieces_that_join_back_to_it(self):
+        text = "\n".join(f"Sentence {n} about the port. [1]" for n in range(400))
+        reply = _stamped(written={**WRITTEN, "text": text})
+        chunks = format_agent_response(reply)
+        assert [len(chunk) <= MAX_MESSAGE_LENGTH for chunk in chunks] == [True] * 4
+        assert "\n".join(chunks) == reply["answer"]
+
+    def test_an_answer_that_could_not_be_written_is_named_after_the_hits(self):
+        reply = _stamped(
+            written={"status": "unavailable", "reason": "the writer timed out"}
+        )
+        assert format_agent_response(reply) == [
+            f"{MERGED_HITS}\n\nWritten answer: unavailable (the writer timed out)"
+        ]
+
+    def test_hits_that_answered_nothing_name_what_is_missing(self):
+        reply = _stamped(
+            written={"status": "unanswered", "missing": "who chose the port"}
+        )
+        assert format_agent_response(reply) == [
+            f"{MERGED_HITS}\n\nNot answered: who chose the port"
+        ]
+
+    def test_a_deep_synthesis_that_gave_no_answer_is_named_after_the_hits(self):
+        reply = _stamped(
+            deep_synthesis={"status": "unavailable", "reason": "rate limited"}
+        )
+        assert format_agent_response(reply) == [
+            f"{MERGED_HITS}\n\nDeep synthesis: unavailable (rate limited)"
+        ]
+
+    def test_a_reply_of_hits_alone_keeps_its_numbered_list(self):
+        assert format_agent_response(_stamped()) == [MERGED_HITS]
+
+    @pytest.mark.parametrize("answer", [None, "", "   ", 7, ["x"]])
+    def test_a_written_reply_with_no_stamped_text_falls_back_to_its_hits(self, answer):
+        reply = _stamped(written=WRITTEN)
+        reply["answer"] = answer
+        assert format_agent_response(reply) == [MERGED_HITS]
+
+    @pytest.mark.parametrize("field", ["written", "deep_synthesis"])
+    def test_an_off_type_block_degrades_to_the_hits(self, field):
+        reply = _stamped()
+        reply[field] = "written"
+        assert format_agent_response(reply) == [MERGED_HITS]
