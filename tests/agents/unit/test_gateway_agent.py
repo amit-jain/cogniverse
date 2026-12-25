@@ -271,8 +271,10 @@ class TestComplexityDecision:
         [
             ("video", "raw_results", 0.9, False, False),
             ("video", "summary", 0.9, False, False),
-            ("video", "raw_results", 0.0, False, True),
-            ("video", "raw_results", 0.35, False, True),
+            ("video", "raw_results", 0.0, False, False),
+            ("video", "raw_results", 0.35, False, False),
+            ("video", "summary", 0.35, False, True),
+            ("video", "summary", 0.4, False, False),
             ("both", "raw_results", 0.9, False, True),
             ("document", "detailed_report", 0.9, False, True),
             ("video", "raw_results", 0.9, True, True),
@@ -282,12 +284,14 @@ class TestComplexityDecision:
             "confident-summary",
             "no-signal",
             "low-confidence",
+            "low-confidence-summary",
+            "summary-at-the-threshold",
             "two-media",
             "detailed-report",
             "several-steps",
         ],
     )
-    def test_what_sends_a_query_to_orchestration(
+    def test_what_needs_more_than_one_search(
         self,
         gateway_agent,
         modality,
@@ -313,13 +317,13 @@ class TestComplexityDecision:
     def test_the_request_threshold_snapshot_overrides_the_live_one(self, gateway_agent):
         assert (
             gateway_agent._is_complex(
-                "video", "raw_results", 0.9, False, fast_path_threshold=0.95
+                "video", "summary", 0.9, False, fast_path_threshold=0.95
             )
             is True
         )
         assert (
             gateway_agent._is_complex(
-                "video", "raw_results", 0.9, False, fast_path_threshold=0.85
+                "video", "summary", 0.9, False, fast_path_threshold=0.85
             )
             is False
         )
@@ -372,7 +376,7 @@ class TestProcessImpl:
 
     @pytest.mark.asyncio
     async def test_complex_multimodal_query(self, gateway_agent, mock_gliner_model):
-        """Multi-modal entities -> orchestrator_agent."""
+        """Several media named -> all searched first, then planned."""
         mock_gliner_model.predict_entities.return_value = [
             {"text": "videos", "label": "video_content", "score": 0.85},
             {"text": "documents", "label": "document_content", "score": 0.80},
@@ -385,7 +389,12 @@ class TestProcessImpl:
         )
         assert result.complexity == "complex"
         assert result.modality == "both"
-        assert result.routed_to == "orchestrator_agent"
+        assert result.routed_to == "search_plan_agent"
+        assert result.next_source is None
+        assert result.reasoning == (
+            "Searched in video and document first, then planned from what it "
+            "finds: several media named"
+        )
 
     @pytest.mark.asyncio
     async def test_complex_multimodal_query_preserves_detected_modalities(
@@ -404,30 +413,34 @@ class TestProcessImpl:
         )
         assert result.complexity == "complex"
         assert result.modality == "both"
-        assert result.routed_to == "orchestrator_agent"
+        assert result.routed_to == "search_plan_agent"
         assert result.model_dump().get("detected_modalities") == [
             "video",
             "document",
         ]
 
     @pytest.mark.asyncio
-    async def test_no_modality_signal_is_complex(
+    async def test_no_modality_signal_is_one_search(
         self, gateway_agent, mock_gliner_model
     ):
-        """No entities and no modality keyword → complex."""
+        """No entities and no modality keyword: nothing says the query needs
+        more than a search."""
         mock_gliner_model.predict_entities.return_value = []
         result = await gateway_agent._process_impl(
             GatewayInput(query="hello world", tenant_id=TEST_TENANT_ID)
         )
-        assert result.complexity == "complex"
-        assert result.routed_to == "orchestrator_agent"
+        assert (result.complexity, result.routed_to, result.confidence) == (
+            "simple",
+            "search_agent",
+            0.0,
+        )
 
     @pytest.mark.asyncio
     async def test_entity_extraction_outage_flags_and_routes_safely(
         self, gateway_agent, mock_gliner_model
     ):
-        """A GLiNER prediction outage still routes the query (conservatively, to
-        the orchestrator) but sets entity_extraction_failed, so a sidecar outage
+        """A GLiNER prediction outage still routes the query to a search
+        but sets entity_extraction_failed, so a sidecar outage
         is distinguishable from a genuine low-confidence classification."""
         mock_gliner_model.predict_entities.side_effect = RuntimeError(
             "GLiNER sidecar unreachable"
@@ -436,7 +449,7 @@ class TestProcessImpl:
             GatewayInput(query="please handle this request", tenant_id=TEST_TENANT_ID)
         )
         assert result.entity_extraction_failed is True
-        assert result.routed_to == "orchestrator_agent"
+        assert result.routed_to == "search_agent"
 
     @pytest.mark.asyncio
     async def test_entity_extraction_outage_is_recorded_for_the_request(
@@ -537,19 +550,22 @@ class TestProcessImpl:
         )
         assert result.modality == "both"
         assert result.complexity == "complex"
-        assert result.routed_to == "orchestrator_agent"
+        assert result.routed_to == "search_plan_agent"
 
     @pytest.mark.asyncio
-    async def test_low_confidence_complex(self, gateway_agent, mock_gliner_model):
-        """Low-confidence entity -> complex."""
+    async def test_low_confidence_is_one_search(self, gateway_agent, mock_gliner_model):
+        """Low-confidence entity -> a search of the source it names."""
         mock_gliner_model.predict_entities.return_value = [
             {"text": "something", "label": "video_content", "score": 0.35},
         ]
         result = await gateway_agent._process_impl(
             GatewayInput(query="something vague", tenant_id=TEST_TENANT_ID)
         )
-        assert result.complexity == "complex"
-        assert result.routed_to == "orchestrator_agent"
+        assert (result.complexity, result.routed_to, result.confidence) == (
+            "simple",
+            "search_agent",
+            0.35,
+        )
 
     @pytest.mark.asyncio
     async def test_summary_request(self, gateway_agent, mock_gliner_model):
@@ -598,7 +614,7 @@ class TestProcessImpl:
     async def test_document_detailed_report_is_complex(
         self, gateway_agent, mock_gliner_model
     ):
-        """Document + detailed_report -> always complex (needs search→analyze→report)."""
+        """Document + detailed_report -> searched and planned, then reported."""
         mock_gliner_model.predict_entities.return_value = [
             {"text": "spreadsheet", "label": "document_content", "score": 0.82},
             {"text": "report", "label": "detailed_report_request", "score": 0.78},
@@ -610,8 +626,11 @@ class TestProcessImpl:
         )
         assert result.complexity == "complex"
         assert result.generation_type == "detailed_report"
-        assert result.routed_to == "orchestrator_agent"
-        assert "detailed report" in result.reasoning.lower()
+        assert result.routed_to == "search_plan_agent"
+        assert result.reasoning == (
+            "Searched in document first, then planned from what it finds: "
+            "a detailed report was asked for"
+        )
 
     @pytest.mark.asyncio
     async def test_tenant_id_passthrough(self, gateway_agent, mock_gliner_model):
@@ -1279,8 +1298,10 @@ class TestIndexRouter:
             ("wiki", "summary", True, True, True),
             ("video", "raw_results", False, True, False),
             ("video", "raw_results", True, False, False),
-            ("both", "raw_results", True, True, False),
-            ("video", "detailed_report", True, True, False),
+            ("both", "raw_results", False, True, True),
+            ("both", "raw_results", True, False, False),
+            ("video", "detailed_report", False, True, True),
+            ("video", "detailed_report", True, False, False),
         ],
         ids=[
             "several",
@@ -1288,17 +1309,19 @@ class TestIndexRouter:
             "one",
             "fast-path-off",
             "two-media",
+            "two-media-fast-path-off",
             "detailed-report",
+            "detailed-report-fast-path-off",
         ],
     )
-    def test_a_several_step_query_is_planned_only_from_one_source_on_the_fast_path(
+    def test_a_query_one_search_does_not_serve_is_planned_on_the_fast_path(
         self, modality, generation_type, several_steps, fast_path, expected
     ):
         agent = _make_gateway()
         agent.deps.enable_fast_path = fast_path
 
         assert (
-            agent._is_planned_search(modality, generation_type, several_steps)
+            agent._is_planned_search(modality, generation_type, 0.9, several_steps)
             is expected
         )
 
@@ -1419,8 +1442,8 @@ class TestIndexRouter:
         ) == ("router_off", "router_off", None, "simple", "search_agent")
 
     async def test_a_confident_short_phrase_is_simple(self):
-        """GLiNER finds no modality in "man lifting", which alone routes it
-        to the planner; a confident router routes it to search."""
+        """GLiNER finds no modality in "man lifting"; it is one search with
+        the router's answer and without."""
         from tests.utils.recorded_endpoints import (
             recorded_gliclass_router,
             recorded_gliner_client,
@@ -1438,8 +1461,8 @@ class TestIndexRouter:
             unrouted = await _route(agent, "man lifting")
 
         assert (unrouted.complexity, unrouted.routed_to, unrouted.router_decision) == (
-            "complex",
-            "orchestrator_agent",
+            "simple",
+            "search_agent",
             None,
         )
         assert (routed.complexity, routed.routed_to, routed.router_decision) == (
@@ -1447,6 +1470,127 @@ class TestIndexRouter:
             "search_agent",
             "bound",
         )
+
+    @pytest.mark.parametrize(
+        "labels, next_source",
+        [
+            (("document", "code", "wiki"), "code"),
+            (("video", "document", "code"), "document"),
+            (("document", "wiki"), None),
+        ],
+    )
+    async def test_a_word_that_names_no_source_is_searched_in_the_next_one_too(
+        self, labels, next_source
+    ):
+        """With the router choosing no source for the tenant, "throwing" says
+        nothing about one: a search of the tenant's first source with its next
+        beside it, never the wiki, which is searched beside every source."""
+        import json
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        with (
+            recorded_gliclass_router({}) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(
+                client, gliner, labels=_router_labels(*labels), adapter=None
+            )
+            out = await _route(agent, "throwing")
+
+        source = labels[0]
+        agent_name = {"document": "document_agent", "video": "search_agent"}[source]
+        beside = f", searched in {next_source} beside it" if next_source else ""
+        assert (
+            out.modality,
+            out.complexity,
+            out.routed_to,
+            out.confidence,
+            out.router_decision,
+            out.next_source,
+            out.reasoning,
+        ) == (
+            source,
+            "simple",
+            agent_name,
+            0.0,
+            "router_off",
+            next_source,
+            f"Single {source} raw_results query routed to {agent_name} "
+            f"(confidence=0.00){beside}",
+        )
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (span["chosen_agent"], span["complexity"]) == (agent_name, "simple")
+
+    async def test_a_source_bound_with_low_confidence_takes_the_next_ranked_beside_it(
+        self,
+    ):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        probs = {"image": 0.36, "audio": 0.30, "video": 0.20, "document": 0.14}
+        with (
+            recorded_gliclass_router({_prefixed("throwing"): probs}) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner, bind=0.35), "throwing")
+
+        assert (
+            out.router_decision,
+            out.complexity,
+            out.routed_to,
+            out.confidence,
+            out.next_source,
+        ) == ("bound", "simple", "image_search_agent", 0.36, "audio")
+
+    @pytest.mark.parametrize(
+        "score, complexity, routed_to",
+        [(0.39, "complex", "search_plan_agent"), (0.4, "simple", "summarizer_agent")],
+        ids=["unsure", "sure"],
+    )
+    async def test_a_summary_the_gateway_is_unsure_of_is_planned(
+        self, score, complexity, routed_to
+    ):
+        """The source is sure, so no other is searched beside it."""
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "the gist of the restore drill"
+        entities = [
+            {
+                "text": "gist",
+                "label": "summary_request",
+                "score": score,
+                "start": 4,
+                "end": 8,
+            }
+        ]
+        probs = {"video": 0.01, "image": 0.01, "audio": 0.01, "document": 0.97}
+        with (
+            recorded_gliclass_router({_prefixed(query): probs}) as (client, _),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner), query)
+
+        assert (
+            out.modality,
+            out.generation_type,
+            out.confidence,
+            out.complexity,
+            out.routed_to,
+            out.next_source,
+        ) == ("document", "summary", score, complexity, routed_to, None)
 
     @pytest.mark.parametrize(
         "probs, expected",

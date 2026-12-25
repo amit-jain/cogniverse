@@ -29,7 +29,6 @@ from tests.e2e.conftest import (
     _kubectl_e2e,
     _kubectl_e2e_command,
     _require_kubectl_success,
-    assert_orchestrated,
     assert_searched_beside,
     expected_gateway_routing,
 )
@@ -811,12 +810,9 @@ class TestJobExecution:
         # either, so the image search runs beside the video one.
         assert gw["modality"] == "video", gw
         assert_searched_beside(data, gw, {"video", "image"})
-        if gw["complexity"] == "simple":
-            assert data["agent"] == "gateway_agent", data
-            assert data["downstream_result"]["status"] == "success", data
-            assert gw["confidence"] >= gw["fast_path_confidence_threshold"], gw
-        else:
-            assert_orchestrated(data, query, gw)
+        assert data["agent"] == "gateway_agent", data
+        assert data["downstream_result"]["status"] == "success", data
+        assert data["downstream_result"]["agent"] == gw["routed_to"], data
 
     def test_wiki_save_and_retrieve(self):
         """Save content to wiki → retrieve the topic by slug → verify content."""

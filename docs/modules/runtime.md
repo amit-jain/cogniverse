@@ -68,7 +68,7 @@ cogniverse_runtime/
 ├── harness_keys.py                  # Hashed harness credentials and revocations
 ├── llm_dependency.py                # HTTP answer for a request that failed on the chat LLM
 ├── job_executor.py                  # Background-job executor
-├── a2a_executor.py                  # Agent-to-agent protocol executor
+├── a2a_executor.py                  # Agent-to-agent protocol; a message naming no agent goes to gateway_agent
 ├── a2a_task_store.py                # Redis store of A2A tasks, leases and event relays
 ├── shared_state.py                  # The one Redis client + pool every state store uses
 ├── agent_registry_store.py          # Redis store of agent registrations
@@ -1588,7 +1588,7 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 
 **PUT / GET / DELETE /admin/tenant/{tenant_id}/instructions** — The tenant's agent instructions, body `{text}`; GET answers `{text, updated_at}` or 404.
 
-**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor` and stores the job only once it is accepted.
+**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor`, which sends the query to `gateway_agent`, and stores the job only once it is accepted.
 
 **POST /admin/tenant/{tenant_id}/optimize/runs/{workflow_name}/cancel** and **/retry** — Argo `stop` (the exit handler restores what a teacher run stopped) or `retry` of the failed nodes; both answer the run's status.
 

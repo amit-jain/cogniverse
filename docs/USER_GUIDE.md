@@ -230,7 +230,7 @@ results = agent.search_by_text(
 
 ### 2. Intelligent Query Routing
 
-Cogniverse automatically routes queries to the optimal execution agent via the GatewayAgent → OrchestratorAgent pipeline. The orchestrator plans and executes preprocessing agents (QueryEnhancementAgent, EntityExtractionAgent, ProfileSelectionAgent) and threads their enrichment outputs — `enhanced_query`, `entities`, `relationships`, `query_variants` — directly onto the execution agent's typed input via `AgentTask`:
+Cogniverse automatically routes queries via the GatewayAgent: one search goes straight to its execution agent, anything more is searched first and planned from what that found. A request that names `orchestrator_agent` runs a multi-agent workflow instead: the orchestrator plans and executes preprocessing agents (QueryEnhancementAgent, EntityExtractionAgent, ProfileSelectionAgent) and threads their enrichment outputs — `enhanced_query`, `entities`, `relationships`, `query_variants` — directly onto the execution agent's typed input via `AgentTask`:
 
 ```python
 import asyncio

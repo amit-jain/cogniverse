@@ -24,7 +24,7 @@ Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and
 
 | Agent | Port | Enabled | Description |
 |---|---|---|---|
-| `gateway_agent` | 8000 (code default 8014 standalone) | yes | A2A entry point that classifies each query (router service, GLiNER and modality keywords, no LLM call) and dispatches it: one search directly, a several-step search to the planned search, other complex queries to the orchestrator |
+| `gateway_agent` | 8000 (code default 8014 standalone) | yes | A2A entry point that classifies each query (router service, GLiNER and modality keywords, no LLM call) and dispatches it: one search directly, a complex query to the planned search |
 | `orchestrator_agent` | 8013 | yes | Autonomous coordinator that plans a multi-agent workflow with DSPy (`_create_plan`), then executes it (`_execute_plan`) by calling sub-agents over A2A HTTP |
 | `summarizer_agent` | 8004 (code default 8003 standalone) | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 (code default 8004 standalone) | yes | Generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
@@ -160,7 +160,7 @@ sequenceDiagram
 
 ## 2. Complete Query Flow with Orchestrator
 
-This diagram shows the full end-to-end flow from user query to final results, including parallel planning and ensemble search execution. In the unified runtime, the Gateway's direct dispatch (simple path) and Gateway→Orchestrator handoff (complex path) are **in-process** Python calls inside the shared `AgentDispatcher` — not network hops. Once the Orchestrator plans a workflow, its calls to Profile Selection, Entity Extraction, and Search **are** real HTTP calls (`httpx`) to each agent's `process_endpoint`, which in the unified runtime loops back to `POST /agents/{agent_name}/process` on the same running server.
+This diagram shows the full end-to-end flow from user query to final results, including parallel planning and ensemble search execution. In the unified runtime, the Gateway's direct dispatch (simple path), its planned search (complex path) and its handoff to the Orchestrator (tenants whose fast path is off) are **in-process** Python calls inside the shared `AgentDispatcher` — not network hops. Once the Orchestrator plans a workflow, its calls to Profile Selection, Entity Extraction, and Search **are** real HTTP calls (`httpx`) to each agent's `process_endpoint`, which in the unified runtime loops back to `POST /agents/{agent_name}/process` on the same running server.
 
 ```mermaid
 sequenceDiagram
@@ -182,11 +182,11 @@ sequenceDiagram
         Backend-->>Search: Results
         Search-->>Gateway: {results: [...]}
         Gateway-->>User: {results: [...], gateway: {complexity: "simple", routed_to: "search_agent", fast_path_confidence_threshold: ..., gliner_threshold: ...}}
-    else Several-step search
+    else Complex query
         Gateway->>Search: planned search in-process (search_plan_agent)
-        Search-->>Gateway: Results, then the written answer
-        Gateway-->>User: results + answer + gateway
-    else Other complex query
+        Search-->>Gateway: Results, then the written answer or report
+        Gateway-->>User: results + answer or report + gateway
+    else Tenant's fast path is off
         Gateway->>Orch: in-process handoff with gateway_context<br/>{modality, generation_type, confidence}
 
         Note over Orch: DSPy OrchestrationSignature plans a<br/>per-query agent_sequence + parallel_steps<br/>from available_agents (never fixed)
@@ -509,13 +509,17 @@ flowchart TD
 
 - **Total**: 0 HTTP calls — Gateway → execution agent is an in-process dispatch within the same runtime process
 
-**Complex query, single profile** (Orchestrator plans one preprocessing agent + one execution agent):
+**Complex query** (searched first, then planned):
+
+- **Total**: 0 HTTP calls between agents — every search runs in-process
+
+**Orchestrator workflow, single profile** (Orchestrator plans one preprocessing agent + one execution agent):
 
 - 1× Profile selection task (`POST /agents/profile_selection_agent/process`)
 - 1× Search task (`POST /agents/search_agent/process`)
 - **Total**: 2 HTTP calls
 
-**Complex query, ensemble with 3 profiles** (Orchestrator plans both preprocessing agents in parallel + one execution agent):
+**Orchestrator workflow, ensemble with 3 profiles** (Orchestrator plans both preprocessing agents in parallel + one execution agent):
 
 - 2× Planning tasks (profile selection + entity extraction, in parallel)
 - 1× Search task (search agent internally fans out to 3 backend profile queries in-process, not separate HTTP calls)

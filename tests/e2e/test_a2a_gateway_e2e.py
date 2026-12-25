@@ -39,7 +39,7 @@ from tests.e2e.conftest import (
     _ensure_sample_content_ingested,
     _ingest_sample_documents,
     assert_complex_reply,
-    assert_orchestrated,
+    assert_planned_search,
     assert_searched_beside,
     expected_gateway_routing,
     sample_audio_content_id,
@@ -367,9 +367,12 @@ class TestGatewaySeededSearchContract:
             scores = [result["score"] for result in downstream["results"]]
             assert scores == sorted(scores, reverse=True)
         else:
-            assert video_data["agent"] == "orchestrator_agent"
-            assert "orchestration_result" in video_data
-            assert "gateway_context" in video_data
+            assert_complex_reply(video_data, video_query, video_gw)
+            assert {
+                hit["metadata"]["video_id"]
+                for hit in video_data["results"]
+                if hit["source"] == "video"
+            } == {sample_video_id()}, video_data["results"]
 
         assert document_response.status_code == 200
         document_data = document_response.json()
@@ -408,9 +411,12 @@ class TestGatewaySeededSearchContract:
                 "text",
             ]
         else:
-            assert document_data["agent"] == "orchestrator_agent"
-            assert "orchestration_result" in document_data
-            assert "gateway_context" in document_data
+            assert_complex_reply(document_data, document_query, document_gw)
+            assert sorted(
+                hit["document_id"]
+                for hit in document_data["results"]
+                if hit["source"] == "document"
+            ) == sorted(seeded_documents.values()), document_data["results"]
 
     def test_video_and_document_request_returns_both_result_groups(
         self, seeded_search_tenant
@@ -462,8 +468,8 @@ class TestGatewaySeededSearchContract:
 
 @pytest.mark.e2e
 class TestGatewayComplexRouting:
-    """Gateway classifies complex/multi-modal queries and dispatches
-    to orchestrator for multi-agent coordination."""
+    """The gateway searches a query one search does not serve first, then
+    plans further searches from what that found."""
 
     def test_video_and_document_query_searches_both_sources(self):
         """A query naming videos and documents is answered on the fast path
@@ -482,7 +488,7 @@ class TestGatewayComplexRouting:
 
         assert resp.status_code == 200, (
             f"Complex query failed with {resp.status_code}. "
-            f"E2E tests require orchestrator + LM running."
+            f"E2E tests require the router and LM running."
         )
         data = resp.json()
         assert data["status"] == "success"
@@ -492,11 +498,9 @@ class TestGatewayComplexRouting:
         groups = assert_searched_beside(data, gw, {"video", "document"})
         assert [len(groups[source]) for source in ("video", "document")] == [5, 5]
 
-    def test_complex_query_triggers_orchestration(self):
-        """A clearly complex query should route to the orchestrator when it is
-        healthy.  If the orchestrator returns 500 (e.g. LM not loaded),
-        we still verify the gateway classification was correct.
-        """
+    def test_report_request_is_written_from_the_hits_found(self):
+        """A detailed report asked for is written by the report agent from
+        the hits of the planned search, which come back with it."""
         query = (
             "Find videos about machine learning, compare them with "
             "the PDF research papers, and write a detailed report"
@@ -514,7 +518,7 @@ class TestGatewayComplexRouting:
 
         assert resp.status_code == 200, (
             f"Complex query failed with {resp.status_code}. "
-            f"E2E tests require orchestrator + LM running."
+            f"E2E tests require the router and LM running."
         )
         data = resp.json()
         assert data["status"] == "success"
@@ -524,16 +528,15 @@ class TestGatewayComplexRouting:
         assert gw["generation_type"] == "detailed_report", gw
         assert (gw["complexity"], gw["routed_to"]) == (
             "complex",
-            "orchestrator_agent",
+            "search_plan_agent",
         ), gw
-        assert_orchestrated(data, query, gw)
-        # The orchestrator planned real work: a non-empty plan of
-        # (agent_name, reasoning, depends_on) steps.
-        plan_steps = data["orchestration_result"]["plan_steps"]
-        assert plan_steps != [], data["orchestration_result"]
-        assert [set(step) for step in plan_steps] == [
-            {"agent_name", "reasoning", "depends_on"}
-        ] * len(plan_steps), plan_steps
+        assert_planned_search(data, query, gw)
+        assert data["results"] != [], data
+        assert data["message"] == f"Generated detailed report for '{query}'", data
+        assert data["result"]["executive_summary"].strip() != "", data["result"]
+        assert data["downstream_result"]["agent"] == "detailed_report_agent", data
+        assert data["downstream_result"]["status"] == "success", data
+        assert data["downstream_result"]["result"] == data["result"], data
 
     def test_video_and_document_query_keeps_hits_from_both_sources(self):
         """The merged hits of a query naming two sources hold hits from
@@ -552,7 +555,7 @@ class TestGatewayComplexRouting:
 
         assert resp.status_code == 200, (
             f"Complex query failed with {resp.status_code}. "
-            f"E2E tests require orchestrator + LM running."
+            f"E2E tests require the router and LM running."
         )
         data = resp.json()
         gw = data["gateway"]
@@ -604,10 +607,9 @@ class TestGatewayComplexRouting:
             f"Agents: {', '.join(plan_agents)}. Plan: "
         ), data["orchestration_result"]["execution_summary"]
 
-    def test_analysis_keyword_triggers_complex(self):
-        """Queries with 'analyze'/'summarize' keywords should be complex
-        regardless of modality confidence — the complexity detection
-        checks for analysis verbs."""
+    def test_analysis_query_is_planned(self):
+        """The router judges this query to need several steps, so it is
+        searched first and planned from what that found."""
         query = "analyze the video transcripts for key themes"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(

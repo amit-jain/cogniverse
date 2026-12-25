@@ -26,11 +26,16 @@ from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.agents.rails import RailsConfig
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.events import TaskCancelled
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_foundation.telemetry.request_degradation import (
+    Degradation,
+    collecting_degradations,
+)
 from cogniverse_runtime import agent_dispatcher
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
@@ -141,12 +146,20 @@ SEVERAL = {
 }
 ITEMS = {"wants_decision": "items"}
 SUMMARY = {"generation_type": "summary", "routed_to": "summarizer_agent"}
-ORCHESTRATED = {
+PLANNED = {
     "complexity": "complex",
+    "routed_to": "search_plan_agent",
+    "wants_decision": None,
+}
+NOTES_AND_CLIPS = {
+    **PLANNED,
     "modality": "both",
     "detected_modalities": ["video", "document"],
-    "routed_to": "orchestrator_agent",
 }
+UNSURE_SUMMARY = {**PLANNED, "generation_type": "summary", "confidence": 0.35}
+REPORT = {**PLANNED, "generation_type": "detailed_report"}
+# The tenant's fast path off.
+ORCHESTRATED = {**NOTES_AND_CLIPS, "routed_to": "orchestrator_agent"}
 
 
 class _Gateway:
@@ -196,6 +209,7 @@ def served(monkeypatch):
             schema_loader=MagicMock(),
         )
         dispatcher.searched = []
+        dispatcher.reported = []
         writer = CitedAnswerAgent(deps=CitedAnswerDeps())
         planner = SearchPlanAgent(deps=SearchPlanDeps())
         for agent in (writer, planner):
@@ -219,8 +233,14 @@ def served(monkeypatch):
                 "results": hits,
             }
 
-        async def downstream(*, agent_name, query, top_k, modality, **_):
-            return await found(modality, query, top_k)
+        async def downstream(
+            *, agent_name, query, tenant_id, context, top_k=0, modality=None, **_
+        ):
+            if agent_name != "detailed_report_agent":
+                return await found(modality, query, top_k)
+            hits = context["search_results"]
+            dispatcher.reported.append((query, tenant_id, hits))
+            return _report(query, hits)
 
         async def search(query, tenant_id, top_k, *, modality, **_):
             return await found(modality, query, top_k)
@@ -655,6 +675,283 @@ async def test_a_caller_that_hangs_up_stops_the_writer(served):
     assert [_is_writer(request) for request in hung_up] == [True]
 
 
+def _report(query: str, hits: list) -> dict:
+    """The report agent's reply for ``hits``."""
+    return {
+        "status": "success",
+        "agent": "detailed_report_agent",
+        "message": f"Generated detailed report for '{query}'",
+        "grounding": {"state": "threaded_results", "results_count": len(hits)},
+        "result": {
+            "executive_summary": f"{query}: "
+            + ", ".join(hit["document_id"] for hit in hits),
+            "detailed_findings": [],
+        },
+    }
+
+
+def _failing(dispatcher, *sources):
+    """``dispatcher`` with the search of each of ``sources`` down."""
+    find_downstream = dispatcher._execute_downstream_agent
+    find_documents = dispatcher._execute_document_search_task
+
+    async def downstream(**kwargs):
+        if kwargs.get("modality") in sources:
+            raise ConnectionError(f"{kwargs['modality']} index gone")
+        return await find_downstream(**kwargs)
+
+    async def documents(query, tenant_id, top_k):
+        if "document" in sources:
+            raise ConnectionError("document index gone")
+        return await find_documents(query, tenant_id, top_k)
+
+    dispatcher._execute_downstream_agent = downstream
+    dispatcher._execute_document_search_task = documents
+    return dispatcher
+
+
+BOTH_IDS = ["video-demo", "document-port", "document-heap"]
+
+
+class TestAQueryOneSearchDoesNotServe:
+    async def test_two_named_media_are_searched_together_then_planned(self, served):
+        requests: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        # The plan repeats the second medium's search, which has been run.
+        plan = _plan("list", (QUESTION, "document"), ("serve port", "code"))
+        lanes = _lanes([plan], [])
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert sorted(dispatcher.searched[:2]) == [
+            ("document", QUESTION, 10),
+            ("video", QUESTION, 10),
+        ]
+        assert dispatcher.searched[2:] == [("code", "serve port", 10)]
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert "written" not in reply
+        assert (reply["gateway"]["modality"], reply["gateway"]["routed_to"]) == (
+            "both",
+            "search_plan_agent",
+        )
+        assert len(requests) == 1
+
+    @pytest.mark.parametrize(
+        "down, routed, ids",
+        [("video", "document", NOTES_IDS), ("document", "video", ["video-demo"])],
+    )
+    async def test_one_named_medium_that_is_down_leaves_the_others_hits(
+        self, served, down, routed, ids
+    ):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), down)
+        lanes = _lanes([_plan("list")], [])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = f"{down} search failed: ConnectionError: {down} index gone"
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == ids
+        assert {hit["source"] for hit in reply["results"]} == {routed}
+        assert reply["searched_with"] == [{"source": down, "degraded": reason}]
+        assert collected == [Degradation(f"{down}_search_failed", reason)]
+        assert reply["answer"].endswith(f"Partial results: {reason}.")
+
+    async def test_every_named_medium_down_fails_the_request(self, served):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), "video", "document")
+        with pytest.raises(ConnectionError, match="^document index gone$"):
+            await _dispatched(dispatcher)
+
+    async def test_a_query_that_names_no_source_is_one_search_of_two(self, served):
+        """No planner and no writer: the hits of both, together."""
+        requests: list = []
+        dispatcher = served({**ITEMS, "confidence": 0.0, "next_source": "code"})
+        with recorded_completion_lm(_answer(PORT), requests) as lm:
+            with dspy.context(lm=lm):
+                reply = await _dispatched(dispatcher, query="throwing")
+
+        assert requests == []
+        assert sorted(dispatcher.searched) == [
+            ("code", "throwing", 10),
+            ("document", "throwing", 10),
+        ]
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert ("plan" in reply, "written" in reply) == (False, False)
+        assert reply["gateway"]["routed_to"] == "document_agent"
+
+    async def test_an_unsure_summary_is_written_whatever_the_plan_wants(self, served):
+        lanes = _lanes([_plan("list", ("serve port", "code"))], [_answer(PORT)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(UNSURE_SUMMARY))
+
+        assert (reply["written"]["status"], reply["written"]["text"]) == (
+            "written",
+            f"{PORT['text']} [1]",
+        )
+        assert reply["plan"]["wants"] == "written"
+
+    async def test_a_report_is_written_from_the_first_and_the_planned_hits(
+        self, served
+    ):
+        def lanes():
+            return _lanes([_plan("list", ("serve port", "code"))], [])
+
+        with recorded_completion_lm(lanes()) as lm, dspy.context(lm=lm):
+            events = await _streamed(served(REPORT))
+        dispatcher = served(REPORT)
+        with recorded_completion_lm(lanes()) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        ids = ["document-port", "code-serve", "document-heap"]
+        report = _report(QUESTION, reply["results"])
+        assert [hit["document_id"] for hit in reply["results"]] == ids
+        assert dispatcher.reported == [(QUESTION, TENANT, reply["results"])]
+        assert (reply["agent"], reply["message"], reply["grounding"]) == (
+            GATEWAY,
+            report["message"],
+            report["grounding"],
+        )
+        assert (reply["result"], reply["downstream_result"]) == (
+            report["result"],
+            report,
+        )
+        assert reply["answer"] == f"{QUESTION}: {', '.join(ids)}"
+        assert (reply["plan"]["wants"], "written" in reply) == ("written", False)
+        assert _outline(events[:-1]) == [
+            ("results", 1, None, NOTES_IDS),
+            ("results", 2, 1, ids),
+        ]
+        assert events[-1] == {"type": "final", "data": reply}
+
+    async def test_a_report_with_the_planner_down_is_written_from_the_first_hits(
+        self, served
+    ):
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(served(REPORT))
+
+        reason = "the planner answered outside its schema"
+        assert reply["answer"] == f"{QUESTION}: {', '.join(NOTES_IDS)}"
+        assert reply["plan"] == {"status": "unavailable", "reason": reason}
+        assert collected == [Degradation("search_plan_unavailable", reason)]
+
+    async def test_a_report_that_cannot_be_written_leaves_the_hits(self, served):
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def writer_down(**kwargs):
+            if kwargs["agent_name"] == "detailed_report_agent":
+                raise ConnectionError("LM refused")
+            return await find(**kwargs)
+
+        dispatcher._execute_downstream_agent = writer_down
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = "ConnectionError: LM refused"
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert reply["written"] == {"status": "unavailable", "reason": reason}
+        assert "result" not in reply
+        assert reply["answer"] == (
+            f"Found 2 results for '{QUESTION}'\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"Written answer: unavailable ({reason})"
+        )
+        assert collected == [Degradation("detailed_report_unavailable", reason)]
+
+    async def test_a_report_with_nothing_found_is_not_written(
+        self, served, monkeypatch
+    ):
+        monkeypatch.setitem(HITS, "document", [])
+        dispatcher = served(REPORT)
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm):
+                reply = await _dispatched(dispatcher)
+
+        assert dispatcher.reported == []
+        assert (reply["results"], reply["written"]) == ([], {"status": "not_found"})
+        assert reply["message"] == f"No results found for '{QUESTION}'"
+
+    async def test_a_cancelled_report_stops_the_request(self, served):
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def cancelled(**kwargs):
+            if kwargs["agent_name"] == "detailed_report_agent":
+                raise TaskCancelled("task-1", "user left")
+            return await find(**kwargs)
+
+        dispatcher._execute_downstream_agent = cancelled
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm), pytest.raises(TaskCancelled):
+                await dispatcher._execute_gateway_task(
+                    QUESTION, {"tenant_id": TENANT}, TENANT
+                )
+
+    async def test_concurrent_reports_are_each_written_from_their_own_hits(
+        self, served
+    ):
+        """Eight requests of two tenants on one dispatcher, every report
+        writer started before any goes on."""
+        count = 8
+        started = asyncio.Barrier(count)
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def held(**kwargs):
+            if kwargs["agent_name"] == "detailed_report_agent":
+                await asyncio.wait_for(started.wait(), timeout=20)
+            return await find(**kwargs)
+
+        dispatcher._execute_downstream_agent = held
+        asked = [(f"question {n}", f"acme:t{n % 2}") for n in range(count)]
+        plan = _plan("list", ("serve port", "code"))
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(
+                    _dispatched(dispatcher, query, tenant_id=tenant)
+                    for query, tenant in asked
+                )
+            )
+
+        assert sorted(
+            (query, tenant, [(hit["document_id"], hit["tenant"]) for hit in hits])
+            for query, tenant, hits in dispatcher.reported
+        ) == [
+            (
+                query,
+                tenant,
+                [
+                    ("document-port", query),
+                    ("code-serve", "serve port"),
+                    ("document-heap", query),
+                ],
+            )
+            for query, tenant in asked
+        ]
+        assert [reply["result"]["executive_summary"] for reply in replies] == [
+            f"{query}: document-port, code-serve, document-heap" for query, _ in asked
+        ]
+
+
 class TestTheAnswerSetting:
     @pytest.mark.parametrize(
         "decision, searched, routed_to",
@@ -663,6 +960,9 @@ class TestTheAnswerSetting:
             (ITEMS, ["document"], "document_agent"),
             (SEVERAL, ["document"], "document_agent"),
             (SUMMARY, ["document"], "document_agent"),
+            (NOTES_AND_CLIPS, ["document", "video"], "search_agent"),
+            (UNSURE_SUMMARY, ["document"], "document_agent"),
+            (REPORT, ["document"], "document_agent"),
             (ORCHESTRATED, ["document", "video"], "search_agent"),
         ],
     )

@@ -19,6 +19,7 @@ import uuid
 import httpx
 import pytest
 
+from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_core.conversation import CONVERSATION_AGENT_NAME
 from cogniverse_runtime.agent_dispatcher import (
     CONVERSATION_HISTORY_LOADED,
@@ -31,6 +32,7 @@ from tests.e2e.conftest import (
     SAMPLE_VIDEO_CONTENT_ID,
     SAMPLE_VIDEO_PATH,
     _ingest_sample_documents,
+    expected_gateway_routing,
 )
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import DOCUMENT_PROFILE, _deploy_profile_for_tenant
@@ -128,21 +130,14 @@ class TestRESTMultiTurn:
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "success"
-        # Gateway may route through gateway_agent (simple) or orchestrator (complex)
-        assert data["agent"] in (
-            "gateway_agent",
-            "orchestrator_agent",
-        ), f"Expected gateway/orchestrator agent, got {data['agent']}"
-        # If routing path, check downstream; if orchestrator, check orchestration_result
-        if "downstream_result" in data:
-            ds = data["downstream_result"]
-            assert ds.get("agent") is not None or ds.get("results") is not None
-        elif "orchestration_result" in data:
-            orch = data["orchestration_result"]
-            assert len(orch.get("plan_steps", [])) > 0, (
-                "Orchestrator should produce a plan"
-            )
-        # Conversation history was passed — the gateway/orchestrator handles rewrite internally
+        gw = data["gateway"]
+        assert data["agent"] == "gateway_agent", data
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
+        assert data["downstream_result"]["agent"] == (
+            RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]]
+            if gw["complexity"] == "complex"
+            else gw["routed_to"]
+        ), data
 
 
 @pytest.fixture(scope="module")

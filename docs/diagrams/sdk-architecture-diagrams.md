@@ -1095,17 +1095,15 @@ sequenceDiagram
 sequenceDiagram
     participant User as User Request
     participant Runtime as cogniverse_runtime
-    participant Gateway as GatewayAgent
     participant Orchestrator as OrchestratorAgent
     participant DSW as DeepSynthesisWorkflow
     participant KAgents as Knowledge Agents
     participant Core as cogniverse_core (Knowledge Subsystem)
     participant Vespa as cogniverse_vespa
 
-    User->>Runtime: POST /agents/gateway_agent/process {"query": "synthesize docs across tenants"}
+    User->>Runtime: POST /agents/orchestrator_agent/process {"query": "synthesize docs across tenants", "synthesis_depth": "deep"}
 
-    Runtime->>Gateway: Route request
-    Gateway->>Orchestrator: Dispatch to OrchestratorAgent
+    Runtime->>Orchestrator: Dispatch to OrchestratorAgent
 
     Note over Orchestrator: synthesis_depth == "deep" — delegates to DeepSynthesisWorkflow
     Orchestrator->>DSW: DeepSynthesisWorkflow(rlm, sub_agent_dispatcher, config)
@@ -1129,8 +1127,7 @@ sequenceDiagram
     end
 
     DSW-->>Orchestrator: DeepSynthesisResult (answer, trajectory)
-    Orchestrator-->>Gateway: Result
-    Gateway-->>Runtime: Response
+    Orchestrator-->>Runtime: Result
     Runtime-->>User: Synthesized answer
 ```
 

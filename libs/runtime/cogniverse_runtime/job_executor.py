@@ -2,10 +2,10 @@
 
 This module is the entrypoint that Argo CronWorkflows invoke. It:
 1. Reads job config from ConfigStore (query, post_actions)
-2. Calls orchestrator_agent with the query to get a result
+2. Calls gateway_agent with the query to get a result
 3. For each post_action, routes through orchestrator_agent to process the
-   action, then delivers the result to any detected destination (wiki,
-   Telegram)
+   result as the action says, then delivers it to any detected destination
+   (wiki, Telegram)
 
 Post_action examples:
   - "save to wiki" → save main result to wiki
@@ -176,7 +176,11 @@ async def _call_agent(
     query: str,
     context: str = "",
 ) -> str:
-    """POST to orchestrator_agent/process and return the response text.
+    """POST ``query`` to the agent that answers it and return its answer.
+
+    A job's query goes to gateway_agent, as a person's would. A post-action
+    works on ``context``, the previous step's text: the gateway would search
+    with that text instead of working on it, so orchestrator_agent plans it.
 
     ``tenant_id`` must travel INSIDE ``context`` — the ``/agents/{name}/process``
     route reads ``task.context["tenant_id"]`` and the dispatcher rejects a
@@ -188,13 +192,14 @@ async def _call_agent(
     full_query = (
         f"{query}\n\nContext from the previous step:\n{context}" if context else query
     )
+    agent_name = "orchestrator_agent" if context else "gateway_agent"
     payload: dict = {
-        "agent_name": "orchestrator_agent",
+        "agent_name": agent_name,
         "query": full_query,
         "context": {"tenant_id": tenant_id},
     }
 
-    url = f"{runtime_url}/agents/orchestrator_agent/process"
+    url = f"{runtime_url}/agents/{agent_name}/process"
     try:
         response = await client.post(
             url,
@@ -204,13 +209,11 @@ async def _call_agent(
         )
         response.raise_for_status()
         data = response.json()
-        # AgentDispatcher returns one of:
-        #   {"orchestration_result": {...}, "message": "...", ...}  (orchestrator route)
-        #   {"result": "...", "message": "..."}                      (specialized agent route)
-        #   {"result": {"response": "..."}, ...}                     (agents that wrap the text)
-        # Pick the canonical human-readable field; some agents nest it
-        # one level deep — unwrap so delivery never persists str(dict).
-        value = data.get("message") or data.get("result")
+        # ``answer`` is the reply's human-facing text; ``message`` only says
+        # what was done. A reply with no answer (a blocked request) says why
+        # in its message; some agents nest the text one level deep — unwrap
+        # so delivery never persists str(dict).
+        value = data.get("answer") or data.get("message") or data.get("result")
         if isinstance(value, dict):
             value = value.get("response") or value.get("answer") or value.get("message")
         if isinstance(value, str) and value:

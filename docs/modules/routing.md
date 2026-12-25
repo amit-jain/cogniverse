@@ -25,7 +25,8 @@ The Routing Module provides intelligent query routing via A2A agents: `GatewayAg
 
 ### Key Features
 - **Gateway Classification**: `GatewayAgent` uses the router service, with GLiNER zero-shot NER (and a deterministic keyword fallback), to classify modality, generation type, and simple-vs-complex — **no LLM call**, targeting <100ms
-- **Orchestrated Routing**: Complex queries hand off to `OrchestratorAgent` (DSPy planner + A2A HTTP fan-out)
+- **Planned Search**: Complex queries are searched as typed, then `SearchPlanAgent` plans further searches from what that found
+- **Orchestrated Routing**: `OrchestratorAgent` (DSPy planner + A2A HTTP fan-out) serves requests that name it and tenants whose fast path is off
 - **Query Enhancement**: `QueryEnhancementAgent` enriches queries via a DSPy `ChainOfThought` module with a heuristic fallback
 - **Entity Extraction**: `EntityExtractionAgent` uses DSPy first, with GLiNER + SpaCy fallback
 - **Composable Query Analysis**: `OrchestratorAgent`'s iterative retrieval loop uses `ComposableQueryAnalysisModule` (GLiNER fast path / LLM unified path) from `routing/dspy_relationship_router.py` for query reformulation when the plan has no `query_enhancement_agent` step
@@ -80,13 +81,13 @@ flowchart TB
 
     GLiNER --> Classify["<span style='color:#000'>_classify_modality / _classify_generation_type<br/>modality: video/image/audio/document/code/wiki/both<br/>generation_type: raw_results/summary/detailed_report</span>"]
 
-    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR the router judges several steps</span>"}
+    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>modality == both<br/>OR generation_type == detailed_report<br/>OR summary below fast_path_confidence_threshold (0.4)<br/>OR the router judges several steps</span>"}
 
     IsComplex -->|No: simple| RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP[(modality, generation_type)]<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
 
-    IsComplex -->|Yes: several steps,<br/>one source, fast path on| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused</span>"]
+    IsComplex -->|Yes| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused;<br/>a report is written from the hits</span>"]
 
-    IsComplex -->|Yes: otherwise| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
+    IsComplex -->|enable_fast_path False| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
 
     RouteMap --> ExecAgent["<span style='color:#000'>Execution Agent<br/>(search_agent, summarizer_agent, ...)</span>"]
 
@@ -310,15 +311,15 @@ config_dict = config.to_dict()
   next-ranked source other than the wiki is searched beside it, and the documents are searched beside code whether or not it is bound (`sources_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
   router off or no calibrated source adapter (`router_off`), or the router unable to answer
   (`router_unavailable`, or `adapter_unavailable` on the service's 424 for either question's adapter), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
-  sources; with no signal it is the tenant's first source at zero confidence, which goes to the
-  orchestrator. GLiNER still decides the generation type
+  sources; with no signal it is the tenant's first source at zero confidence, searched with the
+  tenant's next source (`next_source`) beside it. GLiNER still decides the generation type
 - Steps: in the same request the gateway asks whether one search answers the query or it needs several
   steps (`STEPS_INSTRUCTION`, `STEPS_CRITERIA` in `router_vocabulary.py`), under `__system__`'s active
   `gateway_steps` adapter, or the router's base model when none is active. `steps_decision` is `several`
   when that label has the higher probability, else `one`; `router_off` when the tenant turned the router
   off or the deployment runs no gliclass service, and `router_unavailable` or `adapter_unavailable` when
-  the call fails. Only `several` makes a query complex; a tenant with one source is asked too
-- Several steps: a query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
+  the call fails. Of these only `several` makes a query complex; a tenant with one source is asked too
+- Complex: a query the router judges to need several steps, one that names several media, a detailed report, or a summary below `fast_path_confidence_threshold` is routed to `search_plan_agent` when the tenant's fast path is on: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), or in every source it names when it names several, then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers. A detailed report asked for is then written by `detailed_report_agent` from those hits: its report is under `result`, its reply under `downstream_result`, the hits under `results`. With no hits there is no report and `written` is `{status: not_found}`; when the report fails, `written` is `{status: unavailable, reason}`, the hits stand and the request is recorded as degraded (`detailed_report_unavailable`). A summary asked for without the router judging several steps always gets a written answer unless the request's `answer` is `never`.
 - Answer first: a one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing` (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing. The request's `answer` setting (`auto`, `always`, `never`) overrides whether an answer is written, and a streamed request shows the hits, then each checked sentence, while it is made ([Reply progress](./runtime.md#reply-progress-and-the-answer-setting)).
 - Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision`, `steps_several_probability`, `wants_decision` and `wants_answer_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id`, `steps_several_probability`, `wants_decision`, `wants_adapter_id` and `wants_answer_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
@@ -356,7 +357,7 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
 - No LLM call — GLiNER (or keyword fallback) and one router request answering two questions
 - `fast_path_confidence_threshold`: 0.4 (on `GatewayDeps`, configurable)
-- Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries go to `OrchestratorAgent`
+- Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries are searched first, then planned (`search_plan_agent`)
 
 **SIMPLE_ROUTE_MAP** (`(modality, generation_type) -> agent name`):
 
@@ -906,7 +907,7 @@ input query verbatim (which would otherwise poison the SIMBA training set with i
 
 ## Data Flow
 
-### Routing Flow (Gateway → Orchestrator → Execution)
+### Routing Flow (Gateway → Execution)
 
 ```mermaid
 flowchart TB
@@ -918,7 +919,7 @@ flowchart TB
 
     Simple{"<span style='color:#000'>complexity == simple?</span>"}
 
-    Planned["<span style='color:#000'>Several steps in one source<br/>search as typed, then SearchPlanAgent</span>"]
+    Planned["<span style='color:#000'>Search as typed, then SearchPlanAgent</span>"]
 
     RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>direct dispatch to execution agent</span>"]
 
@@ -934,8 +935,8 @@ flowchart TB
     Dispatcher --> Gateway
     Gateway --> Simple
     Simple -->|Yes| RouteMap
-    Simple -->|No, several steps| Planned
-    Simple -->|No, otherwise| Orchestrator
+    Simple -->|No| Planned
+    Simple -->|enable_fast_path False| Orchestrator
     Planned --> ExecAgent
     RouteMap --> ExecAgent
     Orchestrator --> ExecAgent
@@ -1102,11 +1103,11 @@ breaker-open state.
 **Graceful degradation that does exist**:
 ```python
 # GatewayAgent classification:
-# - No modality signal at all (confidence < fast_path_confidence_threshold) -> complexity=="complex"
-# - "both" modality, detailed_report generation_type, or steps_decision "several" -> complexity=="complex"
-# A "complex" classification routes to OrchestratorAgent rather than guessing a target agent,
-# except a several-step query in one source on the fast path, which is searched as typed and
-# planned from its results (routed_to == "search_plan_agent").
+# - No modality signal at all (confidence < fast_path_confidence_threshold) -> complexity=="simple",
+#   with the next-ranked source (next_source) searched beside the routed one
+# - "both" modality, detailed_report generation_type, a summary below the threshold, or
+#   steps_decision "several" -> complexity=="complex", searched as typed and planned from its
+#   results (routed_to == "search_plan_agent")
 ```
 
 ### Monitoring

@@ -729,6 +729,7 @@ _FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
 # the reply stands on the hits it has.
 SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
 WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
+DETAILED_REPORT_UNAVAILABLE = "detailed_report_unavailable"
 
 
 def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
@@ -4375,10 +4376,11 @@ class AgentDispatcher:
         """The gateway's reply for ``query``.
 
         Simple queries are dispatched directly to the target execution agent.
-        A query the router judged to need several steps is searched as typed
-        and its further searches planned from what that found. Other complex
-        queries are forwarded to OrchestratorAgent for multi-agent
-        coordination. Content rails run here (the front door): input rails on
+        A query that names several media, asks for a detailed report, needs
+        several steps, or asks for a summary the gateway is unsure of, is
+        searched as typed and its further searches planned from what that
+        found. Every query of a tenant whose fast path is off is forwarded to
+        OrchestratorAgent. Content rails run here (the front door): input rails on
         the incoming query, output rails on the final response.
 
         ``context["answer"]`` ``never`` replies with the hits of the sources
@@ -4434,18 +4436,10 @@ class AgentDispatcher:
         )
         routed_to = result.routed_to
         if answer == "never":
-            about = self._sources_asked_about(result)
-            routed_to = RETRIEVAL_AGENT_OF_SOURCE[about[0]]
-            final = await self._routed_reply(
-                result.model_copy(update={"modality": about[0]}),
-                routed_to,
-                "raw_results",
-                query,
-                context,
-                tenant_id,
-                top_k,
-                also=tuple(source for source in about[1:] if source != "wiki"),
+            source, final = await self._searched_as_typed(
+                result, query, context, tenant_id, top_k
             )
+            routed_to = RETRIEVAL_AGENT_OF_SOURCE[source]
         elif result.routed_to == SEARCH_PLAN_AGENT:
             final = await self._execute_planned_search(
                 result,
@@ -4454,7 +4448,11 @@ class AgentDispatcher:
                 tenant_id,
                 top_k,
                 progress,
-                always_written=answer == "always",
+                always_written=answer == "always"
+                or (
+                    result.generation_type == "summary"
+                    and result.steps_decision != "several"
+                ),
             )
         elif result.complexity == "complex":
             orchestration_context = dict(context)
@@ -4548,6 +4546,59 @@ class AgentDispatcher:
         searchable = [source for source in named if source in RETRIEVAL_AGENT_OF_SOURCE]
         return tuple(sorted(searchable, key=lambda source: source == "wiki"))
 
+    async def _searched_as_typed(
+        self,
+        result: Any,
+        query: str,
+        context: Dict[str, Any],
+        tenant_id: str,
+        top_k: int,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """``(source, reply)`` of ``query`` searched as typed in the sources
+        it is about, together: ``source`` is the one the reply is routed to,
+        the others are searched beside it. When that one's search fails the
+        others still reply, with the failure in ``searched_with``; the last
+        one's failure raises."""
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
+
+        about = [
+            source for source in self._sources_asked_about(result) if source != "wiki"
+        ] or ["wiki"]
+        failed: List[Dict[str, Any]] = []
+        while True:
+            source, *others = about
+            try:
+                reply = await self._routed_reply(
+                    result.model_copy(update={"modality": source}),
+                    RETRIEVAL_AGENT_OF_SOURCE[source],
+                    "raw_results",
+                    query,
+                    context,
+                    tenant_id,
+                    top_k,
+                    also=tuple(others),
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                if not others:
+                    raise
+                reason = f"{source} search failed: {type(exc).__name__}: {exc}"
+                logger.warning(
+                    "%s search degraded for tenant %s; replying from %s: %s",
+                    source.capitalize(),
+                    tenant_id,
+                    ", ".join(others),
+                    reason,
+                )
+                record_degradation(search_beside_degraded_reason(source, False), reason)
+                failed.append({"source": source, "degraded": reason})
+                about = others
+                continue
+            if failed:
+                reply["searched_with"] = [*failed, *reply.get("searched_with", ())]
+            return source, reply
+
     async def _routed_reply(
         self,
         result: Any,
@@ -4561,7 +4612,8 @@ class AgentDispatcher:
     ) -> Dict[str, Any]:
         """The gateway's reply for a query run on ``routed_to``, the agent of
         its routed source, with the sources searched beside it: those of
-        ``also`` and those the router was torn between."""
+        ``also``, those the router was torn between, and the next-ranked one
+        when too little in the query told the gateway its source."""
         from cogniverse_agents.gateway_agent import sources_searched_beside
 
         conversation_history = context.get("conversation_history", [])
@@ -4589,9 +4641,10 @@ class AgentDispatcher:
                             result.router_decision,
                             result.router_probabilities,
                         ),
+                        result.next_source,
                     )
                 )
-                if source != result.modality
+                if source not in (None, result.modality)
             ),
         )
         routed_modalities = getattr(result, "detected_modalities", None)
@@ -4654,14 +4707,16 @@ class AgentDispatcher:
     ) -> Dict[str, Any]:
         """The reply for a query that gets more than its routed search.
 
-        A query the router judged to need several steps: the reply of its
-        search as typed, then the searches planned from what that found, run
-        together and fused with it under ``results``; an answer is written
-        when the plan wants one, or whatever it wants when ``always_written``.
+        A query one search does not serve: the reply of its search as typed
+        in every source it names, then the searches planned from what that
+        found, run together and fused with it under ``results``; an answer is
+        written when the plan wants one, or whatever it wants when
+        ``always_written``. A detailed report asked for is written from the
+        fused hits instead (``_report_from``).
         ``plan`` reports the plan: ``planned`` with what the person wants,
         each further search and what it found, or ``unavailable`` with the
         reason, in which case the first search's reply stands (and is
-        answered from when ``always_written``).
+        answered or reported from all the same).
 
         ``answer_first``, a one-search query that asks a question: the answer
         is written from its search as typed and the wiki's hits beside it,
@@ -4670,7 +4725,6 @@ class AgentDispatcher:
 
         ``progress`` is shown each round's hits before the planner or the
         writer reads them, and the answer as it is written."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
             SearchPlanAgent,
@@ -4687,31 +4741,33 @@ class AgentDispatcher:
             else asyncio.create_task(agent.past_outcomes(query, tenant_id))
         )
         try:
-            final = await self._routed_reply(
-                result,
-                RETRIEVAL_AGENT_OF_SOURCE[result.modality],
-                "raw_results",
-                query,
-                context,
-                tenant_id,
-                top_k,
+            routed, final = await self._searched_as_typed(
+                result, query, context, tenant_id, top_k
             )
         except BaseException:
             if remembered is not None:
                 remembered.cancel()
                 await asyncio.gather(remembered, return_exceptions=True)
             raise
-        first = [(result.modality, {**final, "results": list(final["results"])})]
-        typed = [(result.modality, final["downstream_result"])]
+        reported = not answer_first and result.generation_type == "detailed_report"
+        first = [(routed, {**final, "results": list(final["results"])})]
+        typed = [(routed, final["downstream_result"])]
         typed.extend(
             (paired["source"], paired)
             for paired in final.get("searched_with", ())
             if "degraded" not in paired
         )
         wiki = final.get("wiki")
-        if isinstance(wiki, dict) and "degraded" not in wiki:
-            first.append(("wiki", wiki))
+        wiki_beside = (
+            [("wiki", wiki)]
+            if isinstance(wiki, dict) and "degraded" not in wiki
+            else []
+        )
         asked = final.get("rewritten_query", query)
+        if result.modality == "both":
+            # Each named source was searched for itself, not beside another.
+            first = list(typed)
+        first.extend(wiki_beside)
         searched = [(source, asked) for source, _ in first]
         session_id = context.get("session_id")
         request_seed = str(
@@ -4761,7 +4817,7 @@ class AgentDispatcher:
             # The wiki's hits beside the routed search stay under ``wiki``,
             # as in a reply with no plan; an answer is also written from
             # those it may cite, so a written reply's results hold them too.
-            beside = first[1:] if written else []
+            beside = wiki_beside if written else []
             return fuse_hits(
                 [
                     *typed,
@@ -4854,7 +4910,7 @@ class AgentDispatcher:
             try:
                 plan = await plan_from(
                     found_items(
-                        fuse_hits([*typed, *first[1:]], top_k + WIKI_BESIDE_TOP_K)
+                        fuse_hits([*typed, *wiki_beside], top_k + WIKI_BESIDE_TOP_K)
                     ),
                     "",
                     await remembered,
@@ -4873,6 +4929,12 @@ class AgentDispatcher:
                 )
                 record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
                 final["plan"] = {"status": "unavailable", "reason": reason}
+                if reported:
+                    hits = await run([], True)
+                    progress.results(reply_with(hits))
+                    return await self._report_from(
+                        reply_with(hits), asked, tenant_id, context
+                    )
                 if always_written:
                     hits = await run([], True)
                     written = await answered_from(hits)
@@ -4883,11 +4945,13 @@ class AgentDispatcher:
                 if not remembered.done():
                     remembered.cancel()
 
-            wants = "written" if always_written else plan.wants
+            wants = "written" if always_written or reported else plan.wants
             was_planned = True
             refused.extend(plan.refused)
             hits = await run(plan.searches, wants == "written")
-            if wants == "written":
+            if reported:
+                progress.results(reply_with(hits))
+            elif wants == "written":
                 written = await answered_from(hits)
                 progress.answered(written)
                 if written.get("missing"):
@@ -4929,7 +4993,49 @@ class AgentDispatcher:
                 ),
             ],
         )
+        if reported:
+            return await self._report_from(final, asked, tenant_id, context)
         return final
+
+    async def _report_from(
+        self,
+        reply: Dict[str, Any],
+        query: str,
+        tenant_id: str,
+        context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """``reply`` with the detailed report written from its hits: the
+        report agent's own reply under ``downstream_result``, its report under
+        ``result`` and its ``message``. With no hits there is no report and
+        ``written`` is ``not_found``. When the report cannot be written
+        ``written`` is ``unavailable`` with the reason; the hits stand."""
+        if not reply["results"]:
+            return {**reply, "written": {"status": "not_found"}}
+        try:
+            report = await self._execute_downstream_agent(
+                agent_name="detailed_report_agent",
+                query=query,
+                tenant_id=tenant_id,
+                context={**context, "search_results": reply["results"]},
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "No detailed report for tenant %s; replying with the hits: %s",
+                tenant_id,
+                reason,
+            )
+            record_degradation(DETAILED_REPORT_UNAVAILABLE, reason)
+            return {**reply, "written": {"status": "unavailable", "reason": reason}}
+        return {
+            **reply,
+            "message": report["message"],
+            "grounding": report["grounding"],
+            "result": report["result"],
+            "downstream_result": report,
+        }
 
     async def _request_overlay(
         self, agent_name: str, tenant_id: str, request_seed: str

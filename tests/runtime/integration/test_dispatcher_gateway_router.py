@@ -489,8 +489,9 @@ async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
     )
     assert (_routed(named), _routed(unnamed)) == (
         ("router_off", "wiki", "simple", "wiki_search_agent"),
-        ("router_off", "code", "complex", "orchestrator_agent"),
+        ("router_off", "code", "simple", "code_search_agent"),
     )
+    assert (named.next_source, unnamed.next_source) == (None, None)
 
 
 async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
@@ -522,8 +523,8 @@ async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
     assert _routed(out) == (
         "router_unavailable",
         "code",
-        "complex",
-        "orchestrator_agent",
+        "simple",
+        "code_search_agent",
     )
     assert (out.steps_decision, out.steps_several_probability) == (
         "router_unavailable",

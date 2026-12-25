@@ -879,8 +879,8 @@ class TestDeleteJob:
 @pytest.mark.unit
 @pytest.mark.ci_fast
 class TestJobExecutor:
-    def test_calls_orchestrator_agent_with_query(self):
-        """job_executor._call_agent sends the right payload to orchestrator_agent."""
+    def test_calls_gateway_agent_with_query(self):
+        """job_executor._call_agent sends the right payload to gateway_agent."""
         import asyncio
 
         from cogniverse_runtime.job_executor import _call_agent
@@ -900,11 +900,13 @@ class TestJobExecutor:
 
         mock_client.post.assert_awaited_once()
         call_args = mock_client.post.call_args
-        assert "/agents/orchestrator_agent/process" in call_args[0][0]
+        assert call_args[0][0] == (
+            "http://localhost:28000/agents/gateway_agent/process"
+        )
         payload = call_args[1]["json"]
         assert payload["query"] == "latest AI papers"
         # agent_name is a required AgentTask body field (422 without it).
-        assert payload["agent_name"] == "orchestrator_agent"
+        assert payload["agent_name"] == "gateway_agent"
         # tenant_id MUST be inside context (the AgentTask contract); a top-level
         # tenant_id is silently dropped by the model and the dispatch 400s.
         assert payload["context"] == {"tenant_id": "acme"}
@@ -1008,19 +1010,10 @@ class TestJobExecutor:
         asyncio.run(job_executor.run_job("j1", "jobexec", "http://runtime"))
 
         assert len(requests) == 1
-        assert requests[0].url.path == "/agents/orchestrator_agent/process"
+        assert requests[0].url.path == "/agents/gateway_agent/process"
         payload = json.loads(requests[0].content)
         assert payload["query"] == "latest papers"
         assert payload["context"] == {"tenant_id": "jobexec"}
-
-
-# The dispatcher's fallback message for an orchestration whose final_output
-# carries no message of its own: the first 50 characters of the dispatched
-# query, which is the job query with the prior step's context folded in.
-_EXPECTED_JOB_AGENT_MESSAGE = (
-    "Orchestrated 'summarize this\n\nContext from the previous step:\npr' "
-    "via A2A pipeline"
-)
 
 
 @pytest.mark.integration
@@ -1120,7 +1113,8 @@ class TestJobExecutorRoundTrip:
         # prior-step result folded into the query so the agent sees it.
         assert dispatched.query.startswith("summarize this")
         assert "previous result text" in dispatched.query
-        assert result == _EXPECTED_JOB_AGENT_MESSAGE
+        # The run's answer, not the dispatcher's account of having run it.
+        assert result == "done"
 
 
 @pytest.mark.unit

@@ -514,12 +514,9 @@ class CogniverseAgentExecutor(AgentExecutor):
         await event_queue.enqueue_event(cancel_event)
 
     def _infer_agent_from_text(self, text: str) -> str:
-        """Fall back to orchestrator_agent when no agent_name is provided.
-
-        The orchestrator plans and executes against the agent registry for
-        both simple and complex queries.
-        """
-        return "orchestrator_agent"
+        """The agent of a message that names none: gateway_agent, which
+        routes any query."""
+        return "gateway_agent"
 
     @staticmethod
     def _client_history(

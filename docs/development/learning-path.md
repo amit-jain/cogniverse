@@ -173,7 +173,7 @@ flowchart TD
 **Full roster (25 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
 
 *Generation + Routing*:
-- `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to the orchestrator or a direct execution agent
+- `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to a direct execution agent or the planned search
 - `orchestrator_agent.py` — DSPy planning + A2A fan-out to sub-agents, cross-modal fusion
 - `summarizer_agent.py` — structured summaries with a thinking phase and VLM visual analysis
 - `detailed_report_agent.py` — comprehensive multi-section reports with optional RLM synthesis

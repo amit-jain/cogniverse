@@ -2,7 +2,8 @@
 GatewayAgent - A2A entry point for query classification and routing.
 
 Classifies queries as "simple" (direct to execution agent) or "complex"
-(forward to OrchestratorAgent) using GLiNER entity classification.
+(searched first and planned further from what that finds) using the router and
+GLiNER entity classification.
 No LLM call. Target latency: <100ms.
 
 Extracted from ComprehensiveRouter's fast path in routing/router.py.
@@ -131,8 +132,7 @@ MODALITY_KEYWORDS: Dict[str, frozenset] = {
 }
 
 # Confidence assigned to a modality detected only by keyword (no GLiNER entity).
-# Above fast_path_confidence_threshold (0.4) so a keyword-routed query stays on
-# the simple fast path rather than spilling to the orchestrator.
+# Above fast_path_confidence_threshold (0.4): a named source is searched alone.
 KEYWORD_MODALITY_CONFIDENCE = 0.5
 
 
@@ -269,6 +269,20 @@ def sources_searched_beside(
     return tuple(beside)
 
 
+def next_ranked_source(
+    routed: str, probabilities: Mapping[str, float], sources: Iterable[str]
+) -> Optional[str]:
+    """The source to search beside ``routed`` when too little in a query tells
+    which source it is about: the router's next-ranked one, else the next of
+    ``sources`` (the tenant's, in router order). Never the wiki, which is
+    searched beside every routed source on its own."""
+    ranked = sorted(probabilities, key=lambda source: -probabilities[source])
+    return next(
+        (source for source in ranked or sources if source not in (routed, "wiki")),
+        None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Simple route map: (source, generation_type) -> agent name
 # ---------------------------------------------------------------------------
@@ -390,8 +404,9 @@ class GatewayOutput(AgentOutput):
         ...,
         description=(
             "The agent a simple query runs on, 'search_plan_agent' for a "
-            "query searched first and planned from its results, else "
-            "'orchestrator_agent'"
+            "query searched first and planned from its results, "
+            "'orchestrator_agent' for every query of a tenant whose fast "
+            "path is off"
         ),
     )
     confidence: float = Field(
@@ -410,10 +425,18 @@ class GatewayOutput(AgentOutput):
         False,
         description=(
             "True when GLiNER entity extraction hit an outage; the query was "
-            "still routed (conservatively, to the orchestrator), but the "
+            "still routed, but the "
             "modality classification was keyword-only. Distinguishes an "
             "inference service outage from a genuinely low-confidence "
             "classification."
+        ),
+    )
+    next_source: Optional[str] = Field(
+        None,
+        description=(
+            "The source searched beside the routed one because too little in "
+            "the query told which source it is about; None when enough did or "
+            "the tenant serves no other"
         ),
     )
     router_decision: Optional[RouterDecisionName] = Field(
@@ -471,7 +494,11 @@ class GatewayDeps(AgentDeps):
         ),
     )
     fast_path_confidence_threshold: float = Field(
-        0.4, description="Minimum confidence for simple (fast-path) routing"
+        0.4,
+        description=(
+            "Confidence below which a query is also searched in the next-ranked "
+            "source, and a summary is written from a planned search"
+        ),
     )
     enable_fast_path: bool = Field(
         True, description="When False, every query is routed through orchestration"
@@ -521,7 +548,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
 
     Uses GLiNER zero-shot NER to detect modality and generation type,
     then routes simple queries directly to the appropriate execution agent
-    and complex queries to the OrchestratorAgent.
+    and complex ones to a search planned further from what it finds. Every
+    query of a tenant whose fast path is off goes to the OrchestratorAgent.
     """
 
     def __init__(
@@ -850,8 +878,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         KEYWORD_MODALITY_CONFIDENCE so the gateway stays robust to GLiNER
         misses and partial multi-modal tagging. If the combined set spans
         multiple sources, returns ("both", max_score). With no signal it is
-        the tenant's first source (video when unknown) at zero confidence,
-        which sends the query to the orchestrator.
+        the tenant's first source (video when unknown) at zero confidence.
         """
         modality_scores = self._modality_scores(entities, query, sources)
 
@@ -894,10 +921,47 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         several_steps: bool,
         fast_path_threshold: Optional[float] = None,
     ) -> bool:
-        """Whether a query needs orchestration: the tenant's fast path is off,
-        ``confidence`` is below the fast-path threshold, two media were named
-        (``modality == "both"``), a detailed report was asked for, or the
-        router judged it to need several steps.
+        """Whether a query needs more than one routed agent: the tenant's fast
+        path is off, or it is searched first and planned from what that finds
+        (``_is_planned_search``)."""
+        return not self.deps.enable_fast_path or self._is_planned_search(
+            modality, generation_type, confidence, several_steps, fast_path_threshold
+        )
+
+    def _is_planned_search(
+        self,
+        modality: str,
+        generation_type: str,
+        confidence: float,
+        several_steps: bool,
+        fast_path_threshold: Optional[float] = None,
+    ) -> bool:
+        """Whether a query is searched as typed first and its further searches
+        planned from what that finds: the tenant's fast path is on and the
+        query gives a reason to (``_plan_reasons``)."""
+        return self.deps.enable_fast_path and bool(
+            self._plan_reasons(
+                modality,
+                generation_type,
+                confidence,
+                several_steps,
+                fast_path_threshold,
+            )
+        )
+
+    def _plan_reasons(
+        self,
+        modality: str,
+        generation_type: str,
+        confidence: float,
+        several_steps: bool,
+        fast_path_threshold: Optional[float] = None,
+    ) -> List[str]:
+        """Why one search does not serve a query: several media named
+        (``modality == "both"``), a detailed report asked for, a summary asked
+        for with ``confidence`` below the fast-path threshold, several steps
+        judged by the router. A low confidence alone is no reason: the hits
+        are then searched for in the next-ranked source too.
 
         ``fast_path_threshold`` is the value from the request's threshold
         snapshot; when omitted the live deps value applies.
@@ -907,27 +971,19 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             if fast_path_threshold is not None
             else self.deps.fast_path_confidence_threshold
         )
-        return (
-            not self.deps.enable_fast_path
-            or confidence < threshold
-            or modality == "both"
-            or generation_type == "detailed_report"
-            or several_steps
-        )
-
-    def _is_planned_search(
-        self, modality: str, generation_type: str, several_steps: bool
-    ) -> bool:
-        """Whether a query is searched in its one routed source first and its
-        further searches planned from what that finds: the router judged it to
-        need several steps, the tenant's fast path is on, and it asked for no
-        detailed report."""
-        return (
-            several_steps
-            and self.deps.enable_fast_path
-            and modality in RETRIEVAL_AGENT_OF_SOURCE
-            and generation_type != "detailed_report"
-        )
+        reasons = []
+        if modality == "both":
+            reasons.append("several media named")
+        if generation_type == "detailed_report":
+            reasons.append("a detailed report was asked for")
+        if generation_type == "summary" and confidence < threshold:
+            reasons.append(
+                "a summary was asked for with low confidence "
+                f"({confidence:.2f} < {threshold})"
+            )
+        if several_steps:
+            reasons.append("the router judged it to need several steps")
+        return reasons
 
     # ------------------------------------------------------------------
     # Telemetry
@@ -1104,33 +1160,35 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
         generation_type, gen_confidence = self._classify_generation_type(entities)
 
-        # Conservative: low confidence in either dimension pushes borderline queries
-        # to the orchestrator. This is safer for a gateway that should err on caution.
-        # A source the router did not bind is searched with the next-ranked
-        # one beside it, so its probability does not count against the fast
-        # path.
+        # A source the router did not bind is already searched with the
+        # next-ranked one beside it, so its probability does not count.
         two_sources = routed is not None and routed.decision in ("top2", "unsure")
         overall_confidence = (
             gen_confidence if two_sources else min(modality_confidence, gen_confidence)
         )
-        is_complex = self._is_complex(
-            modality,
-            generation_type,
-            overall_confidence,
-            several_steps,
-            fast_path_threshold=thresholds.fast_path_confidence,
-        )
-
-        if is_complex and self._is_planned_search(
-            modality, generation_type, several_steps
+        decided_on = (modality, generation_type, overall_confidence, several_steps)
+        next_source = None
+        if (
+            modality != "both"
+            and not two_sources
+            and modality_confidence < thresholds.fast_path_confidence
         ):
+            next_source = next_ranked_source(
+                modality,
+                routed.probabilities if routed is not None else {},
+                router.labels if router is not None else (),
+            )
+
+        if self._is_planned_search(*decided_on, thresholds.fast_path_confidence):
             complexity = "complex"
             routed_to = SEARCH_PLAN_AGENT
+            searched = detected_modalities if modality == "both" else [modality]
+            reasons = self._plan_reasons(*decided_on, thresholds.fast_path_confidence)
             reasoning = (
-                f"Searched in {modality} first, then planned from what it "
-                "finds: the router judged it to need several steps"
+                f"Searched in {' and '.join(searched)} first, then planned from "
+                f"what it finds: {'; '.join(reasons)}"
             )
-        elif is_complex:
+        elif self._is_complex(*decided_on, thresholds.fast_path_confidence):
             complexity = "complex"
             routed_to = "orchestrator_agent"
             reasoning = self._build_complex_reasoning(
@@ -1144,11 +1202,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         else:
             complexity = "simple"
             route_key = (modality, generation_type)
-            routed_to = SIMPLE_ROUTE_MAP.get(route_key, "orchestrator_agent")
+            routed_to = SIMPLE_ROUTE_MAP[route_key]
             reasoning = (
                 f"Single {modality} {generation_type} query routed to {routed_to} "
                 f"(confidence={overall_confidence:.2f})"
             )
+            if next_source is not None:
+                reasoning += f", searched in {next_source} beside it"
 
         self.emit_progress(
             "routed",
@@ -1195,6 +1255,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             gliner_threshold=thresholds.gliner,
             reasoning=reasoning,
             entity_extraction_failed=entity_extraction_failed,
+            next_source=next_source,
             router_decision=routed.decision if routed is not None else None,
             router_probabilities=dict(routed.probabilities) if routed else {},
             steps_decision=steps.decision if steps is not None else None,

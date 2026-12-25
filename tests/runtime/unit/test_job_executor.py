@@ -163,10 +163,14 @@ def _stub_app():
     app = FastAPI()
     calls = {"agent": [], "wiki": [], "telegram": []}
 
-    @app.post("/agents/orchestrator_agent/process")
-    async def _process(body: dict):
+    @app.post("/agents/{agent_name}/process")
+    async def _process(agent_name: str, body: dict):
+        assert body["agent_name"] == agent_name
         calls["agent"].append(body)
-        return {"message": f"PROCESSED:{body['query']}"}
+        return {
+            "message": f"Orchestrated '{body['query']}' via A2A pipeline",
+            "answer": f"PROCESSED:{body['query']}",
+        }
 
     @app.post("/wiki/save")
     async def _wiki(body: dict):
@@ -213,9 +217,12 @@ async def test_processing_action_routes_through_agent_then_delivers(monkeypatch)
         monkeypatch,
     )
 
-    assert len(calls["agent"]) == 1
-    assert calls["agent"][0]["query"].startswith("summarize and send on telegram")
-    assert "PRIOR" in calls["agent"][0]["query"]
+    # The action works on the previous step's text, which a gateway search
+    # would look for instead.
+    folded = "summarize and send on telegram\n\nContext from the previous step:\nPRIOR"
+    assert [(c["agent_name"], c["query"]) for c in calls["agent"]] == [
+        ("orchestrator_agent", folded)
+    ]
     # tenant_id must travel INSIDE context — the /process route reads
     # task.context["tenant_id"] and the dispatcher 400s on a missing one; a
     # top-level tenant_id is silently dropped by AgentTask.
@@ -223,7 +230,7 @@ async def test_processing_action_routes_through_agent_then_delivers(monkeypatch)
     assert "tenant_id" not in {
         k for k in calls["agent"][0] if k not in ("agent_name", "query", "context")
     }
-    assert result.startswith("PROCESSED:")
+    assert result == f"PROCESSED:{folded}"
     assert len(calls["telegram"]) == 1
     assert calls["telegram"][0]["message"] == result
     assert calls["wiki"] == []
@@ -424,7 +431,7 @@ async def test_a_wiki_save_past_its_budget_fails_the_delivery(monkeypatch):
 async def _call_agent_against(response_body: dict) -> str:
     app = FastAPI()
 
-    @app.post("/agents/orchestrator_agent/process")
+    @app.post("/agents/gateway_agent/process")
     async def _proc(body: dict):
         return response_body
 
@@ -437,9 +444,7 @@ def test_the_orchestrator_call_budget_covers_its_measured_latency():
     assert je.ORCHESTRATOR_CALL_TIMEOUT_S == 480.0
 
 
-async def test_a_hung_orchestrator_fails_the_call_naming_the_timeout(
-    monkeypatch, caplog
-):
+async def test_a_hung_agent_fails_the_call_naming_the_timeout(monkeypatch, caplog):
     release = asyncio.Event()
     accepted = []
 
@@ -467,11 +472,105 @@ async def test_a_hung_orchestrator_fails_the_call_naming_the_timeout(
         server.close()
         await server.wait_closed()
 
-    assert accepted[0].startswith(b"POST /agents/orchestrator_agent/process ")
+    assert accepted[0].startswith(b"POST /agents/gateway_agent/process ")
     assert 0.3 <= elapsed < 3.0, elapsed
     assert [r.getMessage() for r in caplog.records] == [
-        f"Agent call to {url}/agents/orchestrator_agent/process failed: ReadTimeout('')"
+        f"Agent call to {url}/agents/gateway_agent/process failed: ReadTimeout('')"
     ]
+
+
+async def test_call_agent_returns_the_answer_not_what_was_done():
+    """``message`` counts the hits or names the plan; ``answer`` is what a
+    person asked for, and what a wiki page or a Telegram message must hold."""
+    answer = "The heap is two gigabytes. [1]\n\nSources:\n[1] [document] heap document"
+    out = await _call_agent_against(
+        {
+            "status": "success",
+            "agent": "gateway_agent",
+            "message": "Found 2 results for 'vespa heap'",
+            "results": [{"document_id": "heap"}],
+            "written": {"status": "written", "text": "The heap is two gigabytes."},
+            "answer": answer,
+        }
+    )
+    assert out == answer
+
+
+async def test_a_failing_gateway_fails_the_job_before_anything_is_delivered(
+    monkeypatch, caplog
+):
+    app = FastAPI()
+    delivered = []
+
+    @app.post("/agents/gateway_agent/process")
+    async def _proc(body: dict):
+        raise HTTPException(status_code=503, detail="router down")
+
+    @app.post("/wiki/save")
+    async def _wiki(body: dict):
+        delivered.append(body)
+        return {"slug": "never"}
+
+    _serve_job(monkeypatch, app, {"query": "find papers", "post_actions": ["save"]})
+    with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await je.run_job("j1", "acme:acme", "http://test")
+
+    assert raised.value.response.status_code == 503
+    assert delivered == []
+    assert [r.getMessage() for r in caplog.records] == [
+        'Agent call failed (503): {"detail":"router down"}'
+    ]
+
+
+async def test_concurrent_jobs_each_save_their_own_answer(monkeypatch):
+    """Every job's gateway call is held until all are in flight."""
+    queries = [f"news {n}" for n in range(6)]
+    together = asyncio.Barrier(len(queries))
+    app = FastAPI()
+    saved = []
+
+    @app.post("/agents/gateway_agent/process")
+    async def _proc(body: dict):
+        await asyncio.wait_for(together.wait(), timeout=10)
+        return {"message": "Found 1 results", "answer": f"about {body['query']}"}
+
+    @app.post("/wiki/save")
+    async def _wiki(body: dict):
+        saved.append((body["query"], body["response"]["answer"]))
+        return {"slug": "s"}
+
+    _serve_job(monkeypatch, app, None)
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: ["wiki"])
+    await asyncio.gather(
+        *(je.run_job(query, "acme:acme", "http://test") for query in queries)
+    )
+
+    assert sorted(saved) == [(query, f"about {query}") for query in queries]
+
+
+def _serve_job(monkeypatch, app, job):
+    """``run_job`` reading ``job`` (one that saves its own id's answer to the
+    wiki when None) and calling ``app``."""
+
+    class _Config:
+        def get_config_value(self, *, config_key, **_):
+            job_id = config_key.removeprefix("job_")
+            return job or {"query": job_id, "post_actions": ["save to wiki"]}
+
+        def get_system_config(self):
+            return None
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.create_default_config_manager", _Config
+    )
+    monkeypatch.setattr(je, "text_embedder", lambda system_config: GEMMA)
+    monkeypatch.setattr(
+        je.httpx,
+        "AsyncClient",
+        lambda: real_client(transport=httpx.ASGITransport(app=app)),
+    )
 
 
 async def test_call_agent_returns_message_field():
@@ -506,7 +605,7 @@ async def test_call_agent_sends_tenant_id_nested_in_context():
     captured: dict = {}
     app = FastAPI()
 
-    @app.post("/agents/orchestrator_agent/process")
+    @app.post("/agents/gateway_agent/process")
     async def _proc(body: dict):
         captured.update(body)
         return {"message": "ok"}
@@ -515,6 +614,7 @@ async def test_call_agent_sends_tenant_id_nested_in_context():
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         await je._call_agent(client, "http://test", "acme:acme", "find papers")
 
+    # No ``answer`` setting: a job gets the automatic reply a person would.
     assert captured["context"] == {"tenant_id": "acme:acme"}
     assert "tenant_id" not in captured  # never sent top-level
 
