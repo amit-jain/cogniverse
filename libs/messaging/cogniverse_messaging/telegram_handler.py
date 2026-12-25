@@ -12,6 +12,10 @@ MAX_RESULTS_PER_MESSAGE = 5
 def format_agent_response(response: Dict[str, Any]) -> List[str]:
     """Format an agent response into Telegram-friendly message chunks.
 
+    A reply holding a written answer, a deep synthesis or an agent's own
+    result is the text the runtime stamped under ``answer``; any other is
+    its message, its hits and the sections that follow them.
+
     Returns a list of strings, each within MAX_MESSAGE_LENGTH. Field types
     are guarded individually — one off-type field from an agent must
     degrade that field, never crash the handler, which would leave the user
@@ -31,6 +35,10 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
     if response.get("status") == "error":
         error_msg = response.get("message", "An error occurred")
         return [f"Error: {error_msg}"]
+
+    stamped = _stamped_text(response)
+    if stamped is not None:
+        return chunk_message(stamped)
 
     parts = []
 
@@ -53,6 +61,13 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
         if total > MAX_RESULTS_PER_MESSAGE:
             parts.append(f"Showing {MAX_RESULTS_PER_MESSAGE} of {total} results.")
 
+    for unmade in (
+        _format_unwritten(response.get("written")),
+        _format_unsynthesized(response.get("deep_synthesis")),
+    ):
+        if unmade:
+            parts.append(unmade)
+
     searched_with_text = _format_searched_with(response.get("searched_with"))
     if searched_with_text:
         parts.append(searched_with_text)
@@ -66,6 +81,47 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
 
     full_text = "\n\n".join(parts)
     return chunk_message(full_text)
+
+
+def _stamped_text(response: Dict[str, Any]) -> Optional[str]:
+    """The text the runtime stamped under ``answer``, when the reply is more
+    than a list of hits: it holds a written answer, a deep synthesis that
+    answered, or an agent's own ``result``. None for a reply of hits alone,
+    and when no text was stamped."""
+    answer = response.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    written = response.get("written")
+    deep = response.get("deep_synthesis")
+    if (
+        (isinstance(written, dict) and written.get("status") == "written")
+        or (isinstance(deep, dict) and deep.get("status") == "success")
+        or response.get("result")
+    ):
+        return answer.strip()
+    return None
+
+
+def _format_unwritten(written: Any) -> Optional[str]:
+    """The section a reply adds after its hits when the answer it was asked
+    to write from them was not written."""
+    if not isinstance(written, dict):
+        return None
+    if written.get("status") == "unavailable":
+        return f"Written answer: unavailable ({written.get('reason')})"
+    if written.get("status") == "unanswered":
+        return f"Not answered: {written.get('missing')}"
+    return None
+
+
+def _format_unsynthesized(deep: Any) -> Optional[str]:
+    """The section a reply adds after its hits when the deep synthesis it was
+    asked for gave no answer."""
+    if not isinstance(deep, dict) or deep.get("status") == "success":
+        return None
+    if deep.get("status") == "unavailable":
+        return f"Deep synthesis: unavailable ({deep.get('reason')})"
+    return f"Deep synthesis: {deep.get('message')}"
 
 
 def _format_wiki(wiki: Any) -> Optional[str]:
