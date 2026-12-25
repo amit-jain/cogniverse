@@ -23,10 +23,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from cogniverse_agents.deep_synthesis_workflow import (
+    DeepSynthesisRateLimiter,
     DeepSynthesisResult,
     DeepSynthesisWorkflow,
+    build_deep_synthesis_workflow,
 )
 from cogniverse_agents.inference import deno_check
+from cogniverse_agents.inference.rlm_inference import RLMInference
 from cogniverse_agents.orchestrator_agent import (
     OrchestratorAgent,
     OrchestratorDeps,
@@ -317,3 +320,69 @@ class TestBuildHelper:
         }
         # tenant_id is threaded onto the RLM for event scoping.
         assert wf._rlm._tenant_id == "b7_gw_tenant"
+
+
+@pytest.mark.asyncio
+async def test_the_gateways_builder_routes_the_rlm_and_keeps_the_callers_limiter(
+    monkeypatch,
+):
+    """``build_deep_synthesis_workflow`` with the real RLM class: the tenant's
+    primary endpoint is rewritten to the semantic router, and the workflow
+    counts its runs on the limiter it was handed."""
+    monkeypatch.setattr(deno_check, "_skip_deno_check", True)
+    from cogniverse_foundation.config.tenant_tiers import set_tenant_tier
+    from cogniverse_foundation.config.unified_config import SemanticRouterConfig
+
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.semantic_router.resolve_semantic_router_config",
+        lambda _cfg: SemanticRouterConfig(
+            enabled=True, semantic_router_url="http://semantic-router:9099/v1"
+        ),
+    )
+    cm = create_default_config_manager()
+    set_tenant_tier(cm, "gw_deep_tenant", "pro")
+    limiter = DeepSynthesisRateLimiter(rate_limit_per_hour=1)
+
+    async def ask(query: str, agent_name: str) -> str:
+        return f"{agent_name}: {query}"
+
+    built = [
+        build_deep_synthesis_workflow(cm, "gw_deep_tenant", ask, limiter)
+        for _ in range(2)
+    ]
+
+    assert [type(wf._rlm) for wf in built] == [RLMInference, RLMInference]
+    assert built[0]._rlm.llm_config.api_base == "http://semantic-router:9099/v1"
+    assert built[0]._rlm.llm_config.extra_headers == {
+        "x-authz-user-id": "gw_deep_tenant",
+        "x-authz-user-groups": "pro",
+    }
+    assert built[0]._rlm._tenant_id == "gw_deep_tenant"
+    assert await built[0]._dispatch("heap size", "document_agent") == (
+        "document_agent: heap size"
+    )
+    # Two builds, one limiter of one run an hour: the second run is refused.
+    assert [await limiter.try_acquire("gw_deep_tenant") for _ in built] == [
+        True,
+        False,
+    ]
+    assert [wf.rate_limiter for wf in built] == [limiter, limiter]
+
+
+def test_a_tenant_without_an_lm_config_fails_the_gateways_builder():
+    from unittest.mock import patch
+
+    async def ask(query: str, agent_name: str) -> str:
+        return ""
+
+    with patch(
+        "cogniverse_foundation.config.utils.get_config",
+        side_effect=RuntimeError("no LLM"),
+    ):
+        with pytest.raises(RuntimeError, match="^no LLM$"):
+            build_deep_synthesis_workflow(
+                create_default_config_manager(),
+                "gw_deep_no_llm",
+                ask,
+                DeepSynthesisRateLimiter(),
+            )

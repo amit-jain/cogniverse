@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from contextlib import aclosing
+import time
+from contextlib import aclosing, contextmanager
 from unittest.mock import MagicMock
 
 import dspy
@@ -21,20 +22,36 @@ from a2a.server.agent_execution import RequestContext
 from a2a.types import Message, MessageSendParams, TaskState, TextPart
 from fastapi import FastAPI
 
+from cogniverse_agents import deep_synthesis_workflow
 from cogniverse_agents.cited_answer_agent import CitedAnswerAgent, CitedAnswerDeps
+from cogniverse_agents.deep_synthesis_workflow import SUBMIT_TOKEN
 from cogniverse_agents.gateway_agent import GatewayOutput
+from cogniverse_agents.inference.rlm_inference import RLMResult
+from cogniverse_agents.orchestrator_agent import (
+    ORCHESTRATION_STEP_CONTEXT_KEY,
+    step_context,
+)
+from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.agents.rails import RailsConfig
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.events import TaskCancelled
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.utils import get_config
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
-from cogniverse_foundation.telemetry.config import TelemetryConfig
+from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ORCHESTRATION,
+    TelemetryConfig,
+)
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.request_degradation import (
     Degradation,
     collecting_degradations,
+)
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_ORCHESTRATION,
+    PLANNED_SEARCH_PATTERN,
 )
 from cogniverse_runtime import agent_dispatcher
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
@@ -182,8 +199,7 @@ def _no_telemetry(_default_telemetry_singleton):
     )
 
 
-@pytest.fixture
-def served(monkeypatch):
+def serving(monkeypatch):
     """Builds a dispatcher serving the gateway, whose router decides
     ``decision``, for a tenant with documents, code and videos."""
     monkeypatch.setattr(
@@ -267,6 +283,11 @@ def served(monkeypatch):
         return dispatcher
 
     return build
+
+
+@pytest.fixture
+def served(monkeypatch):
+    return serving(monkeypatch)
 
 
 async def _streamed(dispatcher, query=QUESTION, **context) -> list:
@@ -1316,3 +1337,822 @@ class TestTheSurfaces:
         if status == 422:
             assert response.json()["detail"][0]["loc"] == ["body", "answer"]
             assert dispatcher.searched == []
+
+
+class _KeptSpan:
+    def __init__(self, name: str, tenant_id: str) -> None:
+        self.name, self.tenant_id = name, tenant_id
+        self.attributes: dict = {}
+        self.status = None
+
+    def set_attribute(self, key: str, value) -> None:
+        self.attributes[key] = value
+
+    def set_status(self, status) -> None:
+        self.status = status
+
+
+class _KeptSpans:
+    """A telemetry manager that keeps every span it is asked for, or whose
+    collector is gone for workflow records when ``fails``."""
+
+    def __init__(self, fails: bool = False) -> None:
+        self.fails = fails
+        self.spans: list = []
+
+    @contextmanager
+    def span(self, name: str, tenant_id: str, **_):
+        if self.fails and name == SPAN_NAME_ORCHESTRATION:
+            raise ConnectionError("collector gone")
+        span = _KeptSpan(name, tenant_id)
+        self.spans.append(span)
+        yield span
+
+    def workflows(self) -> list:
+        """Each workflow record as the workflow optimizer's reader extracts
+        it, with the searches it names."""
+        records = []
+        for number, span in enumerate(
+            span for span in self.spans if span.name == SPAN_NAME_ORCHESTRATION
+        ):
+            row = {f"attributes.{key}": value for key, value in span.attributes.items()}
+            row["status_code"] = span.status.status_code.name
+            row["context.span_id"] = f"span-{number}"
+            read = OrchestrationEvaluator._extract_workflow_execution(
+                row, span.tenant_id
+            )
+            records.append(
+                {
+                    "tenant": span.tenant_id,
+                    "query": read.query,
+                    "operation": span.attributes["operation"],
+                    "pattern": read.metadata["orchestration_pattern"],
+                    "agents": read.agent_sequence,
+                    "order": read.metadata["execution_order"],
+                    "completed": read.metadata["tasks_completed"],
+                    "steps": [
+                        (seen["agent_name"], seen["success"])
+                        for seen in read.metadata.get("agent_observations", [])
+                    ],
+                    "success": read.success,
+                    "error": read.error_details,
+                    "searches": json.loads(span.attributes["output.value"])["searches"],
+                }
+            )
+        return records
+
+
+@pytest.fixture
+def kept(_no_telemetry):
+    spans = _KeptSpans()
+    telemetry_manager_module._telemetry_manager = spans
+    return spans
+
+
+def _recorded(agents: list, searches: list, **fields) -> dict:
+    """A workflow record of a planned request whose every step completed."""
+    return {
+        "tenant": TENANT,
+        "query": QUESTION,
+        "operation": OP_ORCHESTRATION,
+        "pattern": PLANNED_SEARCH_PATTERN,
+        "agents": agents,
+        "order": agents,
+        "completed": len(agents),
+        "steps": [(agent, True) for agent in agents],
+        "success": True,
+        "error": None,
+        "searches": searches,
+        **fields,
+    }
+
+
+def _found(source: str, query: str = QUESTION) -> dict:
+    return {"query": query, "source": source, "results_count": len(HITS[source])}
+
+
+class TestAPlannedRequestIsRecordedAsAWorkflow:
+    async def test_the_record_names_every_search_and_step_in_the_order_run(
+        self, served, kept
+    ):
+        plan = _plan("list", ("serve port", "code"))
+        with recorded_completion_lm(_lanes([plan], [])) as lm, dspy.context(lm=lm):
+            await _dispatched(served(NOTES_AND_CLIPS))
+
+        assert kept.workflows() == [
+            _recorded(
+                [
+                    "search_agent",
+                    "document_agent",
+                    "search_plan_agent",
+                    "code_search_agent",
+                ],
+                [_found("video"), _found("document"), _found("code", "serve port")],
+            )
+        ]
+
+    async def test_a_source_searched_twice_and_the_writer_are_each_a_step(
+        self, served, kept
+    ):
+        plan = _plan("list", ("serve port", "code"), ("heap size", "document"))
+        lanes = _lanes([plan], [_answer(PORT)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            await _dispatched(served(UNSURE_SUMMARY))
+
+        agents = [
+            "document_agent",
+            "search_plan_agent",
+            "code_search_agent",
+            "cited_answer_agent",
+        ]
+        order = [*agents[:3], "document_agent", "cited_answer_agent"]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [
+                    _found("document"),
+                    _found("code", "serve port"),
+                    _found("document", "heap size"),
+                ],
+                order=order,
+                steps=[(agent, True) for agent in order],
+            )
+        ]
+
+    async def test_a_planner_and_a_report_that_fail_are_steps_that_did_not_complete(
+        self, served, kept
+    ):
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def writer_down(**kwargs):
+            if kwargs["agent_name"] == "detailed_report_agent":
+                raise ConnectionError("LM refused")
+            return await find(**kwargs)
+
+        dispatcher._execute_downstream_agent = writer_down
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        agents = ["document_agent", "search_plan_agent", "detailed_report_agent"]
+        assert reply["status"] == "success"
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("document")],
+                completed=1,
+                steps=[(agents[0], True), (agents[1], False), (agents[2], False)],
+            )
+        ]
+
+    async def test_a_search_that_degraded_is_a_step_that_did_not_complete(
+        self, served, kept
+    ):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), "video")
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm):
+                await _dispatched(dispatcher)
+
+        agents = ["document_agent", "search_agent", "search_plan_agent"]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [
+                    _found("document"),
+                    {
+                        "query": QUESTION,
+                        "source": "video",
+                        "degraded": (
+                            "video search failed: ConnectionError: video index gone"
+                        ),
+                    },
+                ],
+                completed=2,
+                steps=[(agents[0], True), (agents[1], False), (agents[2], True)],
+            )
+        ]
+
+    async def test_a_request_that_fails_is_recorded_with_its_error(self, served, kept):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), "video", "document")
+        with pytest.raises(ConnectionError, match="^document index gone$"):
+            await _dispatched(dispatcher)
+
+        assert kept.workflows() == [
+            _recorded(
+                [],
+                [],
+                success=False,
+                error="ConnectionError: document index gone",
+            )
+        ]
+
+    async def test_an_answer_first_request_is_recorded_only_when_it_plans(
+        self, served, kept
+    ):
+        with recorded_completion_lm(_answer(PORT, HEAP)) as lm, dspy.context(lm=lm):
+            await _dispatched(served())
+        assert kept.workflows() == []
+
+        lanes = _lanes(
+            [_plan("written", ("serve port", "code"))],
+            [_answer(PORT, missing=MISSING), _answer(PORT, {**HEAP, "cites": [2]})],
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            await _dispatched(served())
+
+        agents = [
+            "document_agent",
+            "cited_answer_agent",
+            "search_plan_agent",
+            "code_search_agent",
+        ]
+        order = [*agents, "cited_answer_agent"]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("document"), _found("code", "serve port")],
+                order=order,
+                steps=[(agent, True) for agent in order],
+            )
+        ]
+
+    async def test_a_request_one_search_serves_is_not_recorded(self, served, kept):
+        with recorded_completion_lm(_answer(PORT)) as lm, dspy.context(lm=lm):
+            await _dispatched(served(ITEMS))
+            await _dispatched(served(NOTES_AND_CLIPS), answer="never")
+
+        assert kept.workflows() == []
+
+    async def test_a_cancelled_request_is_not_recorded(self, served, kept):
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def cancelled(**kwargs):
+            if kwargs["agent_name"] == "detailed_report_agent":
+                raise TaskCancelled("task-1", "user left")
+            return await find(**kwargs)
+
+        dispatcher._execute_downstream_agent = cancelled
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm), pytest.raises(TaskCancelled):
+                await dispatcher._execute_gateway_task(
+                    QUESTION, {"tenant_id": TENANT}, TENANT
+                )
+
+        assert kept.workflows() == []
+
+    async def test_a_record_that_cannot_be_written_leaves_the_reply(
+        self, served, _no_telemetry, caplog
+    ):
+        telemetry_manager_module._telemetry_manager = _KeptSpans(fails=True)
+        plan = _plan("list", ("serve port", "code"))
+        with caplog.at_level("WARNING", logger="cogniverse_runtime.agent_dispatcher"):
+            with recorded_completion_lm(_lanes([plan], [])) as lm:
+                with dspy.context(lm=lm):
+                    reply = await _dispatched(served(NOTES_AND_CLIPS))
+
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert [record.getMessage() for record in caplog.records] == [
+            "Workflow record of a planned search not written for tenant "
+            f"{TENANT}: ConnectionError: collector gone"
+        ]
+
+    async def test_a_collector_that_is_gone_does_not_hold_the_reply(
+        self, served, _no_telemetry
+    ):
+        """Spans exported to a port nothing listens on: the request replies
+        in the time its searches take."""
+        TelemetryManager.reset()
+        telemetry_manager_module._telemetry_manager = TelemetryManager(
+            TelemetryConfig(otlp_endpoint="http://127.0.0.1:9")
+        )
+        dispatcher = served(NOTES_AND_CLIPS)
+        find = dispatcher._execute_search_task
+
+        async def slow(query, tenant_id, top_k, *, modality, **kwargs):
+            if modality == "code":
+                await asyncio.sleep(0.3)
+            return await find(query, tenant_id, top_k, modality=modality, **kwargs)
+
+        dispatcher._execute_search_task = slow
+        plan = _plan("list", ("serve port", "code"))
+        with recorded_completion_lm(_lanes([plan], [])) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher)
+            started = time.monotonic()
+            reply = await _dispatched(dispatcher)
+            elapsed = time.monotonic() - started
+
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert 0.3 <= elapsed < 2.3
+
+    async def test_concurrent_requests_are_each_recorded_with_their_own_steps(
+        self, served, kept
+    ):
+        """Eight requests of two tenants on one dispatcher, every planned
+        search started before any goes on."""
+        count = 8
+        started = asyncio.Barrier(count)
+        dispatcher = served(NOTES_AND_CLIPS)
+        find = dispatcher._execute_search_task
+
+        async def held(query, tenant_id, top_k, *, modality, **kwargs):
+            if modality == "code":
+                await asyncio.wait_for(started.wait(), timeout=20)
+            return await find(query, tenant_id, top_k, modality=modality, **kwargs)
+
+        dispatcher._execute_search_task = held
+        asked = [(f"question {n}", f"acme:t{n % 2}") for n in range(count)]
+
+        def plan(request):
+            prompt = request["messages"][-1]["content"]
+            query = prompt.split("[[ ## request ## ]]\n")[1].split("\n")[0]
+            return _plan("list", (f"{query} in code", "code"))
+
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            await asyncio.gather(
+                *(
+                    _dispatched(dispatcher, query, tenant_id=tenant)
+                    for query, tenant in asked
+                )
+            )
+
+        agents = [
+            "search_agent",
+            "document_agent",
+            "search_plan_agent",
+            "code_search_agent",
+        ]
+        assert sorted(kept.workflows(), key=lambda record: record["query"]) == [
+            _recorded(
+                agents,
+                [
+                    _found("video", query),
+                    _found("document", query),
+                    _found("code", f"{query} in code"),
+                ],
+                tenant=tenant,
+                query=query,
+            )
+            for query, tenant in asked
+        ]
+
+
+def test_a_step_carries_the_seconds_it_took():
+    ran = agent_dispatcher.PlannedRun(planned=True)
+    since = time.monotonic() - 2.0
+    ran.searched("code", "serve port", {"results": CODE}, since)
+    ran.searched("video", QUESTION, {"degraded": "video index gone"}, since)
+
+    assert [(agent, done) for agent, _, done in ran.steps] == [
+        ("code_search_agent", True),
+        ("search_agent", False),
+    ]
+    assert all(2.0 <= seconds < 3.0 for _, seconds, _ in ran.steps)
+    assert ran.searches == [
+        {"query": "serve port", "source": "code", "results_count": 1},
+        {"query": QUESTION, "source": "video", "degraded": "video index gone"},
+    ]
+
+
+SUBMITTED = f"The server listens on port 8090. {SUBMIT_TOKEN}"
+EVIDENCE = (
+    "[document] port document: The server listens on port 8090.\n\n"
+    "[code] serve code: def serve(port=8090): ...\n\n"
+    "[document] heap document: Vespa gets a two gigabyte heap."
+)
+FUSED_IDS = ["document-port", "code-serve", "document-heap"]
+ONE_MORE_SEARCH = _plan("list", ("serve port", "code"))
+
+
+def _deep_block(**fields) -> dict:
+    """The block of a deep synthesis run that submitted on its first step."""
+    return {
+        "status": "success",
+        "answer": "The server listens on port 8090.",
+        "iterations_used": 1,
+        "subagent_calls_made": 0,
+        "llm_calls_used": 1,
+        "was_capped": False,
+        "was_submitted": True,
+        "was_rate_limited": False,
+        **fields,
+    }
+
+
+@pytest.fixture
+def rlm(monkeypatch):
+    """The RLM every deep synthesis run asks: it answers each step with the
+    next of ``script`` (raising one that is an exception), or with
+    ``answer(query, context)`` when set, after ``held`` lets it go."""
+
+    class Scripted:
+        script: list = []
+        answer = None
+        held = None
+        built: list = []
+        calls: list = []
+        lock = threading.Lock()
+
+        def __init__(self, llm_config, tenant_id):
+            if isinstance(Scripted.answer, Exception):
+                raise Scripted.answer
+            Scripted.built.append((llm_config, tenant_id))
+
+        def process(self, *, query, context):
+            with Scripted.lock:
+                Scripted.calls.append((query, context))
+                step = (
+                    Scripted.answer(query, context)
+                    if Scripted.answer is not None
+                    else Scripted.script.pop(0)
+                )
+            if Scripted.held is not None:
+                Scripted.held.wait(timeout=20)
+            if isinstance(step, Exception):
+                raise step
+            return RLMResult(
+                answer=step,
+                depth_reached=1,
+                total_calls=1,
+                tokens_used=1,
+                latency_ms=1.0,
+            )
+
+    monkeypatch.setattr(deep_synthesis_workflow, "RLMInference", Scripted)
+    return Scripted
+
+
+async def _deep(dispatcher, plan=ONE_MORE_SEARCH, requests=None, **context) -> dict:
+    with recorded_completion_lm(_lanes([plan], []), requests) as lm:
+        with dspy.context(lm=lm):
+            return await _dispatched(dispatcher, synthesis_depth="deep", **context)
+
+
+class TestDeepSynthesisThroughTheGateway:
+    @pytest.mark.parametrize(
+        "context, wanted",
+        [
+            ({"synthesis_depth": "deep"}, True),
+            ({"gateway_context": {"synthesis_depth": "deep"}}, True),
+            ({"synthesis_depth": "shallow"}, False),
+            ({"gateway_context": {"synthesis_depth": "shallow"}}, False),
+            (
+                {
+                    "gateway_context": {"synthesis_depth": "shallow"},
+                    "synthesis_depth": "deep",
+                },
+                False,
+            ),
+            ({"gateway_context": "deep"}, False),
+            ({}, False),
+        ],
+    )
+    def test_which_requests_ask_for_it(self, context, wanted):
+        assert agent_dispatcher.wants_deep_synthesis(context) is wanted
+
+    async def test_it_answers_from_the_hits_the_planned_search_found(
+        self, served, rlm, kept
+    ):
+        rlm.script = [SUBMITTED]
+        requests: list = []
+        dispatcher = served()
+        reply = await _deep(dispatcher, requests=requests)
+
+        primary = (
+            get_config(tenant_id=TENANT, config_manager=dispatcher._config_manager)
+            .get_llm_config()
+            .primary
+        )
+        assert rlm.built == [(primary, TENANT)]
+        assert rlm.calls == [(QUESTION, EVIDENCE)]
+        assert reply["deep_synthesis"] == _deep_block()
+        assert reply["answer"] == "The server listens on port 8090."
+        assert [hit["document_id"] for hit in reply["results"]] == FUSED_IDS
+        assert (reply["status"], reply["agent"], "written" in reply) == (
+            "success",
+            GATEWAY,
+            False,
+        )
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert reply["gateway"]["routed_to"] == "search_plan_agent"
+        # The planner is the one LM call beside the RLM's: no writer.
+        assert [_is_writer(request) for request in requests] == [False]
+        agents = [
+            "document_agent",
+            "search_plan_agent",
+            "code_search_agent",
+            "deep_synthesis",
+        ]
+        assert kept.workflows() == [
+            _recorded(agents, [_found("document"), _found("code", "serve port")])
+        ]
+
+    async def test_it_wins_over_a_detailed_report(self, served, rlm):
+        rlm.script = [SUBMITTED]
+        dispatcher = served(REPORT)
+        reply = await _deep(dispatcher)
+
+        assert reply["deep_synthesis"] == _deep_block()
+        assert dispatcher.reported == []
+
+    async def test_it_asks_a_registered_agent_in_this_process(self, served, rlm):
+        rlm.script = [
+            "ASK(document_agent: heap size) ASK(ghost_agent: anything)",
+            f"Two gigabytes. {SUBMIT_TOKEN}",
+        ]
+        dispatcher = served()
+        dispatcher._registry.register_agent(
+            AgentEndpoint(
+                name="document_agent",
+                url="http://runtime.test",
+                capabilities=["document_analysis"],
+            )
+        )
+        stepped: list = []
+        dispatch = dispatcher.dispatch
+
+        async def recorded(agent_name, query, context, **kwargs):
+            if agent_name != GATEWAY:
+                stepped.append((agent_name, query, dict(context)))
+            return await dispatch(agent_name, query, context, **kwargs)
+
+        dispatcher.dispatch = recorded
+        reply = await _deep(dispatcher)
+
+        assert stepped == [
+            ("document_agent", "heap size", step_context(TENANT)),
+        ]
+        assert step_context(TENANT) == {
+            "tenant_id": TENANT,
+            ORCHESTRATION_STEP_CONTEXT_KEY: True,
+        }
+        asked = (
+            "[document_agent] Found 2 results for 'heap size'\n"
+            "- port document: The server listens on port 8090.\n"
+            "- heap document: Vespa gets a two gigabyte heap."
+        )
+        assert rlm.calls == [
+            (QUESTION, EVIDENCE),
+            (
+                QUESTION,
+                f"{EVIDENCE}\n\n{asked}\n\n"
+                "[ghost_agent] (sub-agent ghost_agent not registered)",
+            ),
+        ]
+        assert dispatcher.searched[-1] == ("document", "heap size", 10)
+        assert reply["deep_synthesis"] == _deep_block(
+            answer="Two gigabytes.",
+            iterations_used=2,
+            subagent_calls_made=2,
+            llm_calls_used=2,
+        )
+
+    async def test_an_asked_agent_that_fails_is_noted_as_evidence(
+        self, served, rlm, caplog
+    ):
+        rlm.script = ["ASK(document_agent: heap size)", f"Unknown. {SUBMIT_TOKEN}"]
+        dispatcher = served()
+        dispatcher._registry.register_agent(
+            AgentEndpoint(
+                name="document_agent",
+                url="http://runtime.test",
+                capabilities=["document_analysis"],
+            )
+        )
+        find = dispatcher._execute_document_search_task
+
+        async def asked_search_down(query, tenant_id, top_k):
+            if query == "heap size":
+                raise ConnectionError("document index gone")
+            return await find(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = asked_search_down
+        with caplog.at_level("WARNING", logger="cogniverse_runtime.agent_dispatcher"):
+            reply = await _deep(dispatcher)
+
+        assert rlm.calls[1] == (
+            QUESTION,
+            f"{EVIDENCE}\n\n"
+            "[document_agent] (sub-agent document_agent call failed: ConnectionError)",
+        )
+        assert reply["deep_synthesis"] == _deep_block(
+            answer="Unknown.",
+            iterations_used=2,
+            subagent_calls_made=1,
+            llm_calls_used=2,
+        )
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if "sub-agent" in record.getMessage()
+        ] == [
+            "Deep synthesis sub-agent document_agent failed for tenant "
+            f"{TENANT}: ConnectionError: document index gone"
+        ]
+
+    async def test_a_run_that_submits_nothing_leaves_the_hits_and_says_so(
+        self, served, rlm, kept
+    ):
+        rlm.script = ["The notes may say."]
+        with collecting_degradations() as collected:
+            reply = await _deep(served())
+
+        assert reply["deep_synthesis"] == _deep_block(
+            status="failed",
+            answer="",
+            was_capped=True,
+            was_submitted=False,
+            message="Deep synthesis ended without a submitted answer",
+        )
+        assert collected == [
+            Degradation(
+                "deep_synthesis_not_submitted",
+                "iterations=1, capped=True, rate_limited=False",
+            )
+        ]
+        assert [hit["document_id"] for hit in reply["results"]] == FUSED_IDS
+        assert reply["status"] == "success"
+        assert reply["answer"].startswith(f"Found 3 results for '{QUESTION}'\n")
+        assert reply["answer"].endswith(
+            "\n\nDeep synthesis: Deep synthesis ended without a submitted answer"
+        )
+        assert kept.workflows()[0]["steps"][-1] == ("deep_synthesis", False)
+
+    @pytest.mark.parametrize("fails", ["step", "build"])
+    async def test_an_rlm_that_is_down_leaves_the_hits_and_says_so(
+        self, served, rlm, fails
+    ):
+        down = ConnectionError("LM refused")
+        if fails == "build":
+            rlm.answer = down
+        else:
+            rlm.script = [down]
+        with collecting_degradations() as collected:
+            reply = await _deep(served())
+
+        reason = "ConnectionError: LM refused"
+        assert reply["deep_synthesis"] == {"status": "unavailable", "reason": reason}
+        assert collected == [Degradation("deep_synthesis_unavailable", reason)]
+        assert [hit["document_id"] for hit in reply["results"]] == FUSED_IDS
+        assert reply["status"] == "success"
+        assert reply["answer"].endswith(f"\n\nDeep synthesis: unavailable ({reason})")
+
+    async def test_a_planner_that_is_down_still_gets_the_first_hits_synthesized(
+        self, served, rlm
+    ):
+        rlm.script = [SUBMITTED]
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(), synthesis_depth="deep")
+
+        assert rlm.calls == [
+            (
+                QUESTION,
+                "[document] port document: The server listens on port 8090.\n\n"
+                "[document] heap document: Vespa gets a two gigabyte heap.",
+            )
+        ]
+        assert reply["deep_synthesis"] == _deep_block()
+        assert reply["plan"] == {
+            "status": "unavailable",
+            "reason": "the planner answered outside its schema",
+        }
+
+    async def test_a_tenants_runs_of_the_hour_are_limited_across_its_requests(
+        self, served, rlm
+    ):
+        """Seven requests of one tenant at once: five run, all five in their
+        RLM step together, and two are turned away."""
+        rlm.answer = lambda query, context: SUBMITTED
+        rlm.held = threading.Barrier(5)
+        dispatcher = served()
+        plan = _plan("list")
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(
+                    _dispatched(dispatcher, f"question {n}", synthesis_depth="deep")
+                    for n in range(7)
+                )
+            )
+            rlm.held = None
+            later = await _dispatched(dispatcher, synthesis_depth="deep")
+            other = await _dispatched(
+                dispatcher, synthesis_depth="deep", tenant_id="acme:other"
+            )
+
+        limited = _deep_block(
+            status="failed",
+            answer="",
+            iterations_used=0,
+            llm_calls_used=0,
+            was_submitted=False,
+            was_rate_limited=True,
+            message="Deep synthesis ended without a submitted answer",
+        )
+        blocks = [reply["deep_synthesis"] for reply in replies]
+        assert sorted(block["status"] for block in blocks) == [
+            *["failed"] * 2,
+            *["success"] * 5,
+        ]
+        assert [block for block in blocks if block["status"] == "failed"] == [
+            limited
+        ] * 2
+        assert later["deep_synthesis"] == limited
+        assert other["deep_synthesis"] == _deep_block()
+        assert sorted(query for query, _ in rlm.calls) == sorted(
+            [
+                QUESTION,
+                *(
+                    f"question {n}"
+                    for n, block in enumerate(blocks)
+                    if block["status"] == "success"
+                ),
+            ]
+        )
+
+    async def test_never_answering_skips_it(self, served, rlm):
+        requests: list = []
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm):
+                reply = await _dispatched(
+                    served(), synthesis_depth="deep", answer="never"
+                )
+
+        assert (requests, rlm.built, "deep_synthesis" in reply) == ([], [], False)
+
+    async def test_a_tenant_whose_fast_path_is_off_keeps_the_orchestrator(
+        self, served, rlm
+    ):
+        dispatcher = served(ORCHESTRATED)
+        handed: list = []
+
+        async def orchestrated(query, context, tenant_id, gateway_context=None):
+            handed.append((query, context["synthesis_depth"], tenant_id))
+            return {"status": "success", "agent": "orchestrator_agent", "message": "ok"}
+
+        dispatcher._execute_orchestration_task = orchestrated
+        reply = await _dispatched(dispatcher, synthesis_depth="deep")
+
+        assert handed == [(QUESTION, "deep", TENANT)]
+        assert (rlm.built, "deep_synthesis" in reply) == ([], False)
+
+    async def test_a_stream_shows_each_rounds_hits_then_the_reply(self, served, rlm):
+        rlm.script = [SUBMITTED]
+        with recorded_completion_lm(_lanes([ONE_MORE_SEARCH], [])) as lm:
+            with dspy.context(lm=lm):
+                events = await _streamed(served(), synthesis_depth="deep")
+
+        assert _outline(events[:-2]) == [
+            ("results", 1, None, NOTES_IDS),
+            ("results", 2, 1, FUSED_IDS),
+        ]
+        assert events[-2] == {
+            "type": "status",
+            "phase": "deep_synthesis",
+            "message": "Running deep synthesis",
+        }
+        assert events[-1]["type"] == "final"
+        assert events[-1]["data"]["deep_synthesis"] == _deep_block()
+
+    async def test_a_rest_task_asks_for_it_at_the_top_level(
+        self, served, rlm, monkeypatch
+    ):
+        rlm.script = [SUBMITTED]
+        dispatcher = served()
+        monkeypatch.setattr(agents_router, "_dispatcher", dispatcher)
+        monkeypatch.setattr(agents_router, "_agent_registry", dispatcher._registry)
+        app = FastAPI()
+        app.include_router(agents_router.router, prefix="/agents")
+        with recorded_completion_lm(_lanes([ONE_MORE_SEARCH], [])) as lm:
+            with dspy.context(lm=lm):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://runtime.test",
+                ) as client:
+                    response = await client.post(
+                        f"/agents/{GATEWAY}/process",
+                        json={
+                            "agent_name": GATEWAY,
+                            "query": QUESTION,
+                            "context": {"tenant_id": TENANT},
+                            "synthesis_depth": "deep",
+                        },
+                    )
+
+        assert response.status_code == 200
+        assert response.json()["deep_synthesis"] == _deep_block()
+        assert response.json()["answer"] == "The server listens on port 8090."

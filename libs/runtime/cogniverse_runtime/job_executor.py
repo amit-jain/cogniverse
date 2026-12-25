@@ -3,15 +3,17 @@
 This module is the entrypoint that Argo CronWorkflows invoke. It:
 1. Reads job config from ConfigStore (query, post_actions)
 2. Calls gateway_agent with the query to get a result
-3. For each post_action, routes through orchestrator_agent to process the
-   result as the action says, then delivers it to any detected destination
-   (wiki, Telegram)
+3. For each post_action, has the agent its words ask for process the result,
+   then delivers that agent's answer to any detected destination (wiki,
+   Telegram)
 
 Post_action examples:
   - "save to wiki" → save main result to wiki
-  - "send me a summary on Telegram" → orchestrator summarizes → send to Telegram
-  - "create a detailed report" → orchestrator creates report (no delivery)
-  - "summarize and save to wiki" → orchestrator summarizes → save to wiki
+  - "send me a summary on Telegram" → summarizer_agent summarizes the result
+    → send to Telegram
+  - "create a detailed report" → detailed_report_agent writes a report from
+    the result (no delivery)
+  - "find related documents" → gateway_agent searches (no delivery)
 
 CLI usage:
     python -m cogniverse_runtime.job_executor \
@@ -24,8 +26,10 @@ import argparse
 import asyncio
 import logging
 import math
+import re
 import sys
 import threading
+from typing import Optional
 
 import httpx
 
@@ -37,9 +41,8 @@ from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
 
-# One orchestrator request measures 155 s p95 and 232 s max on the e2e
-# cluster, and overshoots 240 s under load.
-ORCHESTRATOR_CALL_TIMEOUT_S = 480.0
+# The longest one agent request of a job may take.
+AGENT_CALL_TIMEOUT_S = 480.0
 
 # A tenant's first wiki save deploys its wiki schema before it writes: one
 # deploy request and one convergence wait.
@@ -138,13 +141,18 @@ def _detect_deliveries(action: str, embedder: TextEmbedder) -> list:
     return [dest for dest, _ in sorted(matched, key=lambda x: -x[1])]
 
 
+def _action_words(action: str) -> set:
+    """The words of a post-action, lowercased, without its punctuation."""
+    return set(re.findall(r"[a-z]+", action.lower()))
+
+
 def _is_pure_delivery(action: str) -> bool:
     """Check if the action is purely a delivery instruction with no processing.
 
     "save to wiki" → pure delivery (just save the existing result)
     "summarize and save to wiki" → NOT pure (needs summarization first)
     """
-    words = set(action.lower().split())
+    words = _action_words(action)
     processing_words = {
         "summarize",
         "summary",
@@ -169,35 +177,57 @@ def _is_pure_delivery(action: str) -> bool:
     return not words.intersection(processing_words)
 
 
+GATEWAY_AGENT = "gateway_agent"
+SUMMARIZER_AGENT = "summarizer_agent"
+DETAILED_REPORT_AGENT = "detailed_report_agent"
+
+# Words of a post-action that ask for a search, and those that ask for a
+# report (``_agent_for_action``).
+_SEARCH_WORDS = frozenset({"search", "find", "research"})
+_REPORT_WORDS = frozenset({"report", "analyze", "analysis"})
+
+
+def _agent_for_action(action: str) -> str:
+    """The agent a post-action that is more than a delivery is sent to: the
+    gateway when it asks for a search, the report agent when it asks for a
+    report or an analysis, the summarizer for every other."""
+    words = _action_words(action)
+    if words & _SEARCH_WORDS:
+        return GATEWAY_AGENT
+    if words & _REPORT_WORDS:
+        return DETAILED_REPORT_AGENT
+    return SUMMARIZER_AGENT
+
+
+def _previous_step_item(title: str, text: str) -> dict:
+    """The previous step's ``text`` as the one item an answer agent works on,
+    titled by the job's query."""
+    return {"title": title, "content_type": "text", "description": text, "score": 1.0}
+
+
 async def _call_agent(
     client: httpx.AsyncClient,
     runtime_url: str,
     tenant_id: str,
     query: str,
-    context: str = "",
+    agent_name: str = GATEWAY_AGENT,
+    items: Optional[list] = None,
 ) -> str:
-    """POST ``query`` to the agent that answers it and return its answer.
+    """POST ``query`` to ``agent_name`` and return its answer.
 
-    A job's query goes to gateway_agent, as a person's would. A post-action
-    works on ``context``, the previous step's text: the gateway would search
-    with that text instead of working on it, so orchestrator_agent plans it.
+    A job's query goes to gateway_agent, as a person's would. ``items`` are
+    what an answer agent works on in place of a search of its own
+    (``context["search_results"]``).
 
     ``tenant_id`` must travel INSIDE ``context`` — the ``/agents/{name}/process``
     route reads ``task.context["tenant_id"]`` and the dispatcher rejects a
     missing one (HTTP 400). A top-level ``tenant_id`` is silently dropped by the
-    ``AgentTask`` model. The prior-step ``context`` text (post-actions) is folded
-    into the query, since the dispatch contract carries no free-text context
-    field and ``AgentTask.context`` must be a dict.
+    ``AgentTask`` model.
     """
-    full_query = (
-        f"{query}\n\nContext from the previous step:\n{context}" if context else query
-    )
-    agent_name = "orchestrator_agent" if context else "gateway_agent"
-    payload: dict = {
-        "agent_name": agent_name,
-        "query": full_query,
-        "context": {"tenant_id": tenant_id},
-    }
+    context: dict = {"tenant_id": tenant_id}
+    if items is not None:
+        context["search_results"] = items
+    payload: dict = {"agent_name": agent_name, "query": query, "context": context}
 
     url = f"{runtime_url}/agents/{agent_name}/process"
     try:
@@ -205,7 +235,7 @@ async def _call_agent(
             url,
             json=payload,
             headers=trace_headers(),
-            timeout=ORCHESTRATOR_CALL_TIMEOUT_S,
+            timeout=AGENT_CALL_TIMEOUT_S,
         )
         response.raise_for_status()
         data = response.json()
@@ -290,17 +320,31 @@ async def _execute_action(
     """Execute a post_action: process through agent if needed, then deliver.
 
     Pure delivery actions (e.g. "save to wiki") skip the agent call and
-    deliver the existing context directly. Actions with processing intent
-    (e.g. "summarize and send on Telegram") go through orchestrator_agent
-    first.
+    deliver the existing context directly. Any other action is answered by
+    the agent its words ask for (``_agent_for_action``) and that answer is
+    what is delivered: the summarizer or the report agent works on
+    ``context``, the previous step's text, as its one item; a search goes to
+    the gateway as the action followed by that text.
     """
     deliveries = _detect_deliveries(action, embedder)
 
     if _is_pure_delivery(action) and deliveries:
         result = context
+    elif (agent_name := _agent_for_action(action)) == GATEWAY_AGENT:
+        result = await _call_agent(
+            client,
+            runtime_url,
+            tenant_id,
+            f"{action}\n\nContext from the previous step:\n{context}",
+        )
     else:
         result = await _call_agent(
-            client, runtime_url, tenant_id, query=action, context=context
+            client,
+            runtime_url,
+            tenant_id,
+            action,
+            agent_name=agent_name,
+            items=[_previous_step_item(query, context)],
         )
 
     for dest in deliveries:

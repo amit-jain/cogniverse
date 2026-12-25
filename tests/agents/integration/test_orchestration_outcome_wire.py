@@ -36,6 +36,7 @@ from cogniverse_foundation.telemetry.config import TelemetryConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.routers import agents as agents_router
+from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
 
 pytestmark = pytest.mark.integration
 
@@ -76,6 +77,7 @@ class _Runtime:
         self.dispatcher: AgentDispatcher | None = None
         self.agent: OrchestratorAgent | None = None
         self.plan_outcomes: list[str] = []
+        self.plan_hints: list[str] = []
         self.planned: list[tuple[str, str]] = []
         self.recall_error: Exception | None = None
         self.memory_build_errors: dict[str, Exception] = {}
@@ -130,6 +132,7 @@ async def runtime(monkeypatch):
             **planning,
         ):
             state.plan_outcomes.append(planning["past_outcomes"])
+            state.plan_hints.append(gateway_context)
             state.planned.append((query, planning["past_outcomes"]))
             return OrchestrationPlan(
                 query=query,
@@ -341,6 +344,54 @@ async def test_every_step_is_dispatched_as_a_step_of_the_run(runtime):
     assert runtime.contexts == [
         {"tenant_id": TENANT, ORCHESTRATION_STEP_CONTEXT_KEY: True},
         {"tenant_id": TENANT, ORCHESTRATION_STEP_CONTEXT_KEY: True},
+    ]
+
+
+class _LearnedTemplate:
+    """Workflow intelligence whose one template runs ``agents``."""
+
+    def __init__(self, *agents: str):
+        self.template = WorkflowTemplate(
+            template_id="workflow-learned",
+            name="comparison planned_search workflow",
+            description="learned",
+            query_patterns=["fine"],
+            task_sequence=[
+                {"agent": agent, "task": "process", "dependencies": []}
+                for agent in agents
+            ],
+            expected_execution_time=None,
+            success_rate=None,
+        )
+
+    def _find_matching_template(self, query):
+        return self.template
+
+    async def record_workflow_execution(self, plan):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_the_planner_is_hinted_only_with_a_template_it_can_run(runtime):
+    """A template learned from a planned search names agents the planner
+    cannot plan with; one of the tenant's own agents is offered."""
+    runtime.agent.workflow_intelligence = _LearnedTemplate(
+        "first", "search_plan_agent", "cited_answer_agent"
+    )
+    await _process(runtime, "fine")
+    runtime.agent.workflow_intelligence = _LearnedTemplate("first", "second")
+    await _process(runtime, "fine")
+
+    sequence = json.dumps(
+        [
+            {"agent": agent, "task": "process", "dependencies": []}
+            for agent in ("first", "second")
+        ]
+    )
+    assert runtime.plan_hints == [
+        "",
+        "matched_template=comparison planned_search workflow "
+        f"suggested_sequence={sequence}",
     ]
 
 

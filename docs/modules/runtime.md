@@ -1181,9 +1181,11 @@ progress events, each with a `phase`, a `message` and this `data`:
 | `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results` |
 | `answer_withdrawn` | `{round, reason, restores}` | The round's answer does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
 
-A reply with nothing left to do after its search (a list of items, `answer:
-never`), a summary, a detailed report and an orchestrated run emit none: their
-reply is the first event with hits. A writer that fails before its first
+A request that asks for deep synthesis also emits a `status` event with phase
+`deep_synthesis` once its hits are shown. A reply with nothing left to do
+after its search (a list of items, `answer: never`), a summary, a detailed
+report and an orchestrated run emit none: their reply is the first event with
+hits. A writer that fails before its first
 sentence withdraws nothing; the hits stand and the reply says `unavailable`.
 
 A tenant with an output rail gets none of these events: the rails check the
@@ -1588,7 +1590,7 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 
 **PUT / GET / DELETE /admin/tenant/{tenant_id}/instructions** — The tenant's agent instructions, body `{text}`; GET answers `{text, updated_at}` or 404.
 
-**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor`, which sends the query to `gateway_agent`, and stores the job only once it is accepted.
+**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor`, which sends the query to `gateway_agent`, and stores the job only once it is accepted. A post-action that works on the answer is sent with it to `summarizer_agent`, to `detailed_report_agent` when it asks for a report or an analysis, or back to `gateway_agent` when it asks for a search; what that agent replies is what is delivered.
 
 **POST /admin/tenant/{tenant_id}/optimize/runs/{workflow_name}/cancel** and **/retry** — Argo `stop` (the exit handler restores what a teacher run stopped) or `retry` of the failed nodes; both answer the run's status.
 
@@ -1632,7 +1634,7 @@ Generated examples the confidence extractor did not auto-approve wait in the ten
 
 ### Tenant Orchestration Reviews
 
-The orchestrator records each workflow as a `cogniverse.orchestration` span in the tenant's project: the query in `input.value`, the workflow in `output.value`. A review is stored as the span's `orchestration_quality` annotation.
+Each planned gateway request (pattern `planned_search`) and each orchestrator run is recorded as a `cogniverse.orchestration` span in the tenant's project: the query in `input.value`, the workflow in `output.value`. A review is stored as the span's `orchestration_quality` annotation.
 
 **GET /admin/tenant/{tenant_id}/orchestration-workflows** — Workflows of the last `lookback_hours` (1–720, default 24), newest first, at most `limit` (1–500, default 50). Response: `{workflows: [{span_id, start_time, query, workflow_id, pattern, agent_sequence, execution_order, execution_time, tasks_completed, success, error_summary, review}, ...]}`, where `review` is the latest `{annotator, label, score, annotation_source, pattern_is_optimal, agents_are_correct, execution_order_is_optimal, improvement_notes}` or `null`. A telemetry read failure answers **502** `telemetry_unavailable`.
 

@@ -309,7 +309,7 @@ Cross-cutting track for the memory/provenance/trust stack and the agents that co
 
 **Key File**: `libs/agents/cogniverse_agents/deep_synthesis_workflow.py`
 
-**Concepts**: orchestrator-inside-RLM composition, rate limit + hard call cap + per-round bounded fan-out + max iterations
+**Concepts**: an RLM that reads the planned search's hits and asks agents for more, rate limit + hard call cap + per-round bounded fan-out + max iterations
 
 **Diagram**: [diagrams/knowledge-system-diagrams.md](../diagrams/knowledge-system-diagrams.md) — Diagram 3
 

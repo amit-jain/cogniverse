@@ -5164,12 +5164,17 @@ async def run_workflow_optimization(
         config_manager=_cli_config_manager(),
     )
     _agents_section = (_cfg or {}).get("agents", {})
-    _live_agents = {
+    from cogniverse_runtime.agent_dispatcher import PLANNED_SEARCH_IN_PROCESS_STEPS
+
+    _configured_agents = {
         name
         for name, body in _agents_section.items()
         if isinstance(body, dict) and body.get("enabled", True)
     }
-    if not _live_agents:
+    # A planned search's planner, writer and deep synthesis run in the
+    # runtime's own process and are in no ``agents`` block.
+    _live_agents = _configured_agents | PLANNED_SEARCH_IN_PROCESS_STEPS
+    if not _configured_agents:
         raise RuntimeError(
             "configs/config.json 'agents' block is empty or unreachable; "
             "cannot filter stale workflow demos. Refusing to save "

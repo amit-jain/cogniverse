@@ -279,9 +279,8 @@ class AgentTask(BaseModel):
     relationships: List[Dict[str, Any]] = []
     query_variants: List[Dict[str, str]] = []
     profiles: Optional[List[str]] = None
-    # opt-in deep-synthesis switch propagated down to the
-    # OrchestratorInput. Kept top-level so HTTP callers don't have to
-    # nest it under context. Any value other than "deep" is ignored.
+    # "deep" has a gateway request answered by deep synthesis over its
+    # planned search's hits; any other value is ignored.
     synthesis_depth: Optional[str] = None
     session_id: Optional[str] = None
     # RLM promotion stamped by the orchestrator (or an explicit caller

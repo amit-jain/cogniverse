@@ -8,13 +8,17 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+import dspy
 import pytest
 
+import tests.runtime.unit.test_reply_while_it_is_made as planned_search
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
+from cogniverse_foundation.telemetry.span_contract import PLANNED_SEARCH_PATTERN
+from tests.utils.recorded_endpoints import recorded_completion_lm
 
 pytestmark = pytest.mark.integration
 
@@ -189,3 +193,106 @@ async def test_real_cli_drains_and_persists_profiles_and_template(
     ]
     assert template.expected_execution_time == 1.25
     assert template.success_rate == 54 / 55
+
+
+PLANNED_AGENTS = [
+    "search_agent",
+    "document_agent",
+    "search_plan_agent",
+    "code_search_agent",
+]
+
+
+@pytest.mark.asyncio
+async def test_real_cli_learns_from_planned_gateway_requests(
+    real_telemetry, workflow_state_redis_url, monkeypatch
+):
+    """Three gateway requests served by a planned search: the workflow
+    optimizer extracts each, keeps the steps that run in the runtime's own
+    process, and persists a profile per agent and the template they share."""
+    from cogniverse_core.registries import WorkflowStoreRegistry
+    from cogniverse_runtime.optimization_cli import run_workflow_optimization
+
+    tenant_id = canonical_tenant_id(f"orchplan{uuid4().hex[:8]}")
+    dispatcher = planned_search.serving(monkeypatch)(planned_search.NOTES_AND_CLIPS)
+    plan = planned_search._plan("list", ("serve port", "code"))
+    with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+        for _ in range(3):
+            await dispatcher.dispatch(
+                planned_search.GATEWAY,
+                planned_search.QUESTION,
+                {"tenant_id": tenant_id},
+            )
+    real_telemetry.force_flush(timeout_millis=10000)
+
+    provider = real_telemetry.get_provider(tenant_id=tenant_id)
+    project = real_telemetry.config.get_project_name(tenant_id)
+    deadline = time.monotonic() + 30
+    while True:
+        end_time = datetime.now(timezone.utc)
+        spans = await provider.traces.get_all_spans(
+            project=project,
+            start_time=end_time - timedelta(hours=1),
+            end_time=end_time,
+            filters={"name": SPAN_NAME_ORCHESTRATION},
+        )
+        if len(spans) == 3:
+            break
+        assert time.monotonic() < deadline, f"Phoenix shows {len(spans)} of 3 workflows"
+        await asyncio.sleep(0.25)
+
+    WorkflowStoreRegistry.clear_cache()
+    WorkflowStoreRegistry.get(
+        name="telemetry",
+        config={
+            "telemetry_provider": provider,
+            "redis_url": workflow_state_redis_url,
+        },
+    )
+    result = await run_workflow_optimization(tenant_id=tenant_id, lookback_hours=1)
+    learned = WorkflowIntelligence(tenant_id=tenant_id)
+    await learned.load_historical_data()
+
+    assert result == {
+        "status": "success",
+        "spans_found": 3,
+        "workflows_extracted": 3,
+        "execution_demos_saved": 3,
+        "agent_profiles_saved": 4,
+        "workflow_templates_saved": 1,
+    }
+    assert [
+        (execution.query, execution.agent_sequence, execution.success)
+        for execution in learned.workflow_history
+    ] == [(planned_search.QUESTION, PLANNED_AGENTS, True)] * 3
+    assert {
+        name: (
+            profile.total_executions,
+            profile.successful_executions,
+            profile.error_rate,
+            profile.preferred_query_types,
+        )
+        for name, profile in learned.agent_performance.items()
+    } == {
+        agent: (3, 3, 0.0, [f"{PLANNED_SEARCH_PATTERN}_query"])
+        for agent in PLANNED_AGENTS
+    }
+    template = learned._find_matching_template(planned_search.QUESTION)
+    assert (
+        template.name,
+        template.query_patterns,
+        template.task_sequence,
+        template.success_rate,
+    ) == (
+        f"{PLANNED_SEARCH_PATTERN}_query {PLANNED_SEARCH_PATTERN} workflow",
+        [planned_search.QUESTION],
+        [
+            {
+                "agent": agent,
+                "task": "process",
+                "dependencies": [f"template_task_{index - 1}"] if index else [],
+            }
+            for index, agent in enumerate(PLANNED_AGENTS)
+        ],
+        1.0,
+    )

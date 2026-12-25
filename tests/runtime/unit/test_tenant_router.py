@@ -7,6 +7,7 @@ so the tests run without live Vespa or LM instances.
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -914,8 +915,9 @@ class TestJobExecutor:
 
         assert result == "here are the results"
 
-    def test_passes_context_for_post_actions(self):
-        """A prior-step result is folded into the query (context stays a dict)."""
+    def test_passes_the_previous_text_to_an_answer_agent_as_its_item(self):
+        """A prior-step result reaches the answer agent as the one item it
+        works on (context stays a dict)."""
         import asyncio
 
         from cogniverse_runtime.job_executor import _call_agent
@@ -926,6 +928,12 @@ class TestJobExecutor:
 
         mock_client = AsyncMock()
         mock_client.post = AsyncMock(return_value=mock_response)
+        item = {
+            "title": "latest AI papers",
+            "content_type": "text",
+            "description": "previous result text",
+            "score": 1.0,
+        }
 
         asyncio.run(
             _call_agent(
@@ -933,16 +941,19 @@ class TestJobExecutor:
                 "http://localhost:28000",
                 "acme",
                 "summarize this",
-                context="previous result text",
+                agent_name="summarizer_agent",
+                items=[item],
             )
         )
 
-        payload = mock_client.post.call_args[1]["json"]
-        # context is the typed dict the route requires, NOT a raw string.
-        assert payload["context"] == {"tenant_id": "acme"}
-        # the prior result is carried in the query so the agent actually sees it.
-        assert payload["query"].startswith("summarize this")
-        assert "previous result text" in payload["query"]
+        assert mock_client.post.call_args[0][0] == (
+            "http://localhost:28000/agents/summarizer_agent/process"
+        )
+        assert mock_client.post.call_args[1]["json"] == {
+            "agent_name": "summarizer_agent",
+            "query": "summarize this",
+            "context": {"tenant_id": "acme", "search_results": [item]},
+        }
 
     def test_pure_delivery_detected(self):
         """Pure delivery actions skip agent processing."""
@@ -1016,105 +1027,210 @@ class TestJobExecutor:
         assert payload["context"] == {"tenant_id": "jobexec"}
 
 
+PREVIOUS_TEXT = (
+    "Two papers on late interaction retrieval came out this week.\n"
+    "Sources:\n[1] [document] colbert_notes.md"
+)
+SUMMARY = "Late interaction retrieval had two new papers."
+
+
 @pytest.mark.integration
 class TestJobExecutorRoundTrip:
-    """Drive the REAL job_executor._call_agent against the REAL
-    /agents/orchestrator_agent/process route. The unit tests above mock httpx
-    and only check the payload shape; they passed even while the wired path
-    400'd (tenant_id dropped) / 422'd (string context). This exercises the full
-    job_executor -> AgentTask validation -> dispatch -> require_tenant_id path.
-    """
+    """A job's follow-up through the real ``/agents/{name}/process`` route,
+    the real dispatcher and the real answer agent, whose LM answers over
+    HTTP. The previous step's text is what the agent's LM reads, and the
+    agent's answer is what is delivered."""
 
-    def test_call_agent_payload_accepted_and_tenant_flows(self):
-        import asyncio
-        from unittest.mock import patch
-
+    @pytest.fixture
+    def served(self, tmp_path, monkeypatch, _default_telemetry_singleton):
         import httpx
-        from fastapi import FastAPI
 
-        from cogniverse_agents.orchestrator_agent import OrchestratorOutput
+        import cogniverse_foundation.telemetry.manager as telemetry_manager_module
         from cogniverse_core.registries.agent_registry import (
             AgentEndpoint,
             AgentRegistry,
         )
-        from cogniverse_foundation.config.utils import create_default_config_manager
+        from cogniverse_foundation.config.manager import ConfigManager
+        from cogniverse_foundation.telemetry.config import TelemetryConfig
+        from cogniverse_foundation.telemetry.manager import TelemetryManager
+        from cogniverse_runtime import job_executor
         from cogniverse_runtime.agent_dispatcher import AgentDispatcher
-        from cogniverse_runtime.job_executor import _call_agent
         from cogniverse_runtime.routers import agents
+        from tests.utils.llm_endpoint_stub import serve_llm_endpoint
+        from tests.utils.memory_store import InMemoryConfigStore
 
-        captured = []
-
-        async def _stub_process_impl(self, input_data):
-            captured.append(input_data)
-            return OrchestratorOutput(
-                query=input_data.query,
-                workflow_id="stub",
-                plan_steps=[],
-                plan_reasoning="stub",
-                agent_results={},
-                # Every orchestration producer records a terminal status;
-                # orchestration_status() rejects a final_output without one.
-                final_output={"status": "success", "answer": "done"},
-            )
-
-        cm = create_default_config_manager()
-        registry = AgentRegistry(tenant_id="acme:acme", config_manager=cm)
-        registry.register_agent(
-            AgentEndpoint(
-                name="orchestrator_agent",
-                url="http://localhost:8011",
-                capabilities=["orchestration"],
-                health_endpoint="/health",
-            )
+        TelemetryManager.reset()
+        telemetry_manager_module._telemetry_manager = TelemetryManager(
+            TelemetryConfig(enabled=False)
         )
-        agents._dispatcher = AgentDispatcher(
-            agent_registry=registry, config_manager=cm, schema_loader=None
+        store = InMemoryConfigStore()
+        store.initialize()
+        config_manager = ConfigManager(store=store)
+        registry = AgentRegistry(tenant_id="acme:acme", config_manager=config_manager)
+        for name, capability in (
+            ("summarizer_agent", "summarization"),
+            ("detailed_report_agent", "detailed_report"),
+        ):
+            registry.register_agent(
+                AgentEndpoint(
+                    name=name, url="http://runtime.test", capabilities=[capability]
+                )
+            )
+        monkeypatch.setattr(job_executor, "_detect_deliveries", lambda *a: ["wiki"])
+        monkeypatch.setattr(
+            AgentDispatcher, "_init_agent_memory", lambda *a, **kw: None
         )
+        delivered: list = []
 
-        async def _drive() -> str:
+        async def follow_up(action: str, lm_answer, *, lm_down: bool = False):
+            lm = serve_llm_endpoint(
+                model="recorded", context_window=8192, reply=lm_answer
+            )
+            follow_up.lm = lm
+            config = json.loads(
+                (
+                    Path(__file__).resolve().parents[3] / "configs" / "config.json"
+                ).read_text()
+            )
+            config["llm_config"] = {
+                "primary": {
+                    "model": "openai/recorded",
+                    "api_base": "http://127.0.0.1:9/v1" if lm_down else lm.api_base,
+                    "api_key": "not-required",
+                    "num_retries": 0,
+                }
+            }
+            config_file = tmp_path / "config.json"
+            config_file.write_text(json.dumps(config))
+            monkeypatch.setenv("COGNIVERSE_CONFIG", str(config_file))
             app = FastAPI()
             app.include_router(agents.router, prefix="/agents")
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                return await _call_agent(
-                    client,
-                    "http://test",
-                    "acme:acme",
-                    "summarize this",
-                    context="previous result text",
-                )
 
-        try:
-            with (
-                patch(
-                    "cogniverse_agents.orchestrator_agent.OrchestratorAgent._process_impl",
-                    new=_stub_process_impl,
-                ),
-                patch(
-                    "cogniverse_runtime.agent_dispatcher.AgentDispatcher._init_agent_memory",
-                    new=lambda *a, **kw: None,
-                ),
-                patch(
-                    "cogniverse_agents.orchestrator_agent.OrchestratorAgent._load_artifact",
-                    new=lambda self: None,
-                ),
-            ):
-                result = asyncio.run(_drive())
-        finally:
-            agents._dispatcher = None
+            @app.post("/wiki/save")
+            async def _wiki(body: dict):
+                delivered.append(body)
+                return {"slug": "weekly-news"}
 
-        # Route accepted the payload (no 400/422) and actually dispatched.
-        assert captured, "orchestrator was never reached — route rejected payload"
-        dispatched = captured[-1]
-        # tenant_id reached the typed input via context (was dropped before).
-        assert dispatched.tenant_id == "acme:acme"
-        # prior-step result folded into the query so the agent sees it.
-        assert dispatched.query.startswith("summarize this")
-        assert "previous result text" in dispatched.query
-        # The run's answer, not the dispatcher's account of having run it.
-        assert result == "done"
+            agents._dispatcher = AgentDispatcher(
+                agent_registry=registry,
+                config_manager=config_manager,
+                schema_loader=None,
+            )
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    return await job_executor._execute_action(
+                        client,
+                        "http://test",
+                        "acme:acme",
+                        action,
+                        "weekly news",
+                        PREVIOUS_TEXT,
+                        None,
+                    )
+            finally:
+                agents._dispatcher = None
+                lm.close()
+
+        follow_up.delivered = delivered
+        return follow_up
+
+    @staticmethod
+    def _lm_inputs(request: dict) -> dict:
+        """The ``content`` and ``query`` inputs of one LM request."""
+        user = request["messages"][-1]["content"]
+        return {
+            name: re.search(
+                rf"\[\[ ## {name} ## \]\]\n(.*?)\n\n\[\[ ## ", user, re.DOTALL
+            ).group(1)
+            for name in ("content", "query")
+        }
+
+    def test_a_summary_of_the_previous_text_is_what_is_saved(self, served):
+        import asyncio
+
+        answer = (
+            "[[ ## reasoning ## ]]\none item\n\n"
+            f"[[ ## summary ## ]]\n{SUMMARY}\n\n"
+            "[[ ## key_points ## ]]\ntwo papers, late interaction\n\n"
+            "[[ ## confidence_score ## ]]\n0.9\n\n[[ ## completed ## ]]"
+        )
+        result = asyncio.run(served("summarize and save to wiki", answer))
+
+        assert [
+            self._lm_inputs(request)
+            for request in served.lm.posted("/v1/chat/completions")
+        ] == [
+            {
+                "content": (
+                    f"- weekly news (text, relevance 1.00): {PREVIOUS_TEXT}\n"
+                    "Key themes: text_content"
+                ),
+                "query": "summarize and save to wiki",
+            }
+        ]
+        assert result == SUMMARY
+        assert [
+            (saved["query"], saved["response"], saved["tenant_id"])
+            for saved in served.delivered
+        ] == [("weekly news", {"answer": SUMMARY}, "acme:acme")]
+
+    def test_a_report_from_the_previous_text_is_what_is_saved(self, served):
+        import asyncio
+
+        answer = (
+            "[[ ## reasoning ## ]]\none item\n\n"
+            "[[ ## executive_summary ## ]]\nTwo papers moved late interaction.\n\n"
+            "[[ ## key_findings ## ]]\nboth use ColBERT\n\n"
+            "[[ ## recommendations ## ]]\nread both\n\n"
+            "[[ ## confidence_score ## ]]\n0.9\n\n[[ ## completed ## ]]"
+        )
+        action = "create a detailed report and save to wiki"
+        result = asyncio.run(served(action, answer))
+
+        assert [
+            self._lm_inputs(request)
+            for request in served.lm.posted("/v1/chat/completions")
+        ] == [
+            {
+                "content": (
+                    "Total Results: 1\n"
+                    f"- weekly news (text, score: 1.00): {PREVIOUS_TEXT}"
+                ),
+                "query": action,
+            }
+        ]
+        assert result == (
+            "Two papers moved late interaction.\n\n"
+            "- Content Analysis: Analyzed 1 results\n"
+            "- Patterns Identified: 1 patterns detected\n"
+            "- Technical Analysis: 1 technical aspects identified"
+        )
+        assert [saved["response"] for saved in served.delivered] == [{"answer": result}]
+
+    def test_an_lm_that_is_down_fails_the_follow_up_and_saves_nothing(self, served):
+        import asyncio
+
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            asyncio.run(served("summarize and save to wiki", "", lm_down=True))
+
+        detail = raised.value.response.json()["detail"]
+        assert (
+            raised.value.response.status_code,
+            str(raised.value.request.url),
+            detail["error"],
+            detail["agent"],
+        ) == (
+            503,
+            "http://test/agents/summarizer_agent/process",
+            "llm_unavailable",
+            "summarizer_agent",
+        )
+        assert served.lm.received == []
+        assert served.delivered == []
 
 
 @pytest.mark.unit

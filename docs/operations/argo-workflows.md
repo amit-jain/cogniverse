@@ -426,7 +426,7 @@ Each firing invokes `python -m cogniverse_runtime.job_executor --job-id <id> --t
 
 1. Reads the job's `query` + `post_actions` back out of `ConfigStore`.
 2. Sends the query to `gateway_agent` and takes its answer.
-3. For each `post_action` string (e.g. `"save to wiki"`, `"send me a summary on Telegram"`), hands it with that answer to `orchestrator_agent` (an action that only delivers skips this) and, using the text embedder's similarity to destination keyword phrases (a threshold per model: `0.71` for EmbeddingGemma 2), delivers the result to the detected destination (wiki, Telegram) — or just produces the result with no delivery if no destination matches (e.g. `"create a detailed report"`).
+3. For each `post_action` string (e.g. `"save to wiki"`, `"send me a summary on Telegram"`), has the answer processed (an action that only delivers skips this): `summarizer_agent` works on the answer as its one item, `detailed_report_agent` does when the action's words include `report`, `analyze` or `analysis`, and an action whose words include `search`, `find` or `research` is a new `gateway_agent` request with the answer as its context. A processing agent that fails fails the job and nothing is delivered. Then, using the text embedder's similarity to destination keyword phrases (a threshold per model: `0.71` for EmbeddingGemma 2), delivers the result to the detected destination (wiki, Telegram) — or just produces the result with no delivery if no destination matches (e.g. `"create a detailed report"`).
 
 ```bash
 # Create a scheduled job

@@ -72,6 +72,8 @@ def test_cosine_sim_length_mismatch_raises():
         # delivery — the raw result must be summarized first.
         ("send me a summary on telegram", False),
         ("post the analysis to wiki", False),
+        ("Summarize, then save to wiki.", False),
+        ("save to wiki, please.", True),
     ],
 )
 def test_is_pure_delivery(action, expected):
@@ -168,7 +170,7 @@ def _stub_app():
         assert body["agent_name"] == agent_name
         calls["agent"].append(body)
         return {
-            "message": f"Orchestrated '{body['query']}' via A2A pipeline",
+            "message": f"Generated summary for '{body['query']}'",
             "answer": f"PROCESSED:{body['query']}",
         }
 
@@ -208,7 +210,38 @@ async def test_pure_delivery_skips_agent_and_delivers_context(monkeypatch):
     assert calls["telegram"] == []
 
 
-async def test_processing_action_routes_through_agent_then_delivers(monkeypatch):
+def _previous(title: str, text: str) -> dict:
+    """The previous step's text as an answer agent is handed it."""
+    return {"title": title, "content_type": "text", "description": text, "score": 1.0}
+
+
+@pytest.mark.parametrize(
+    "action,agent",
+    [
+        ("summarize and save to wiki", "summarizer_agent"),
+        ("summarize and send on telegram", "summarizer_agent"),
+        ("send me a summary on Telegram", "summarizer_agent"),
+        ("explain it and message me", "summarizer_agent"),
+        ("write a short poem about it", "summarizer_agent"),
+        ("translate it into French", "summarizer_agent"),
+        ("create a detailed report", "detailed_report_agent"),
+        ("analyze the findings and save to wiki", "detailed_report_agent"),
+        ("write an analysis for the wiki", "detailed_report_agent"),
+        ("find related documents", "gateway_agent"),
+        ("search for newer papers and report them", "gateway_agent"),
+        ("research the authors", "gateway_agent"),
+        ("Summarize, then save to wiki.", "summarizer_agent"),
+        ("Report: this week's findings", "detailed_report_agent"),
+        ("Find related documents, please", "gateway_agent"),
+    ],
+)
+def test_the_agent_an_action_is_sent_to(action, agent):
+    assert je._agent_for_action(action) == agent
+
+
+async def test_a_summarizing_action_delivers_the_summary_of_the_previous_text(
+    monkeypatch,
+):
     result, calls = await _run_action(
         "summarize and send on telegram",
         "weekly news",
@@ -217,34 +250,91 @@ async def test_processing_action_routes_through_agent_then_delivers(monkeypatch)
         monkeypatch,
     )
 
-    # The action works on the previous step's text, which a gateway search
-    # would look for instead.
-    folded = "summarize and send on telegram\n\nContext from the previous step:\nPRIOR"
-    assert [(c["agent_name"], c["query"]) for c in calls["agent"]] == [
-        ("orchestrator_agent", folded)
-    ]
     # tenant_id must travel INSIDE context — the /process route reads
     # task.context["tenant_id"] and the dispatcher 400s on a missing one; a
     # top-level tenant_id is silently dropped by AgentTask.
-    assert calls["agent"][0]["context"] == {"tenant_id": "acme:acme"}
-    assert "tenant_id" not in {
-        k for k in calls["agent"][0] if k not in ("agent_name", "query", "context")
-    }
-    assert result == f"PROCESSED:{folded}"
-    assert len(calls["telegram"]) == 1
-    assert calls["telegram"][0]["message"] == result
+    assert calls["agent"] == [
+        {
+            "agent_name": "summarizer_agent",
+            "query": "summarize and send on telegram",
+            "context": {
+                "tenant_id": "acme:acme",
+                "search_results": [_previous("weekly news", "PRIOR")],
+            },
+        }
+    ]
+    assert result == "PROCESSED:summarize and send on telegram"
+    assert [sent["message"] for sent in calls["telegram"]] == [result]
     assert calls["wiki"] == []
 
 
-async def test_agent_only_action_delivers_nowhere(monkeypatch):
+async def test_a_report_action_is_written_from_the_previous_text(monkeypatch):
     result, calls = await _run_action(
         "create a detailed report", "weekly news", "PRIOR", [], monkeypatch
     )
 
-    assert len(calls["agent"]) == 1
-    assert result.startswith("PROCESSED:")
+    assert calls["agent"] == [
+        {
+            "agent_name": "detailed_report_agent",
+            "query": "create a detailed report",
+            "context": {
+                "tenant_id": "acme:acme",
+                "search_results": [_previous("weekly news", "PRIOR")],
+            },
+        }
+    ]
+    assert result == "PROCESSED:create a detailed report"
     assert calls["wiki"] == []
     assert calls["telegram"] == []
+
+
+async def test_a_search_action_is_a_gateway_request_about_the_previous_text(
+    monkeypatch,
+):
+    result, calls = await _run_action(
+        "find related documents and save to wiki",
+        "weekly news",
+        "PRIOR",
+        ["wiki"],
+        monkeypatch,
+    )
+
+    folded = (
+        "find related documents and save to wiki\n\n"
+        "Context from the previous step:\nPRIOR"
+    )
+    assert calls["agent"] == [
+        {
+            "agent_name": "gateway_agent",
+            "query": folded,
+            "context": {"tenant_id": "acme:acme"},
+        }
+    ]
+    assert result == f"PROCESSED:{folded}"
+    assert [saved["response"]["answer"] for saved in calls["wiki"]] == [result]
+
+
+async def test_no_action_is_sent_to_the_orchestrator(monkeypatch):
+    actions = [
+        "summarize and save to wiki",
+        "create a detailed report and send on telegram",
+        "find related documents",
+        "compare it with last week",
+        "save to wiki",
+    ]
+    sent = []
+    for action in actions:
+        _, calls = await _run_action(
+            action, "weekly news", "PRIOR", ["wiki"], monkeypatch
+        )
+        sent.extend(call["agent_name"] for call in calls["agent"])
+
+    assert sent == [
+        "summarizer_agent",
+        "detailed_report_agent",
+        "gateway_agent",
+        "summarizer_agent",
+    ]
 
 
 # ---- delivery error ladder against a real ASGI app -----------------------
@@ -440,8 +530,8 @@ async def _call_agent_against(response_body: dict) -> str:
         return await je._call_agent(client, "http://test", "acme:acme", "find papers")
 
 
-def test_the_orchestrator_call_budget_covers_its_measured_latency():
-    assert je.ORCHESTRATOR_CALL_TIMEOUT_S == 480.0
+def test_an_agent_call_of_a_job_is_given_eight_minutes():
+    assert je.AGENT_CALL_TIMEOUT_S == 480.0
 
 
 async def test_a_hung_agent_fails_the_call_naming_the_timeout(monkeypatch, caplog):
@@ -456,7 +546,7 @@ async def test_a_hung_agent_fails_the_call_naming_the_timeout(monkeypatch, caplo
     server = await asyncio.start_server(never_answer, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    monkeypatch.setattr(je, "ORCHESTRATOR_CALL_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(je, "AGENT_CALL_TIMEOUT_S", 0.3)
     started = time.monotonic()
     try:
         with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
@@ -549,14 +639,101 @@ async def test_concurrent_jobs_each_save_their_own_answer(monkeypatch):
     assert sorted(saved) == [(query, f"about {query}") for query in queries]
 
 
-def _serve_job(monkeypatch, app, job):
-    """``run_job`` reading ``job`` (one that saves its own id's answer to the
-    wiki when None) and calling ``app``."""
+async def test_a_summarizer_that_is_down_fails_the_job_and_delivers_nothing(
+    monkeypatch, caplog
+):
+    app = FastAPI()
+    delivered = []
+
+    @app.post("/agents/gateway_agent/process")
+    async def _found(body: dict):
+        return {"message": "Found 1 results", "answer": "the week's papers"}
+
+    @app.post("/agents/summarizer_agent/process")
+    async def _down(body: dict):
+        raise HTTPException(status_code=503, detail="summarizer down")
+
+    @app.post("/wiki/save")
+    async def _wiki(body: dict):
+        delivered.append(("wiki", body))
+        return {"slug": "never"}
+
+    @app.post("/admin/messaging/send")
+    async def _msg(body: dict):
+        delivered.append(("telegram", body))
+        return {"status": "sent"}
+
+    _serve_job(
+        monkeypatch,
+        app,
+        {
+            "query": "find papers",
+            "post_actions": ["summarize, save to wiki and send on telegram"],
+        },
+    )
+    monkeypatch.setattr(
+        je, "_detect_deliveries", lambda action, embedder: ["wiki", "telegram"]
+    )
+    with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await je.run_job("j1", "acme:acme", "http://test")
+
+    assert raised.value.response.status_code == 503
+    assert str(raised.value.request.url) == (
+        "http://test/agents/summarizer_agent/process"
+    )
+    assert delivered == []
+    assert [r.getMessage() for r in caplog.records] == [
+        'Agent call failed (503): {"detail":"summarizer down"}'
+    ]
+
+
+async def test_concurrent_jobs_each_deliver_the_summary_of_their_own_text(
+    monkeypatch,
+):
+    """Every job's summarizer call is held until all are in flight."""
+    queries = [f"news {n}" for n in range(6)]
+    together = asyncio.Barrier(len(queries))
+    app = FastAPI()
+    saved = []
+
+    @app.post("/agents/gateway_agent/process")
+    async def _found(body: dict):
+        return {"message": "Found 1 results", "answer": f"about {body['query']}"}
+
+    @app.post("/agents/summarizer_agent/process")
+    async def _summarized(body: dict):
+        await asyncio.wait_for(together.wait(), timeout=10)
+        (item,) = body["context"]["search_results"]
+        return {
+            "message": "Generated summary",
+            "answer": f"summary of {item['title']}: {item['description']}",
+        }
+
+    @app.post("/wiki/save")
+    async def _wiki(body: dict):
+        saved.append((body["query"], body["response"]["answer"]))
+        return {"slug": "s"}
+
+    _serve_job(monkeypatch, app, None, post_actions=["summarize and save to wiki"])
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: ["wiki"])
+    await asyncio.gather(
+        *(je.run_job(query, "acme:acme", "http://test") for query in queries)
+    )
+
+    assert sorted(saved) == [
+        (query, f"summary of {query}: about {query}") for query in queries
+    ]
+
+
+def _serve_job(monkeypatch, app, job, post_actions=("save to wiki",)):
+    """``run_job`` reading ``job`` (one whose query is its own id, with
+    ``post_actions``, when None) and calling ``app``."""
 
     class _Config:
         def get_config_value(self, *, config_key, **_):
             job_id = config_key.removeprefix("job_")
-            return job or {"query": job_id, "post_actions": ["save to wiki"]}
+            return job or {"query": job_id, "post_actions": list(post_actions)}
 
         def get_system_config(self):
             return None

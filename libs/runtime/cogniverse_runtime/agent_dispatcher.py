@@ -28,6 +28,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -35,6 +36,7 @@ from typing import (
 )
 
 from cogniverse_agents.cited_answer_agent import (
+    CITED_ANSWER_AGENT,
     CITED_ANSWER_BUDGET_S,
     past_budget_reason,
 )
@@ -43,6 +45,7 @@ from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_LOADED,
     ARTIFACT_LOAD_STORE_UNAVAILABLE,
 )
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.tenant_utils import (
@@ -730,6 +733,70 @@ _FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
 SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
 WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
 DETAILED_REPORT_UNAVAILABLE = "detailed_report_unavailable"
+# Deep synthesis asked for could not run, or ended without a submitted answer.
+DEEP_SYNTHESIS_UNAVAILABLE = "deep_synthesis_unavailable"
+DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
+
+# The ``synthesis_depth`` a request asks deep synthesis with, the step a
+# workflow record names it by, and what its block says when it ended without
+# a submitted answer.
+DEEP_SYNTHESIS_DEPTH = "deep"
+DEEP_SYNTHESIS_STEP = "deep_synthesis"
+DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE = "Deep synthesis ended without a submitted answer"
+# The steps of a planned request that run in this process and are no agent of
+# the configuration's ``agents`` block.
+PLANNED_SEARCH_IN_PROCESS_STEPS = frozenset(
+    {SEARCH_PLAN_AGENT, CITED_ANSWER_AGENT, DEEP_SYNTHESIS_STEP}
+)
+
+
+def wants_deep_synthesis(context: Mapping[str, Any]) -> bool:
+    """Whether a request asks for deep synthesis: ``synthesis_depth`` is
+    ``deep`` in its ``gateway_context``, or in the context itself."""
+    nested = context.get("gateway_context")
+    depth = (
+        nested.get("synthesis_depth") if isinstance(nested, Mapping) else None
+    ) or context.get("synthesis_depth")
+    return depth == DEEP_SYNTHESIS_DEPTH
+
+
+@dataclasses.dataclass
+class PlannedRun:
+    """What one planned request ran, for its workflow record
+    (``AgentDispatcher.record_planned_run``): each step's agent, seconds and
+    whether it completed, in the order the steps ended, and each search with
+    what it found."""
+
+    planned: bool
+    started: float = dataclasses.field(default_factory=time.monotonic)
+    started_ns: int = dataclasses.field(default_factory=time.time_ns)
+    steps: List[Tuple[str, float, bool]] = dataclasses.field(default_factory=list)
+    searches: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+
+    def step(self, agent: str, since: float, completed: bool) -> None:
+        """One step of ``agent`` that began at ``since`` (``time.monotonic()``)."""
+        self.steps.append((agent, time.monotonic() - since, completed))
+
+    def searched(
+        self, source: str, query: str, reply: Mapping[str, Any], since: float
+    ) -> None:
+        """One search of ``source`` and what it found; a reply that names why
+        it ``degraded`` did not complete."""
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
+
+        degraded = "degraded" in reply
+        self.step(RETRIEVAL_AGENT_OF_SOURCE[source], since, not degraded)
+        self.searches.append(
+            {
+                "query": query,
+                "source": source,
+                **(
+                    {"degraded": reply["degraded"]}
+                    if degraded
+                    else {"results_count": len(reply["results"])}
+                ),
+            }
+        )
 
 
 def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
@@ -1172,6 +1239,11 @@ class AgentDispatcher:
         )
         self._orchestrator_artifact_ttl_s: float = ORCHESTRATOR_ARTIFACT_TTL_S
         self._orchestrator_build_inflight: Dict[str, "asyncio.Task[Any]"] = {}
+        from cogniverse_agents.deep_synthesis_workflow import DeepSynthesisRateLimiter
+
+        # Each tenant's deep synthesis runs of the last hour, whichever
+        # request asked for them.
+        self._deep_synthesis_limiter = DeepSynthesisRateLimiter()
         # Strong references to fire-and-forget tasks so CPython does not GC
         # the coroutine before it runs. asyncio.create_task() with the result
         # discarded is documented to allow that — keep the handles, discard
@@ -4421,7 +4493,6 @@ class AgentDispatcher:
             RETRIEVAL_AGENT_OF_SOURCE,
             GatewayInput,
         )
-        from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
         self._read_served_sources_early(tenant_id)
@@ -4440,6 +4511,11 @@ class AgentDispatcher:
                 result, query, context, tenant_id, top_k
             )
             routed_to = RETRIEVAL_AGENT_OF_SOURCE[source]
+        elif wants_deep_synthesis(context) and result.routed_to != "orchestrator_agent":
+            final = await self._execute_planned_search(
+                result, query, context, tenant_id, top_k, progress, deep=True
+            )
+            routed_to = SEARCH_PLAN_AGENT
         elif result.routed_to == SEARCH_PLAN_AGENT:
             final = await self._execute_planned_search(
                 result,
@@ -4704,6 +4780,107 @@ class AgentDispatcher:
         progress: ReplyProgress = NOTHING_SHOWN,
         answer_first: bool = False,
         always_written: bool = False,
+        deep: bool = False,
+    ) -> Dict[str, Any]:
+        """The reply for a query that gets more than its routed search
+        (``_planned_search_reply``), recorded as one workflow when a plan was
+        asked for (``record_planned_run``): with the error that failed it,
+        unless the request was cancelled."""
+        ran = PlannedRun(planned=not answer_first)
+        try:
+            reply = await self._planned_search_reply(
+                result,
+                query,
+                context,
+                tenant_id,
+                top_k,
+                progress,
+                answer_first,
+                always_written,
+                deep,
+                ran,
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            self.record_planned_run(ran, query, tenant_id, error=exc)
+            raise
+        self.record_planned_run(ran, query, tenant_id)
+        return reply
+
+    @staticmethod
+    def record_planned_run(
+        ran: PlannedRun,
+        query: str,
+        tenant_id: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        """Record what a planned request ran as its workflow record
+        (``span_contract.record_workflow``, pattern
+        ``PLANNED_SEARCH_PATTERN``): the agent of each source searched, the
+        planner, and whichever of the writer, the report agent and deep
+        synthesis ran, each step with its seconds and whether it completed,
+        and every search with what it found. The sources searched as typed
+        ran together and each carries that search's seconds. A request no
+        plan was asked for is not recorded. A record that cannot be written
+        is logged and the reply stands."""
+        if not ran.planned:
+            return
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_foundation.telemetry.span_contract import (
+            PLANNED_SEARCH_PATTERN,
+            WORKFLOW_ERROR_SUMMARY_MAX_CHARS,
+            record_workflow,
+        )
+
+        agents = list(dict.fromkeys(agent for agent, _, _ in ran.steps))
+        completed = {agent for agent, _, done in ran.steps if done}
+        summary = None
+        if error is not None:
+            detail = str(error).strip()
+            summary = (f"{type(error).__name__}: {detail}" if detail else repr(error))[
+                :WORKFLOW_ERROR_SUMMARY_MAX_CHARS
+            ]
+        try:
+            record_workflow(
+                get_telemetry_manager(),
+                tenant_id=tenant_id,
+                query=query,
+                workflow_id=f"{PLANNED_SEARCH_PATTERN}_{uuid.uuid4().hex}",
+                pattern=PLANNED_SEARCH_PATTERN,
+                agent_sequence=agents,
+                execution_order=[agent for agent, _, _ in ran.steps],
+                execution_time=time.monotonic() - ran.started,
+                success=error is None,
+                tasks_completed=sum(agent in completed for agent in agents),
+                agent_observations=[
+                    {"agent_name": agent, "execution_time": seconds, "success": done}
+                    for agent, seconds, done in ran.steps
+                ],
+                error_summary=summary,
+                searches=ran.searches,
+                start_time=ran.started_ns,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Workflow record of a planned search not written for tenant %s: %s: %s",
+                tenant_id,
+                type(exc).__name__,
+                exc,
+            )
+
+    async def _planned_search_reply(
+        self,
+        result: Any,
+        query: str,
+        context: Dict[str, Any],
+        tenant_id: str,
+        top_k: int,
+        progress: ReplyProgress,
+        answer_first: bool,
+        always_written: bool,
+        deep: bool,
+        ran: PlannedRun,
     ) -> Dict[str, Any]:
         """The reply for a query that gets more than its routed search.
 
@@ -4712,7 +4889,8 @@ class AgentDispatcher:
         found, run together and fused with it under ``results``; an answer is
         written when the plan wants one, or whatever it wants when
         ``always_written``. A detailed report asked for is written from the
-        fused hits instead (``_report_from``).
+        fused hits instead (``_report_from``), and ``deep`` has deep synthesis
+        answer from them in place of either (``_deep_synthesis_from``).
         ``plan`` reports the plan: ``planned`` with what the person wants,
         each further search and what it found, or ``unavailable`` with the
         reason, in which case the first search's reply stands (and is
@@ -4724,9 +4902,9 @@ class AgentDispatcher:
         reports missing, and ``plan`` is in the reply only then.
 
         ``progress`` is shown each round's hits before the planner or the
-        writer reads them, and the answer as it is written."""
+        writer reads them, and the answer as it is written. Every step is
+        noted on ``ran``."""
         from cogniverse_agents.search_plan_agent import (
-            SEARCH_PLAN_AGENT,
             SearchPlanAgent,
             SearchPlanDeps,
             SearchPlanInput,
@@ -4740,6 +4918,7 @@ class AgentDispatcher:
             if answer_first
             else asyncio.create_task(agent.past_outcomes(query, tenant_id))
         )
+        since = time.monotonic()
         try:
             routed, final = await self._searched_as_typed(
                 result, query, context, tenant_id, top_k
@@ -4749,7 +4928,11 @@ class AgentDispatcher:
                 remembered.cancel()
                 await asyncio.gather(remembered, return_exceptions=True)
             raise
-        reported = not answer_first and result.generation_type == "detailed_report"
+        reported = (
+            not answer_first
+            and not deep
+            and result.generation_type == "detailed_report"
+        )
         first = [(routed, {**final, "results": list(final["results"])})]
         typed = [(routed, final["downstream_result"])]
         typed.extend(
@@ -4764,6 +4947,12 @@ class AgentDispatcher:
             else []
         )
         asked = final.get("rewritten_query", query)
+        for source, reply in (
+            typed[0],
+            *((paired["source"], paired) for paired in final.get("searched_with", ())),
+            *([("wiki", wiki)] if isinstance(wiki, dict) else []),
+        ):
+            ran.searched(source, asked, reply, since)
         if result.modality == "both":
             # Each named source was searched for itself, not beside another.
             first = list(typed)
@@ -4775,42 +4964,54 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
-            sources = await asyncio.to_thread(self._served_sources, tenant_id)
-            agent.set_dispatched_artefact(
-                await self._request_overlay(SEARCH_PLAN_AGENT, tenant_id, request_seed)
-            )
-            with self._session_context(agent, tenant_id, session_id):
-                with self._scoped_session(agent, session_id):
-                    return await agent.process(
-                        SearchPlanInput(
-                            query=asked,
-                            tenant_id=tenant_id,
-                            found=found,
-                            sources=list(sources),
-                            searched=list(searched),
-                            past_outcomes=outcomes,
-                            missing=missing,
-                            budget_s=SEARCH_PLAN_BUDGET_S,
-                        )
+            ran.planned = True
+            since, made = time.monotonic(), False
+            try:
+                sources = await asyncio.to_thread(self._served_sources, tenant_id)
+                agent.set_dispatched_artefact(
+                    await self._request_overlay(
+                        SEARCH_PLAN_AGENT, tenant_id, request_seed
                     )
+                )
+                with self._session_context(agent, tenant_id, session_id):
+                    with self._scoped_session(agent, session_id):
+                        plan = await agent.process(
+                            SearchPlanInput(
+                                query=asked,
+                                tenant_id=tenant_id,
+                                found=found,
+                                sources=list(sources),
+                                searched=list(searched),
+                                past_outcomes=outcomes,
+                                missing=missing,
+                                budget_s=SEARCH_PLAN_BUDGET_S,
+                            )
+                        )
+                made = True
+                return plan
+            finally:
+                ran.step(SEARCH_PLAN_AGENT, since, made)
 
         planned: List[Tuple[Any, Dict[str, Any]]] = []
         refused: List[Any] = []
 
+        async def searched_for(search: Any) -> Dict[str, Any]:
+            since = time.monotonic()
+            reply = await self._search_beside(
+                search.source,
+                search.query,
+                tenant_id,
+                top_k,
+                None,
+                context,
+                enrichment={"enhanced_query": search.query},
+            )
+            ran.searched(search.source, search.query, reply, since)
+            return reply
+
         async def run(searches: List[Any], written: bool) -> List[Dict[str, Any]]:
             replies = await asyncio.gather(
-                *(
-                    self._search_beside(
-                        search.source,
-                        search.query,
-                        tenant_id,
-                        top_k,
-                        None,
-                        context,
-                        enrichment={"enhanced_query": search.query},
-                    )
-                    for search in searches
-                )
+                *(searched_for(search) for search in searches)
             )
             planned.extend(zip(searches, replies))
             searched.extend((search.source, search.query) for search in searches)
@@ -4847,9 +5048,31 @@ class AgentDispatcher:
         async def answered_from(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             """The answer written from ``hits``, both shown as they are ready."""
             progress.results(reply_with(hits))
-            return await self._cited_answer(
+            since = time.monotonic()
+            written = await self._cited_answer(
                 asked, hits, tenant_id, session_id, request_seed, progress
             )
+            if citable_hits(hits):
+                ran.step(CITED_ANSWER_AGENT, since, written["status"] != "unavailable")
+            return written
+
+        async def composed_from(reply: Dict[str, Any]) -> Dict[str, Any]:
+            """``reply`` with deep synthesis's answer, or the report, from
+            its hits."""
+            since = time.monotonic()
+            if deep:
+                progress.synthesizing()
+                composed = await self._deep_synthesis_from(reply, asked, tenant_id)
+                ran.step(
+                    DEEP_SYNTHESIS_STEP,
+                    since,
+                    composed["deep_synthesis"]["status"] == "success",
+                )
+                return composed
+            composed = await self._report_from(reply, asked, tenant_id, context)
+            if reply["results"]:
+                ran.step("detailed_report_agent", since, "written" not in composed)
+            return composed
 
         async def rewritten_for_missing(
             hits: List[Dict[str, Any]],
@@ -4929,12 +5152,10 @@ class AgentDispatcher:
                 )
                 record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
                 final["plan"] = {"status": "unavailable", "reason": reason}
-                if reported:
+                if reported or deep:
                     hits = await run([], True)
                     progress.results(reply_with(hits))
-                    return await self._report_from(
-                        reply_with(hits), asked, tenant_id, context
-                    )
+                    return await composed_from(reply_with(hits))
                 if always_written:
                     hits = await run([], True)
                     written = await answered_from(hits)
@@ -4945,11 +5166,11 @@ class AgentDispatcher:
                 if not remembered.done():
                     remembered.cancel()
 
-            wants = "written" if always_written or reported else plan.wants
+            wants = "written" if always_written or reported or deep else plan.wants
             was_planned = True
             refused.extend(plan.refused)
             hits = await run(plan.searches, wants == "written")
-            if reported:
+            if reported or deep:
                 progress.results(reply_with(hits))
             elif wants == "written":
                 written = await answered_from(hits)
@@ -4993,8 +5214,8 @@ class AgentDispatcher:
                 ),
             ],
         )
-        if reported:
-            return await self._report_from(final, asked, tenant_id, context)
+        if reported or deep:
+            return await composed_from(final)
         return final
 
     async def _report_from(
@@ -5037,6 +5258,113 @@ class AgentDispatcher:
             "downstream_result": report,
         }
 
+    async def _deep_synthesis_from(
+        self, reply: Dict[str, Any], query: str, tenant_id: str
+    ) -> Dict[str, Any]:
+        """``reply`` with what deep synthesis made of its hits under
+        ``deep_synthesis``.
+
+        The workflow (``build_deep_synthesis_workflow``) reads each hit as
+        evidence (``[<source>] <title>: <text>``) and asks further agents of
+        the registry by name, each answered in this process
+        (``_deep_synthesis_sub_agent``). The block is ``status`` (``success``
+        when the workflow submitted an answer, else ``failed`` with
+        ``message``), ``answer`` (empty unless submitted),
+        ``iterations_used``, ``subagent_calls_made``, ``llm_calls_used``,
+        ``was_capped``, ``was_submitted`` and ``was_rate_limited``; a run
+        that was not submitted is recorded as degraded
+        (``DEEP_SYNTHESIS_NOT_SUBMITTED``). When the workflow cannot be built
+        or fails, the block is ``{status: unavailable, reason}``, recorded as
+        degraded (``DEEP_SYNTHESIS_UNAVAILABLE``). The hits stand either
+        way."""
+        from cogniverse_agents.deep_synthesis_workflow import (
+            build_deep_synthesis_workflow,
+        )
+
+        async def ask(sub_query: str, agent_name: str) -> str:
+            return await self._deep_synthesis_sub_agent(
+                sub_query, agent_name, tenant_id
+            )
+
+        try:
+            workflow = await asyncio.to_thread(
+                build_deep_synthesis_workflow,
+                self._config_manager,
+                tenant_id,
+                ask,
+                self._deep_synthesis_limiter,
+            )
+            outcome = await workflow.run(
+                query=query,
+                tenant_id=tenant_id,
+                seed_subagents=[],
+                evidence=[
+                    f"[{item.source}] {item.title}: {item.text}"
+                    for item in found_items(reply["results"])
+                ],
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "No deep synthesis for tenant %s; replying with the hits: %s",
+                tenant_id,
+                reason,
+            )
+            record_degradation(DEEP_SYNTHESIS_UNAVAILABLE, reason)
+            return {
+                **reply,
+                "deep_synthesis": {"status": "unavailable", "reason": reason},
+            }
+        submitted = outcome.was_submitted and bool(outcome.answer.strip())
+        block: Dict[str, Any] = {
+            "status": "success" if submitted else "failed",
+            "answer": outcome.answer if submitted else "",
+            "iterations_used": outcome.iterations_used,
+            "subagent_calls_made": outcome.subagent_calls_made,
+            "llm_calls_used": outcome.llm_calls_used,
+            "was_capped": outcome.was_capped,
+            "was_submitted": outcome.was_submitted,
+            "was_rate_limited": outcome.was_rate_limited,
+        }
+        if not submitted:
+            block["message"] = DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE
+            record_degradation(
+                DEEP_SYNTHESIS_NOT_SUBMITTED,
+                f"iterations={outcome.iterations_used}, "
+                f"capped={outcome.was_capped}, "
+                f"rate_limited={outcome.was_rate_limited}",
+            )
+        return {**reply, "deep_synthesis": block}
+
+    async def _deep_synthesis_sub_agent(
+        self, query: str, agent_name: str, tenant_id: str
+    ) -> str:
+        """What ``agent_name`` adds to a deep synthesis run's evidence for
+        ``query`` (``reply_snippet`` of its reply, dispatched as a step of
+        the run), or a note that it is not registered or that its call
+        failed."""
+        from cogniverse_agents.deep_synthesis_workflow import reply_snippet
+        from cogniverse_agents.orchestrator_agent import step_context
+
+        if self._registry.get_agent(agent_name) is None:
+            return f"(sub-agent {agent_name} not registered)"
+        try:
+            reply = await self.dispatch(agent_name, query, step_context(tenant_id))
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Deep synthesis sub-agent %s failed for tenant %s: %s: %s",
+                agent_name,
+                tenant_id,
+                type(exc).__name__,
+                exc,
+            )
+            return f"(sub-agent {agent_name} call failed: {type(exc).__name__})"
+        return reply_snippet(reply)
+
     async def _request_overlay(
         self, agent_name: str, tenant_id: str, request_seed: str
     ) -> Any:
@@ -5073,7 +5401,6 @@ class AgentDispatcher:
         sentence goes to ``progress`` once it is complete and passed the
         writer's citation check."""
         from cogniverse_agents.cited_answer_agent import (
-            CITED_ANSWER_AGENT,
             CitedAnswerAgent,
             CitedAnswerDeps,
             CitedAnswerInput,

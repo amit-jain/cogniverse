@@ -17,8 +17,9 @@ import ast
 import asyncio
 import json
 import logging
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
+from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,11 @@ OP_GATEWAY_REQUEST = "gateway_request"
 GATEWAY_REQUEST_SPAN_NAME = "cogniverse.gateway_request"
 DEGRADED_ATTRIBUTE = "degraded"
 DEGRADED_REASONS_ATTRIBUTE = "degraded_reasons"
+
+# The ``pattern`` of a workflow record whose request was searched as typed,
+# then planned from what that found (``record_workflow``).
+PLANNED_SEARCH_PATTERN = "planned_search"
+WORKFLOW_ERROR_SUMMARY_MAX_CHARS = 512
 
 # The ``check`` a cited answer span records for a reply whose every sentence
 # is cited; a rejected reply records why it was rejected instead.
@@ -350,6 +356,80 @@ def record_span_io(
         span.set_attribute("operation", operation)
     if modality:
         span.set_attribute("modality", modality)
+
+
+def record_workflow(
+    telemetry_manager: Any,
+    *,
+    tenant_id: str,
+    query: str,
+    workflow_id: str,
+    pattern: str,
+    agent_sequence: Sequence[str],
+    execution_order: Sequence[str],
+    execution_time: float,
+    success: bool,
+    tasks_completed: int,
+    agent_observations: Sequence[Mapping[str, Any]] = (),
+    error_summary: Optional[str] = None,
+    searches: Optional[Sequence[Mapping[str, Any]]] = None,
+    start_time: Optional[int] = None,
+) -> None:
+    """Record one request several agents served on a
+    ``cogniverse.orchestration`` span, the record the workflow optimizer and
+    the workflow reviews read.
+
+    ``query`` goes on ``input.value``. ``output.value`` carries the run:
+    ``agent_sequence`` (each agent once, in the order first used),
+    ``execution_order``, ``pattern``, ``execution_time`` in seconds,
+    ``success``, ``tasks_completed`` (how many of ``agent_sequence``
+    completed), ``agent_observations`` (one ``agent_name`` /
+    ``execution_time`` / ``success`` per step) when any is given,
+    ``searches`` (each search run: its ``query``, ``source`` and
+    ``results_count`` or ``degraded``) when given, and ``error_summary`` for
+    a run that failed. The span's status is OK for a success and ERROR with
+    ``error_summary`` otherwise; it starts at ``start_time``
+    (``time.time_ns()``) when given."""
+    if success:
+        if error_summary is not None:
+            raise ValueError("a successful workflow cannot include error_summary")
+    elif not isinstance(error_summary, str) or not error_summary:
+        raise ValueError("a failed workflow requires error_summary")
+    elif len(error_summary) > WORKFLOW_ERROR_SUMMARY_MAX_CHARS:
+        raise ValueError(
+            "workflow error_summary cannot exceed "
+            f"{WORKFLOW_ERROR_SUMMARY_MAX_CHARS} characters"
+        )
+    from opentelemetry.trace import Status, StatusCode
+
+    output: dict = {
+        "workflow_id": str(workflow_id),
+        "agent_sequence": list(agent_sequence),
+        "execution_order": list(execution_order),
+        "pattern": pattern,
+        "execution_time": float(execution_time),
+        "success": bool(success),
+        "tasks_completed": int(tasks_completed),
+    }
+    if agent_observations:
+        output["agent_observations"] = [dict(seen) for seen in agent_observations]
+    if searches is not None:
+        output["searches"] = [dict(search) for search in searches]
+    if error_summary is not None:
+        output["error_summary"] = error_summary
+    started = {} if start_time is None else {"start_time": start_time}
+    with telemetry_manager.span(
+        name=SPAN_NAME_ORCHESTRATION, tenant_id=tenant_id, **started
+    ) as span:
+        record_span_io(
+            span, input_value=query, output=output, operation=OP_ORCHESTRATION
+        )
+        span.set_status(
+            Status(
+                StatusCode.OK if success else StatusCode.ERROR,
+                None if success else error_summary,
+            )
+        )
 
 
 # Where a result with none of the shipped schemas' text fields carries text.

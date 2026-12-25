@@ -260,6 +260,9 @@ When `GatewayAgent` classifies a query as `complexity="complex"`:
 
 1. `GatewayAgent._process_impl()` returns `complexity="complex"` (any one of the five signals below, via `_is_complex`) and `routed_to="search_plan_agent"`
 2. `_execute_planned_search` searches the query as typed, plans further searches from what that found, and fuses them (below the table)
+3. The request is recorded as a `cogniverse.orchestration` span with pattern `planned_search`, read by the workflow optimizer and the web client's Workflow reviews view
+
+A request with `synthesis_depth: "deep"` takes this path whatever its complexity, and deep synthesis answers from the fused hits (`deep_synthesis` in the reply).
 
 #### Orchestrator Path (Multi-Agent Workflow)
 
