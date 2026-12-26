@@ -1751,7 +1751,7 @@ def _gateway_row(complexity: str, confidence: float, status_code: str) -> dict:
                 "generation_type": "raw_results",
                 "routed_to": "search_agent"
                 if complexity == "simple"
-                else "orchestrator_agent",
+                else "search_plan_agent",
             }
         ),
         "status_code": status_code,
@@ -7908,8 +7908,7 @@ class TestWorkflowOptimization:
             summarizer_profile.preferred_query_types,
         ) == (55, 55, 1.5, 0.7, 0.0, ["sequential_query"])
 
-        template = fresh_intelligence._find_matching_template(query)
-        assert template is not None
+        [template] = fresh_intelligence.workflow_templates.values()
         assert template.query_patterns == [query]
         assert template.task_sequence == [
             {"agent": "search_agent", "task": "process", "dependencies": []},
@@ -12790,7 +12789,7 @@ class TestModuleOptimization:
             ("gateway-thresholds", "run_gateway_thresholds_optimization"),
             ("entity-extraction", "run_entity_extraction_optimization"),
             ("profile", "run_profile_optimization"),
-            ("workflow", "run_workflow_optimization"),
+            ("workflow", "run_workflow_learning"),
         ):
             monkeypatch.setattr(oc, attr, recorder(step))
         return calls
@@ -12821,6 +12820,7 @@ class TestModuleOptimization:
             ),
             telemetry_otlp_endpoint="phoenix:4317",
             embedder_url="http://embedder.test",
+            schemas_dir=Path("configs/tenant-schemas"),
         )
 
         common = {
@@ -12849,7 +12849,14 @@ class TestModuleOptimization:
                     "run": "unified-run-9",
                 },
             ),
-            ("workflow", {**common, "max_batches": 9}),
+            (
+                "workflow",
+                {
+                    **common,
+                    "max_batches": 9,
+                    "schemas_dir": Path("configs/tenant-schemas"),
+                },
+            ),
         ]
         assert result == {
             "status": "success",
@@ -12869,7 +12876,10 @@ class TestModuleOptimization:
         }
         calls = self._recorders(monkeypatch, results)
         result = await run_module_optimization(
-            module="routing", tenant_id="acme:prod", run="routing-run-3"
+            module="routing",
+            tenant_id="acme:prod",
+            run="routing-run-3",
+            schemas_dir=Path("configs/schemas"),
         )
 
         assert [step for step, _ in calls] == [
@@ -12896,7 +12906,10 @@ class TestModuleOptimization:
             match=r"Unknown module 'search'; known: \['routing', 'unified', 'workflow'\]",
         ):
             await run_module_optimization(
-                module="search", tenant_id="acme:prod", run="search-run-1"
+                module="search",
+                tenant_id="acme:prod",
+                run="search-run-1",
+                schemas_dir=Path("configs/schemas"),
             )
 
     @pytest.mark.asyncio

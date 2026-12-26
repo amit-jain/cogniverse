@@ -104,7 +104,7 @@ class TestConfigPersistence:
         routing_config = RoutingConfigUnified(
             tenant_id="test_tenant",
             routing_mode="ensemble",
-            enable_fast_path=False,
+            fast_path_confidence_threshold=0.65,
             gliner_threshold=0.5,
             optimizer_floors={
                 "profile_selection": {
@@ -123,7 +123,7 @@ class TestConfigPersistence:
         loaded_config = config_manager.get_routing_config("test_tenant")
 
         assert loaded_config.routing_mode == "ensemble"
-        assert loaded_config.enable_fast_path is False
+        assert loaded_config.fast_path_confidence_threshold == 0.65
         assert loaded_config.gliner_threshold == 0.5
         assert loaded_config.optimizer_floors == routing_config.optimizer_floors
         assert loaded_config == routing_config

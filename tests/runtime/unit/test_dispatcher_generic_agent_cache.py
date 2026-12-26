@@ -425,7 +425,7 @@ async def test_generic_dispatch_binds_tenant_routed_lm(dispatcher, monkeypatch):
     assert captured["tenant_id"] == "acme:acme"
 
 
-@pytest.mark.parametrize("cache_kind", ["gateway", "orchestrator", "generic"])
+@pytest.mark.parametrize("cache_kind", ["gateway", "generic"])
 @pytest.mark.parametrize("cancel_waiter", [0, 1])
 @pytest.mark.asyncio
 async def test_cold_build_survives_cancelled_waiter(
@@ -449,11 +449,6 @@ async def test_cold_build_survives_cancelled_waiter(
 
         def get():
             return dispatcher._get_or_build_gateway_agent("acme:acme")
-    elif cache_kind == "orchestrator":
-        dispatcher._build_orchestrator_agent = build
-
-        def get():
-            return dispatcher._get_or_build_orchestrator("acme:acme")
     else:
         dispatcher._build_generic_agent = build
 
@@ -475,7 +470,6 @@ async def test_cold_build_survives_cancelled_waiter(
         assert await get() is agent
         assert len(builds) == 1
         assert dispatcher._gateway_build_inflight == {}
-        assert dispatcher._orchestrator_build_inflight == {}
         assert dispatcher._generic_build_inflight == {}
     finally:
         for waiter in waiters:

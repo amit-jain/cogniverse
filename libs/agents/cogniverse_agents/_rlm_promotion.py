@@ -1,4 +1,4 @@
-"""RLM-promotion helper for ``orchestrator_agent``.
+"""RLM promotion of a dispatch whose input is large.
 
 Promotion knobs are module state set once at process start via
 ``configure_rlm_promotion`` (the runtime entrypoint resolves
@@ -81,8 +81,25 @@ def maybe_promote_to_rlm(agent_name: str, agent_input: Dict[str, Any]) -> None:
         "context_threshold": _RLM_PROMOTION_DEFAULT_THRESHOLD,
     }
     logger.info(
-        "Orchestrator promoted %s to RLM (projected_chars=%d, cutoff=%d)",
+        "Promoted %s to RLM (projected_chars=%d, cutoff=%d)",
         canonical,
         projected,
         cutoff,
     )
+
+
+def promoted_context(
+    agent_name: str, query: str, context: Dict[str, Any]
+) -> Dict[str, Any]:
+    """``context`` for a dispatch that hands ``agent_name`` the items a
+    request found under ``search_results``: with ``rlm`` set
+    (``maybe_promote_to_rlm``) when ``query`` and those items are large. A
+    context that names its own ``rlm`` is returned as it is."""
+    if "rlm" in context:
+        return context
+    measured: Dict[str, Any] = {
+        "query": query,
+        "search_results": context.get("search_results"),
+    }
+    maybe_promote_to_rlm(agent_name, measured)
+    return {**context, "rlm": measured["rlm"]} if "rlm" in measured else context

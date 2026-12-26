@@ -46,8 +46,7 @@ from cogniverse_core.events.types import (
 
 logger = logging.getLogger(__name__)
 
-# The span every promoted recursive-LM call emits, whatever promoted it: the
-# orchestrator's sufficiency gate and the ingest path's claim extraction.
+# The span every promoted recursive-LM call emits, whatever promoted it.
 RLM_RUN_SPAN_NAME = "InstrumentedRLM.run"
 MAX_ITERATIONS_ATTRIBUTE = "max_iterations"
 RLM_ITERATIONS_ATTRIBUTE = "rlm_iterations"
@@ -267,12 +266,8 @@ class InstrumentedRLM(TolerantRLM):
     def _check_cancelled(self) -> None:
         """Check if cancelled and raise RLMCancelledError if so.
 
-        The orchestrator-level inbound-queue drain (in
-        ``OrchestratorAgent._iterative_retrieval_loop``) sets the event
-        queue's cancellation token with ``reason="user_stop"`` when
-        it sees a ``tags=("stop",)`` message. This method observes the
-        token at each REPL iteration so cooperative cancellation
-        propagates from the outer loop into the RLM.
+        Observes the event queue's cancellation token at each REPL
+        iteration, so a cancelled task ends the RLM.
         """
         if not self._event_queue:
             return

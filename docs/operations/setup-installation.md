@@ -270,7 +270,7 @@ cogniverse/
 │   ├── agents/                   # cogniverse_agents
 │   │   ├── pyproject.toml
 │   │   └── cogniverse_agents/
-│   │       ├── orchestrator_agent.py  # DSPy orchestration & planning
+│   │       ├── gateway_agent.py  # DSPy orchestration & planning
 │   │       ├── gateway_agent.py       # GLiNER-based triage
 │   │       ├── search_agent.py            # Multi-modal search & reranking
 │   │       └── tools/            # Agent tools
@@ -652,7 +652,7 @@ from cogniverse_evaluation.providers import get_evaluation_provider
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
 
 # Implementation Layer
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+from cogniverse_agents.gateway_agent import GatewayAgent
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
 from cogniverse_synthetic.service import SyntheticDataService
 
@@ -752,7 +752,7 @@ from cogniverse_telemetry_phoenix.provider import PhoenixProvider
 
 # ===== IMPLEMENTATION LAYER =====
 # Agents - Orchestration and Search
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_core.registries.agent_registry import AgentRegistry
 

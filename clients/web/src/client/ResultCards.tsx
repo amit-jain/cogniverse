@@ -93,19 +93,21 @@ export function resultsOf(state: unknown): ResultItem[] {
   return Array.isArray(results) ? results.flatMap(hitOf) : [];
 }
 
-/** The payload of each agent a run's final state holds: the run's own and,
- * for an orchestration, each planned agent's in plan order. */
+/** The payload of each agent a run's final state holds: the run's own and
+ * the reply of each agent its plan had take a step, in plan order. */
 function payloadsOf(state: unknown): { agent: string; payload: Record<string, unknown> }[] {
   const root = record(state);
   const result = record(root?.result);
   if (!result) return [];
   const agent = text(root?.agent) ?? text(result.agent) ?? '';
-  const steps = record(record(result.orchestration_result)?.agent_results) ?? {};
+  const steps = record(result.plan)?.steps;
   return [
     { agent, payload: result },
-    ...Object.entries(steps).flatMap(([name, payload]) => {
-      const step = record(payload);
-      return step ? [{ agent: name, payload: step }] : [];
+    ...(Array.isArray(steps) ? steps : []).flatMap((taken) => {
+      const step = record(taken);
+      const name = text(step?.agent);
+      const reply = record(step?.reply);
+      return name && reply ? [{ agent: name, payload: reply }] : [];
     }),
   ];
 }
@@ -198,11 +200,6 @@ export function searchedWithDegradedOf(state: unknown): string | undefined {
 export function keyPointsOf(state: unknown): string[] {
   const points = record(record(state)?.result)?.key_points;
   return Array.isArray(points) ? points.flatMap((point) => text(point) ?? []) : [];
-}
-
-/** An orchestration's readable account of what its agents did. */
-export function orchestrationSummaryOf(state: unknown): string | undefined {
-  return text(record(record(record(state)?.result)?.orchestration_result)?.execution_summary);
 }
 
 /** An entity extraction's entities and the relationships between them. */
@@ -319,8 +316,8 @@ export interface CodingResult {
 
 /** The code a run wrote and the output of running it, from the coding
  * agent's output, whether it arrives as the dispatcher's envelope
- * (``result.result``), as the streamed output itself, or as one step of an
- * orchestration. */
+ * (``result.result``), as the streamed output itself, or as one step of a
+ * plan. */
 export function codingOf(state: unknown): CodingResult[] {
   return payloadsOf(state).flatMap(({ agent, payload }) => {
     const output = Array.isArray(payload.code_changes) ? payload : record(payload.result);
@@ -399,7 +396,7 @@ export function foundLine(count: number, query?: string): string {
   return `Found ${count} result${count === 1 ? '' : 's'}${what}.`;
 }
 
-/** The hits, code, key points, orchestration account, entities, query
+/** The hits, code, key points, entities, query
  * enhancement, profile selection and wiki pages of a run's final state,
  * beside the chat; ``children`` follow them. A run's results are shown only
  * while ``tenant`` is the tenant the run was produced for. */
@@ -419,7 +416,6 @@ export function ResultPanel({
   const groups = resultGroupsOf(state);
   const coding = codingOf(state);
   const keyPoints = keyPointsOf(state);
-  const orchestration = orchestrationSummaryOf(state);
   const entities = entitiesOf(state);
   const enhancements = enhancementsOf(state);
   const profileChoices = profileSelectionsOf(state);
@@ -431,7 +427,6 @@ export function ResultPanel({
     (groups.length ||
       coding.length ||
       keyPoints.length ||
-      orchestration ||
       enrichments ||
       wiki ||
       searchedWithDegraded) &&
@@ -450,19 +445,12 @@ export function ResultPanel({
     !groups.length &&
     !coding.length &&
     !keyPoints.length &&
-    !orchestration &&
     !enrichments &&
     !wiki &&
     !searchedWithDegraded;
   return (
     <aside className="results" aria-label="Results">
       {empty && !children && <p className="muted">Results of a run appear here.</p>}
-      {orchestration && (
-        <section className="orchestration-summary" aria-label="Orchestration summary">
-          <h2 className="results-heading">Orchestration</h2>
-          <p>{orchestration}</p>
-        </section>
-      )}
       {keyPoints.length > 0 && (
         <section className="key-points" aria-label="Key points">
           <h2 className="results-heading">Key points</h2>

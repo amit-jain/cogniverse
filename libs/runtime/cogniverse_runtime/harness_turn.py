@@ -38,8 +38,6 @@ _ANSWER_FIELD_RULES: Tuple[Tuple[str, ...], ...] = (
     ("answer",),
     ("executive_summary", "detailed_findings"),
     ("summary",),
-    ("final_output",),
-    ("aggregated_content",),
     ("response",),
     ("report",),
     ("analysis",),
@@ -61,7 +59,7 @@ _ENVELOPE_KEYS = frozenset(
 )
 
 # Where a dispatch envelope nests an agent's own output.
-_PAYLOAD_KEYS = ("orchestration_result", "result")
+_PAYLOAD_KEY = "result"
 
 # A hit is named by its title: a search hit's own, else its source's.
 _HIT_TITLE_KEYS = (
@@ -235,7 +233,18 @@ def _format_unsynthesized(deep: Any) -> Optional[str]:
         return None
     if deep.get("status") == "unavailable":
         return f"Deep synthesis: unavailable ({deep.get('reason')})"
+    if deep.get("status") == "stopped":
+        return None
     return f"Deep synthesis: {deep.get('message')}"
+
+
+def _format_steering(steering: Any) -> Optional[str]:
+    """The section a reply adds when its session told the request to stop:
+    the step it did not take."""
+    if not isinstance(steering, Mapping) or "stopped_before" not in steering:
+        return None
+    step = str(steering["stopped_before"]).replace("_", " ")
+    return f"Stopped as asked, before the {step}."
 
 
 def _format_wiki(wiki: Any) -> Optional[str]:
@@ -266,6 +275,21 @@ def _format_searched_with(searched_with: Any) -> Optional[str]:
     ]
     reasons = [reason for reason in reasons if reason]
     return f"Partial results: {'; '.join(reasons)}." if reasons else None
+
+
+def _format_plan_steps(plan: Any) -> Optional[str]:
+    """What each agent a plan had take a step made of the found items:
+    ``<agent>: <its answer>``, or ``<agent>: unavailable (<reason>)``."""
+    steps = plan.get("steps") if isinstance(plan, Mapping) else None
+    if not isinstance(steps, list):
+        return None
+    lines = []
+    for step in steps:
+        if step["status"] == "completed":
+            lines.append(f"{step['agent']}: {extract_answer_text(step['reply'])}")
+        else:
+            lines.append(f"{step['agent']}: unavailable ({step['reason']})")
+    return "\n\n".join(lines) if lines else None
 
 
 def _describe_entities(payload: Mapping[str, Any]) -> str:
@@ -369,11 +393,6 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
     if not fields:
         return None
     primary = payload.get(fields[0])
-    if isinstance(primary, Mapping):
-        # The orchestrator's final_output is itself a payload: deep synthesis
-        # writes ``answer``, cross-modal fusion writes ``aggregated_content``.
-        _raise_if_error(primary, f"'{fields[0]}'")
-        return _from_payload(primary)
     if not isinstance(primary, str) or not primary.strip():
         return None
     parts = [primary.strip()]
@@ -399,6 +418,8 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         found,
         _format_unwritten(result.get("written")),
         _format_unsynthesized(result.get("deep_synthesis")),
+        _format_plan_steps(result.get("plan")),
+        _format_steering(result.get("steering")),
         _format_searched_with(result.get("searched_with")),
         _format_wiki(result.get("wiki")),
     )
@@ -419,17 +440,16 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
         if nested is not None:
             return nested
 
-    for key in _PAYLOAD_KEYS:
-        payload = result.get(key)
-        if isinstance(payload, Mapping):
-            _raise_if_error(payload, f"'{key}'")
-            nested = _from_payload(payload)
-            if nested is None:
-                nested = _extract(payload)
-            if nested is not None:
-                return nested
-        elif isinstance(payload, str) and payload.strip():
-            return payload.strip()
+    payload = result.get(_PAYLOAD_KEY)
+    if isinstance(payload, Mapping):
+        _raise_if_error(payload, f"'{_PAYLOAD_KEY}'")
+        nested = _from_payload(payload)
+        if nested is None:
+            nested = _extract(payload)
+        if nested is not None:
+            return nested
+    elif isinstance(payload, str) and payload.strip():
+        return payload.strip()
 
     written = result.get("written")
     if isinstance(written, Mapping) and written.get("status") == "written":
@@ -457,9 +477,9 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
 def extract_answer_text(result: Mapping[str, Any]) -> str:
     """Human-facing text of a dispatch result.
 
-    An agent's own output is read first (nested under ``result`` /
-    ``orchestration_result``, or flat for the generic path), then a gateway
-    wrapper's downstream result, then the envelope's message plus its hits
+    An agent's own output is read first (nested under ``result``, or flat
+    for the generic path), then a gateway wrapper's downstream result, then
+    the envelope's message plus its hits
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
     no text at all renders as structured JSON of its payload. A hit that a
@@ -472,7 +492,9 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     ``Deep synthesis: unavailable (<reason>)`` or ``Deep synthesis:
     <message>`` when the deep synthesis asked for gave no answer,
     ``Not answered: <what is missing>`` when the hits answered none of it,
-    ``Partial results:
+    ``<agent>: <its answer>`` or ``<agent>: unavailable (<reason>)`` for each
+    agent the plan had take a step, ``Stopped as asked, before the <step>.``
+    when the session stopped the request, ``Partial results:
     <reason>.`` when the paired source's search did not run, then the reply's
     ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
     ``From the wiki: unavailable (<reason>)``.

@@ -164,3 +164,295 @@ removed_symbols = [
     "libs/agents/cogniverse_agents/wiki/wiki_manager.py:_AUTO_FILE_AGENTS",
 ]
 reason = "The pin that a report is auto-filed and the wait for the wiki schema that filing deployed, removed with the agent list: a report files nothing, so no schema appears beside the profile under test."
+
+[[waiver]]
+file = "tests/agents/integration/test_agent_telemetry_spans_real_phoenix.py"
+max_net_loss = 5
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/agents/integration/test_artifact_telemetry_roundtrip.py"
+max_net_loss = 11
+removed_symbols = [
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.optimize_workflow_plan",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._find_matching_template",
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, workflow template matching, removed with the code."
+
+[[waiver]]
+file = "tests/agents/integration/test_autonomous_agents_integration.py"
+max_net_loss = 77
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/agents/integration/test_optimizer_span_extraction_real.py"
+max_net_loss = 5
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/agents/integration/test_orchestration_evaluator_pagination_real.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.optimize_workflow_plan",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._find_matching_template",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, workflow template matching, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_agent_call_timeout.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_agent_startup_no_env_vars.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_integration_goldens.py"
+max_net_loss = 4
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Pins on recordings of the orchestrator agent's loop (its answer id, missing aspects and iteration count), removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_query_enhancement.py"
+max_net_loss = 133
+removed_symbols = [
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:ComposableQueryAnalysisModule",
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:DSPyAdvancedRoutingModule",
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:DSPyBasicRoutingModule",
+    "libs/agents/cogniverse_agents/routing/dspy_routing_signatures.py:create_routing_signature",
+    "libs/agents/cogniverse_agents/routing/dspy_routing_signatures.py:RelationshipRoutingDecision",
+]
+reason = "Tests of the relationship router's query analysis modules and routing signatures, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_routing_fault_contracts.py"
+max_net_loss = 27
+removed_symbols = [
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:ComposableQueryAnalysisModule",
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:DSPyAdvancedRoutingModule",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, the relationship router's query analysis modules, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_routing_gliner_outage_is_named.py"
+max_net_loss = 13
+removed_symbols = [
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:ComposableQueryAnalysisModule",
+]
+reason = "Tests of the relationship router's query analysis modules, removed with the code."
+
+[[waiver]]
+file = "tests/agents/unit/test_workflow_intelligence.py"
+max_net_loss = 24
+removed_symbols = [
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.optimize_workflow_plan",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._find_matching_template",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:OptimizationStrategy",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._calculate_execution_order",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.record_workflow_execution",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, workflow template matching, removed with the code."
+
+[[waiver]]
+file = "tests/charts/test_runtime_env_chart.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/foundation/cogniverse_foundation/config/unified_config.py:SystemConfig.iter_retrieval_max_iter",
+]
+reason = "Tests of the iterative retrieval settings, removed with the code."
+
+[[waiver]]
+file = "tests/routing/unit/synthetic/test_generators_integration.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.optimize_workflow_plan",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._find_matching_template",
+]
+reason = "Tests of workflow template matching, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_a2a_streaming.py"
+max_net_loss = 13
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_blank_valid_lm_outputs.py"
+max_net_loss = 4
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_dispatch_canonical_answer.py"
+max_net_loss = 4
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_egress_netpol_cli.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_report_failure_transports.py"
+max_net_loss = 7
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_tenant_extensibility.py"
+max_net_loss = 8
+removed_symbols = [
+    "libs/agents/cogniverse_agents/routing/dspy_relationship_router.py:DSPyAdvancedRoutingModule",
+]
+reason = "Tests of the relationship router's query analysis modules, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_web_agent_workspace.py"
+max_net_loss = 5
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_a2a_server.py"
+max_net_loss = 5
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_agent_endpoints.py"
+max_net_loss = 13
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_batch_optimization_modes.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence.optimize_workflow_plan",
+    "libs/agents/cogniverse_agents/workflow/intelligence.py:WorkflowIntelligence._find_matching_template",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, workflow template matching, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_dispatcher_answer_search_wiring.py"
+max_net_loss = 10
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_dispatcher_generic_agent_cache.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_event_loop_offload.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_gateway_request_span.py"
+max_net_loss = 12
+removed_symbols = [
+    "libs/foundation/cogniverse_foundation/config/unified_config.py:RoutingConfigUnified.enable_fast_path",
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._execute_orchestration_task",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, the fast-path switch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/unit/test_harness_turn.py"
+max_net_loss = 5
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/utils/test_vllm_sidecar.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+]
+reason = "Tests of the orchestrator agent and its dispatch, removed with the code."
+
+[[waiver]]
+file = "tests/runtime/integration/test_openai_compat_streaming.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/runtime/cogniverse_runtime/agent_dispatcher.py:AgentDispatcher._get_or_build_orchestrator",
+]
+reason = "Pins on the orchestrator's build cache, removed with the code."
+
+[[waiver]]
+file = "tests/e2e/test_a2a_gateway_e2e.py"
+max_net_loss = 32
+removed_symbols = [
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:OrchestratorAgent",
+    "libs/agents/cogniverse_agents/orchestrator_agent.py:orchestration_status",
+]
+reason = "Tests of the orchestrator's plan normalization and recorded outcome, removed with the code."
+
+[[waiver]]
+file = "tests/test_scripts_cli.py"
+max_net_loss = 5
+removed_symbols = [
+    "scripts/seed_bright_corpus.py:_load_probe_rows",
+]
+reason = "Test of the BRIGHT corpus seeding script, removed with the script."

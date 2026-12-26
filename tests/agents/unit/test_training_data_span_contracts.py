@@ -421,7 +421,6 @@ def test_training_data_span_emitters_are_async_queued_and_warn_on_loss() -> None
             "record_workflow",
             [
                 ("agent_dispatcher.py", "record_planned_run"),
-                ("orchestrator_agent.py", "_emit_orchestration_span"),
             ],
         )
     }

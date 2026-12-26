@@ -109,12 +109,6 @@ def _whisper_local_installed() -> bool:
 
 
 _STALE_LM_SKIP_REASON = "Configured LM endpoint not reachable"
-_BRIGHT_STACK_SKIP_PREFIXES = (
-    "bright_video_probes.csv missing at ",
-    "cannot import is_llm_available helper:",
-    "OrchestratorAgent import failed:",
-    "Live Vespa at ",
-)
 _UNPROVISIONED_TEACHER_MODEL = "openai/__teacher_role_not_provisioned__"
 
 
@@ -126,11 +120,11 @@ def _mark_stale_stack_for_runtime(item) -> list[tuple[object, object]]:
     matched = []
     for node, marker in list(iter_markers(name="skipif")):
         reason = marker.kwargs.get("reason", "")
-        is_bright_stack_skip = str(getattr(item, "path", "")).endswith(
-            "test_bright_video_probes.py"
-        ) and reason.startswith(_BRIGHT_STACK_SKIP_PREFIXES)
-        is_stale_stack_skip = reason == _STALE_LM_SKIP_REASON or is_bright_stack_skip
-        if not is_stale_stack_skip or not marker.args or marker.args[0] is not True:
+        if (
+            reason != _STALE_LM_SKIP_REASON
+            or not marker.args
+            or marker.args[0] is not True
+        ):
             continue
         item.add_marker(pytest.mark.requires_lm)
         matched.append((node, marker))

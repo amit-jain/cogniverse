@@ -165,7 +165,6 @@ routing_config = RoutingConfigUnified(
     tenant_id=tenant_id,
     # "tiered" is the only mode; other strings are accepted and have no effect.
     routing_mode="tiered",
-    enable_fast_path=True,
     fast_path_confidence_threshold=0.7,
     enable_auto_optimization=True,
     optimization_interval_seconds=3600
@@ -1042,9 +1041,9 @@ Cogniverse defends agent egress at three layers. The right layer for
 each agent depends on whether it executes code, makes direct HTTP
 calls, or only goes through hookable libraries.
 
-Of the 25 agents in `configs/config.json` `agents.*`, only 5 have a
+Of the 24 agents in `configs/config.json` `agents.*`, only 4 have a
 dedicated `configs/agent_policies/<name>.yaml`: `coding_agent`,
-`orchestrator_agent`, `search_agent`, `summarizer_agent`, and
+`search_agent`, `summarizer_agent`, and
 `routing_agent` — the last is `GatewayAgent`'s policy file (the
 dispatcher's egress-check calls it by the pre-rename name
 `"routing_agent"`; there is no `gateway_agent.yaml`). Every other agent
@@ -1053,7 +1052,6 @@ falls through with no dedicated policy and no dispatch-time check.
 | Agent | Container isolation | App-layer egress check | CNI NetworkPolicy | Dispatch-time validation |
 |---|---|---|---|---|
 | **CodingAgent** | ✅ ``task_session`` | n/a | ✅ | ✅ |
-| **OrchestratorAgent** (A2A subagent dispatch) | n/a | ✅ ``PolicyEnforcingTransport`` | ✅ | ✅ |
 | **SearchAgent / SummarizerAgent / GatewayAgent** (policy file: `routing_agent.yaml`) | n/a | ◯ deliberately not wired (see "Why no app-layer enforcement on Vespa egress" below) | ✅ | ✅ |
 | **All other 20 agents** — `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ no policy to check against |
 
@@ -1109,20 +1107,13 @@ The realistic threats reduce to:
   - **CNI misconfiguration** — the fix is in CNI policy, not in a
     redundant app-layer check.
 
-The OrchestratorAgent is different: it dispatches A2A subagent calls
-to URLs *resolved per request from the agent registry*. That registry
-is dynamic (operators add agents, canary endpoints come and go) so
-the agent code can request a URL it has never seen before. The
-app-layer transport is meaningful there — it's the only layer that
-can deny a registered-but-not-allowlisted peer at the moment of call.
-
-The CodingAgent is even more different: it runs LLM-generated code
+The CodingAgent is different: it runs LLM-generated code
 that can call ANY URL. Container isolation + egress allowlist is the
 only feasible defence.
 
 In short: **app-layer enforcement scales with how dynamic the URL
-choice is**. CodingAgent (anything) and OrchestratorAgent (registry)
-need it; Search/Summarizer/Gateway (one fixed config value) get
+choice is**. CodingAgent (anything)
+needs it; Search/Summarizer/Gateway (one fixed config value) get
 nothing useful from it on top of dispatch-time validation + CNI.
 
 The same "one fixed config value" reasoning applies to the other 20

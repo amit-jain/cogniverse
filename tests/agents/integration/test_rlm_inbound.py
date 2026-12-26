@@ -1,10 +1,9 @@
 """Behavioural contract — inbound stop propagates into running RLM.
 
-The orchestrator's iterative loop drains the inbound queue between
-iterations. When a stop message arrives, the loop also calls
+A caller that stops a task calls
 ``event_queue.cancel(reason="user_stop")`` — that signal must be
-visible to any ``InstrumentedRLM`` currently mid-execution inside a
-sub-agent's chain so the RLM exits at its next REPL iteration with
+visible to any ``InstrumentedRLM`` currently mid-execution on that
+queue so the RLM exits at its next REPL iteration with
 ``RLMCancelledError(reason="user_stop")`` rather than running to
 completion.
 
@@ -48,8 +47,7 @@ async def test_rlm_raises_user_stop_when_token_pre_cancelled():
     ``_check_cancelled`` call inside ``forward()`` raises
     ``RLMCancelledError`` carrying exactly that reason — not a
     generic "cancelled" string, not the default ``"user requested"``.
-    The taxonomy is the contract the orchestrator-level stop handler
-    relies on.
+    The taxonomy is the contract a caller's stop handler relies on.
     """
     event_queue = InMemoryEventQueue(task_id="t-1", tenant_id="test_tenant")
     event_queue.cancel(reason="user_stop")
@@ -103,8 +101,7 @@ async def test_rlm_observes_cancellation_set_after_construction():
     """Cancellation set AFTER the RLM is constructed must propagate at
     the next ``_check_cancelled`` — proves the RLM observes the
     cancellation TOKEN's current state, not a snapshot captured at
-    construction time. This is the path the orchestrator's stop
-    handler relies on: the token is cancelled mid-RLM-iteration and
+    construction time: the token is cancelled mid-RLM-iteration and
     the next iter exits.
     """
     event_queue = InMemoryEventQueue(task_id="t-3", tenant_id="test_tenant")
@@ -120,8 +117,7 @@ async def test_rlm_observes_cancellation_set_after_construction():
     rlm._check_cancelled()
     assert event_queue.cancellation_token.is_cancelled is False
 
-    # Cancel via the queue (mirroring what orchestrator's stop handler
-    # does), then re-check — must raise.
+    # Cancel via the queue, then re-check — must raise.
     event_queue.cancel(reason="user_stop")
     with pytest.raises(RLMCancelledError) as exc_info:
         rlm._check_cancelled()
@@ -153,7 +149,7 @@ async def test_rlm_default_cancellation_reason_when_unspecified():
     string in the exception message — the exact existing
     ``"user requested"`` text. This is the back-compat path for
     callers that don't pass a reason. The user_stop reason is the
-    DIFFERENTIATED case the new orchestrator handler emits.
+    differentiated case.
     """
     event_queue = InMemoryEventQueue(task_id="t-4", tenant_id="test_tenant")
     event_queue.cancel()  # no reason
@@ -174,19 +170,15 @@ async def test_rlm_default_cancellation_reason_when_unspecified():
 
 
 # --------------------------------------------------------------------- #
-# End-to-end via orchestrator-style cancel → propagates to RLM            #
+# A user_stop cancel of the queue propagates to the RLM                  #
 # --------------------------------------------------------------------- #
 
 
-async def test_orchestrator_style_user_stop_cancel_propagates_to_rlm():
-    """Simulates the wired path: orchestrator's iterative-loop stop
-    handler calls ``event_queue.cancel(reason="user_stop")`` (the new
-    code added in this change), and an InstrumentedRLM sharing that
-    event_queue observes the cancellation at its next iteration.
-
-    This is the integration test that ties the two changes together —
-    the orchestrator-side stop AND the RLM-side observation must
-    agree on the ``"user_stop"`` taxonomy string.
+async def test_a_user_stop_cancel_of_the_queue_propagates_to_rlm():
+    """A stop handler calls ``event_queue.cancel(reason="user_stop")``
+    and an InstrumentedRLM sharing that event_queue observes the
+    cancellation at its next iteration, under the same ``"user_stop"``
+    taxonomy string.
     """
     event_queue = InMemoryEventQueue(task_id="t-5", tenant_id="test_tenant")
     rlm = InstrumentedRLM(
@@ -196,8 +188,6 @@ async def test_orchestrator_style_user_stop_cancel_propagates_to_rlm():
         tenant_id="test_tenant",
     )
 
-    # Mid-RLM-iteration the outer orchestrator fires the cancel —
-    # mirrors orchestrator_agent.py:1973 "event_queue.cancel(reason='user_stop')".
     event_queue.cancel(reason="user_stop")
 
     with pytest.raises(RLMCancelledError) as exc_info:

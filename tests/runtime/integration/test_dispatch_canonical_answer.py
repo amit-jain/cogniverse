@@ -386,40 +386,18 @@ class TestWikiAutoFileReadsTheAnswer:
 
 RUN_QUERY = "compare the bridge clips and write a report"
 RUN_ANSWER = "Both clips show the same bridge; the second is filmed at dusk."
-RUN_ENTITIES = [
-    {"text": "Tower Bridge", "type": "PLACE", "context": "the bridge clips"},
-    {"text": "River Thames", "type": "PLACE", "context": "over the river"},
-    {"text": "Cyclist", "type": "PERSON", "context": "a cyclist crossing"},
-]
 
 
 def _run_envelope(status: str, missing: str = "") -> Dict[str, Any]:
-    """The envelope ``_execute_orchestration_task`` returns for a run whose
-    entity extraction and report steps answered, carrying a written answer
-    that leaves ``missing`` unanswered."""
+    """The envelope a planned run returns, carrying a written answer that
+    leaves ``missing`` unanswered."""
     return {
         "status": status,
         "results": CITED_HITS,
         "written": _written(missing),
-        "agent": "orchestrator_agent",
-        "message": f"Orchestrated '{RUN_QUERY[:50]}' via A2A pipeline",
-        "orchestration_result": {
-            "query": RUN_QUERY,
-            "agent_results": {
-                "entity_extraction_agent": {
-                    "status": "success",
-                    "agent": "entity_extraction_agent",
-                    "entities": RUN_ENTITIES,
-                },
-                "detailed_report_agent": {
-                    "status": "success",
-                    "agent": "detailed_report_agent",
-                    "answer": RUN_ANSWER,
-                },
-            },
-            "final_output": {"status": status, "answer": RUN_ANSWER},
-        },
-        "gateway_context": None,
+        "agent": "gateway_agent",
+        "answer": RUN_ANSWER,
+        "plan": {"status": "planned", "wants": "written", "searches": []},
     }
 
 
@@ -457,7 +435,7 @@ def _fed_pages(backend: _RecordingBackend) -> List[Dict[str, Any]]:
     return [fed["document"].to_schema_fields(mapping) for fed in backend.fed]
 
 
-class TestAnOrchestratedRunIsFiledOnce:
+class TestARunIsFiledOnce:
     """A run is one interaction. Its steps file nothing while it runs, so no
     later step can retrieve a page the run itself wrote; the run's written
     answer is filed by the dispatch that started it, and only when it leaves
@@ -525,9 +503,9 @@ class TestAnOrchestratedRunIsFiledOnce:
     async def test_the_same_report_as_a_step_of_a_run_files_nothing(
         self, monkeypatch, support_service
     ):
-        """The context is the one the orchestrator sends with every step, over
+        """The context is the one a run sends with every step, over
         the route its steps are posted to."""
-        from cogniverse_agents.orchestrator_agent import step_context
+        from cogniverse_runtime.agent_dispatcher import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = self._report_dispatcher(monkeypatch, support_service)
@@ -626,14 +604,14 @@ class TestAnOrchestratedRunIsFiledOnce:
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()
         _checked_by(dispatcher, support)
-        _register(dispatcher, "orchestrator_agent", ["orchestration"])
+        _register(dispatcher, "gateway_agent", ["routing"])
 
-        async def execute(query, context, tenant_id):
+        async def execute(query, context, tenant_id, top_k=10):
             return _run_envelope(status, missing)
 
-        dispatcher._execute_orchestration_task = execute
+        dispatcher._execute_gateway_task = execute
         result = await dispatcher.dispatch(
-            "orchestrator_agent", RUN_QUERY, context={"tenant_id": TENANT}
+            "gateway_agent", RUN_QUERY, context={"tenant_id": TENANT}
         )
         await _drain_background(dispatcher)
         return result, backend, resolved
@@ -654,7 +632,7 @@ class TestAnOrchestratedRunIsFiledOnce:
         ]
         [session] = [page for page in pages if page["page_type"] == "session"]
         assert (session["agent_used"], session["content"]) == (
-            "orchestrator_agent",
+            "gateway_agent",
             WRITTEN_TEXT,
         )
         assert json.loads(session["entities"]) == []
@@ -677,7 +655,7 @@ class TestAnOrchestratedRunIsFiledOnce:
             for record in caplog.records
             if "Wiki filing" in record.getMessage()
         ] == [
-            f"Wiki filing skipped for orchestrator_agent (tenant={TENANT}): "
+            f"Wiki filing skipped for gateway_agent (tenant={TENANT}): "
             "the answer leaves 'the second bridge' unanswered"
         ]
 
@@ -687,12 +665,12 @@ class TestAnOrchestratedRunIsFiledOnce:
         """Eight step dispatches and the run that owns them finish together,
         each carrying the same written answer: the wiki holds the run's
         session and no step's, and only the run's answer is checked."""
-        from cogniverse_agents.orchestrator_agent import step_context
+        from cogniverse_runtime.agent_dispatcher import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()
         _checked_by(dispatcher, support_service)
-        _register(dispatcher, "orchestrator_agent", ["orchestration"])
+        _register(dispatcher, "gateway_agent", ["routing"])
         _register(dispatcher, "detailed_report_agent", ["detailed_report"])
         steps = 8
         together = asyncio.Barrier(steps + 1)
@@ -707,16 +685,16 @@ class TestAnOrchestratedRunIsFiledOnce:
                 "written": _written(),
             }
 
-        async def run(query, context, tenant_id):
+        async def run(query, context, tenant_id, top_k=10):
             await together.wait()
             return _run_envelope("success")
 
         dispatcher._execute_detailed_report_task = report
-        dispatcher._execute_orchestration_task = run
+        dispatcher._execute_gateway_task = run
 
         await asyncio.gather(
             dispatcher.dispatch(
-                "orchestrator_agent", RUN_QUERY, context={"tenant_id": TENANT}
+                "gateway_agent", RUN_QUERY, context={"tenant_id": TENANT}
             ),
             *(
                 dispatcher.dispatch(
@@ -733,7 +711,7 @@ class TestAnOrchestratedRunIsFiledOnce:
             page["agent_used"]
             for page in _fed_pages(backend)
             if page["page_type"] == "session"
-        ] == ["orchestrator_agent"]
+        ] == ["gateway_agent"]
         assert len(support_service["seen"]) == 1
 
     async def test_a_wiki_that_cannot_be_written_leaves_the_run_answered(
@@ -747,23 +725,23 @@ class TestAnOrchestratedRunIsFiledOnce:
         monkeypatch.setattr(wiki_router, "_wiki_manager_factory", unreachable)
         dispatcher = _dispatcher()
         _checked_by(dispatcher, support_service)
-        _register(dispatcher, "orchestrator_agent", ["orchestration"])
+        _register(dispatcher, "gateway_agent", ["routing"])
 
-        async def execute(query, context, tenant_id):
+        async def execute(query, context, tenant_id, top_k=10):
             return _run_envelope("success")
 
-        dispatcher._execute_orchestration_task = execute
+        dispatcher._execute_gateway_task = execute
         with caplog.at_level(
             logging.ERROR, logger="cogniverse_runtime.agent_dispatcher"
         ):
             result = await dispatcher.dispatch(
-                "orchestrator_agent", RUN_QUERY, context={"tenant_id": TENANT}
+                "gateway_agent", RUN_QUERY, context={"tenant_id": TENANT}
             )
             await _drain_background(dispatcher)
 
         assert (result["status"], result["answer"]) == ("success", RUN_ANSWER)
         assert [record.getMessage() for record in caplog.records] == [
-            f"Wiki filing failed for orchestrator_agent (tenant={TENANT}): "
+            f"Wiki filing failed for gateway_agent (tenant={TENANT}): "
             "ConnectionError: wiki backend refused the connection"
         ]
 
@@ -784,20 +762,18 @@ class TestEgressMapIsDerivedFromTheRegistry:
         _register(dispatcher, "search_agent", ["search", "video_search", "retrieval"])
         _register(dispatcher, "summarizer_agent", ["summarization", "text_generation"])
         _register(dispatcher, "coding_agent", ["coding", "code_generation"])
-        _register(dispatcher, "orchestrator_agent", ["orchestration", "planning"])
 
         kinds = dispatcher.egress_endpoint_kinds()
 
         assert kinds["search_agent"] == frozenset({"vespa", "llm"})
         assert kinds["summarizer_agent"] == frozenset({"llm"})
         assert kinds["coding_agent"] == frozenset({"vespa", "llm"})
-        assert kinds["orchestrator_agent"] == frozenset({"llm"})
         # The gateway path consults the routing_agent policy, which is not a
         # registered agent name: it still reaches the LM.
         assert dispatcher._egress_kinds_for("routing_agent") == frozenset({"llm"})
 
 
-class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
+class TestEgressRefusalIsEnforcedForCoding:
     ALLOW_VESPA_ONLY = {
         "network_policies": {
             "egress": [{"host": "localhost", "port": 8080, "protocol": "tcp"}],
@@ -825,22 +801,6 @@ class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
                 "reason": (
                     "host=llm.example.com port=11434 protocol=tcp "
                     "not in egress allowlist for agent=coding_agent"
-                ),
-            }
-        ]
-
-    def test_orchestrator_agent_llm_hop_off_the_allowlist_is_reported(self):
-        dispatcher = self._dispatcher_with_endpoints("orchestrator_agent")
-        _register(dispatcher, "orchestrator_agent", ["orchestration", "planning"])
-
-        assert dispatcher._verify_egress("orchestrator_agent", TENANT) == [
-            {
-                "host": "llm.example.com",
-                "port": 11434,
-                "protocol": "tcp",
-                "reason": (
-                    "host=llm.example.com port=11434 protocol=tcp "
-                    "not in egress allowlist for agent=orchestrator_agent"
                 ),
             }
         ]
@@ -873,38 +833,6 @@ class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
                     {"host": "localhost", "port": 8080, "protocol": "tcp"},
                     {"host": "llm.example.com", "port": 11434, "protocol": "tcp"},
                 ],
-            )
-        ]
-        assert bound == [
-            {
-                ("localhost", 8080): ("localhost", 8080),
-                DEFAULT_LLM_ADDRESS: ("llm.example.com", 11434),
-            }
-        ]
-
-    async def test_orchestration_dispatch_verifies_before_any_other_work(self):
-        dispatcher = self._dispatcher_with_endpoints("orchestrator_agent")
-        _register(dispatcher, "orchestrator_agent", ["orchestration", "planning"])
-        calls: List[Any] = []
-        bound: List[Any] = []
-
-        class _Verified(RuntimeError):
-            pass
-
-        def record(agent_name, endpoints, endpoint_bindings):
-            calls.append((agent_name, endpoints))
-            bound.append(endpoint_bindings)
-            raise _Verified("verified")
-
-        dispatcher.validate_dispatch_endpoints = record
-
-        with pytest.raises(_Verified):
-            await dispatcher._execute_orchestration_task("plan it", {}, TENANT)
-
-        assert calls == [
-            (
-                "orchestrator_agent",
-                [{"host": "llm.example.com", "port": 11434, "protocol": "tcp"}],
             )
         ]
         assert bound == [

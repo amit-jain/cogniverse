@@ -201,17 +201,6 @@
         "profile_selection"
       ],
       "timeout": 30
-    },
-    "orchestrator_agent": {
-      "enabled": true,
-      "description": "Plans and runs multi-agent workflows; it runs the plan, never a plan step.",
-      "url": "{{ include "cogniverse.runtimeUrl" . }}",
-      "capabilities": [
-        "orchestration",
-        "planning",
-        "multi_agent_coordination"
-      ],
-      "timeout": 120
     }
   },
   "llm_config": {
@@ -256,7 +245,6 @@
   },
   "detailed_report_agent_url": "{{ include "cogniverse.runtimeUrl" . }}",
   "summarizer_agent_url": "{{ include "cogniverse.runtimeUrl" . }}",
-  "orchestrator_agent_port": 8013,
   "automation_rules": {
     "annotation_thresholds": {
       "confidence_threshold": 0.6,

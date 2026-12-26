@@ -19,18 +19,17 @@ import logging
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 import requests
 
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_annotation_storage import (
     OrchestrationAnnotation,
     OrchestrationAnnotationStorage,
 )
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.telemetry import span_contract
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ORCHESTRATION,
     BatchExportConfig,
@@ -165,10 +164,6 @@ def test_orchestration_span_is_best_effort_when_real_phoenix_is_down(
     )
     assert manager.config.batch_config.use_sync_export is False
     tenant_id = canonical_tenant_id(f"orchdown{uuid4().hex[:8]}")
-    emitter = SimpleNamespace(
-        telemetry_manager=manager,
-        _current_tenant_id=tenant_id,
-    )
     container_name = phoenix_container["container_name"]
     subprocess.run(
         ["docker", "stop", container_name],
@@ -177,32 +172,23 @@ def test_orchestration_span_is_best_effort_when_real_phoenix_is_down(
         timeout=30,
     )
     try:
-        # Serving telemetry is best effort on the request path. Phoenix being
-        # down must not fail the orchestration request: the emit enqueues onto
-        # the batch queue and returns None without raising. The export failure
-        # is handled off the request path by the batch processor; there is no
-        # emit-site warning because the enqueue itself succeeded. The managed
-        # test environment forces sync export + polling elsewhere so real span
-        # persistence is still asserted when Phoenix is up.
+        # Phoenix being down must not fail or hold the request: the record is
+        # put on the batch queue and the export fails off the request path.
         import time as _time
 
-        with caplog.at_level(
-            logging.WARNING, logger="cogniverse_agents.orchestrator_agent"
-        ):
+        with caplog.at_level(logging.WARNING, logger=span_contract.__name__):
             start = _time.monotonic()
-            result = asyncio.run(
-                OrchestratorAgent._emit_orchestration_span(
-                    emitter,
-                    tenant_id=tenant_id,
-                    workflow_id="wf-phoenix-down",
-                    query="find the incident recording",
-                    agent_sequence=["search_agent"],
-                    execution_time=1.25,
-                    success=True,
-                    tasks_completed=1,
-                    pattern="sequential",
-                    execution_order=["search_agent"],
-                )
+            result = span_contract.record_workflow(
+                manager,
+                tenant_id=tenant_id,
+                workflow_id="wf-phoenix-down",
+                query="find the incident recording",
+                agent_sequence=["search_agent"],
+                execution_time=1.25,
+                success=True,
+                tasks_completed=1,
+                pattern="sequential",
+                execution_order=["search_agent"],
             )
             elapsed = _time.monotonic() - start
 
@@ -214,10 +200,7 @@ def test_orchestration_span_is_best_effort_when_real_phoenix_is_down(
             "request path is blocking on telemetry export"
         )
         emit_losses = [
-            r.getMessage()
-            for r in caplog.records
-            if r.name == "cogniverse_agents.orchestrator_agent"
-            and r.getMessage().startswith("Failed to emit orchestration telemetry")
+            r.getMessage() for r in caplog.records if r.name == span_contract.__name__
         ]
         assert emit_losses == [], (
             "batch enqueue succeeded, so there must be no emit-site loss warning; "

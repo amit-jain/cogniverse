@@ -6,13 +6,12 @@ Requires live runtime at http://localhost:33000 with LM + Vespa + Phoenix.
 Uses flywheel_org:production tenant which has ingested data.
 
 Architecture note (A2A gateway):
-    The primary entry point is now ``gateway_agent``, which classifies queries
+    The primary entry point is ``gateway_agent``, which classifies queries
     and dispatches simple ones directly to execution agents (search_agent, etc.)
-    and complex ones to the OrchestratorAgent for multi-agent coordination.
+    and searches complex ones as typed, then plans from what that found.
 
-    Entity extraction, query enhancement, and profile selection are handled by
-    dedicated A2A agents that are invoked internally by the orchestrator --
-    they are NOT called inline by the gateway_agent anymore.
+    Entity extraction, query enhancement, and profile selection are dedicated
+    A2A agents -- they are NOT called inline by the gateway_agent.
 
     The gateway_agent is now a thin DSPy-powered decision-maker. Both
     ``gateway`` and ``routing`` capabilities route through the gateway
@@ -205,9 +204,9 @@ class TestRoutingPipeline:
     """Scenario 1: Routing agent routes query via the gateway pipeline.
 
     In the A2A architecture, both 'gateway' and 'routing' capabilities route
-    through _execute_gateway_task in the dispatcher. The gateway_agent no
-    longer does entity extraction or query enhancement inline -- those are
-    handled by dedicated upstream A2A agents via the orchestrator.
+    through _execute_gateway_task in the dispatcher. The gateway_agent does
+    no entity extraction or query enhancement inline -- those are dedicated
+    A2A agents.
 
     The gateway_agent is the new entry point. See test_a2a_gateway_e2e.py
     for comprehensive gateway tests.
@@ -247,10 +246,9 @@ class TestRoutingPipeline:
     def test_routing_no_longer_returns_inline_entities(self):
         """Routing agent no longer returns entities/enhanced_query at top level.
 
-        In the A2A architecture, entity extraction and query enhancement are
-        handled by dedicated agents invoked by the orchestrator. The routing
-        agent response now has a gateway-style structure with downstream_result
-        or orchestration_result.
+        Entity extraction and query enhancement are dedicated agents. The
+        routing agent response has a gateway-style structure with
+        downstream_result.
         """
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -268,11 +266,7 @@ class TestRoutingPipeline:
         assert data["status"] == "success"
 
         # The response should have gateway-style keys, not old inline keys
-        has_new_shape = (
-            "gateway" in data
-            or "downstream_result" in data
-            or "orchestration_result" in data
-        )
+        has_new_shape = "gateway" in data or "downstream_result" in data
         assert has_new_shape, (
             f"Routing should produce gateway-style response, "
             f"got keys: {list(data.keys())}"
@@ -345,8 +339,8 @@ class TestRoutingPipeline:
 
 @pytest.mark.e2e
 class TestQueryEnhancementViaGateway:
-    """Scenarios 2-3: Query enhancement and entity extraction are now handled
-    by dedicated A2A agents via the orchestrator pipeline.
+    """Scenarios 2-3: Query enhancement and entity extraction are handled
+    by dedicated A2A agents.
 
     The gateway_agent no longer returns enhanced_query or entities at the
     top level. These tests verify the gateway pipeline works end-to-end.
@@ -1993,7 +1987,6 @@ class TestAgentRegistryAndHealth:
             "entity_extraction_agent",
             "query_enhancement_agent",
             "profile_selection_agent",
-            "orchestrator_agent",
         ],
     )
     def test_registered_agents_accessible(self, agent_name):

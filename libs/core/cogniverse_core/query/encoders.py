@@ -64,8 +64,8 @@ class ColBERTQueryEncoder(QueryEncoder):
     def encode(self, query: str, trace: str = "") -> np.ndarray:
         """Encode query to per-token embeddings.
 
-        ``trace`` is the orchestrator's CoT reasoning produced alongside
-        the reformulated query (the joint-trace AgentIR pattern). When
+        ``trace`` is the reasoning produced alongside
+        a reformulated query (the joint-trace AgentIR pattern). When
         non-empty, the encoder embeds ``f"{query} {trace}"`` so the
         per-token vectors reflect the reasoning context, not just the
         surface query. Empty trace is a no-op: ``f"{query} "`` would

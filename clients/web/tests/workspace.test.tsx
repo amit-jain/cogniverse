@@ -153,24 +153,27 @@ describe('resultGroupsOf', () => {
     ]);
   });
 
-  it("reads an orchestration's hits per agent, in plan order, each with its own span", () => {
+  it("reads a plan's hits per agent: the run's own, then each step's in plan order", () => {
     const state = {
-      agent: 'orchestrator_agent',
+      agent: 'gateway_agent',
       result: {
         status: 'success',
-        orchestration_result: {
-          agent_results: {
-            query_enhancement_agent: { status: 'success', enhanced_query: 'cats' },
-            search_agent: { status: 'success', span_id: '00000000000000cd', results: [VIDEO_HIT] },
-            document_agent: { status: 'success', results: [DOCUMENT_HIT] },
-          },
+        span_id: '00000000000000cd',
+        results: [VIDEO_HIT],
+        plan: {
+          status: 'planned',
+          steps: [
+            { agent: 'query_enhancement_agent', status: 'completed', reply: { status: 'success', enhanced_query: 'cats' } },
+            { agent: 'coding_agent', status: 'unavailable', reason: 'TimeoutError: no reply in 30s' },
+            { agent: 'document_agent', status: 'completed', reply: { status: 'success', results: [DOCUMENT_HIT] } },
+          ],
         },
       },
     };
     const noFacts = { profile: undefined, profiles: [], searchMode: undefined, degraded: [] };
     expect(resultGroupsOf(state)).toEqual([
       {
-        agent: 'search_agent',
+        agent: 'gateway_agent',
         spanId: '00000000000000cd',
         items: resultsOf({ result: { results: [VIDEO_HIT] } }),
         facts: noFacts,
@@ -200,17 +203,23 @@ describe('codingOf', () => {
     runs: [{ command: 'python /workspace/solution.py', exitCode: 0, stdout: 'olleh\n', stderr: '' }],
   };
 
-  it('reads the dispatcher envelope, the streamed output and an orchestration step alike', () => {
+  it('reads the dispatcher envelope, the streamed output and a plan step alike', () => {
     expect(
       codingOf({ agent: 'coding_agent', result: { status: 'success', agent: 'coding_agent', result: CODING_RESULT } }),
     ).toEqual([coding]);
     expect(codingOf({ agent: 'coding_agent', result: CODING_RESULT })).toEqual([coding]);
     expect(
       codingOf({
-        agent: 'orchestrator_agent',
+        agent: 'gateway_agent',
         result: {
-          orchestration_result: {
-            agent_results: { coding_agent: { status: 'success', agent: 'coding_agent', result: CODING_RESULT } },
+          plan: {
+            steps: [
+              {
+                agent: 'coding_agent',
+                status: 'completed',
+                reply: { status: 'success', agent: 'coding_agent', result: CODING_RESULT },
+              },
+            ],
           },
         },
       }),
@@ -242,19 +251,18 @@ describe('ResultPanel', () => {
     );
   });
 
-  it('labels each agent of an orchestration and rates only hits with a span', () => {
+  it('labels each agent of a plan and rates only hits with a span', () => {
     const html = renderToStaticMarkup(
       <ResultPanel
         tenant="acme:prod"
         state={{
-          agent: 'orchestrator_agent',
+          agent: 'search_agent',
           tenant_id: 'acme:prod',
           result: {
-            orchestration_result: {
-              agent_results: {
-                search_agent: { span_id: '00000000000000cd', results: [VIDEO_HIT] },
-                document_agent: { results: [DOCUMENT_HIT] },
-              },
+            span_id: '00000000000000cd',
+            results: [VIDEO_HIT],
+            plan: {
+              steps: [{ agent: 'document_agent', status: 'completed', reply: { results: [DOCUMENT_HIT] } }],
             },
           },
         }}

@@ -297,7 +297,7 @@ Multi-query fusion is a complementary technique to ensemble search. While **ense
 
 ### How It Works
 
-1. `OrchestratorAgent` forwards the `query_variants` a planned `QueryEnhancementAgent` step wrote onto the search step's input (`_merge_enrichment`)
+1. The dispatcher puts the `query_variants` a request's context carries onto the search's input
 2. Each variant is encoded and searched in parallel against the same profile
 3. Results are fused with `_fuse_results_rrf()` (same algorithm as ensemble) on the profile's fusion field: `source_id` when the profile returns one result per source, so a video every variant finds adds up whichever segment each variant matched, `id` otherwise
 
@@ -305,18 +305,12 @@ Multi-query fusion is a complementary technique to ensemble search. While **ense
 
 Multi-query fusion has no dedicated config block. The RRF constant rides on the
 request as `SearchInput.rrf_k` (default `60`) — the same field ensemble fusion
-uses — and the orchestrator also reads it from `context.routing_metadata`
-(`rrf_k`, default `60`). The variants themselves arrive on
+uses. The variants themselves arrive on
 `SearchInput.query_variants`.
-
-The composable module's path selection is configured on the relationship router
-(`dspy_relationship_router`):
-- `entity_confidence_threshold` (default: 0.6) — GLiNER confidence threshold for Path A vs Path B
-- `min_entities_for_fast_path` (default: 1) — minimum entities required for Path A
 
 ### Mutual Exclusivity
 
-Ensemble and multi-query fusion use **disjoint activation conditions** — ensemble activates when `SearchInput.profiles` amounts to more than one leg; multi-query fusion activates when `SearchInput.query_variants` has more than one entry (populated by the orchestrator's `_merge_enrichment` from `QueryEnhancementAgent`). Both fields are present on `SearchInput` but only one drives execution per request.
+Ensemble and multi-query fusion use **disjoint activation conditions** — ensemble activates when `SearchInput.profiles` amounts to more than one leg; multi-query fusion activates when `SearchInput.query_variants` has more than one entry (from the request's context). Both fields are present on `SearchInput` but only one drives execution per request.
 
 ---
 

@@ -168,13 +168,11 @@ flowchart TD
 
 - `libs/agents/cogniverse_agents/gateway_agent.py` — GatewayAgent (GLiNER-based triage, LLM-free)
 - `libs/agents/cogniverse_agents/search_agent.py` — SearchAgent
-- `libs/agents/cogniverse_agents/orchestrator_agent.py` — OrchestratorAgent (A2A entry point with DSPy planning)
 
-**Full roster (25 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
+**Full roster (24 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
 
 *Generation + Routing*:
 - `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to a direct execution agent or the planned search
-- `orchestrator_agent.py` — DSPy planning + A2A fan-out to sub-agents, cross-modal fusion
 - `summarizer_agent.py` — structured summaries with a thinking phase and VLM visual analysis
 - `detailed_report_agent.py` — comprehensive multi-section reports with optional RLM synthesis
 - `profile_selection_agent.py` — DSPy-driven backend search profile selection with a heuristic fallback
@@ -361,7 +359,7 @@ Cross-cutting track for the memory/provenance/trust stack and the agents that co
 3. Layers: runtime → vespa → agents → sdk
 
 ### Exercise 2: Trace an Agent Query (A2A Pipeline)
-1. Start: User query to OrchestratorAgent `/tasks/send`
+1. Start: User query to GatewayAgent `/tasks/send`
 2. Follow: DSPy planning → A2A dispatch (QueryEnhancement → ProfileSelection → Search) → Result aggregation
 3. Layers: web client → orchestrator → agents (via A2A HTTP) → SearchService → vespa
 4. Key: `tenant_id` and `session_id` flow per-request through every A2A call
@@ -374,7 +372,7 @@ Cross-cutting track for the memory/provenance/trust stack and the agents that co
 ### Exercise 4: Trace Real-Time Event Flow
 1. Start: `AgentDispatcher.workflow_run` opens the workflow's task and binds its queue
 2. Follow: `report_phase` at each orchestrator phase → `TaskEventStore` append → SSE subscription on any worker → cancel → poller → `TaskCancelled`
-3. Files: core/events/ → runtime/agent_dispatcher.py → agents/orchestrator_agent.py → runtime/task_events.py → runtime/routers/events.py
+3. Files: core/events/ → runtime/agent_dispatcher.py → agents/deep_research_agent.py → runtime/task_events.py → runtime/routers/events.py
 
 ### Exercise 5: Trace Fine-Tuning Pipeline
 1. Start: Phoenix annotations

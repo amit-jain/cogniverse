@@ -64,7 +64,6 @@ class TestRealRepoYAMLs:
         names = {y.stem for y in policy_dir.glob("*.yaml")}
         for required in (
             "coding_agent",
-            "orchestrator_agent",
             "routing_agent",
             "search_agent",
             "summarizer_agent",

@@ -191,7 +191,7 @@ Routing is opt-in and disabled by default (`SemanticRouterConfig.enabled = False
 
 ### 1b. Agent Registry Configuration
 
-The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 25 agents in `ConfigLoader.AGENT_CLASSES`, matching the 25 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
+The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 24 agents in `ConfigLoader.AGENT_CLASSES`, matching the 24 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
 
 ```json
 {
@@ -212,7 +212,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 }
 ```
 
-**Full roster (all 25 agents, grouped by function):**
+**Full roster (all 24 agents, grouped by function):**
 
 | Group | Agent key | Port | Enabled | Capabilities |
 |---|---|---|---|---|
@@ -227,7 +227,6 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 | Generation + Routing | `entity_extraction_agent` | 8000 | true | entity_extraction, ner |
 | Generation + Routing | `query_enhancement_agent` | 8000 | true | query_enhancement, expansion |
 | Generation + Routing | `profile_selection_agent` | 8000 | true | profile_selection |
-| Generation + Routing | `orchestrator_agent` | 8013 | true | orchestration, planning, multi_agent_coordination |
 | Generation + Routing | `summarizer_agent` | 8004 | true | summarization, text_generation |
 | Generation + Routing | `detailed_report_agent` | 8005 | true | detailed_report, analysis, text_generation |
 | Research + Coding | `deep_research_agent` | 8009 | true | deep_research, analysis |
@@ -245,7 +244,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 Knowledge-graph, reasoning, and federation agents ship `"enabled": false` by default — operators opt in per deployment. `audit_explanation_agent` is the one exception in that group, enabled by default.
 
 **Key Points:**
-- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `orchestrator_agent`, `search_agent`) — all 25 keys above have a matching entry
+- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `gateway_agent`, `search_agent`) — all 24 keys above have a matching entry
 - `ConfigLoader.load_agents()` validates each agent class is importable and registers metadata (capabilities, URL) in the `AgentRegistry`
 - Set `"enabled": false` to disable an agent without removing its config
 - In unified runtime mode, all agents share the same runtime URL; per-request `tenant_id`, `profile`, and `session_id` arrive in the task payload
@@ -282,35 +281,27 @@ agent_config = AgentConfig(
 ```
 
 ### 3. Routing Configuration
-Per-tenant routing settings (`RoutingConfigUnified`), reflecting the two real routing
-decisions in the codebase — `GatewayAgent`'s simple/complex classification, and
-`OrchestratorAgent`'s GLiNER-gated query analysis path. There is no pluggable
+Per-tenant routing settings (`RoutingConfigUnified`), reflecting the routing
+decision in the codebase: `GatewayAgent`'s simple/complex classification. There is no pluggable
 strategy hierarchy or GRPO reinforcement-learning loop; see `docs/modules/routing.md`
 for the full routing architecture.
 
 ```mermaid
 flowchart LR
-    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + router judgement</span>"]
+    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._plan_reasons<br/>GLiNER + router judgement</span>"]
 
     Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
-    Gateway -->|fast path off| Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]
-
-    Orchestrator --> Composable["<span style='color:#000'>ComposableQueryAnalysisModule</span>"]
-    Composable -->|GLiNER confidence ≥ threshold| PathA["<span style='color:#000'>Path A<br/>GLiNER entities + LLM reformulation</span>"]
-    Composable -->|GLiNER confidence < threshold| PathB["<span style='color:#000'>Path B<br/>Single unified LLM call</span>"]
+    Gateway -->|complex| Planned["<span style='color:#000'>search_plan_agent<br/>searched as typed, then planned</span>"]
 
     style Query fill:#90caf9,stroke:#1565c0,color:#000
     style Gateway fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Orchestrator fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Composable fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Planned fill:#a5d6a7,stroke:#388e3c,color:#000
     style SimpleRoute fill:#a5d6a7,stroke:#388e3c,color:#000
-    style PathA fill:#a5d6a7,stroke:#388e3c,color:#000
-    style PathB fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
 **Configuration (`RoutingConfigUnified` fields):**
 
-- Fast path: `enable_fast_path` (default `True`), `fast_path_confidence_threshold` (0.4)
+- Fast path: `fast_path_confidence_threshold` (0.4)
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
 - Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`

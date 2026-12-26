@@ -6,7 +6,7 @@
 1. [Component Interaction](#component-interaction-with-package-boundaries)
 2. [Full Agent Roster](#full-agent-roster)
 3. [Query Processing Flows](#query-processing-flows)
-4. [Agent Orchestration Flows](#agent-orchestration-flows)
+4. [Planned Request Flows](#planned-request-flows)
 5. [Multi-Tenant Flows](#multi-tenant-flows)
 6. [Optimization & Learning Flows](#optimization-learning-flows)
 7. [Evaluation & Experiment Flows](#evaluation-experiment-flows)
@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph AgentsPkg[<span style='color:#000'>cogniverse_agents</span>]
         GW[<span style='color:#000'>GatewayAgent</span>]
-        ORC[<span style='color:#000'>OrchestratorAgent</span>]
+        PLAN[<span style='color:#000'>SearchPlanAgent</span>]
         SA[<span style='color:#000'>SearchAgent</span>]
         SUM[<span style='color:#000'>SummarizerAgent</span>]
     end
@@ -48,15 +48,15 @@ flowchart LR
 
     API --> GW
     GW -->|simple query| SA
-    GW -->|fast path off| ORC
-    ORC --> SA
-    ORC --> SUM
-    ORC --> Memory
+    GW -->|complex query| PLAN
+    PLAN --> SA
+    API --> SUM
+    PLAN --> Memory
 
     GW --> DSPy
-    ORC --> DSPy
+    PLAN --> DSPy
     SA --> Phoenix
-    ORC --> Phoenix
+    PLAN --> Phoenix
     GW --> Phoenix
 
     SA --> VespaBackend
@@ -68,7 +68,7 @@ flowchart LR
     style API fill:#64b5f6,stroke:#1565c0,color:#000
     style AgentsPkg fill:#ce93d8,stroke:#7b1fa2,color:#000
     style GW fill:#ba68c8,stroke:#7b1fa2,color:#000
-    style ORC fill:#ba68c8,stroke:#7b1fa2,color:#000
+    style PLAN fill:#ba68c8,stroke:#7b1fa2,color:#000
     style SA fill:#ba68c8,stroke:#7b1fa2,color:#000
     style SUM fill:#ba68c8,stroke:#7b1fa2,color:#000
     style CorePkg fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -102,7 +102,6 @@ flowchart TB
 
     subgraph GenGroup["<span style='color:#000'>Generation & Routing Agents</span>"]
         gateway_agent["<span style='color:#000'>gateway_agent :8000</span>"]
-        orchestrator_agent["<span style='color:#000'>orchestrator_agent :8013</span>"]
         summarizer_agent["<span style='color:#000'>summarizer_agent :8004</span>"]
         detailed_report_agent["<span style='color:#000'>detailed_report_agent :8005</span>"]
         profile_selection_agent["<span style='color:#000'>profile_selection_agent :8000*</span>"]
@@ -141,7 +140,6 @@ flowchart TB
 
     style GenGroup fill:#ce93d8,stroke:#7b1fa2,color:#000
     style gateway_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
-    style orchestrator_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style summarizer_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style detailed_report_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style profile_selection_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
@@ -183,7 +181,6 @@ flowchart TB
 | Agent | Port | Enabled | What it does |
 |---|---|---|---|
 | `gateway_agent` | 8000 | Yes | LLM-free front door: a router model (when bound) or GLiNER with a deterministic keyword fallback classifies modality/complexity, then routes simple queries directly and complex ones to the planned search. |
-| `orchestrator_agent` | 8013 | Yes | Two-phase coordinator — DSPy planning then A2A-HTTP action fan-out to sub-agents, with checkpoint/resume, sufficiency gating, and cross-modal fusion. |
 | `summarizer_agent` | 8004 | Yes | Produces structured summaries (brief/comprehensive/bullet points) via DSPy with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
 | `profile_selection_agent` | 8000* | Yes | DSPy-driven backend profile selection with a heuristic fallback and up to 3 alternative candidates. |
@@ -224,7 +221,7 @@ The knowledge-tier and multi-tenant/federation agents (ports 8019–8027, mostly
 
 ### Scenario 1: Simple Video Search with Tenant Context
 
-A gateway query does not reach the orchestrator unless the tenant's fast path is off: `AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, `SIMPLE_ROUTE_MAP` routes straight to `search_agent` — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
+`AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, `SIMPLE_ROUTE_MAP` routes straight to `search_agent` — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
 
 ```mermaid
 sequenceDiagram
@@ -264,153 +261,114 @@ sequenceDiagram
     Runtime-->>User: {status, agent: "gateway_agent", message: <answer>,<br/>results: [...], gateway: {complexity: ..., routed_to: ..., fast_path_confidence_threshold: ..., gliner_threshold: ...}, downstream_result: {...}}
 ```
 
-### Scenario 2: Multi-Modal Query with Fusion
+### Scenario 2: Planned Search with Fusion
 
 ```mermaid
 sequenceDiagram
     participant User
-    participant Runtime as cogniverse_runtime
-    participant Orchestrator as OrchestratorAgent<br/>cogniverse_agents
-    participant SearchAgent as SearchAgent<br/>cogniverse_agents
-    participant Summarizer as SummarizerAgent<br/>cogniverse_agents
+    participant Runtime as cogniverse_runtime<br/>AgentDispatcher
+    participant Gateway as GatewayAgent<br/>cogniverse_agents
+    participant Planner as SearchPlanAgent<br/>cogniverse_agents
+    participant SearchAgent as Retrieval agents<br/>cogniverse_agents
+    participant Writer as CitedAnswerAgent<br/>cogniverse_agents
     participant Phoenix as Phoenix<br/>cogniverse_telemetry_phoenix
 
-    User->>Runtime: POST /agents/orchestrator_agent/process<br/>{query: "How does photosynthesis work?", tenant_id="startup"}
+    User->>Runtime: POST /agents/gateway_agent/process<br/>{query: "compare the lecture with the paper", tenant_id="startup"}
 
-    Runtime->>Orchestrator: OrchestratorAgent._process_impl(OrchestratorInput)<br/>(in-process, the request names orchestrator_agent)
+    Runtime->>Gateway: GatewayAgent._process_impl(GatewayInput)
+    Gateway-->>Runtime: complexity "complex"
 
-    Note over Orchestrator: Planning Phase: DSPy planner<br/>analyzes query and creates<br/>execution plan via OrchestrationSignature
+    Runtime->>Planner: plan the searches
+    Planner-->>Runtime: searches (source + query each)
 
-    par Parallel Execution (A2A HTTP via execute_step)
-        Orchestrator->>SearchAgent: POST /agents/search_agent/process<br/>{query, tenant_id="startup"}
+    par One search per planned source
+        Runtime->>SearchAgent: search_agent {query, tenant_id="startup"}
         and
-        Orchestrator->>Summarizer: POST /agents/summarizer_agent/process<br/>{query, tenant_id="startup"}
+        Runtime->>SearchAgent: document_agent {query, tenant_id="startup"}
     end
 
-    SearchAgent-->>Orchestrator: search_results
-    Summarizer-->>Orchestrator: summary_results
+    SearchAgent-->>Runtime: hits per search
 
-    Orchestrator->>Orchestrator: Aggregate results
-    Orchestrator->>Phoenix: Record orchestration span
-    Orchestrator-->>Runtime: Combined results
-    Runtime-->>User: Results with metadata
+    Runtime->>Runtime: fuse_hits (one list, each hit tagged with its source)
+    Runtime->>Writer: write the answer from the fused hits
+    Writer-->>Runtime: cited sentences
+    Runtime->>Phoenix: Record cogniverse.orchestration span<br/>(pattern planned_search)
+    Runtime-->>User: results, written, plan
 ```
 
-### Scenario 3: Memory-Enhanced Query Processing
+### Scenario 3: Memory-Enhanced Planning
 
 ```mermaid
 sequenceDiagram
     participant User
-    participant Orchestrator as OrchestratorAgent<br/>cogniverse_agents
+    participant Runtime as cogniverse_runtime<br/>AgentDispatcher
+    participant Planner as SearchPlanAgent<br/>cogniverse_agents
     participant Memory as Mem0MemoryManager<br/>cogniverse_core
     participant Vespa as Vespa Memory<br/>agent_memories_acme_acme
     participant SearchAgent as SearchAgent<br/>cogniverse_agents
-    participant Phoenix as Phoenix<br/>cogniverse_telemetry_phoenix
 
-    User->>Orchestrator: "Show me more like the last one"<br/>tenant_id="acme"
+    User->>Runtime: complex query<br/>tenant_id="acme"
 
-    Orchestrator->>Memory: get_relevant_context(query)<br/>tenant "acme", agent "orchestrator_agent"
+    Runtime->>Planner: plan the searches
+    Planner->>Memory: get_relevant_context(query)<br/>tenant "acme", agent "search_plan_agent"
     activate Memory
     Memory->>Vespa: Vector search in agent_memories_acme_acme
-    Vespa-->>Memory: [relevant_memories]
-    Memory-->>Orchestrator: Context: "previous pasta search"
+    Vespa-->>Memory: [plans that found items for similar queries]
+    Memory-->>Planner: learned plans
     deactivate Memory
 
-    Note over Orchestrator: Memory context retrieved<br/>from tenant-isolated schema
+    Note over Planner: Memory read from the<br/>tenant-isolated schema
 
-    Orchestrator->>Orchestrator: Plan with memory context<br/>(DSPy OrchestrationModule)
+    Planner-->>Runtime: searches
+    Runtime->>SearchAgent: search_agent {query, tenant_id="acme"}
+    SearchAgent-->>Runtime: hits
 
-    Orchestrator->>SearchAgent: POST /agents/search_agent/process<br/>{query, tenant_id="acme"}
-    SearchAgent-->>Orchestrator: results
+    Runtime->>Planner: what the plan found
+    Planner->>Memory: remember_success / remember_failure<br/>(written in the background)
 
-    Orchestrator->>Memory: remember_success / remember_failure<br/>(written in the background)
-    Orchestrator->>Phoenix: Record memory-enhanced span
-
-    Orchestrator-->>User: Contextual results
+    Runtime-->>User: results, written, plan
 ```
 
 ---
 
-## Agent Orchestration Flows
+## Planned Request Flows
 
-### Scenario 4: Complex Multi-Agent Workflow with SDK Packages
+### Scenario 4: Planned Request with a Step Agent and a Report
 
 ```mermaid
 flowchart TB
-    Start["<span style='color:#000'>User Query<br/>tenant_id=acme</span>"] --> Runtime["<span style='color:#000'>cogniverse_runtime<br/>FastAPI + Routers</span>"]
+    Start["<span style='color:#000'>User Query<br/>tenant_id=acme</span>"] --> Runtime["<span style='color:#000'>cogniverse_runtime<br/>AgentDispatcher</span>"]
 
-    Runtime --> Orchestrator[<span style='color:#000'>OrchestratorAgent<br/>cogniverse_agents</span>]
-
-    Orchestrator --> T1[<span style='color:#000'>Planning Phase<br/>DSPy planner</span>]
-
-    T1 --> T2[<span style='color:#000'>Step 1: Parallel Query Analysis</span>]
-    T2 --> ParallelBlock{<span style='color:#000'>Parallel Execution</span>}
-    ParallelBlock --> QEnh[<span style='color:#000'>QueryEnhancementAgent<br/>cogniverse_agents</span>]
-    ParallelBlock --> Entity[<span style='color:#000'>EntityExtractionAgent<br/>cogniverse_agents</span>]
-    ParallelBlock --> Profile[<span style='color:#000'>ProfileSelectionAgent<br/>cogniverse_agents</span>]
-
-    QEnh --> T3[<span style='color:#000'>Step 2: Search</span>]
-    Entity --> T3
-    Profile --> T3
-
-    T3 --> Search[<span style='color:#000'>SearchAgent<br/>cogniverse_agents</span>]
+    Runtime --> Gateway[<span style='color:#000'>GatewayAgent<br/>complexity, generation type,<br/>step agent the router names</span>]
+    Gateway --> T1[<span style='color:#000'>Plan<br/>SearchPlanAgent</span>]
+    T1 --> T2[<span style='color:#000'>Planned searches, concurrently</span>]
+    T2 --> Search[<span style='color:#000'>Retrieval agent of each source<br/>cogniverse_agents</span>]
     Search --> VespaV[<span style='color:#000'>video_colpali_smol500_mv_frame_acme_acme<br/>cogniverse_vespa</span>]
-
-    VespaV --> T4[<span style='color:#000'>Step 3: Summarize</span>]
-    T4 --> Summarizer[<span style='color:#000'>SummarizerAgent<br/>cogniverse_agents</span>]
-    Summarizer --> T5[<span style='color:#000'>Step 4: Generate Report</span>]
-
-    T5 --> Reporter[<span style='color:#000'>DetailedReportAgent<br/>cogniverse_agents</span>]
-    Reporter --> Result[<span style='color:#000'>Final Report</span>]
+    VespaV --> T3[<span style='color:#000'>fuse_hits</span>]
+    T3 --> Step[<span style='color:#000'>Step agent on the fused hits<br/>only when the router named one</span>]
+    T3 --> T4[<span style='color:#000'>Written answer<br/>CitedAnswerAgent</span>]
+    Step --> Result
+    T4 --> Reporter[<span style='color:#000'>DetailedReportAgent<br/>when the request is for a report</span>]
+    Reporter --> Result[<span style='color:#000'>Reply: results, written, plan</span>]
+    T4 --> Result
 
     style Start fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#90caf9,stroke:#1565c0,color:#000
-    style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Gateway fill:#ce93d8,stroke:#7b1fa2,color:#000
     style T1 fill:#b0bec5,stroke:#546e7a,color:#000
     style T2 fill:#b0bec5,stroke:#546e7a,color:#000
     style T3 fill:#b0bec5,stroke:#546e7a,color:#000
     style T4 fill:#b0bec5,stroke:#546e7a,color:#000
-    style T5 fill:#b0bec5,stroke:#546e7a,color:#000
-    style ParallelBlock fill:#ffcc80,stroke:#ef6c00,color:#000
-    style QEnh fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Entity fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Profile fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Search fill:#ce93d8,stroke:#7b1fa2,color:#000
     style VespaV fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Summarizer fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Step fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Reporter fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Result fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
-### Scenario 5: Task Dependency Resolution
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant Orchestrator as OrchestratorAgent<br/>cogniverse_agents
-    participant SearchAgent as SearchAgent<br/>cogniverse_agents
-    participant Summarizer as SummarizerAgent<br/>cogniverse_agents
-
-    User->>Orchestrator: Complex query<br/>tenant_id="acme"
-
-    Orchestrator->>Orchestrator: Planning Phase
-    activate Orchestrator
-    Note over Orchestrator: DSPy OrchestrationModule<br/>analyzes query and creates<br/>execution plan
-    Note over Orchestrator: Execution Plan:<br/>1. Enhancement + Entity extraction (parallel)<br/>2. Profile selection<br/>3. Search<br/>4. Summarize results
-    deactivate Orchestrator
-
-    Orchestrator->>SearchAgent: POST /agents/search_agent/process<br/>{query, tenant_id="acme"}
-    SearchAgent-->>Orchestrator: search_results
-
-    Orchestrator->>Summarizer: POST /agents/summarizer_agent/process<br/>{query, tenant_id="acme"}
-    Summarizer-->>Orchestrator: summary
-
-    Orchestrator-->>User: Orchestrated result with summary
-```
-
 ### Scenario 6: External A2A Protocol Access (JSON-RPC)
 
-Besides the internal `/agents/{name}/process` REST route, the runtime mounts a standards-based A2A JSON-RPC server at `/a2a` (`A2AStarletteApplication`) for external A2A clients. Both entry points converge on the same shared `AgentDispatcher`, so an external `message/send` call gets identical routing/orchestration behavior to the REST path.
+Besides the internal `/agents/{name}/process` REST route, the runtime mounts a standards-based A2A JSON-RPC server at `/a2a` (`A2AStarletteApplication`) for external A2A clients. Both entry points converge on the same shared `AgentDispatcher`, so an external `message/send` call gets the same routing and planning as the REST path.
 
 ```mermaid
 sequenceDiagram

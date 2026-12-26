@@ -1,6 +1,6 @@
 """Human review of a tenant's orchestration workflows.
 
-The orchestrator records each workflow as a ``cogniverse.orchestration`` span
+Each request several agents served is a ``cogniverse.orchestration`` span
 in the tenant's telemetry project: the query in ``input.value`` and the
 workflow (pattern, agent sequence, execution order, timing, outcome) in
 ``output.value``. A reviewer's verdict is stored as the span's

@@ -368,12 +368,11 @@ cogniverse_agents/
 ├── __init__.py
 ├── *_agent*.py         # 25 agent entries; code_search_agent and wiki_search_agent are SearchAgent instances at package root (see Agent Catalog below)
 ├── memory_aware_mixin.py, graph_bindable.py, adapter_loader.py, workflow_types.py, deep_synthesis_workflow.py
-├── approval/           # Human-in-the-loop approval workflow (human_approval_agent, orchestrator)
+├── approval/           # Human-in-the-loop approval workflow (human_approval_agent, gateway)
 ├── graph/              # Knowledge-graph extraction (claim/entity/face/code extractors, GraphManager)
 ├── inference/          # RLM inference with instrumentation
 ├── mixins/             # Agent mixins (RLM-aware)
 ├── optimizer/          # DSPy optimization, training examples and ground truth
-├── orchestrator/       # Checkpoint storage/types, sufficient-context signature
 ├── routing/            # Routing subsystem (annotation queue/storage, xgboost meta-models, evaluators)
 ├── search/             # Rerankers (hybrid, learned, multi-modal) and RRF fusion
 ├── wiki/               # Wiki knowledge store (WikiManager, wiki schema)
@@ -386,7 +385,7 @@ cogniverse_agents/
 
 > See `libs/agents/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
-#### Agent Catalog (25 agents)
+#### Agent Catalog (24 agents)
 
 All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_agent`. Ports below are the effective `agents.<name>.url` values in `configs/config.json`; several code-level `__init__` defaults differ from the deployed port and are overridden by config at startup.
 
@@ -405,7 +404,6 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_
 | Generation & Routing | `profile_selection_agent` | 8000 | yes | DSPy-driven backend search profile selection with heuristic fallback |
 | Generation & Routing | `summarizer_agent` | 8004 | yes | DSPy summarization with a thinking phase and VLM visual analysis |
 | Generation & Routing | `detailed_report_agent` | 8005 | yes | DSPy detailed report generation with optional RLM synthesis |
-| Generation & Routing | `orchestrator_agent` | 8013 | yes | DSPy-planned multi-agent workflow execution over A2A HTTP |
 | Research & Coding | `deep_research_agent` | 8009 | yes | Decompose/search/evaluate/synthesize loop producing a cited report |
 | Research & Coding | `coding_agent` | 8010 | yes | Iterative code search/plan/generate/execute loop in an OpenShell sandbox |
 | Knowledge-Graph & Reasoning | `citation_tracing_agent` (`CitationTracingAgent`) | 8019 | no | Walks a memory's provenance chain to its primary sources |
@@ -515,7 +513,7 @@ cogniverse_runtime/
 ```text
 cogniverse_finetuning/
 ├── __init__.py
-├── orchestrator.py  # End-to-end fine-tuning orchestration
+├── gateway.py  # End-to-end fine-tuning orchestration
 ├── dataset/         # Trace conversion, preference/triplet extraction, formatters
 ├── training/        # SFT/DPO trainers with LoRA, Modal GPU integration
 ├── evaluation/      # Adapter vs base model comparison
@@ -823,7 +821,7 @@ cd cogniverse/
 vim libs/foundation/cogniverse_foundation/config/unified_config.py
 
 # Make changes in agents (uses core)
-vim libs/agents/cogniverse_agents/orchestrator_agent.py
+vim libs/agents/cogniverse_agents/gateway_agent.py
 
 # Test both together
 uv run pytest tests/agents/ tests/routing/  # Uses both packages
@@ -878,7 +876,7 @@ tests/
 │   ├── unit/            # Unit tests (test_agent_config.py, test_tenant_aware_mixin.py, etc.)
 │   └── integration/     # Integration tests
 ├── agents/              # Tests for cogniverse_agents
-│   ├── unit/            # Unit tests (test_orchestrator_agent.py, test_document_agent.py, etc.)
+│   ├── unit/            # Unit tests (test_gateway_agent.py, test_document_agent.py, etc.)
 │   ├── integration/     # Integration tests
 │   └── e2e/             # End-to-end tests
 ├── routing/             # Routing-specific tests
@@ -943,13 +941,13 @@ uv run pytest tests/ingestion/ -v
 
 ```bash
 # Run single test file
-uv run pytest tests/agents/unit/test_orchestrator_agent.py -v
+uv run pytest tests/agents/unit/test_gateway_agent.py -v
 
 # Run single test class
 uv run pytest tests/memory/unit/test_mem0_memory_manager.py::TestMem0MemoryManager -v
 
 # Run single test method
-uv run pytest tests/agents/unit/test_orchestrator_agent.py::TestOrchestratorAgent::test_create_plan -v
+uv run pytest tests/agents/unit/test_gateway_agent.py::TestGatewayAgent::test_create_plan -v
 ```
 
 ### Test Fixtures
@@ -987,28 +985,20 @@ Integration tests validate cross-package interactions:
 
 ```python
 # tests/agents/integration/test_orchestrator_with_vespa.py
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
 @pytest.mark.integration
-async def test_orchestrator_agent_with_vespa_backend(config_manager, tenant_id):
-    """Test orchestrator agent with real Vespa backend"""
+async def test_gateway_agent_routes_a_video_query(tenant_id):
+    """The gateway routes a request for videos to the search agent"""
 
-    # AgentRegistry resolves execution agents (search_agent, etc.) from
-    # configs/config.json; the Vespa backend is loaded dynamically per
-    # profile through the backend registry, not constructed directly here.
-    registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-    deps = OrchestratorDeps(tenant_id=tenant_id)
-    agent = OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
+    agent = GatewayAgent(deps=GatewayDeps())
 
-    # Execute query through full stack
-    result = await agent.process(OrchestratorInput(
+    result = await agent.process(GatewayInput(
         query="cooking videos",
         tenant_id=tenant_id,
     ))
 
-    assert result.workflow_id
-    assert result.final_output
+    assert result.routed_to == "search_agent"
 ```
 
 ---
@@ -1126,14 +1116,14 @@ from cogniverse_vespa.ingestion_client import VespaPyClient
 
 ```python
 # Agents (all at package root)
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 from cogniverse_agents.document_agent import DocumentAgent
 from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
 from cogniverse_agents.image_search_agent import ImageSearchAgent
 
-# OrchestratorAgent (A2A entry point)
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
+# GatewayAgent (A2A entry point)
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 from cogniverse_core.registries.agent_registry import AgentRegistry
 
 # Search utilities
@@ -1163,19 +1153,17 @@ from cogniverse_runtime.ingestion.pipeline_builder import VideoIngestionPipeline
 **Agents using Core**:
 
 ```python
-# In cogniverse_agents/orchestrator_agent.py (located at package root)
+# In cogniverse_agents/gateway_agent.py (located at package root)
 
 from cogniverse_core.agents.a2a_agent import A2AAgent
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 
-class OrchestratorAgent(
-    MemoryAwareMixin, A2AAgent[OrchestratorInput, OrchestratorOutput, OrchestratorDeps]
-):
+class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     """
-    Orchestrator agent using core base classes.
+    Gateway agent using core base classes.
 
-    The dispatcher constructs it with an AgentRegistry and sets
-    `telemetry_manager` on the instance. It imports no Vespa code.
+    The dispatcher constructs it and sets `telemetry_manager` on the
+    instance. It imports no Vespa code.
     """
 ```
 

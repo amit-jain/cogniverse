@@ -82,7 +82,7 @@ vespa_client.query(
 **Example**:
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 
@@ -91,11 +91,7 @@ from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 # used only for the process-wide agent-endpoint bookkeeping table), so the
 # runtime builds it once at startup with the reserved SYSTEM_TENANT_ID —
 # see libs/runtime/cogniverse_runtime/main.py.
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(),
-    registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-    config_manager=config_manager,
-)
+gateway = GatewayAgent(deps=GatewayDeps())
 
 # tenant_id flows per-request via A2A tasks:
 # POST /tasks/send { "tenant_id": "acme", "query": "..." }
@@ -597,7 +593,7 @@ results = search_backend.search(
 **Agent Initialization**:
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
@@ -612,20 +608,9 @@ schema_manager = VespaSchemaManager(
 memory_schema = schema_manager.get_tenant_schema_name("acme", "agent_memories")
 
 # Initialize agent with deps — tenant-agnostic at construction.
-# OrchestratorDeps has no required fields of its own (AgentDeps allows
+# GatewayDeps has no required fields of its own (AgentDeps allows
 # extra fields), so passing telemetry_config/llm_config here is optional.
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-        api_base="http://localhost:29010/v1",
-    ),
-)
-orchestrator = OrchestratorAgent(
-    deps=deps,
-    registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-    config_manager=config_manager,
-)
+gateway = GatewayAgent(deps=GatewayDeps())
 # Agent automatically uses tenant-specific resources per-request:
 # - Memory: agent_memories_acme_acme (via Mem0MemoryManager singleton)
 # - Telemetry: cogniverse-acme:acme project
@@ -643,7 +628,7 @@ sequenceDiagram
     participant Client
     participant API as FastAPI Server
     participant SchemaManager as VespaSchemaManager
-    participant Agent as Orchestrator Agent
+    participant Agent as Search Agent
     participant Vespa as Vespa Backend
     participant Memory as Mem0 Memory
 
@@ -652,8 +637,8 @@ sequenceDiagram
     API->>SchemaManager: get_tenant_schema_name("acme", "video_frames")
     SchemaManager-->>API: "video_frames_acme_acme"
 
-    API->>Agent: _process_impl(OrchestratorInput(query, tenant_id="acme"))
-    Agent->>Memory: search_memory(query, tenant_id="acme", agent_name="orchestrator_agent")
+    API->>Agent: _process_impl(SearchInput(query, tenant_id="acme"))
+    Agent->>Memory: search_memory(query, tenant_id="acme", agent_name="search_agent")
     Memory-->>Agent: Relevant memories
     Agent->>Vespa: search(query, schema="video_frames_acme_acme")
     Vespa-->>Agent: Results (only from acme's schema)
@@ -723,7 +708,7 @@ async def search(request: SearchRequest, ...):
 `tenant_id` is produced by `require_tenant_id()` at the top of the handler and threaded explicitly through every downstream call — there is no shared request state to read it back from:
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, require_tenant_id
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
@@ -732,28 +717,17 @@ from cogniverse_foundation.telemetry import TelemetryConfig
 # Agent is constructed once, at module/startup scope — tenant-agnostic.
 # AgentRegistry takes a tenant_id constructor argument, but that argument
 # scopes only its own endpoint-bookkeeping config lookup, not the requests
-# the orchestrator will later serve — so the one shared instance is built
+# the gateway will later serve — so the one shared instance is built
 # with the reserved SYSTEM_TENANT_ID, never a customer tenant_id.
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-        api_base="http://localhost:29010/v1",
-    ),
-)
-orchestrator = OrchestratorAgent(
-    deps=deps,
-    registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-    config_manager=config_manager,
-)
+gateway = GatewayAgent(deps=GatewayDeps())
 
 @router.post("/")
 async def search(request: SearchRequest, ...):
     tenant_id = require_tenant_id(request.tenant_id, source="SearchRequest")
 
-    # tenant_id flows per-request into OrchestratorAgent
-    results = await orchestrator._process_impl(
-        OrchestratorInput(query=request.query, tenant_id=tenant_id)
+    # tenant_id flows per-request into GatewayAgent
+    results = await gateway._process_impl(
+        GatewayInput(query=request.query, tenant_id=tenant_id)
     )
 
     return results
@@ -839,14 +813,14 @@ memory_mgr.initialize(
 memory_id = memory_mgr.add_memory(
     content="User prefers cooking videos",
     tenant_id="acme",
-    agent_name="orchestrator_agent"
+    agent_name="gateway_agent"
 )
 
 # Search memory (only searches agent_memories_acme_acme)
 memories = memory_mgr.search_memory(
     query="user preferences",
     tenant_id="acme",
-    agent_name="orchestrator_agent"
+    agent_name="gateway_agent"
 )
 ```
 
@@ -908,7 +882,7 @@ tenant_id = require_tenant_id("acme", source="example")  # -> "acme:acme"
 with telemetry.span("process_query", tenant_id=tenant_id) as span:
     span.set_attribute("tenant_id", tenant_id)
     span.set_attribute("query", "cooking videos")
-    # Execute orchestration logic
+    # Execute the request
 ```
 
 ### Phoenix Project Naming
@@ -921,7 +895,7 @@ always the canonicalized value returned by `require_tenant_id()`.
 
 | Tenant (as supplied by client) | Component | Phoenix Project |
 |--------|-----------|-----------------|
-| acme | orchestrator_agent | cogniverse-acme:acme-orchestrator_agent |
+| acme | gateway_agent | cogniverse-acme:acme-gateway_agent |
 | startup | video_search | cogniverse-startup:startup-video_search |
 | acme:production | ingestion | cogniverse-acme:production-ingestion |
 
@@ -935,12 +909,12 @@ sequenceDiagram
     participant Phoenix as Phoenix Server
 
     Agent->>TelemetryMgr: span("process_query", tenant_id="acme:acme")
-    TelemetryMgr->>TelemetryMgr: Create span in project "cogniverse-acme:acme-orchestrator_agent"
+    TelemetryMgr->>TelemetryMgr: Create span in project "cogniverse-acme:acme-gateway_agent"
     TelemetryMgr->>Agent: Span context
     Agent->>Agent: Execute logic
     Agent->>TelemetryMgr: End span
     TelemetryMgr->>OTLP: Export span
-    OTLP->>Phoenix: Send to project "cogniverse-acme:acme-orchestrator_agent"
+    OTLP->>Phoenix: Send to project "cogniverse-acme:acme-gateway_agent"
     Phoenix->>Phoenix: Store in isolated project
 ```
 
@@ -950,7 +924,7 @@ Each tenant's traces are isolated in Phoenix:
 
 ```bash
 # Phoenix dashboard automatically filters by project
-# Visit: http://localhost:6006/projects/cogniverse-acme:acme-orchestrator_agent
+# Visit: http://localhost:6006/projects/cogniverse-acme:acme-gateway_agent
 ```
 
 **Isolation Benefits**:
@@ -1367,7 +1341,7 @@ results = vespa_client.query(
 |----------|------------------|---------|
 | Vespa Schemas | Schema-per-tenant | `video_frames_acme_acme` |
 | Memory | Per-tenant Mem0MemoryManager | `Mem0MemoryManager(tenant_id="acme")` |
-| Telemetry | Per-tenant Phoenix project | `cogniverse-acme:acme-orchestrator_agent` |
+| Telemetry | Per-tenant Phoenix project | `cogniverse-acme:acme-gateway_agent` |
 | Optimization Models | Tenant-specific directories | `data/optimization/acme/` |
 
 ### Tenant ID Validation
@@ -1581,9 +1555,9 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    ```python
    memory_mgr = Mem0MemoryManager(tenant_id="acme")
    health = memory_mgr.health_check()
-   stats = memory_mgr.get_memory_stats("acme", "orchestrator_agent")
+   stats = memory_mgr.get_memory_stats("acme", "gateway_agent")
    # {"total_memories": 42, "archived_memories": 3, "enabled": True,
-   #  "tenant_id": "acme", "agent_name": "orchestrator_agent"}
+   #  "tenant_id": "acme", "agent_name": "gateway_agent"}
    ```
 
 3. **Telemetry Health**:
@@ -1591,7 +1565,7 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    telemetry = TelemetryManager(config=TelemetryConfig())
    # Use spans with tenant_id for tenant-scoped tracing
    with telemetry.span("health_check", tenant_id="acme") as span:
-       span.set_attribute("agent", "orchestrator_agent")
+       span.set_attribute("agent", "gateway_agent")
    ```
 
 4. **Tenant Schema Lookup**:
@@ -1750,7 +1724,7 @@ calls `backend.delete_metadata_document(schema="tenant_metadata", doc_id=...)`
 
 ```python
 import pytest
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.telemetry import TelemetryConfig
@@ -1760,18 +1734,7 @@ def test_tenant_isolation(config_manager):
 
     # ONE agent serves all tenants (tenant-agnostic at construction)
     from cogniverse_foundation.config.unified_config import LLMEndpointConfig
-    deps = OrchestratorDeps(
-        telemetry_config=TelemetryConfig(),
-        llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-            api_base="http://localhost:29010/v1",
-        ),
-    )
-    orchestrator = OrchestratorAgent(
-        deps=deps,
-        registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-        config_manager=config_manager,
-    )
+    gateway = GatewayAgent(deps=GatewayDeps())
 
     # Tenant isolation happens at request time:
     # - Each A2A task carries tenant_id in payload
@@ -1840,27 +1803,22 @@ async def test_end_to_end_tenant_flow(config_manager):
     )
     video_schema = schema_manager.get_tenant_schema_name(tenant_id, "video_frames")
 
-    # 2. Initialize orchestrator — tenant-agnostic at construction.
+    # 2. Initialize gateway — tenant-agnostic at construction.
     # AgentRegistry uses the reserved SYSTEM_TENANT_ID; it is a shared,
     # process-wide agent-endpoint lookup, not scoped to this test's tenant.
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+    from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
     from cogniverse_core.registries.agent_registry import AgentRegistry
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-    orchestrator = OrchestratorAgent(
-        deps=OrchestratorDeps(),
-        registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-        config_manager=config_manager,
-    )
+    gateway = GatewayAgent(deps=GatewayDeps())
 
     # 3. Execute query — tenant_id flows per-request
-    result = await orchestrator._process_impl(
-        OrchestratorInput(query="cooking videos", tenant_id=tenant_id)
+    result = await gateway._process_impl(
+        GatewayInput(query="cooking videos", tenant_id=tenant_id)
     )
 
-    # 4. Verify result (OrchestratorOutput Pydantic model)
+    # 4. Verify result (GatewayOutput Pydantic model)
     assert result.query == "cooking videos"
-    assert result.workflow_id
-    assert result.execution_summary
+    assert result.routed_to == "search_agent"
 ```
 
 ### Test Fixtures
@@ -1900,20 +1858,18 @@ def cleanup_tenant_schemas(schema_manager):
 ### Pattern 1: Tenant-Aware Agent Initialization
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
 from cogniverse_foundation.telemetry import TelemetryConfig
 from cogniverse_foundation.config.utils import create_default_config_manager
 
-def create_orchestrator() -> OrchestratorAgent:
-    """Create orchestrator agent — tenant-agnostic at construction.
-    tenant_id flows per-request via _process_impl(OrchestratorInput(..., tenant_id=...)).
+def create_gateway() -> GatewayAgent:
+    """Create gateway agent — tenant-agnostic at construction.
+    tenant_id flows per-request via _process_impl(GatewayInput(..., tenant_id=...)).
     """
     config_manager = create_default_config_manager()
-    registry = AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
-    return OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
+    return GatewayAgent(deps=GatewayDeps())
 ```
 
 ### Pattern 2: Tenant-Scoped API Endpoint
@@ -1925,18 +1881,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 # Agent is tenant-agnostic — initialized once at module/startup scope,
 # not per-request. tenant_id flows per-request via _process_impl().
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-        api_base="http://localhost:29010/v1",
-    ),
-)
-orchestrator = OrchestratorAgent(
-    deps=deps,
-    registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-    config_manager=config_manager,
-)
+gateway = GatewayAgent(deps=GatewayDeps())
 
 @router.post("/")
 async def search(request: SearchRequest, ...):
@@ -1947,8 +1892,8 @@ async def search(request: SearchRequest, ...):
         raise HTTPException(status_code=400, detail=str(exc))
 
     # Execute query — tenant_id scopes resources at request time
-    results = await orchestrator._process_impl(
-        OrchestratorInput(query=request.query, tenant_id=tenant_id)
+    results = await gateway._process_impl(
+        GatewayInput(query=request.query, tenant_id=tenant_id)
     )
 
     return results
@@ -2148,21 +2093,17 @@ memory_schema = schema_manager.get_tenant_schema_name(tenant_id, "agent_memories
 ### 3. Pass Tenant Context Explicitly
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 
 # ✅ Good: Tenant-agnostic at construction — tenant_id flows per-request
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(),
-    registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-    config_manager=config_manager,
-)
+gateway = GatewayAgent(deps=GatewayDeps())
 # Pass tenant_id per-request:
-# await orchestrator._process_impl(OrchestratorInput(query=query, tenant_id=tenant_id))
+# await gateway._process_impl(GatewayInput(query=query, tenant_id=tenant_id))
 
 # ❌ Bad: Missing deps and registry
-agent = OrchestratorAgent()  # TypeError: missing 2 required positional arguments: 'deps' and 'registry'
+agent = GatewayAgent(deps=GatewayDeps())  # TypeError: missing 2 required positional arguments: 'deps' and 'registry'
 ```
 
 ### 4. Test Tenant Isolation
@@ -2170,14 +2111,10 @@ agent = OrchestratorAgent()  # TypeError: missing 2 required positional argument
 ```python
 # Always test that tenants can't access each other's data
 def test_tenant_isolation(config_manager):
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
+    from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
     from cogniverse_core.registries.agent_registry import AgentRegistry
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-    orchestrator = OrchestratorAgent(
-        deps=OrchestratorDeps(),
-        registry=AgentRegistry(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager),
-        config_manager=config_manager,
-    )
+    gateway = GatewayAgent(deps=GatewayDeps())
     # One agent serves all tenants — tenant isolation at request time
 
     # Verify separate memory manager instances per tenant

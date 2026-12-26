@@ -108,8 +108,7 @@ curl -X POST http://localhost:8000/search/ \
 ```python
 # 1. Receive and parse request
 from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_core.common.tenant_utils import require_tenant_id
@@ -122,17 +121,14 @@ schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
 # request is the parsed SearchRequest body (tenant_id is a required field)
 tenant_id = require_tenant_id(request.tenant_id, source="SearchRequest")
 
-# 3. Initialize orchestrator (tenant-agnostic at construction)
-registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
-)
+# 3. Initialize the gateway (tenant-agnostic at construction)
+gateway = GatewayAgent(deps=GatewayDeps())
 
-# 4. Route query with DSPy optimization (async)
-routing_decision = await orchestrator._process_impl(
-    OrchestratorInput(query="machine learning tutorial", tenant_id=tenant_id)
+# 4. Route the query (async)
+routing_decision = await gateway.process(
+    GatewayInput(query="machine learning tutorial", tenant_id=tenant_id)
 )
-# Decision: Route to search agent for tutorial content
+# routing_decision.routed_to == "search_agent"
 
 # 5. Search Agent executes search (synchronous)
 search_agent = SearchAgent(
@@ -531,13 +527,13 @@ telemetry = registry.get(
 tracer = trace.get_tracer(__name__)
 
 # Create trace with nested spans
-# orchestrator, agent, query, rerank are defined in calling context
+# gateway, agent, query, rerank are defined in calling context
 with tracer.start_as_current_span("search_request") as trace_span:
     trace_span.set_attribute("tenant_id", tenant_id)
 
     # Routing: 10ms
     with tracer.start_as_current_span("routing"):
-        decision = await orchestrator._process_impl(OrchestratorInput(query=query, tenant_id=tenant_id))
+        decision = await gateway._process_impl(GatewayInput(query=query, tenant_id=tenant_id))
 
     # Search: 200ms
     with tracer.start_as_current_span("search"):

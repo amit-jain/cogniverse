@@ -1,5 +1,5 @@
 {
-  "correct_at_1": 24,
+  "correct_at_1": 30,
   "delta_to_target": 0,
-  "note": "Auto-recorded baseline from a full BRIGHT-corpus run. delta_to_target=0 means subsequent runs must reproduce this exact recall@1 value byte-equal."
+  "note": "Recorded from a full BRIGHT-corpus run through the gateway. delta_to_target=0 means later runs must reproduce this exact recall@1."
 }

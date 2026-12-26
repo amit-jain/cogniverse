@@ -263,21 +263,50 @@ class TestClassification:
         assert conf == 0.75
 
 
-class TestComplexityDecision:
-    """``_is_complex(modality, generation_type, confidence, several_steps)``."""
+class TestWhyOneSearchDoesNotServe:
+    """``_plan_reasons(modality, generation_type, confidence, several_steps)``."""
 
     @pytest.mark.parametrize(
         "modality, generation_type, confidence, several_steps, expected",
         [
-            ("video", "raw_results", 0.9, False, False),
-            ("video", "summary", 0.9, False, False),
-            ("video", "raw_results", 0.0, False, False),
-            ("video", "raw_results", 0.35, False, False),
-            ("video", "summary", 0.35, False, True),
-            ("video", "summary", 0.4, False, False),
-            ("both", "raw_results", 0.9, False, True),
-            ("document", "detailed_report", 0.9, False, True),
-            ("video", "raw_results", 0.9, True, True),
+            ("video", "raw_results", 0.9, False, []),
+            ("video", "summary", 0.9, False, []),
+            ("video", "raw_results", 0.0, False, []),
+            ("video", "raw_results", 0.35, False, []),
+            (
+                "video",
+                "summary",
+                0.35,
+                False,
+                ["a summary was asked for with low confidence (0.35 < 0.4)"],
+            ),
+            ("video", "summary", 0.4, False, []),
+            ("both", "raw_results", 0.9, False, ["several media named"]),
+            (
+                "document",
+                "detailed_report",
+                0.9,
+                False,
+                ["a detailed report was asked for"],
+            ),
+            (
+                "video",
+                "raw_results",
+                0.9,
+                True,
+                ["the router judged it to need several steps"],
+            ),
+            (
+                "both",
+                "detailed_report",
+                0.9,
+                True,
+                [
+                    "several media named",
+                    "a detailed report was asked for",
+                    "the router judged it to need several steps",
+                ],
+            ),
         ],
         ids=[
             "confident-search",
@@ -289,6 +318,7 @@ class TestComplexityDecision:
             "two-media",
             "detailed-report",
             "several-steps",
+            "every-cause-in-order",
         ],
     )
     def test_what_needs_more_than_one_search(
@@ -301,53 +331,24 @@ class TestComplexityDecision:
         expected,
     ):
         assert (
-            gateway_agent._is_complex(
+            gateway_agent._plan_reasons(
                 modality, generation_type, confidence, several_steps
             )
-            is expected
+            == expected
         )
-
-    def test_disabling_fast_path_forces_complex(self, gateway_agent):
-        """enable_fast_path=False routes every query through orchestration, even
-        a high-confidence simple one that would otherwise take the fast path."""
-        assert gateway_agent._is_complex("video", "raw_results", 0.9, False) is False
-        gateway_agent.deps.enable_fast_path = False
-        assert gateway_agent._is_complex("video", "raw_results", 0.9, False) is True
+        assert gateway_agent._is_planned_search(
+            modality, generation_type, confidence, several_steps
+        ) is bool(expected)
 
     def test_the_request_threshold_snapshot_overrides_the_live_one(self, gateway_agent):
+        assert gateway_agent._plan_reasons(
+            "video", "summary", 0.9, False, fast_path_threshold=0.95
+        ) == ["a summary was asked for with low confidence (0.90 < 0.95)"]
         assert (
-            gateway_agent._is_complex(
-                "video", "summary", 0.9, False, fast_path_threshold=0.95
-            )
-            is True
-        )
-        assert (
-            gateway_agent._is_complex(
+            gateway_agent._plan_reasons(
                 "video", "summary", 0.9, False, fast_path_threshold=0.85
             )
-            is False
-        )
-
-    @pytest.mark.parametrize(
-        "several_steps, reasons",
-        [
-            (False, "detailed report requires multi-step pipeline"),
-            (
-                True,
-                "detailed report requires multi-step pipeline; "
-                "the router judged it to need several steps",
-            ),
-        ],
-    )
-    def test_the_reasoning_names_each_cause(
-        self, gateway_agent, several_steps, reasons
-    ):
-        entities = [_make_entity("doc", "document_content", 0.9)]
-        assert (
-            gateway_agent._build_complex_reasoning(
-                "document", "detailed_report", entities, 0.9, several_steps
-            )
-            == f"Orchestrator needed: {reasons}"
+            == []
         )
 
 
@@ -534,11 +535,11 @@ class TestProcessImpl:
         assert result.routed_to == "audio_analysis_agent"
 
     @pytest.mark.asyncio
-    async def test_keyword_multimodal_is_complex_when_gliner_partial(
+    async def test_keyword_multimodal_is_planned_when_gliner_partial(
         self, gateway_agent, mock_gliner_model
     ):
         """GLiNER tags only 'videos'; the 'documents' keyword adds the second
-        modality so the query is correctly 'both' → complex."""
+        modality so the query is correctly 'both' and is planned."""
         mock_gliner_model.predict_entities.return_value = [
             {"text": "videos", "label": "video_content", "score": 0.7},
         ]
@@ -611,7 +612,7 @@ class TestProcessImpl:
         assert result.routed_to == "audio_analysis_agent"
 
     @pytest.mark.asyncio
-    async def test_document_detailed_report_is_complex(
+    async def test_document_detailed_report_is_planned(
         self, gateway_agent, mock_gliner_model
     ):
         """Document + detailed_report -> searched and planned, then reported."""
@@ -929,6 +930,9 @@ ROUTER_ONLY_FIELDS = {
     "form_decision",
     "form_report_probability",
     "form_summary_probability",
+    "step_decision",
+    "step_agent",
+    "step_agent_probability",
     "reasoning",
 }
 # Realistic searches worded with "report", "then", "next", "merge" or repeated "and".
@@ -987,6 +991,7 @@ def _routed_gateway(
     adapter=ROUTER_ADAPTER,
     steps_adapter=STEPS_ADAPTER,
     wants_adapter=WANTS_ADAPTER,
+    step_agents=None,
     **deps,
 ):
     from cogniverse_agents.gateway_agent import RouterBinding
@@ -1003,6 +1008,7 @@ def _routed_gateway(
             top2_floor=top2_floor if adapter else None,
             steps_adapter=steps_adapter,
             wants_adapter=wants_adapter,
+            step_agents=step_agents or {},
         )
     )
     return agent
@@ -1631,64 +1637,24 @@ class TestIndexRouter:
         )
 
     @pytest.mark.parametrize(
-        "modality, generation_type, several_steps, fast_path, expected",
+        "modality, generation_type, several_steps, expected",
         [
-            ("video", "raw_results", True, True, True),
-            ("wiki", "summary", True, True, True),
-            ("video", "raw_results", False, True, False),
-            ("video", "raw_results", True, False, False),
-            ("both", "raw_results", False, True, True),
-            ("both", "raw_results", True, False, False),
-            ("video", "detailed_report", False, True, True),
-            ("video", "detailed_report", True, False, False),
+            ("video", "raw_results", True, True),
+            ("wiki", "summary", True, True),
+            ("video", "raw_results", False, False),
+            ("both", "raw_results", False, True),
+            ("video", "detailed_report", False, True),
         ],
-        ids=[
-            "several",
-            "several-summary",
-            "one",
-            "fast-path-off",
-            "two-media",
-            "two-media-fast-path-off",
-            "detailed-report",
-            "detailed-report-fast-path-off",
-        ],
+        ids=["several", "several-summary", "one", "two-media", "detailed-report"],
     )
-    def test_a_query_one_search_does_not_serve_is_planned_on_the_fast_path(
-        self, modality, generation_type, several_steps, fast_path, expected
+    def test_a_query_one_search_does_not_serve_is_planned(
+        self, modality, generation_type, several_steps, expected
     ):
         agent = _make_gateway()
-        agent.deps.enable_fast_path = fast_path
 
         assert (
             agent._is_planned_search(modality, generation_type, 0.9, several_steps)
             is expected
-        )
-
-    async def test_a_several_step_query_with_the_fast_path_off_is_orchestrated(self):
-        from tests.utils.recorded_endpoints import (
-            recorded_gliclass_router,
-            recorded_gliner_client,
-        )
-
-        query = "compare the bridge clips and write up the differences"
-        probs = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
-        with (
-            recorded_gliclass_router(
-                {_prefixed(query): probs}, several={_prefixed(query): 0.9}
-            ) as (client, _),
-            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
-        ):
-            agent = _routed_gateway(client, gliner)
-            agent.deps.enable_fast_path = False
-            out = await _route(agent, query)
-
-        assert (out.complexity, out.routed_to, out.steps_decision, out.reasoning) == (
-            "complex",
-            "orchestrator_agent",
-            "several",
-            "Orchestrator needed: no entities detected; "
-            "the router judged it to need several steps; "
-            "fast path disabled for this tenant",
         )
 
     @pytest.mark.parametrize(
@@ -2122,6 +2088,8 @@ class TestIndexRouter:
             )
             for out in (routed, unrouted)
         ] == [(decision, None, None), (None, None, None)]
+        assert (routed.step_decision, routed.step_agent) == ("none", None)
+        assert (unrouted.step_decision, unrouted.step_agent) == (None, None)
         span = json.loads(
             _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
                 "output.value"
@@ -2479,3 +2447,248 @@ class TestSources:
         assert detected_modalities(
             [{"label": "text_information", "score": 0.6}], "", None
         ) == ["document"]
+
+
+STEP_AGENTS = {
+    "text_analysis_agent": "Analyses a given text for sentiment and category.",
+    "coding_agent": "Plans and writes code and runs it in a sandbox.",
+}
+STEP_LABELS = {
+    **STEP_AGENTS,
+    "none": (
+        "None: find items, or answer, explain, compare or summarise from what is found"
+    ),
+}
+
+
+class TestDecideStepAgent:
+    @pytest.mark.parametrize(
+        "probabilities, expected",
+        [
+            (
+                {"text_analysis_agent": 0.93, "coding_agent": 0.02, "none": 0.05},
+                ("agent", "text_analysis_agent", 0.93),
+            ),
+            (
+                {"text_analysis_agent": 0.8, "coding_agent": 0.1, "none": 0.1},
+                ("agent", "text_analysis_agent", 0.8),
+            ),
+            (
+                {"text_analysis_agent": 0.79, "coding_agent": 0.01, "none": 0.2},
+                ("none", None, 0.79),
+            ),
+            (
+                {"text_analysis_agent": 0.02, "coding_agent": 0.03, "none": 0.95},
+                ("none", None, 0.03),
+            ),
+            (
+                {"text_analysis_agent": 0.85, "coding_agent": 0.1, "none": 0.9},
+                ("none", None, 0.85),
+            ),
+        ],
+        ids=[
+            "named",
+            "at-the-floor",
+            "below-the-floor",
+            "none-likeliest",
+            "none-above-the-agent",
+        ],
+    )
+    def test_an_agent_is_named_at_the_floor_and_above_none(
+        self, probabilities, expected
+    ):
+        from cogniverse_agents.gateway_agent import decide_step_agent
+        from cogniverse_core.common.router_vocabulary import STEP_AGENT_FLOOR
+
+        assert STEP_AGENT_FLOOR == 0.8
+        decided = decide_step_agent(probabilities)
+        assert (decided.decision, decided.agent, decided.probability) == expected
+
+
+@pytest.mark.asyncio
+class TestTheRouterNamesAStepAgent:
+    SOURCES = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
+
+    async def test_a_request_for_an_agents_work_is_planned_and_names_the_agent(self):
+        import json
+
+        from cogniverse_core.common.router_vocabulary import STEP_AGENT_INSTRUCTION
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "what is the sentiment of the bridge clips"
+        asked = {"text_analysis_agent": 0.91, "coding_agent": 0.03, "none": 0.06}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): self.SOURCES, query: asked}
+            ) as (client, requests),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner, step_agents=STEP_AGENTS)
+            out = await _route(agent, query)
+
+        [step_request] = [r for r in requests if r["queries"] == [query]]
+        assert step_request["questions"] == [
+            {
+                "instruction": STEP_AGENT_INSTRUCTION,
+                "labels": STEP_LABELS,
+                "adapter": None,
+            }
+        ]
+        assert [r["queries"] for r in requests if r is not step_request] == [
+            [_prefixed(query)]
+        ]
+        assert (
+            out.complexity,
+            out.routed_to,
+            out.steps_decision,
+            out.step_decision,
+            out.step_agent,
+            out.step_agent_probability,
+            out.reasoning,
+        ) == (
+            "complex",
+            "search_plan_agent",
+            "one",
+            "agent",
+            "text_analysis_agent",
+            0.91,
+            "Searched in video first, then planned from what it finds: "
+            "the router judged it to ask for text_analysis_agent's work",
+        )
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (
+            span["step_decision"],
+            span["step_agent"],
+            span["step_agent_probability"],
+        ) == ("agent", "text_analysis_agent", 0.91)
+
+    async def test_a_request_naming_no_agents_work_stays_one_search(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "bridge clips at night"
+        asked = {"text_analysis_agent": 0.6, "coding_agent": 0.05, "none": 0.35}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): self.SOURCES, query: asked}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner, step_agents=STEP_AGENTS)
+            out = await _route(agent, query)
+
+        assert (
+            out.complexity,
+            out.routed_to,
+            out.step_decision,
+            out.step_agent,
+            out.step_agent_probability,
+        ) == ("simple", "search_agent", "none", None, 0.6)
+
+    async def test_a_tenant_with_no_step_agent_asks_the_router_nothing_more(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "bridge clips at night"
+        with (
+            recorded_gliclass_router({_prefixed(query): self.SOURCES}) as (
+                client,
+                requests,
+            ),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            out = await _route(agent, query)
+
+        assert [r["queries"] for r in requests] == [[_prefixed(query)]]
+        assert (out.step_decision, out.step_agent, out.step_agent_probability) == (
+            "none",
+            None,
+            None,
+        )
+
+    async def test_concurrent_requests_each_get_their_own_step_decision(self):
+        import asyncio
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        wanted = ["text_analysis_agent", "coding_agent", None] * 4
+        queries = [f"request {n} about the bridge clips" for n in range(len(wanted))]
+        answers = {}
+        for query, agent_name in zip(queries, wanted):
+            answers[_prefixed(query)] = self.SOURCES
+            answers[query] = {
+                name: 0.9 if name == agent_name else 0.02 for name in STEP_AGENTS
+            } | {"none": 0.08 if agent_name else 0.96}
+        with (
+            recorded_gliclass_router(answers) as (client, requests),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner, step_agents=STEP_AGENTS)
+            outs = await asyncio.gather(*(_route(agent, query) for query in queries))
+
+        assert [(out.query, out.step_agent) for out in outs] == list(
+            zip(queries, wanted)
+        )
+        assert [out.routed_to for out in outs] == [
+            "search_plan_agent" if name else "search_agent" for name in wanted
+        ]
+        assert sorted(r["queries"][0] for r in requests) == sorted(answers)
+
+    async def test_a_router_that_is_down_names_no_agent_and_says_so(self):
+        from cogniverse_agents.gateway_agent import (
+            ROUTER_UNAVAILABLE,
+            STEP_DECISION_UNAVAILABLE,
+        )
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliner_client,
+        )
+
+        entities = [
+            {
+                "text": "bridge clips",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 29,
+                "end": 41,
+            }
+        ]
+        with recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner:
+            agent = _routed_gateway(
+                RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL),
+                gliner,
+                step_agents=STEP_AGENTS,
+            )
+            with collecting_degradations() as collected:
+                out = await _route(agent, "what is the sentiment of the bridge clips")
+
+        assert (out.step_decision, out.step_agent, out.step_agent_probability) == (
+            "router_unavailable",
+            None,
+            None,
+        )
+        assert (out.complexity, out.routed_to) == ("simple", "search_agent")
+        assert sorted(d.reason for d in collected) == [
+            ROUTER_UNAVAILABLE,
+            STEP_DECISION_UNAVAILABLE,
+        ]
+        assert {d.detail.split(":")[0] for d in collected} == {"ConnectionError"}

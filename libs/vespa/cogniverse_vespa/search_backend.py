@@ -1253,8 +1253,7 @@ class VespaSearchBackend(SearchBackend):
     # ValueErrors are permanent config problems — wrong content_type,
     # missing profile, malformed inputs — and retrying them just multiplies
     # the wasted latency (e.g. "No profiles found for type 'wiki'" from an
-    # empty wiki cache would burn 3×~5s backoffs through the orchestrator
-    # LLM chain).
+    # empty wiki cache would burn 3×~5s backoffs).
     def search(self, query_dict: Dict[str, Any]) -> List[SearchResult]:
         """Search, guarding the retried path with the per-endpoint breaker.
 
@@ -1537,7 +1536,7 @@ class VespaSearchBackend(SearchBackend):
         # particular hands us a 768-dim embedding with an empty query string
         # during its internal duplicate/context scans; forcing text here
         # triggered a ValueError that Mem0 retried 3× per call, hanging the
-        # orchestrator's detailed_report path past the client timeout.
+        # detailed_report path past the client timeout.
         if not query_text and query_embeddings is None:
             raise ValueError(
                 "query_dict must contain 'query' text or 'query_embeddings'"

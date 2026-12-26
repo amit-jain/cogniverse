@@ -21,7 +21,7 @@ Wiring: :func:`resolve_inbound_queue_registry` returns
 :class:`RedisInboundQueueRegistry` for a non-empty Redis URL and the
 in-pod singleton from ``messaging.py`` for an empty one. The two share
 one public surface (``InboundQueue`` + ``InboundQueueRegistry`` shape),
-so the HTTP route and the orchestrator call that one function and don't
+so the HTTP route and the dispatcher call that one function and don't
 branch.
 """
 
@@ -201,7 +201,7 @@ class RedisInboundQueueRegistry:
 
     Mirrors the public surface of the in-pod
     :class:`cogniverse_core.messaging.InboundQueueRegistry` so the
-    HTTP route and orchestrator can use either backend
+    HTTP route and dispatcher can use either backend
     interchangeably.
 
     Session state lives entirely in Redis — Python instances of
@@ -349,7 +349,7 @@ async def resolve_inbound_queue_registry(
 ) -> RedisInboundQueueRegistry | InboundQueueRegistry:
     """The inbound registry for ``redis_url`` (``SystemConfig.redis_url``):
     the Redis-backed singleton when it is set, the in-pod singleton when it
-    is empty. The HTTP route and the orchestrator both resolve through this,
+    is empty. The HTTP route and the dispatcher both resolve through this,
     so a session registered by one is the session the other enqueues into.
     """
     if redis_url:

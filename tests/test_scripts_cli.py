@@ -648,7 +648,6 @@ _ARGPARSE_CLIS = {
         "--llm-base-url",
         "--test-multiple-strategies",
     ],
-    "seed_bright_corpus": ["--verify-only"],
     "view_integrated_results": ["--open", "--test-results", "--experiments-dir"],
 }
 
@@ -820,25 +819,6 @@ class TestSetupGliner:
         out = capsys.readouterr().out
         assert "Device: cpu" in out
         assert "GLiNER setup complete!" in out
-
-
-class TestSeedBrightCorpus:
-    """Tests for seed_bright_corpus row loading (Vespa paths need a live cluster)."""
-
-    def test_load_probe_rows_assigns_query_ids(self):
-        mod = _load("seed_bright_corpus")
-        rows = mod._load_probe_rows()
-        assert len(rows) == 30
-        assert [r["query_id"] for r in rows] == [f"bright_q{i}" for i in range(1, 31)]
-        assert set(rows[0].keys()) == {
-            "query",
-            "video_id",
-            "segment_id_range",
-            "reasoning_type",
-            "query_id",
-        }
-        assert all(r["query"].strip() for r in rows)
-        assert all(r["video_id"].strip() for r in rows)
 
 
 class TestRunExperimentsWithVisualization:

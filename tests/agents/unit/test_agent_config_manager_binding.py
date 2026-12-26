@@ -153,7 +153,6 @@ EXPECTED_MEMORY_AGENTS = {
     "KnowledgeGraphTraversalAgent",
     "KnowledgeSummarizationAgent",
     "MultiDocumentSynthesisAgent",
-    "OrchestratorAgent",
     "ProfileSelectionAgent",
     "QueryEnhancementAgent",
     "SearchAgent",

@@ -429,16 +429,6 @@ class SystemConfig:
     # ``embedding_model`` in config.json.
     embedding_model: str = DEFAULT_TEXT_EMBEDDING_MODEL
 
-    # Orchestrator iterative-retrieval-loop tuning. Bounded by these
-    # three caps; the loop exits with ``exit_reason="max_iter"``,
-    # ``"token_budget"``, or ``"wall_clock"`` when the corresponding
-    # cap is hit. Populated from chart env (ITER_RETRIEVAL_MAX_ITER,
-    # ITER_RETRIEVAL_TOKEN_BUDGET, ITER_RETRIEVAL_WALL_CLOCK_MS) so
-    # ops can re-tune without a code change.
-    iter_retrieval_max_iter: int = 3
-    iter_retrieval_token_budget: int = 8000
-    iter_retrieval_wall_clock_ms: int = 30000
-
     # Redis URL for cross-pod inbound-messaging routing + durability.
     # Empty string means "use the in-pod InboundQueueRegistry"; a real
     # URL ("redis://host:6379/0") activates the Redis-backed registry.
@@ -487,9 +477,6 @@ class SystemConfig:
             "colpali_inference_url": self.colpali_inference_url,
             "inference_service_urls": dict(self.inference_service_urls),
             "embedding_model": self.embedding_model,
-            "iter_retrieval_max_iter": self.iter_retrieval_max_iter,
-            "iter_retrieval_token_budget": self.iter_retrieval_token_budget,
-            "iter_retrieval_wall_clock_ms": self.iter_retrieval_wall_clock_ms,
             "redis_url": self.redis_url,
             "adapter_cache_dir": self.adapter_cache_dir,
             "minio_endpoint": self.minio_endpoint,
@@ -525,13 +512,6 @@ class SystemConfig:
             colpali_inference_url=data.get("colpali_inference_url", ""),
             inference_service_urls=dict(data.get("inference_service_urls") or {}),
             embedding_model=data.get("embedding_model", DEFAULT_TEXT_EMBEDDING_MODEL),
-            iter_retrieval_max_iter=int(data.get("iter_retrieval_max_iter", 3)),
-            iter_retrieval_token_budget=int(
-                data.get("iter_retrieval_token_budget", 8000)
-            ),
-            iter_retrieval_wall_clock_ms=int(
-                data.get("iter_retrieval_wall_clock_ms", 30000)
-            ),
             redis_url=data.get("redis_url", ""),
             adapter_cache_dir=data.get("adapter_cache_dir", ""),
             minio_endpoint=data.get("minio_endpoint", ""),
@@ -557,9 +537,6 @@ class RoutingConfigUnified:
     # the schema for forward-compat but produce no dispatch-time behavior change.
     routing_mode: str = "tiered"
 
-    # Seeded into GatewayDeps by the dispatcher; when False the gateway routes
-    # every query through orchestration (skips the fast path).
-    enable_fast_path: bool = True
     # Default matches GatewayDeps.fast_path_confidence_threshold so seeding an
     # untouched tenant's config into the gateway is a no-op.
     fast_path_confidence_threshold: float = 0.4
@@ -631,7 +608,6 @@ class RoutingConfigUnified:
         return {
             "tenant_id": self.tenant_id,
             "routing_mode": self.routing_mode,
-            "enable_fast_path": self.enable_fast_path,
             "fast_path_confidence_threshold": self.fast_path_confidence_threshold,
             "gliner_model": self.gliner_model,
             "gliner_threshold": self.gliner_threshold,
@@ -668,7 +644,6 @@ class RoutingConfigUnified:
         return cls(
             tenant_id=tenant_id,
             routing_mode=data.get("routing_mode", "tiered"),
-            enable_fast_path=data.get("enable_fast_path", True),
             fast_path_confidence_threshold=data.get(
                 "fast_path_confidence_threshold", 0.4
             ),

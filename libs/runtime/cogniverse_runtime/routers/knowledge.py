@@ -1,7 +1,6 @@
 """Direct HTTP access to the knowledge-system agents.
 
-The orchestrator's planner can only fill a generic 5-field input
-(query, tenant_id, entities, relationships, enhanced_query) on dispatch.
+Generic dispatch fills an agent's input from a query and its context.
 Knowledge agents take richer inputs — memory_id (audit, citation),
 subject_key (KG traversal, temporal), conflict_member_ids
 (reconciliation), tenant_ids + actor_role (cross-tenant, federated),
@@ -11,9 +10,9 @@ dispatched call.
 
 Each agent gets its own route under ``/admin/tenants/{t}/knowledge/...``
 whose request body matches the agent's input model exactly. Operators,
-audit / compliance UIs, and admin scripts use these routes; the
-orchestrator-routing path stays available for the agents whose input
-shape can be filled from a generic query.
+audit / compliance UIs, and admin scripts use these routes; generic
+dispatch stays available for the agents whose input shape can be filled
+from a query.
 """
 
 from __future__ import annotations

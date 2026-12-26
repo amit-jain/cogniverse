@@ -111,7 +111,6 @@ CODE_RESULT = {
 }
 slow_started = threading.Event()
 key_points_release = threading.Event()
-EXECUTION_SUMMARY = "Ran search_agent and document_agent in parallel."
 ENSEMBLE_PROFILES = [
     "video_embeddinggemma2_sv_chunk_30s",
     "video_videoprism_base_mv_chunk_30s",
@@ -168,7 +167,6 @@ class SearchAgent(AgentBase[WorkspaceInput, SearchOutput, WorkspaceDeps]):
 class AnswerOutput(AgentOutput):
     answer: str = ""
     result: dict = {}
-    orchestration_result: dict = {}
     key_points: list = []
 
 
@@ -187,23 +185,6 @@ class CodingAgent(AgentBase[WorkspaceInput, AnswerOutput, WorkspaceDeps]):
 
     async def _process_impl(self, input: WorkspaceInput) -> AnswerOutput:
         return AnswerOutput(answer=CODE_RESULT["summary"], result=CODE_RESULT)
-
-
-class OrchestratorAgent(AgentBase[WorkspaceInput, AnswerOutput, WorkspaceDeps]):
-    """Answers with an orchestration whose steps found hits of two shapes."""
-
-    async def _process_impl(self, input: WorkspaceInput) -> AnswerOutput:
-        return AnswerOutput(
-            answer="Searched videos and documents.",
-            orchestration_result={
-                "agent_results": {
-                    "query_enhancement_agent": {"enhanced_query": input.query},
-                    "search_agent": {"span_id": SPAN_ID, "results": [VIDEO_HIT]},
-                    "document_agent": {"results": [DOCUMENT_HIT]},
-                },
-                "execution_summary": EXECUTION_SUMMARY,
-            },
-        )
 
 
 class EnsembleOutput(AgentOutput):
@@ -345,7 +326,6 @@ _AGENT_CLASSES = {
     "search_agent": f"{__name__}:SearchAgent",
     "chat_agent": f"{__name__}:ChatAgent",
     "coding_agent": f"{__name__}:CodingAgent",
-    "orchestrator_agent": f"{__name__}:OrchestratorAgent",
     "failing_agent": f"{__name__}:FailingAgent",
     "slow_agent": f"{__name__}:SlowAgent",
     # Registered last, so the default is not merely the first agent listed.
@@ -704,25 +684,6 @@ class TestResults:
             ["python /workspace/solution.py — exit code 0"]
         )
         expect(code.get_by_label("Output")).to_have_text("olleh")
-
-    def test_an_orchestration_shows_each_agents_hits(self, page, web_url):
-        _open(page, web_url, "orchestrator_agent", "Orchestrator")
-        _send(page, "Orchestrator", "videos and documents")
-        results = page.get_by_role("complementary", name="Results")
-        expect(results.locator(".result-group")).to_have_text(
-            ["Search", "Document"], timeout=60_000
-        )
-        expect(results.locator(".result-title")).to_have_text(
-            ["match.mp4", "Quarterly report"]
-        )
-        # Only the search recorded a span, so only its hit can be rated.
-        expect(results.get_by_role("group")).to_have_count(1)
-        expect(
-            results.get_by_role("group", name="Relevance of id:video:video::v1_seg_3")
-        ).to_be_visible()
-        expect(
-            results.get_by_role("region", name="Orchestration summary").locator("p")
-        ).to_have_text(EXECUTION_SUMMARY)
 
     def test_a_partial_ensemble_and_an_empty_search_say_so(self, page, web_url):
         _open(page, web_url, "ensemble_agent", "Ensemble")

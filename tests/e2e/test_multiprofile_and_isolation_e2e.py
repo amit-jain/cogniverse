@@ -1126,7 +1126,6 @@ class TestLoadTesting:
                     "text_analysis_agent",
                     "detailed_report_agent",
                     "gateway_agent",
-                    "orchestrator_agent",
                 ), f"Invalid agent for '{r['query']}': {r['agent']}"
 
     def test_sequential_ingestion_different_tenants(self, real_video_path):

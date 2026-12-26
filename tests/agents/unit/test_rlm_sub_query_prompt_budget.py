@@ -89,7 +89,7 @@ class TestSubQueryPromptIsBounded:
         serving, router = endpoints
         text = _text("over")
         with dspy.context(
-            lm=_lm(serving.api_base, router.api_base, "orchestrator_agent")
+            lm=_lm(serving.api_base, router.api_base, "search_plan_agent")
         ):
             answer = _tools()["llm_query"](text)
 
@@ -107,7 +107,7 @@ class TestSubQueryPromptIsBounded:
         serving, router = endpoints
         text = "Summarize: the robot arm lifts a red block.\n\tKeep 'quotes'."
         with dspy.context(
-            lm=_lm(serving.api_base, router.api_base, "orchestrator_agent")
+            lm=_lm(serving.api_base, router.api_base, "search_plan_agent")
         ):
             _tools()["llm_query"](text)
 
@@ -119,7 +119,7 @@ class TestSubQueryPromptIsBounded:
         small = "batch: name the colour of the block."
         big = _text("many")
         with dspy.context(
-            lm=_lm(serving.api_base, router.api_base, "orchestrator_agent")
+            lm=_lm(serving.api_base, router.api_base, "search_plan_agent")
         ):
             answers = _tools()["llm_query_batched"]([small, big])
 
@@ -143,7 +143,7 @@ class TestSubQueryPromptIsBounded:
 
     def test_concurrent_sub_queries_each_send_their_own_cut_prompt(self, endpoints):
         serving, router = endpoints
-        lm = _lm(serving.api_base, router.api_base, "orchestrator_agent")
+        lm = _lm(serving.api_base, router.api_base, "search_plan_agent")
         threads = 8
         barrier = threading.Barrier(threads)
         texts = {index: _text(f"c{index}") for index in range(threads)}
@@ -177,7 +177,7 @@ class TestSubQueryBudgetFaultContract:
         router = serve_llm_endpoint()
         dead = serving.api_base
         serving.close()
-        lm = _lm(dead, router.api_base, "orchestrator_agent", context_window=WINDOW)
+        lm = _lm(dead, router.api_base, "search_plan_agent", context_window=WINDOW)
         try:
             with dspy.context(lm=lm):
                 with pytest.raises(TokenCountUnavailableError) as raised:
@@ -196,7 +196,7 @@ class TestSubQueryBudgetFaultContract:
         router = serve_llm_endpoint()
         dead = serving.api_base
         serving.close()
-        lm = _lm(dead, router.api_base, "orchestrator_agent")
+        lm = _lm(dead, router.api_base, "search_plan_agent")
         try:
             with dspy.context(lm=lm):
                 with pytest.raises(ContextWindowEndpointUnreachableError) as raised:

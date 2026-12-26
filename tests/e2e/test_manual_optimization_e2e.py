@@ -25,7 +25,7 @@ from cogniverse_cli.argo import ARGO_NAMESPACE
 
 from tests.e2e.cluster import (
     KUBECTL_CONTEXT,
-    ORCHESTRATOR_PROCESS_TIMEOUT_S,
+    PLANNED_PROCESS_TIMEOUT_S,
     TENANT_ID,
     argo_workflow_controller_probe_command,
     argo_workflow_controller_probe_failure_message,
@@ -184,9 +184,7 @@ def gateway_threshold_tenant() -> str:
             _deploy_profile_for_tenant(client, profile_name, tenant_id)
 
     # A seed query the gateway judges complex is planned and may be answered.
-    with httpx.Client(
-        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
-    ) as client:
+    with httpx.Client(base_url=RUNTIME, timeout=PLANNED_PROCESS_TIMEOUT_S) as client:
         for query in GATEWAY_THRESHOLD_SEED_QUERIES:
             resp = client.post(
                 "/agents/gateway_agent/process",

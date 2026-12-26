@@ -240,9 +240,8 @@ BATCH2=(
   tests/e2e/test_annotation_feedback_e2e.py
   tests/e2e/test_asr_sidecar_e2e.py
   tests/e2e/test_cronworkflow_execution_e2e.py
-  tests/e2e/test_inbound_dspy_span_e2e.py
-  tests/e2e/test_inbound_lm_output_approximations.py
   tests/e2e/test_inbound_redis_replay_e2e.py
+  tests/e2e/test_request_steering_e2e.py
   tests/e2e/test_ingestion_pipeline_telemetry.py
   tests/e2e/test_ingestion_upload_e2e.py
   tests/e2e/test_query_path_corpus_e2e.py
@@ -251,7 +250,6 @@ BATCH2=(
   tests/e2e/test_messaging_gateway_e2e.py
   tests/e2e/test_multimodal_report_e2e.py
   tests/e2e/test_optimizer_persistence_e2e.py
-  tests/e2e/test_orchestrator_inbound_e2e.py
   tests/e2e/test_quality_monitor_e2e.py
   tests/e2e/test_evaluation_cli_e2e.py
   tests/e2e/test_grounding_failure_contract_e2e.py

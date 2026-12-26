@@ -87,7 +87,7 @@ cogniverse/
 │   │   ├── README.md
 │   │   └── cogniverse_agents/
 │   │       ├── __init__.py
-│   │       ├── orchestrator_agent.py   # A2A orchestrator
+│   │       ├── gateway_agent.py   # A2A gateway
 │   │       ├── search_agent.py         # Search agent
 │   │       ├── gateway_agent.py        # Query classification/routing gateway
 │   │       ├── ... (20 more *_agent.py modules)
@@ -96,7 +96,6 @@ cogniverse/
 │   │       ├── inference/      # Inference logic
 │   │       ├── mixins/         # Agent mixins
 │   │       ├── optimizer/      # Optimizer agents
-│   │       ├── orchestrator/   # Orchestration
 │   │       ├── routing/        # Routing strategies
 │   │       ├── search/         # Search implementations
 │   │       ├── tools/          # Agent tools
@@ -376,7 +375,7 @@ cd libs/agents
 uv add litellm
 
 # Since agents depends on core and synthetic, changes to those are immediately available
-# Edit code in cogniverse_agents/orchestrator_agent.py
+# Edit code in cogniverse_agents/gateway_agent.py
 from cogniverse_foundation.config.unified_config import SystemConfig  # Uses editable foundation
 from cogniverse_core.registries.backend_registry import BackendRegistry  # Uses editable core
 
@@ -423,7 +422,7 @@ cd ../core
 
 # 4. Update agents package (implementation layer) to use new config
 cd ../agents
-# Edit cogniverse_agents/orchestrator_agent.py
+# Edit cogniverse_agents/gateway_agent.py
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_core.registries.backend_registry import BackendRegistry
 # Use new tenant memory config
@@ -734,7 +733,7 @@ timeout 7200 uv run pytest \
 tests/
 ├── agents/              # cogniverse_agents tests
 │   ├── unit/
-│   │   ├── test_orchestrator_agent.py
+│   │   ├── test_gateway_agent.py
 │   │   └── test_agent_registry_http.py
 │   └── integration/
 │       └── test_a2a_real_services.py
@@ -800,26 +799,22 @@ def vespa_backend(config_manager, schema_loader):
 
 **2. Isolate Package Tests:**
 ```python
-# tests/agents/unit/test_orchestrator_agent.py
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+# tests/agents/unit/test_gateway_agent.py
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
-def test_orchestrator_initialization(config_manager):
+def test_gateway_initialization(config_manager):
     """Test agent initialization (no external dependencies)"""
-    registry = AgentRegistry(tenant_id="test_tenant", config_manager=config_manager)
-    agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
+    agent = GatewayAgent(deps=GatewayDeps())
     assert agent.deps is not None
 
-async def test_orchestrator_decision(config_manager):
-    """Test orchestrator plan execution"""
-    registry = AgentRegistry(tenant_id="test_tenant", config_manager=config_manager)
-    agent = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry, config_manager=config_manager)
+async def test_gateway_decision(config_manager):
+    """Test the gateway's routing decision"""
+    agent = GatewayAgent(deps=GatewayDeps())
 
     result = await agent._process_impl(
-        OrchestratorInput(query="test query", tenant_id="test:unit")
+        GatewayInput(query="test query", tenant_id="test:unit")
     )
-    assert result.workflow_id != ""
-    assert result.execution_summary != ""
+    assert result.routed_to == "search_agent"
 ```
 
 **3. Integration Tests Across Packages:**
@@ -923,7 +918,7 @@ from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 
 # cogniverse_agents - agent implementations only
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+from cogniverse_agents.gateway_agent import GatewayAgent
 from cogniverse_agents.search_agent import SearchAgent
 
 # ❌ BAD: Mixing concerns
@@ -935,10 +930,10 @@ from cogniverse_agents.search_agent import SearchAgent
 ```python
 # ❌ BAD: Circular dependency
 # libs/foundation/cogniverse_foundation/config/unified_config.py
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent  # ❌ foundation depends on agents
+from cogniverse_agents.gateway_agent import GatewayAgent  # ❌ foundation depends on agents
 
 # ✅ GOOD: One-way dependency
-# libs/agents/cogniverse_agents/orchestrator_agent.py
+# libs/agents/cogniverse_agents/gateway_agent.py
 from cogniverse_foundation.config.unified_config import SystemConfig  # ✅ agents depends on foundation
 ```
 
@@ -949,11 +944,11 @@ from cogniverse_foundation.config.unified_config import SystemConfig  # ✅ agen
 # ✅ GOOD: Absolute imports from package root
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+from cogniverse_agents.gateway_agent import GatewayAgent
 
 # ❌ BAD: Relative imports across packages
 from ...core.config import SystemConfig  # ❌ Hard to read
-from ..agents.orchestrator_agent import OrchestratorAgent  # ❌ Fragile
+from ..agents.gateway_agent import GatewayAgent  # ❌ Fragile
 ```
 
 **Package-Level Exports:**
@@ -1018,7 +1013,7 @@ all = [
 uv run pytest tests/agents/ --cov=cogniverse_agents --cov-fail-under=80
 
 # ✅ Coverage report:
-# cogniverse_agents/orchestrator_agent.py              95%
+# cogniverse_agents/gateway_agent.py              95%
 # cogniverse_agents/search_agent.py                87%
 # cogniverse_agents/gateway_agent.py              82%
 # TOTAL                                            88%

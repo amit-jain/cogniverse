@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 from contextlib import aclosing, contextmanager
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import dspy
@@ -22,23 +24,33 @@ from a2a.server.agent_execution import RequestContext
 from a2a.types import Message, MessageSendParams, TaskState, TextPart
 from fastapi import FastAPI
 
-from cogniverse_agents import deep_synthesis_workflow
+from cogniverse_agents import _rlm_promotion, deep_synthesis_workflow
+from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import CitedAnswerAgent, CitedAnswerDeps
+from cogniverse_agents.coding_agent import CodingInput
+from cogniverse_agents.deep_research_agent import DeepResearchInput
 from cogniverse_agents.deep_synthesis_workflow import SUBMIT_TOKEN
+from cogniverse_agents.detailed_report_agent import DetailedReportInput
 from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_agents.inference.rlm_inference import RLMResult
-from cogniverse_agents.orchestrator_agent import (
-    ORCHESTRATION_STEP_CONTEXT_KEY,
-    step_context,
-)
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.agents.rails import RailsConfig
+from cogniverse_core.agents.rlm_options import RLMOptions
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.events import TaskCancelled
+from cogniverse_core.messaging import (
+    get_inbound_queue_registry,
+    reset_inbound_queue_registry_for_testing,
+)
+from cogniverse_core.messaging_redis import (
+    reset_redis_inbound_queue_registry_for_testing,
+)
+from cogniverse_core.redis_client import close_redis
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
-from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.config.utils import ConfigUtils, get_config
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ORCHESTRATION,
@@ -53,9 +65,14 @@ from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     PLANNED_SEARCH_PATTERN,
 )
-from cogniverse_runtime import agent_dispatcher
+from cogniverse_runtime import agent_dispatcher, request_steering
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
-from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.agent_dispatcher import (
+    ORCHESTRATION_STEP_CONTEXT_KEY,
+    AgentDispatcher,
+    step_context,
+    typed_input_from_context,
+)
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_runtime.routers import ag_ui, openai_compat
 from cogniverse_runtime.routers import agents as agents_router
@@ -175,8 +192,6 @@ NOTES_AND_CLIPS = {
 }
 UNSURE_SUMMARY = {**PLANNED, "generation_type": "summary", "confidence": 0.35}
 REPORT = {**PLANNED, "generation_type": "detailed_report"}
-# The tenant's fast path off.
-ORCHESTRATED = {**NOTES_AND_CLIPS, "routed_to": "orchestrator_agent"}
 
 
 class _Gateway:
@@ -1038,7 +1053,6 @@ class TestTheAnswerSetting:
             (NOTES_AND_CLIPS, ["document", "video"], "search_agent"),
             (UNSURE_SUMMARY, ["document"], "document_agent"),
             (REPORT, ["document"], "document_agent"),
-            (ORCHESTRATED, ["document", "video"], "search_agent"),
         ],
     )
     async def test_never_replies_with_the_hits_and_calls_no_model(
@@ -2148,22 +2162,6 @@ class TestDeepSynthesisThroughTheGateway:
 
         assert (requests, rlm.built, "deep_synthesis" in reply) == ([], [], False)
 
-    async def test_a_tenant_whose_fast_path_is_off_keeps_the_orchestrator(
-        self, served, rlm
-    ):
-        dispatcher = served(ORCHESTRATED)
-        handed: list = []
-
-        async def orchestrated(query, context, tenant_id, gateway_context=None):
-            handed.append((query, context["synthesis_depth"], tenant_id))
-            return {"status": "success", "agent": "orchestrator_agent", "message": "ok"}
-
-        dispatcher._execute_orchestration_task = orchestrated
-        reply = await _dispatched(dispatcher, synthesis_depth="deep")
-
-        assert handed == [(QUESTION, "deep", TENANT)]
-        assert (rlm.built, "deep_synthesis" in reply) == ([], False)
-
     async def test_a_stream_shows_each_rounds_hits_then_the_reply(self, served, rlm):
         rlm.script = [SUBMITTED]
         with recorded_completion_lm(_lanes([ONE_MORE_SEARCH], [])) as lm:
@@ -2210,3 +2208,847 @@ class TestDeepSynthesisThroughTheGateway:
         assert response.status_code == 200
         assert response.json()["deep_synthesis"] == _deep_block()
         assert response.json()["answer"] == "The server listens on port 8090."
+
+
+ANALYSER = "text_analysis_agent"
+CODER = "coding_agent"
+DESCRIBED = json.loads(Path("configs/config.json").read_text())["agents"]
+ANALYSIS = {
+    "status": "success",
+    "agent": ANALYSER,
+    "message": "Completed summary analysis",
+    "result": {"result": "The notes are upbeat.", "confidence": 0.9},
+}
+
+
+def _endpoint(name: str, *capabilities: str, timeout: int = 30) -> AgentEndpoint:
+    return AgentEndpoint(
+        name=name,
+        url="http://runtime.test",
+        capabilities=list(capabilities),
+        timeout=timeout,
+    )
+
+
+def _stepping(dispatcher, analysed, timeout: int = 30):
+    """``dispatcher`` whose tenant also has the text analysis agent, answered
+    by ``analysed(query, context, tenant_id)``."""
+    dispatcher._registry.register_agent(
+        _endpoint(ANALYSER, "text_analysis", "sentiment", timeout=timeout)
+    )
+    dispatcher._execute_text_analysis_task = analysed
+    return dispatcher
+
+
+def _asking_for(agent: str) -> dict:
+    """The router's decision for a request it judged to ask for ``agent``'s
+    work beside its notes and clips."""
+    return {
+        **NOTES_AND_CLIPS,
+        "step_decision": "agent",
+        "step_agent": agent,
+        "step_agent_probability": 0.97,
+    }
+
+
+class TestTheRouterHasAnAgentTakeAStep:
+    async def test_the_agent_runs_on_the_fused_hits_and_its_reply_is_under_the_plan(
+        self, served, kept
+    ):
+        steps: list = []
+
+        async def analysed(query, context, tenant_id):
+            steps.append((query, context, tenant_id))
+            return dict(ANALYSIS)
+
+        requests: list = []
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+        plan = _plan("list", ("serve port", "code"))
+        with recorded_completion_lm(plan, requests) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher, session_id="sess-7")
+
+        [planned] = requests
+        assert "[[ ## agents ## ]]" not in planned["messages"][-1]["content"]
+        assert sorted(
+            planned["response_format"]["json_schema"]["schema"]["properties"]
+        ) == ["searches", "wants"]
+
+        hits = reply["results"]
+        assert [hit["document_id"] for hit in hits] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        [(query, context, tenant_id)] = steps
+        assert (query, tenant_id) == (QUESTION, TENANT)
+        assert context == {
+            "tenant_id": TENANT,
+            ORCHESTRATION_STEP_CONTEXT_KEY: True,
+            "session_id": "sess-7",
+            "task": QUESTION,
+            "search_results": hits,
+            "documents": [
+                {"label": "demo video", "content": "Someone starts the web server."},
+                {
+                    "label": "port document",
+                    "content": "The server listens on port 8090.",
+                },
+                {"label": "serve code", "content": "def serve(port=8090): ..."},
+                {
+                    "label": "heap document",
+                    "content": "Vespa gets a two gigabyte heap.",
+                },
+            ],
+            "text": (
+                "[video] demo video: Someone starts the web server.\n"
+                "[document] port document: The server listens on port 8090.\n"
+                "[code] serve code: def serve(port=8090): ...\n"
+                "[document] heap document: Vespa gets a two gigabyte heap."
+            ),
+        }
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+            "steps": [
+                {
+                    "agent": ANALYSER,
+                    "status": "completed",
+                    "reply": {**ANALYSIS, "answer": "The notes are upbeat."},
+                }
+            ],
+        }
+        assert collected == []
+        assert reply["answer"] == (
+            f"Found 4 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [code] serve code: def serve(port=8090): ...\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{ANALYSER}: The notes are upbeat."
+        )
+        agents = [
+            "search_agent",
+            "document_agent",
+            "search_plan_agent",
+            "code_search_agent",
+            ANALYSER,
+        ]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("video"), _found("document"), _found("code", "serve port")],
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "failure, reason",
+        [
+            (RuntimeError("analysis model gone"), "RuntimeError: analysis model gone"),
+            (
+                {"status": "error", "agent": ANALYSER, "error": "no parsable output"},
+                "RuntimeError: no parsable output",
+            ),
+            (None, "no answer within 1 s"),
+        ],
+        ids=["raises", "answers with an error", "does not answer in time"],
+    )
+    async def test_a_step_that_fails_leaves_the_hits_and_is_recorded_as_degraded(
+        self, served, kept, failure, reason
+    ):
+        async def analysed(query, context, tenant_id):
+            if failure is None:
+                await asyncio.sleep(30)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=1)
+        plan = _plan("list")
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["plan"]["steps"] == [
+            {"agent": ANALYSER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{ANALYSER}: {reason}")
+        ]
+        assert reply["answer"] == (
+            f"Found 3 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{ANALYSER}: unavailable ({reason})"
+        )
+        agents = ["search_agent", "document_agent", "search_plan_agent", ANALYSER]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("video"), _found("document")],
+                completed=3,
+                steps=[*((agent, True) for agent in agents[:3]), (ANALYSER, False)],
+            )
+        ]
+
+    async def test_only_agents_a_step_can_run_are_named_to_the_router_and_none_need_run(
+        self, served, monkeypatch, tmp_path
+    ):
+        """Registered beside the analyser and the coder: the gateway and the
+        orchestrator, a search, the summary and the report (the router routes
+        to those itself), an agent the configuration does not describe, one
+        the configuration disables, and one whose input needs an id no step
+        carries."""
+        shipped = json.loads(Path("configs/config.json").read_text())
+        assert shipped["agents"]["deep_research_agent"]["enabled"] is True
+        shipped["agents"]["deep_research_agent"]["enabled"] = False
+        deployed = tmp_path / "config.json"
+        deployed.write_text(json.dumps(shipped))
+        monkeypatch.setattr(
+            ConfigUtils, "_discover_config_file", staticmethod(lambda: deployed)
+        )
+        dispatcher = served(NOTES_AND_CLIPS)
+        for endpoint in (
+            _endpoint("search_agent", "search", "video_search", "retrieval"),
+            _endpoint("summarizer_agent", "summarization", "text_generation"),
+            _endpoint(CODER, "coding", "code_generation"),
+            _endpoint("detailed_report_agent", "detailed_report", "analysis"),
+            _endpoint("temporal_reasoning_agent", "temporal_reasoning", "audit"),
+            _endpoint("audit_explanation_agent", "audit_explanation", "audit"),
+            _endpoint("deep_research_agent", "deep_research", "analysis"),
+            _endpoint(ANALYSER, "text_analysis", "sentiment"),
+        ):
+            dispatcher._registry.register_agent(endpoint)
+        assert "description" not in DESCRIBED["temporal_reasoning_agent"]
+        assert DESCRIBED["audit_explanation_agent"]["description"].startswith(
+            "Explains, from recorded provenance"
+        )
+
+        assert dispatcher._plan_step_agents(TENANT) == {
+            CODER: DESCRIBED[CODER]["description"],
+            ANALYSER: DESCRIBED[ANALYSER]["description"],
+        }
+
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [],
+            "refused": [],
+        }
+
+    async def test_a_step_runs_while_the_answer_is_written(self, served):
+        """The writer's LM call and the step each wait for the other to have
+        started, so neither can run after the other has ended."""
+        both = asyncio.Barrier(2)
+        loop = asyncio.get_running_loop()
+
+        async def analysed(query, context, tenant_id):
+            await asyncio.wait_for(both.wait(), 20)
+            return dict(ANALYSIS)
+
+        def lanes(request):
+            if not _is_writer(request):
+                return _plan("written")
+            asyncio.run_coroutine_threadsafe(both.wait(), loop).result(timeout=20)
+            return _answer(PORT)
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["written"]["text"] == f"{PORT['text']} [1]"
+        assert [step["status"] for step in reply["plan"]["steps"]] == ["completed"]
+
+    async def test_concurrent_requests_each_step_on_their_own_hits(self, served):
+        """Six requests at their step together: each step reads the hits of
+        the request that planned it, and each reply holds its own step."""
+        count = 6
+        together = asyncio.Barrier(count)
+
+        async def analysed(query, context, tenant_id):
+            await asyncio.wait_for(together.wait(), 20)
+            assert {hit["tenant"] for hit in context["search_results"]} == {query}
+            return {**ANALYSIS, "result": {"result": f"analysed {query}"}}
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+        plan = _plan("list")
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(_dispatched(dispatcher, f"question {n}") for n in range(count))
+            )
+
+        assert [
+            [step["reply"]["result"]["result"] for step in reply["plan"]["steps"]]
+            for reply in replies
+        ] == [[f"analysed question {n}"] for n in range(count)]
+
+    async def test_a_request_that_ends_takes_its_running_step_with_it(self, served):
+        started, ended = asyncio.Event(), asyncio.Event()
+
+        async def analysed(query, context, tenant_id):
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.set()
+
+        def lanes(request):
+            if not _is_writer(request):
+                return _plan("written")
+            raise ConnectionError("unused")
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed)
+
+        async def writer_fails(*args, **kwargs):
+            await asyncio.wait_for(started.wait(), 20)
+            raise ValueError("writer broke")
+
+        dispatcher._cited_answer = writer_fails
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with pytest.raises(ValueError, match="^writer broke$"):
+                await _dispatched(dispatcher)
+
+        assert ended.is_set()
+        assert [
+            task
+            for task in asyncio.all_tasks()
+            if task is not asyncio.current_task() and not task.done()
+        ] == []
+
+
+RLM_PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
+
+
+class TestLargeHitsAreReadThroughRlm:
+    """The hits of the harness are a few hundred characters: under the
+    shipped cutoff of 37,500, over one of 250."""
+
+    @pytest.fixture
+    def cutoff(self, monkeypatch):
+        def set_to(fraction: float) -> None:
+            monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", True)
+            monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", fraction)
+
+        return set_to
+
+    @staticmethod
+    def _reporting(dispatcher) -> list:
+        """The contexts the report agent is dispatched with."""
+        contexts: list = []
+        downstream = dispatcher._execute_downstream_agent
+
+        async def recorded(*, agent_name, context, **rest):
+            if agent_name == "detailed_report_agent":
+                contexts.append(context)
+            return await downstream(agent_name=agent_name, context=context, **rest)
+
+        dispatcher._execute_downstream_agent = recorded
+        return contexts
+
+    @pytest.mark.parametrize(
+        "fraction, named", [(0.005, {"rlm": RLM_PROMOTED}), (0.75, {})]
+    )
+    async def test_the_report_agent_reads_large_hits_through_its_rlm(
+        self, served, cutoff, fraction, named
+    ):
+        cutoff(fraction)
+        dispatcher = served(REPORT)
+        contexts = self._reporting(dispatcher)
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert contexts == [
+            {
+                "tenant_id": TENANT,
+                "detected_modalities": ["document"],
+                "search_results": reply["results"],
+                **named,
+            }
+        ]
+
+    async def test_a_request_that_names_its_own_rlm_keeps_it(self, served, cutoff):
+        cutoff(0.005)
+        dispatcher = served(REPORT)
+        contexts = self._reporting(dispatcher)
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher, rlm=None)
+
+        assert contexts == [
+            {
+                "tenant_id": TENANT,
+                "rlm": None,
+                "detected_modalities": ["document"],
+                "search_results": reply["results"],
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        "fraction, request_context, named",
+        [
+            (0.005, {}, {"rlm": RLM_PROMOTED}),
+            (0.75, {}, {}),
+            (0.005, {"rlm": {"enabled": False}}, {"rlm": {"enabled": False}}),
+        ],
+        ids=["large hits", "small hits", "the request's own setting"],
+    )
+    async def test_a_planned_step_reads_large_hits_through_its_rlm(
+        self, served, cutoff, fraction, request_context, named
+    ):
+        cutoff(fraction)
+        dispatcher = served(_asking_for(CODER))
+        dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
+        handed: list = []
+
+        async def coded(query, tenant_id, context):
+            handed.append(context)
+            return {"status": "success", "agent": CODER, "message": "done"}
+
+        dispatcher._execute_coding_task = coded
+        plan = _plan("list")
+        with recorded_completion_lm(plan) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher, **request_context)
+
+        [context] = handed
+        assert {key: context[key] for key in context if key == "rlm"} == named
+        assert sorted(set(context) - {"rlm"}) == [
+            "documents",
+            ORCHESTRATION_STEP_CONTEXT_KEY,
+            "search_results",
+            "task",
+            "tenant_id",
+            "text",
+        ]
+
+    @pytest.mark.parametrize(
+        "agent_name, input_cls, overrides",
+        [
+            ("detailed_report_agent", DetailedReportInput, {}),
+            ("deep_research_agent", DeepResearchInput, {}),
+            (CODER, CodingInput, {"task": QUESTION}),
+        ],
+    )
+    def test_the_setting_reaches_the_agents_own_input(
+        self, cutoff, agent_name, input_cls, overrides
+    ):
+        """Each agent a step or the report can promote reads the context's
+        ``rlm`` as its declared ``rlm`` input."""
+        cutoff(0.005)
+        context = promoted_context(
+            agent_name, QUESTION, {"tenant_id": TENANT, "search_results": NOTES}
+        )
+
+        typed = typed_input_from_context(
+            input_cls, query=QUESTION, tenant_id=TENANT, context=context, **overrides
+        )
+
+        assert typed.rlm == RLMOptions(
+            enabled=True, auto_detect=True, context_threshold=50_000
+        )
+
+
+SESSION = "sess-a"
+STOPPED = {"exit_reason": "user_stop", "applied": []}
+
+
+async def _tell(session: str, *tags: str, content: str = "", tenant: str = TENANT):
+    """Send ``session`` a message through the route; its status code."""
+    app = FastAPI()
+    app.include_router(agents_router.router, prefix="/agents")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://runtime.test"
+    ) as client:
+        posted = await client.post(
+            f"/agents/{GATEWAY}/message",
+            json={
+                "session_id": session,
+                "tenant_id": tenant,
+                "role": "user",
+                "content": content,
+                "tags": list(tags),
+            },
+        )
+    return posted.status_code
+
+
+def _told_while_searching(dispatcher, *messages) -> list:
+    """``dispatcher`` whose notes search sends its request's session each of
+    ``messages`` (session, tags, content) before it returns; the status code
+    of each."""
+    codes: list = []
+    searched = dispatcher._execute_document_search_task
+
+    async def search(query, tenant_id, top_k):
+        for session, tags, content in messages:
+            codes.append(await _tell(session, *tags, content=content))
+        return await searched(query, tenant_id, top_k)
+
+    dispatcher._execute_document_search_task = search
+    return codes
+
+
+def _missing_read(request: dict) -> str:
+    """What a planner call was told the answer lacked."""
+    return (
+        request["messages"][-1]["content"]
+        .split("[[ ## missing ## ]]\n")[1]
+        .split("\n\n")[0]
+    )
+
+
+@pytest.fixture
+async def no_session_store():
+    """No session store is resolved or connected to before or after."""
+
+    async def forget():
+        reset_inbound_queue_registry_for_testing()
+        reset_redis_inbound_queue_registry_for_testing()
+        await close_redis()
+
+    await forget()
+    yield
+    await forget()
+
+
+@pytest.fixture
+def sessions(no_session_store, monkeypatch):
+    """The process's own session queues, which the message route resolves
+    as the dispatcher does: from a configuration naming no Redis."""
+    monkeypatch.setattr(agents_router, "_config_manager", None)
+    return get_inbound_queue_registry()
+
+
+class TestARunningRequestIsSteered:
+    async def test_a_stop_before_the_plan_replies_with_the_first_search(
+        self, served, sessions, kept
+    ):
+        requests: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        codes = _told_while_searching(dispatcher, (SESSION, ["stop"], ""))
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher, session_id=SESSION)
+
+        assert codes == [202]
+        assert requests == []
+        assert reply["steering"] == {**STOPPED, "stopped_before": "search_plan"}
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert sorted(set(reply) & {"plan", "written", "deep_synthesis"}) == []
+        assert reply["answer"].endswith(
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            "Stopped as asked, before the search plan."
+        )
+        assert collected == []
+        assert kept.workflows() == [
+            _recorded(
+                ["search_agent", "document_agent"],
+                [_found("video"), _found("document")],
+            )
+        ]
+        assert await _tell(SESSION, "stop") == 404
+        assert await sessions.list_active_queues() == []
+
+    async def test_a_stop_before_the_answer_keeps_the_plan_and_its_hits(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        asked: list = []
+
+        def lanes(request):
+            asked.append("writer" if _is_writer(request) else "planner")
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return _plan("written", ("serve port", "code"))
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert asked == ["planner"]
+        assert reply["steering"] == {**STOPPED, "stopped_before": "written_answer"}
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert "written" not in reply
+
+    async def test_a_stop_before_the_second_round_keeps_the_first_answer(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        asked: list = []
+
+        def lanes(request):
+            asked.append("writer" if _is_writer(request) else "planner")
+            if not _is_writer(request):
+                return _plan("written")
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return _answer(PORT, missing=MISSING)
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert asked == ["planner", "writer"]
+        assert reply["steering"] == {**STOPPED, "stopped_before": "search_plan"}
+        assert (reply["written"]["status"], reply["written"]["missing"]) == (
+            "written",
+            MISSING,
+        )
+        assert reply["plan"]["searches"] == []
+
+    async def test_what_the_session_asks_for_reaches_the_plan_and_is_listed(
+        self, served, sessions
+    ):
+        requests: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        codes = _told_while_searching(
+            dispatcher,
+            (SESSION, ["constraint"], "only the 2023 notes"),
+            (SESSION, ["constraint"], ""),
+            (SESSION, ["note"], "not steering"),
+            (SESSION, ["interrupt"], "skip the videos"),
+        )
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm):
+                reply = await _dispatched(dispatcher, session_id=SESSION)
+
+        assert codes == [202, 202, 202, 202]
+        assert [_missing_read(request) for request in requests] == [
+            "only the 2023 notes; skip the videos"
+        ]
+        assert reply["steering"] == {
+            "applied": ["only the 2023 notes", "skip the videos"]
+        }
+        assert reply["plan"]["status"] == "planned"
+
+    async def test_what_the_session_asks_for_leads_what_the_answer_is_missing(
+        self, served, sessions
+    ):
+        loop = asyncio.get_running_loop()
+        requests: list = []
+        code = {"text": "The code binds port 8090.", "cites": [2]}
+        answers = iter([_answer(PORT, missing=MISSING), _answer(PORT, code)])
+        plans = iter([_plan("written"), _plan("written", ("serve port", "code"))])
+
+        def lanes(request):
+            if not _is_writer(request):
+                return next(plans)
+            if not requests:
+                told = asyncio.run_coroutine_threadsafe(
+                    _tell(SESSION, "constraint", content="prefer the code"), loop
+                )
+                assert told.result(timeout=20) == 202
+            requests.append(request)
+            return next(answers)
+
+        planned: list = []
+        with recorded_completion_lm(lanes, planned) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert [
+            _missing_read(request) for request in planned if not _is_writer(request)
+        ] == ["", f"prefer the code; {MISSING}"]
+        assert reply["steering"] == {"applied": ["prefer the code"]}
+        assert reply["written"]["status"] == "written"
+
+    async def test_a_message_for_one_session_never_reaches_another(
+        self, served, sessions
+    ):
+        """Two requests in two sessions, both at their first search when one
+        session is told what it wants and to stop the other's would-be
+        answer: each plan reads only its own session."""
+        both = asyncio.Barrier(2)
+        dispatcher = served(NOTES_AND_CLIPS)
+        searched = dispatcher._execute_document_search_task
+        codes: list = []
+
+        async def search(query, tenant_id, top_k):
+            await asyncio.wait_for(both.wait(), 20)
+            if query == "question a":
+                codes.append(
+                    await _tell("sess-a", "constraint", content="only for session a")
+                )
+                codes.append(
+                    await _tell(
+                        "sess-a",
+                        "constraint",
+                        content="from another tenant",
+                        tenant="other:tenant",
+                    )
+                )
+            return await searched(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = search
+        requests: list = []
+        with recorded_completion_lm(_plan("list"), requests) as lm:
+            with dspy.context(lm=lm):
+                reply_a, reply_b = await asyncio.gather(
+                    _dispatched(dispatcher, "question a", session_id="sess-a"),
+                    _dispatched(dispatcher, "question b", session_id="sess-b"),
+                )
+
+        assert codes == [202, 404]
+        assert sorted(
+            (
+                request["messages"][-1]["content"]
+                .split("[[ ## request ## ]]\n")[1]
+                .split("\n")[0],
+                _missing_read(request),
+            )
+            for request in requests
+        ) == [("question a", "only for session a"), ("question b", "")]
+        assert reply_a["steering"] == {"applied": ["only for session a"]}
+        assert "steering" not in reply_b
+
+    async def test_a_session_another_tenant_holds_is_left_to_that_tenant(
+        self, served, sessions
+    ):
+        theirs = await sessions.get_or_create_queue(SESSION, "other:tenant")
+        assert await _tell(SESSION, "stop", tenant="other:tenant") == 202
+        requests: list = []
+        with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(served(NOTES_AND_CLIPS), session_id=SESSION)
+
+        assert collected == [
+            Degradation(
+                "steering_unavailable",
+                f"open session {SESSION}: ValueError: session_id '{SESSION}' "
+                "already registered under tenant 'other:tenant', cannot rebind "
+                f"to tenant '{TENANT}'",
+            )
+        ]
+        assert len(requests) == 1
+        assert reply["plan"]["status"] == "planned"
+        assert "steering" not in reply
+        assert [(told.tags, told.content) for told in await theirs.drain()] == [
+            (("stop",), "")
+        ]
+        assert await theirs.is_closed is False
+
+    @pytest.mark.parametrize("store", ["refuses", "hangs"])
+    async def test_a_session_store_that_is_down_leaves_the_request_unsteered(
+        self, served, monkeypatch, no_session_store, store
+    ):
+        """The session store is a Redis nothing listens for, or one that
+        accepts the connection and never answers."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        if store == "hangs":
+            listener.listen(8)
+        else:
+            listener.close()
+        monkeypatch.setattr(request_steering, "STEERING_CALL_BUDGET_S", 0.5)
+        dispatcher = served(NOTES_AND_CLIPS)
+        dispatcher._config_manager.set_system_config(
+            SystemConfig(redis_url=f"redis://127.0.0.1:{port}/0")
+        )
+        requests: list = []
+        started = time.monotonic()
+        try:
+            with recorded_completion_lm(ONE_MORE_SEARCH, requests) as lm:
+                with dspy.context(lm=lm), collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher, session_id=SESSION)
+        finally:
+            listener.close()
+        elapsed = time.monotonic() - started
+
+        assert collected == [
+            Degradation(
+                "steering_unavailable",
+                {
+                    "refuses": (
+                        f"open session {SESSION}: ConnectionError: Error 111 "
+                        f"connecting to 127.0.0.1:{port}. Connect call failed "
+                        f"('127.0.0.1', {port})."
+                    ),
+                    "hangs": f"open session {SESSION}: TimeoutError: ",
+                }[store],
+            )
+        ]
+        assert len(requests) == 1
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert "steering" not in reply
+        assert elapsed < 10
+
+    async def test_a_request_that_fails_ends_its_session(self, served, sessions):
+        dispatcher = _failing(served(NOTES_AND_CLIPS), "video", "document")
+        with pytest.raises(ConnectionError, match="^document index gone$"):
+            await _dispatched(dispatcher, session_id=SESSION)
+
+        assert await _tell(SESSION, "stop") == 404
+        assert await sessions.list_active_queues() == []
+
+    async def test_a_request_with_no_session_registers_none(self, served, sessions):
+        seen: list = []
+        dispatcher = served(NOTES_AND_CLIPS)
+        searched = dispatcher._execute_document_search_task
+
+        async def search(query, tenant_id, top_k):
+            seen.append(await sessions.list_active_queues())
+            return await searched(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = search
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert seen == [[]]
+        assert "steering" not in reply
+
+    async def test_a_stop_during_deep_synthesis_ends_it_before_its_next_step(
+        self, served, sessions, rlm
+    ):
+        loop = asyncio.get_running_loop()
+
+        def asks_again(query, context):
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return "ASK(document_agent: heap size)"
+
+        rlm.answer = asks_again
+        with collecting_degradations() as collected:
+            reply = await _deep(served(), session_id=SESSION)
+
+        assert len(rlm.calls) == 1
+        assert reply["deep_synthesis"] == {
+            "status": "stopped",
+            "answer": "",
+            "iterations_used": 1,
+            "subagent_calls_made": 1,
+            "llm_calls_used": 1,
+            "was_capped": False,
+            "was_submitted": False,
+            "was_rate_limited": False,
+        }
+        assert reply["steering"] == {**STOPPED, "stopped_before": "deep_synthesis"}
+        assert collected == []
+        assert reply["answer"].endswith("Stopped as asked, before the deep synthesis.")

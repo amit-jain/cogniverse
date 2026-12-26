@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import List, Literal, Optional, Tuple
+from typing import Any, Iterable, List, Literal, Optional, Tuple
 
 import dspy
 from pydantic import BaseModel, Field
@@ -43,6 +43,13 @@ PAST_OUTCOMES_CHARS = 1500
 
 # What the planner reads as ``found`` when the first search returned no item.
 NOTHING_FOUND = "The first search found nothing."
+
+# How a learned plan's statement opens in the planner's memory.
+LEARNED_PLAN_PREFIX = "LEARNED PLAN - "
+
+# Requests one learned plan names, and the characters of each it keeps.
+LEARNED_PLAN_REQUESTS = 3
+LEARNED_PLAN_REQUEST_CHARS = 200
 
 Wants = Literal["list", "written"]
 
@@ -218,6 +225,96 @@ def kept_searches(
         seen.add(key)
         kept.append(search)
     return kept[:MAX_PLANNED_SEARCHES], refused
+
+
+def learned_plan_statement(template: Any) -> str:
+    """What the workflow optimizer learned from the planned requests that ran
+    one set of steps (a ``WorkflowTemplate``), as the planner's memory holds
+    it: the latest ``LEARNED_PLAN_REQUESTS`` of them that completed, the
+    collections they searched, every other step they ran but the plan
+    itself, the share that completed and their mean seconds."""
+    from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
+
+    agents = [task["agent"] for task in template.task_sequence]
+    searched = ", ".join(
+        SOURCE_OF_AGENT[agent] for agent in agents if agent in SOURCE_OF_AGENT
+    )
+    ran = ", ".join(
+        agent
+        for agent in agents
+        if agent not in SOURCE_OF_AGENT and agent != SEARCH_PLAN_AGENT
+    )
+    steps = " and ".join(
+        part
+        for part in (searched and f"searched {searched}", ran and f"ran {ran}")
+        if part
+    )
+    requests = "; ".join(
+        f"'{' '.join(query.split())[:LEARNED_PLAN_REQUEST_CHARS]}'"
+        for query in template.query_patterns[-LEARNED_PLAN_REQUESTS:]
+    )
+    outcome = ", ".join(
+        part
+        for part in (
+            template.success_rate is not None
+            and f"{template.success_rate:.0%} completed",
+            template.expected_execution_time is not None
+            and f"{template.expected_execution_time:.1f} s on average",
+        )
+        if part
+    )
+    return f"{LEARNED_PLAN_PREFIX}Requests like {requests} {steps}: {outcome}."
+
+
+def remember_learned_plans(
+    memory: Any, tenant_id: str, templates: Iterable[Any]
+) -> int:
+    """Have the planner's memory for ``tenant_id`` hold one statement
+    (``learned_plan_statement``) for each of ``templates`` that a planned
+    search produced, and none learned before: a statement it already holds
+    stays, a new one is written, and the earlier ones are deleted once every
+    new one is stored. Returns how many statements the templates make.
+
+    ``memory`` is the tenant's ``Mem0MemoryManager``. Raises when it cannot
+    be read or written, with every statement it held before still there."""
+    statements = list(
+        dict.fromkeys(
+            learned_plan_statement(template)
+            for template in templates
+            if any(
+                task["agent"] == SEARCH_PLAN_AGENT for task in template.task_sequence
+            )
+        )
+    )
+    earlier = [
+        row
+        for row in memory.get_all_memories(
+            tenant_id=tenant_id, agent_name=SEARCH_PLAN_AGENT, limit=None
+        )
+        if str(row.get("memory", "")).startswith(LEARNED_PLAN_PREFIX)
+    ]
+    held: dict[str, str] = {}
+    for row in earlier:
+        held.setdefault(row["memory"], row["id"])
+    for statement in statements:
+        if statement in held:
+            continue
+        stored = memory.add_memory(
+            content=statement,
+            tenant_id=tenant_id,
+            agent_name=SEARCH_PLAN_AGENT,
+            infer=False,
+        )
+        if stored is None:
+            raise RuntimeError(
+                f"The memory of tenant {tenant_id} did not store a learned plan: "
+                f"{statement}"
+            )
+    kept = {held[statement] for statement in statements if statement in held}
+    for row in earlier:
+        if row["id"] not in kept:
+            memory.delete_memory(row["id"], tenant_id, SEARCH_PLAN_AGENT)
+    return len(statements)
 
 
 class SearchPlanAgent(

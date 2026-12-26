@@ -5,19 +5,20 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import dspy
 import pytest
 
 import tests.runtime.unit.test_reply_while_it_is_made as planned_search
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
-from cogniverse_foundation.telemetry.span_contract import PLANNED_SEARCH_PATTERN
+from cogniverse_foundation.telemetry.span_contract import (
+    PLANNED_SEARCH_PATTERN,
+    record_workflow,
+)
 from tests.utils.recorded_endpoints import recorded_completion_lm
 
 pytestmark = pytest.mark.integration
@@ -57,14 +58,9 @@ async def _wait_for_workflows(provider, project: str, expected: set[str]) -> Non
 async def test_real_phoenix_batches_return_every_workflow_once(real_telemetry):
     tenant_id = canonical_tenant_id(f"orchpage{uuid4().hex[:8]}")
     workflow_ids = [f"wf-page-{index}" for index in range(5)]
-    emitter = SimpleNamespace(
-        telemetry_manager=real_telemetry,
-        _current_tenant_id=tenant_id,
-        _validated_agent_observations=OrchestratorAgent._validated_agent_observations,
-    )
     for workflow_id in workflow_ids:
-        await OrchestratorAgent._emit_orchestration_span(
-            emitter,
+        record_workflow(
+            real_telemetry,
             tenant_id=tenant_id,
             workflow_id=workflow_id,
             query=f"query for {workflow_id}",
@@ -104,15 +100,10 @@ async def test_real_cli_drains_and_persists_profiles_and_template(
     tenant_id = canonical_tenant_id(f"orchlearn{uuid4().hex[:8]}")
     query = "find exact aurora video"
     workflow_ids = [f"wf-learn-{index:02d}" for index in range(55)]
-    emitter = SimpleNamespace(
-        telemetry_manager=real_telemetry,
-        _current_tenant_id=tenant_id,
-        _validated_agent_observations=OrchestratorAgent._validated_agent_observations,
-    )
     for index, workflow_id in enumerate(workflow_ids):
         failed = index == 54
-        await OrchestratorAgent._emit_orchestration_span(
-            emitter,
+        record_workflow(
+            real_telemetry,
             tenant_id=tenant_id,
             workflow_id=workflow_id,
             query=query,
@@ -185,8 +176,7 @@ async def test_real_cli_drains_and_persists_profiles_and_template(
         ["sequential_query"],
     )
 
-    template = fresh_intelligence._find_matching_template(query)
-    assert template is not None
+    [template] = fresh_intelligence.workflow_templates.values()
     assert template.query_patterns == [query]
     assert template.task_sequence == [
         {"agent": "search_agent", "task": "process", "dependencies": []}
@@ -277,7 +267,7 @@ async def test_real_cli_learns_from_planned_gateway_requests(
         agent: (3, 3, 0.0, [f"{PLANNED_SEARCH_PATTERN}_query"])
         for agent in PLANNED_AGENTS
     }
-    template = learned._find_matching_template(planned_search.QUESTION)
+    [template] = learned.workflow_templates.values()
     assert (
         template.name,
         template.query_patterns,

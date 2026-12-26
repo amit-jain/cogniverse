@@ -174,7 +174,7 @@ async def test_shutdown_lands_pending_memory_writes_after_the_a2a_drain(
 
     async with runtime_main.lifespan(FastAPI()):
         queued = background_memory_writes.get_background_memory_writer().submit(
-            held_write, tenant_id="acme:acme", agent_name="orchestrator_agent"
+            held_write, tenant_id="acme:acme", agent_name="search_plan_agent"
         )
 
     assert queued is True

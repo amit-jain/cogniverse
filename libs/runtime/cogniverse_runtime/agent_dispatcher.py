@@ -4,8 +4,8 @@ Extracted from routers/agents.py so both the REST endpoint and the A2A
 executor can share the same dispatch logic without duplication.
 
 Multi-turn support: The context dict may carry 'context_id' and
-'conversation_history' (list of {role, content} dicts). Routing,
-orchestration, and search consume history directly; the image, audio,
+'conversation_history' (list of {role, content} dicts). Routing and
+search consume history directly; the image, audio,
 document, and deep-research branches resolve an anaphoric query against it
 via _resolve_history_query before running.
 """
@@ -35,6 +35,7 @@ from typing import (
     get_args,
 )
 
+from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
     CITED_ANSWER_AGENT,
     CITED_ANSWER_BUDGET_S,
@@ -74,6 +75,7 @@ from cogniverse_runtime.reply_progress import (
     ReplyProgress,
     answer_setting,
 )
+from cogniverse_runtime.request_steering import RequestSteering, RequestStopped
 from cogniverse_runtime.session_state import (
     ConversationLedger,
     ConversationPersistFailed,
@@ -104,6 +106,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
     degradations_reply,
     record_degradation,
     record_gateway_request,
+    take_reply_degradations,
 )
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
@@ -206,13 +209,6 @@ GENERIC_AGENT_TTL_S = 300.0
 # registered-cache hook.
 GENERIC_AGENT_CACHE_CAPACITY = 64
 
-# Orchestrator caching mirrors the gateway: build the per-tenant
-# OrchestratorAgent (+ its WorkflowIntelligence corpus and policy http client)
-# once and TTL-reload its artifact, instead of rebuilding the agent and
-# re-reading the workflow corpus (4+ Phoenix reads) on every complex query.
-ORCHESTRATOR_ARTIFACT_TTL_S = 300.0
-ORCHESTRATOR_AGENT_CACHE_CAPACITY = 64
-
 # Bounds on cached tenants for the thread-built search-agent and rail-chain
 # caches. A tenant's search agents are a dict of {profile -> SearchAgent};
 # tenant delete evicts both caches' entries via the registered-cache hook.
@@ -237,7 +233,7 @@ CONVERSATION_HISTORY_UNAVAILABLE = "unavailable"
 WORKFLOW_ID_CONTEXT_KEY = "workflow_id"
 
 # Agents whose runs report progress as workflow tasks.
-WORKFLOW_CAPABILITIES = frozenset({"orchestration", "planning", "deep_research"})
+WORKFLOW_CAPABILITIES = frozenset({"deep_research"})
 
 
 @dataclasses.dataclass
@@ -462,14 +458,6 @@ def _new_generic_agent_cache() -> "TenantLRUCache[Dict[str, _GenericAgentEntry]]
     return register_tenant_cache(TenantLRUCache(capacity=GENERIC_AGENT_CACHE_CAPACITY))
 
 
-@dataclasses.dataclass
-class _OrchestratorAgentEntry:
-    """A cached per-tenant OrchestratorAgent with its artifact-load stamp."""
-
-    agent: Any
-    loaded_at: float
-
-
 def _new_search_agent_cache() -> "TenantLRUCache[Dict[str, Any]]":
     return register_tenant_cache(TenantLRUCache(capacity=SEARCH_AGENT_CACHE_CAPACITY))
 
@@ -484,14 +472,6 @@ class _RailChainsEntry:
 
 def _new_rail_chains_cache() -> "TenantLRUCache[_RailChainsEntry]":
     return register_tenant_cache(TenantLRUCache(capacity=RAIL_CHAINS_CACHE_CAPACITY))
-
-
-def _new_orchestrator_agent_cache(
-    on_evict: "Callable[[str, _OrchestratorAgentEntry], None] | None" = None,
-) -> "TenantLRUCache[_OrchestratorAgentEntry]":
-    return register_tenant_cache(
-        TenantLRUCache(capacity=ORCHESTRATOR_AGENT_CACHE_CAPACITY, on_evict=on_evict)
-    )
 
 
 async def _shared_agent_build(inflight, key, build):
@@ -733,6 +713,7 @@ _FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
 SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
 WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
 DETAILED_REPORT_UNAVAILABLE = "detailed_report_unavailable"
+PLANNED_STEP_UNAVAILABLE = "planned_step_unavailable"
 # Deep synthesis asked for could not run, or ended without a submitted answer.
 DEEP_SYNTHESIS_UNAVAILABLE = "deep_synthesis_unavailable"
 DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
@@ -760,18 +741,97 @@ def wants_deep_synthesis(context: Mapping[str, Any]) -> bool:
     return depth == DEEP_SYNTHESIS_DEPTH
 
 
+# What the dispatch of a planned step carries: the request as the agent's
+# query and as its task, the tenant, the session, and the found items as hits,
+# as documents and as text.
+PLANNED_STEP_INPUT_KEYS = frozenset(
+    {
+        "query",
+        "task",
+        "tenant_id",
+        "session_id",
+        "search_results",
+        "documents",
+        "text",
+    }
+)
+
+
+def step_can_fill(agent_name: str) -> bool:
+    """Whether a planned step can give ``agent_name`` every input it
+    requires: the agent has a class to run, and each required field of the
+    input model beside that class, when it has one, is among
+    ``PLANNED_STEP_INPUT_KEYS``."""
+    import importlib
+
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    class_path = ConfigLoader.AGENT_CLASSES.get(agent_name)
+    if not class_path:
+        return False
+    module_path, class_name = class_path.split(":")
+    _, _, input_cls = _resolve_generic_agent_classes(
+        class_path, importlib.import_module(module_path), class_name
+    )
+    return input_cls is None or all(
+        name in PLANNED_STEP_INPUT_KEYS
+        for name, field in input_cls.model_fields.items()
+        if field.is_required()
+    )
+
+
+# Set in the context of every dispatch made as a step of a request that is
+# already running, so the receiver knows the dispatch is part of that request
+# and not an interaction of its own.
+ORCHESTRATION_STEP_CONTEXT_KEY = "orchestration_step"
+
+
+def step_context(tenant_id: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+    """The context of a dispatch made as a step of a running request. A step
+    of a request that does not learn does not either."""
+    from cogniverse_agents.memory_aware_mixin import (
+        LEARN_CONTEXT_KEY,
+        request_learns,
+    )
+
+    context: Dict[str, Any] = {
+        "tenant_id": tenant_id,
+        ORCHESTRATION_STEP_CONTEXT_KEY: True,
+    }
+    if not request_learns():
+        context[LEARN_CONTEXT_KEY] = False
+    if session_id:
+        context["session_id"] = session_id
+    return context
+
+
+def evidence_lines(hits: List[Dict[str, Any]]) -> List[str]:
+    """``hits`` as text an agent reads, in order: ``[<source>] <title>:
+    <text>`` for each."""
+    return [f"[{item.source}] {item.title}: {item.text}" for item in found_items(hits)]
+
+
 @dataclasses.dataclass
 class PlannedRun:
     """What one planned request ran, for its workflow record
     (``AgentDispatcher.record_planned_run``): each step's agent, seconds and
     whether it completed, in the order the steps ended, and each search with
-    what it found."""
+    what it found. ``stepping`` holds the agents still taking a step for it."""
 
     planned: bool
     started: float = dataclasses.field(default_factory=time.monotonic)
     started_ns: int = dataclasses.field(default_factory=time.time_ns)
     steps: List[Tuple[str, float, bool]] = dataclasses.field(default_factory=list)
     searches: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+    stepping: Dict[str, "asyncio.Task[Dict[str, Any]]"] = dataclasses.field(
+        default_factory=dict
+    )
+
+    async def stop_stepping(self) -> None:
+        """Cancel every agent step that has not ended and wait for it."""
+        for task in self.stepping.values():
+            task.cancel()
+        await asyncio.gather(*self.stepping.values(), return_exceptions=True)
 
     def step(self, agent: str, since: float, completed: bool) -> None:
         """One step of ``agent`` that began at ``since`` (``time.monotonic()``)."""
@@ -1229,16 +1289,6 @@ class AgentDispatcher:
         self._rail_chains_cache_lock = threading.Lock()
         # Which schemas each tenant has deployed, held for the request path.
         self._deployed_schema_names = DeployedSchemaNames(config_manager)
-        # Per-tenant OrchestratorAgent cache — the orchestration path (dispatch
-        # and streaming) resolves through it so the workflow corpus is read once
-        # per TTL, not per complex query.
-        self._orchestrator_agents: TenantLRUCache[_OrchestratorAgentEntry] = (
-            _new_orchestrator_agent_cache(
-                on_evict=self._close_evicted_orchestrator_client
-            )
-        )
-        self._orchestrator_artifact_ttl_s: float = ORCHESTRATOR_ARTIFACT_TTL_S
-        self._orchestrator_build_inflight: Dict[str, "asyncio.Task[Any]"] = {}
         from cogniverse_agents.deep_synthesis_workflow import DeepSynthesisRateLimiter
 
         # Each tenant's deep synthesis runs of the last hour, whichever
@@ -1316,7 +1366,9 @@ class AgentDispatcher:
         adapter (its base model for either when none is active) and, with
         the calibrated
         ``gateway_router`` adapter (the tenant's, else ``__system__``'s),
-        chooses the source. The router is off when the tenant turned it off
+        chooses the source. Its base model names which of the tenant's step
+        agents (``_plan_step_agents``), if any, a query asks for. The router
+        is off when the tenant turned it off
         or the deployment runs no gliclass service. It does not choose the
         source of a tenant with one source or when neither tenant has a
         calibrated adapter; GLiNER then decides among the tenant's sources.
@@ -1354,6 +1406,7 @@ class AgentDispatcher:
             None,
             _adapter_ref(steps) if steps else None,
             _adapter_ref(wants) if wants else None,
+            self._plan_step_agents(tenant_id),
         )
         if len(labels) == 1:
             return unrouted
@@ -1378,6 +1431,7 @@ class AgentDispatcher:
             thresholds["top2_floor"],
             unrouted.steps_adapter,
             unrouted.wants_adapter,
+            unrouted.step_agents,
         )
 
     def _refresh_router(self, agent: Any) -> None:
@@ -1408,7 +1462,6 @@ class AgentDispatcher:
         deps.gliner_threshold = routing_cfg.gliner_threshold
         deps.gliner_device = routing_cfg.gliner_device
         deps.fast_path_confidence_threshold = routing_cfg.fast_path_confidence_threshold
-        deps.enable_fast_path = routing_cfg.enable_fast_path
         agent = GatewayAgent(deps=deps)
         agent.telemetry_manager = get_telemetry_manager()
         agent._artifact_tenant_id = tenant_id
@@ -1461,101 +1514,6 @@ class AgentDispatcher:
 
         return await _shared_agent_build(inflight, tenant_id, build)
 
-    def _close_evicted_orchestrator_client(
-        self, tenant_id: str, entry: "_OrchestratorAgentEntry"
-    ) -> None:
-        """Close the evicted orchestrator's pooled http client.
-
-        Wired as the orchestrator cache's ``on_evict``. The cached
-        OrchestratorAgent owns a per-tenant policy-enforcing
-        ``httpx.AsyncClient``; an LRU capacity evict or a same-key
-        set-displace drops the entry, and without closing the client its
-        connection pool and file descriptors leak for the pod's lifetime.
-        ``on_evict`` runs synchronously while ``aclose()`` is async, so
-        schedule the close on the running loop and keep a strong reference to
-        the task so CPython does not GC the coroutine before it runs; fall
-        back to ``asyncio.run`` when no loop is running.
-        """
-        agent = getattr(entry, "agent", None)
-        client = getattr(agent, "_http_client_override", None)
-        aclose = getattr(client, "aclose", None)
-        if not callable(aclose):
-            return
-        coro = aclose()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is None:
-            asyncio.run(coro)
-            return
-        task = loop.create_task(coro)
-        tasks = getattr(self, "_background_tasks", None)
-        if tasks is not None:
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-
-    async def _build_orchestrator_agent(self, tenant_id: str):
-        """Construct the per-tenant OrchestratorAgent with its WorkflowIntelligence
-        corpus, policy-enforcing client, memory wiring, and first artifact read.
-        Cached once per tenant by :meth:`_get_or_build_orchestrator`; the workflow
-        corpus and templates then refresh on the TTL reload, not per request."""
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorAgent,
-            OrchestratorDeps,
-        )
-        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-
-        tm = get_telemetry_manager()
-        # WorkflowIntelligence lets the OrchestratorAgent load workflow templates
-        # from the artifact store; built per tenant and refreshed on TTL reload.
-        workflow_intelligence = None
-        if tm is not None:
-            try:
-                from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
-
-                workflow_intelligence = WorkflowIntelligence(tenant_id)
-            except Exception as exc:
-                logger.debug("WorkflowIntelligence init failed (non-fatal): %s", exc)
-
-        # Policy-enforcing client restricts outbound A2A calls to the endpoints in
-        # configs/agent_policies/orchestrator_agent.yaml. It lives with the cached
-        # agent (one pooled client per tenant) rather than being rebuilt and
-        # closed per request.
-        orch_http_client = None
-        if self._sandbox_manager is not None:
-            try:
-                from cogniverse_runtime.sandbox_http import deployed_endpoint_bindings
-
-                system_config = await asyncio.to_thread(
-                    self._config_manager.get_system_config
-                )
-                orch_http_client = self._sandbox_manager.make_http_client(
-                    "orchestrator_agent",
-                    endpoint_bindings=deployed_endpoint_bindings(system_config),
-                )
-            except Exception as exc:
-                logger.debug(
-                    "Could not build policy-enforcing client for orchestrator: %s",
-                    exc,
-                )
-
-        agent = OrchestratorAgent(
-            deps=OrchestratorDeps(),
-            registry=self._registry,
-            config_manager=self._config_manager,
-            workflow_intelligence=workflow_intelligence,
-            http_client=orch_http_client,
-            source_counter=self._count_sources,
-        )
-        await asyncio.to_thread(
-            self._init_agent_memory, agent, "orchestrator_agent", tenant_id
-        )
-        agent.telemetry_manager = tm
-        agent._artifact_tenant_id = tenant_id
-        await asyncio.to_thread(agent._load_artifact)
-        return agent
-
     def _count_sources(self, profile: str, tenant_id: str) -> int:
         """Distinct sources ``tenant_id`` holds in ``profile``, through the
         shared search backend. Blocking."""
@@ -1569,45 +1527,6 @@ class AgentDispatcher:
             schema_loader=self._schema_loader,
         )
         return backend.count_sources(profile, tenant_id)
-
-    async def _get_or_build_orchestrator(self, tenant_id: str):
-        """Return the OrchestratorAgent for ``tenant_id``, building it once per
-        tenant. Both the dispatch and the streaming path resolve through here, so
-        streaming also loads the workflow templates (it previously planned with
-        none) and a warm pod amortizes the workflow-corpus reads across the TTL
-        instead of paying 4+ Phoenix reads per complex query. Cache hits re-run
-        ``_load_artifact`` past the reload interval; concurrent first-touches for
-        a cold tenant funnel through a single in-flight build.
-        """
-        cache = getattr(self, "_orchestrator_agents", None)
-        if cache is None:
-            cache = _new_orchestrator_agent_cache(
-                on_evict=self._close_evicted_orchestrator_client
-            )
-            self._orchestrator_agents = cache
-        entry = cache.get(tenant_id)
-        if entry is not None:
-            ttl = getattr(
-                self, "_orchestrator_artifact_ttl_s", ORCHESTRATOR_ARTIFACT_TTL_S
-            )
-            if time.monotonic() - entry.loaded_at >= ttl:
-                await self._reload_entry_artifact(entry, ttl)
-            return entry.agent
-
-        inflight = getattr(self, "_orchestrator_build_inflight", None)
-        if inflight is None:
-            inflight = {}
-            self._orchestrator_build_inflight = inflight
-
-        async def build():
-            agent = await self._build_orchestrator_agent(tenant_id)
-            cache.set(
-                tenant_id,
-                _OrchestratorAgentEntry(agent=agent, loaded_at=time.monotonic()),
-            )
-            return agent
-
-        return await _shared_agent_build(inflight, tenant_id, build)
 
     def _bind_graph_manager(self, agent: Any, tenant_id: str) -> None:
         """Bind the tenant's Vespa knowledge-graph manager to a graph-aware
@@ -2194,7 +2113,7 @@ class AgentDispatcher:
         answer (``reply_progress.AnswerSetting``): ``auto``, the default, as
         the router decides, ``always`` or ``never``.
 
-        A dispatch that is a step of an orchestrator's run names the
+        A dispatch that is a step of another request names the
         fallbacks it ran on under ``degradations`` in its reply, for the
         request the run belongs to.
 
@@ -2226,9 +2145,6 @@ class AgentDispatcher:
 
         from dspy.utils.exceptions import AdapterParseError
 
-        from cogniverse_agents.orchestrator_agent import (
-            ORCHESTRATION_STEP_CONTEXT_KEY,
-        )
         from cogniverse_foundation.config.lm_output_budget import (
             bound_output_token_budget,
             output_token_budget_from,
@@ -2399,8 +2315,6 @@ class AgentDispatcher:
 
         if capabilities & {"gateway", "routing", "intelligent_routing"}:
             result = await self._execute_gateway_task(query, context, tenant_id, top_k)
-        elif "orchestration" in capabilities:
-            result = await self._execute_orchestration_task(query, context, tenant_id)
         elif capabilities & {"search", "video_search", "retrieval"}:
             from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
 
@@ -2470,9 +2384,6 @@ class AgentDispatcher:
             )
 
         from cogniverse_agents.memory_aware_mixin import request_learns
-        from cogniverse_agents.orchestrator_agent import (
-            ORCHESTRATION_STEP_CONTEXT_KEY,
-        )
 
         # A run is one interaction: its steps are filed with it, by the
         # dispatch that started it, never one by one while it is running.
@@ -3290,18 +3201,14 @@ class AgentDispatcher:
         Handles any registered agent by importing its class from
         ConfigLoader.AGENT_CLASSES, instantiating with default deps,
         and calling process(). This is the path taken by preprocessing
-        agents (entity_extraction, query_enhancement, profile_selection)
-        when the OrchestratorAgent calls them via A2A HTTP.
+        agents (entity_extraction, query_enhancement, profile_selection).
         """
         import importlib
 
         from cogniverse_runtime.config_loader import ConfigLoader
 
-        # AGENT_CLASSES is keyed on the fully-qualified type name (e.g.
-        # "query_enhancement_agent"), but the orchestrator plans steps
-        # with the bare capability name ("query_enhancement"). Accept
-        # both: try the given name first, then the "_agent" suffixed
-        # form.
+        # AGENT_CLASSES is keyed on the agent's name; a bare capability
+        # name ("query_enhancement") resolves to its "_agent" entry.
         class_path = ConfigLoader.AGENT_CLASSES.get(agent_name) or (
             ConfigLoader.AGENT_CLASSES.get(f"{agent_name}_agent")
         )
@@ -3347,7 +3254,7 @@ class AgentDispatcher:
         # Bind the tenant-routed LM for the whole call so a direct dispatch of
         # entity_extraction / query_enhancement / any generic agent honors the
         # tenant's SEMANTIC_ROUTER tier instead of the process-global default —
-        # the same routing the orchestrated path and the answer agents apply.
+        # the same routing the answer agents apply.
         from cogniverse_foundation.config.semantic_router import (
             routed_lm_context_for_async,
         )
@@ -3526,28 +3433,6 @@ class AgentDispatcher:
                 task=query,
             )
             return agent, typed_input
-
-        if capabilities & {"orchestration", "planning"}:
-            from cogniverse_agents.orchestrator_agent import OrchestratorInput
-
-            # Resolve through the per-tenant cache so streaming also loads the
-            # workflow templates (it previously planned with none) and shares the
-            # dispatch path's cached instance instead of building a bare one.
-            agent = await self._get_or_build_orchestrator(tenant_id)
-            ctx = context or {}
-            nested_gateway = ctx.get("gateway_context") or {}
-            return agent, OrchestratorInput(
-                query=query,
-                tenant_id=tenant_id,
-                session_id=ctx.get("session_id"),
-                conversation_history=ctx.get("conversation_history"),
-                modality=nested_gateway.get("modality"),
-                detected_modalities=ctx.get("detected_modalities"),
-                generation_type=nested_gateway.get("generation_type"),
-                synthesis_depth=(
-                    nested_gateway.get("synthesis_depth") or ctx.get("synthesis_depth")
-                ),
-            )
 
         if capabilities & {"image_search", "visual_analysis"}:
             from cogniverse_agents.image_search_agent import ImageSearchInput
@@ -4451,9 +4336,8 @@ class AgentDispatcher:
         A query that names several media, asks for a detailed report, needs
         several steps, or asks for a summary the gateway is unsure of, is
         searched as typed and its further searches planned from what that
-        found. Every query of a tenant whose fast path is off is forwarded to
-        OrchestratorAgent. Content rails run here (the front door): input rails on
-        the incoming query, output rails on the final response.
+        found. Content rails run here (the front door): input rails on the
+        incoming query, output rails on the final response.
 
         ``context["answer"]`` ``never`` replies with the hits of the sources
         the query is about, whatever the router decided, and calls neither the
@@ -4511,7 +4395,7 @@ class AgentDispatcher:
                 result, query, context, tenant_id, top_k
             )
             routed_to = RETRIEVAL_AGENT_OF_SOURCE[source]
-        elif wants_deep_synthesis(context) and result.routed_to != "orchestrator_agent":
+        elif wants_deep_synthesis(context):
             final = await self._execute_planned_search(
                 result, query, context, tenant_id, top_k, progress, deep=True
             )
@@ -4529,26 +4413,6 @@ class AgentDispatcher:
                     result.generation_type == "summary"
                     and result.steps_decision != "several"
                 ),
-            )
-        elif result.complexity == "complex":
-            orchestration_context = dict(context)
-            detected_modalities = getattr(result, "__dict__", {}).get(
-                "detected_modalities"
-            )
-            if isinstance(detected_modalities, (list, tuple)) and detected_modalities:
-                orchestration_context["detected_modalities"] = list(detected_modalities)
-            final = dict(
-                await self._execute_orchestration_task(
-                    query,
-                    orchestration_context,
-                    tenant_id,
-                    gateway_context={
-                        "modality": result.modality,
-                        "generation_type": result.generation_type,
-                        "confidence": result.confidence,
-                        "router_decision": result.router_decision,
-                    },
-                )
             )
         elif (
             answer == "always" or result.wants_decision == "answer"
@@ -4587,6 +4451,8 @@ class AgentDispatcher:
             "steps_decision": result.steps_decision,
             "wants_decision": result.wants_decision,
             "form_decision": result.form_decision,
+            "step_decision": result.step_decision,
+            "step_agent": result.step_agent,
         }
 
         # Output rails on the final user-facing response (front-door exit).
@@ -4786,8 +4652,17 @@ class AgentDispatcher:
         """The reply for a query that gets more than its routed search
         (``_planned_search_reply``), recorded as one workflow when a plan was
         asked for (``record_planned_run``): with the error that failed it,
-        unless the request was cancelled."""
+        unless the request was cancelled.
+
+        A request in a session accepts messages for that session while it
+        runs (``RequestSteering``); what they did is under the reply's
+        ``steering``."""
         ran = PlannedRun(planned=not answer_first)
+        steering = await RequestSteering.open(
+            context.get("session_id"),
+            tenant_id,
+            lambda: self._config_manager.get_system_config().redis_url,
+        )
         try:
             reply = await self._planned_search_reply(
                 result,
@@ -4800,14 +4675,18 @@ class AgentDispatcher:
                 always_written,
                 deep,
                 ran,
+                steering,
             )
         except TaskCancelled:
             raise
         except Exception as exc:
             self.record_planned_run(ran, query, tenant_id, error=exc)
             raise
+        finally:
+            await ran.stop_stepping()
+            await steering.close()
         self.record_planned_run(ran, query, tenant_id)
-        return reply
+        return {**reply, **steering.reply()}
 
     @staticmethod
     def record_planned_run(
@@ -4882,6 +4761,7 @@ class AgentDispatcher:
         always_written: bool,
         deep: bool,
         ran: PlannedRun,
+        steering: RequestSteering,
     ) -> Dict[str, Any]:
         """The reply for a query that gets more than its routed search.
 
@@ -4904,7 +4784,14 @@ class AgentDispatcher:
 
         ``progress`` is shown each round's hits before the planner or the
         writer reads them, and the answer as it is written. Every step is
-        noted on ``ran``."""
+        noted on ``ran``.
+
+        ``steering`` is read before each plan, each answer, the report and
+        the deep synthesis, and before each deep synthesis iteration. A
+        session told to stop gets the reply as it stands before the step not
+        taken: the hits fused so far, the answer written from them, the plan
+        made, and the steps that ended. What the session asked for is handed
+        to the next plan ahead of what its answer is missing."""
         from cogniverse_agents.search_plan_agent import (
             SearchPlanAgent,
             SearchPlanDeps,
@@ -4967,6 +4854,8 @@ class AgentDispatcher:
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
             ran.planned = True
             since, made = time.monotonic(), False
+            asked_for = steering.constraints()
+            missing = "; ".join([*asked_for, *([missing] if missing else [])])
             try:
                 sources = await asyncio.to_thread(self._served_sources, tenant_id)
                 agent.set_dispatched_artefact(
@@ -4989,10 +4878,13 @@ class AgentDispatcher:
                             )
                         )
                 made = True
+                plans.append(plan)
+                steering.mark_applied(asked_for)
                 return plan
             finally:
                 ran.step(SEARCH_PLAN_AGENT, since, made)
 
+        plans: List[Any] = []
         planned: List[Tuple[Any, Dict[str, Any]]] = []
         refused: List[Any] = []
 
@@ -5034,6 +4926,14 @@ class AgentDispatcher:
                 citable_only=written,
             )
 
+        def step_on(hits: List[Dict[str, Any]]) -> None:
+            """Start the agent the router named for a step on ``hits``."""
+            name = result.step_agent
+            if name is not None:
+                ran.stepping[name] = asyncio.create_task(
+                    self._planned_step(name, asked, hits, tenant_id, context, ran)
+                )
+
         def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             return {
                 **final,
@@ -5048,6 +4948,7 @@ class AgentDispatcher:
 
         async def answered_from(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             """The answer written from ``hits``, both shown as they are ready."""
+            await steering.check("written_answer")
             progress.results(reply_with(hits))
             since = time.monotonic()
             written = await self._cited_answer(
@@ -5060,10 +4961,13 @@ class AgentDispatcher:
         async def composed_from(reply: Dict[str, Any]) -> Dict[str, Any]:
             """``reply`` with deep synthesis's answer, or the report, from
             its hits."""
+            await steering.check("deep_synthesis" if deep else "detailed_report")
             since = time.monotonic()
             if deep:
                 progress.synthesizing()
-                composed = await self._deep_synthesis_from(reply, asked, tenant_id)
+                composed = await self._deep_synthesis_from(
+                    reply, asked, tenant_id, steering
+                )
                 ran.step(
                     DEEP_SYNTHESIS_STEP,
                     since,
@@ -5120,72 +5024,83 @@ class AgentDispatcher:
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
-        if answer_first:
-            wants, was_planned = "written", False
-            hits = await run([], True)
-            written = await answered_from(hits)
-            progress.answered(written)
-            if written.get("missing"):
-                hits, written, was_planned = await rewritten_for_missing(
-                    hits, written, agent.past_outcomes(query, tenant_id)
-                )
-        else:
-            progress.results(final)
-            try:
-                plan = await plan_from(
-                    found_items(
-                        fuse_hits(
-                            [*typed, *wiki_beside],
-                            top_k + WIKI_BESIDE_TOP_K,
-                            citable_only=True,
-                        )
-                    ),
-                    "",
-                    await remembered,
-                )
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                remembered.cancel()
-                await asyncio.gather(remembered, return_exceptions=True)
-                reason = plan_failure_reason(exc)
-                logger.warning(
-                    "Search plan unavailable for tenant %s; replying with the "
-                    "first search: %s",
-                    tenant_id,
-                    reason,
-                )
-                record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
-                final["plan"] = {"status": "unavailable", "reason": reason}
-                if reported or deep:
-                    hits = await run([], True)
-                    progress.results(reply_with(hits))
-                    return await composed_from(reply_with(hits))
-                if always_written:
-                    hits = await run([], True)
-                    written = await answered_from(hits)
-                    progress.answered(written)
-                    return {**reply_with(hits), "written": written}
-                return final
-            finally:
-                if not remembered.done():
-                    remembered.cancel()
-
-            wants = "written" if always_written or reported or deep else plan.wants
-            was_planned = True
-            refused.extend(plan.refused)
-            hits = await run(plan.searches, wants == "written")
-            if reported or deep:
-                progress.results(reply_with(hits))
-            elif wants == "written":
+        hits: Optional[List[Dict[str, Any]]] = None
+        wants, was_planned = "written", False
+        try:
+            if answer_first:
+                hits = await run([], True)
                 written = await answered_from(hits)
                 progress.answered(written)
                 if written.get("missing"):
-                    hits, written, _ = await rewritten_for_missing(
-                        hits, written, remembered
+                    await steering.check("search_plan")
+                    hits, written, was_planned = await rewritten_for_missing(
+                        hits, written, agent.past_outcomes(query, tenant_id)
                     )
+            else:
+                progress.results(final)
+                await steering.check("search_plan")
+                try:
+                    plan = await plan_from(
+                        found_items(
+                            fuse_hits(
+                                [*typed, *wiki_beside],
+                                top_k + WIKI_BESIDE_TOP_K,
+                                citable_only=True,
+                            )
+                        ),
+                        "",
+                        await remembered,
+                    )
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    remembered.cancel()
+                    await asyncio.gather(remembered, return_exceptions=True)
+                    reason = plan_failure_reason(exc)
+                    logger.warning(
+                        "Search plan unavailable for tenant %s; replying with the "
+                        "first search: %s",
+                        tenant_id,
+                        reason,
+                    )
+                    record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
+                    final["plan"] = {"status": "unavailable", "reason": reason}
+                    if reported or deep:
+                        hits = await run([], True)
+                        progress.results(reply_with(hits))
+                        return await composed_from(reply_with(hits))
+                    if always_written:
+                        hits = await run([], True)
+                        written = await answered_from(hits)
+                        progress.answered(written)
+                        return {**reply_with(hits), "written": written}
+                    return final
+                finally:
+                    if not remembered.done():
+                        remembered.cancel()
 
-        final = reply_with(hits)
+                wants = "written" if always_written or reported or deep else plan.wants
+                was_planned = True
+                refused.extend(plan.refused)
+                hits = await run(plan.searches, wants == "written")
+                step_on(hits)
+                if reported or deep:
+                    progress.results(reply_with(hits))
+                elif wants == "written":
+                    written = await answered_from(hits)
+                    progress.answered(written)
+                    if written.get("missing"):
+                        await steering.check("search_plan")
+                        hits, written, _ = await rewritten_for_missing(
+                            hits, written, remembered
+                        )
+        except RequestStopped:
+            was_planned = bool(plans)
+            if remembered is not None and not remembered.done():
+                remembered.cancel()
+
+        if hits is not None:
+            final = reply_with(hits)
         if written is not None:
             final["written"] = written
         if not was_planned:
@@ -5207,21 +5122,128 @@ class AgentDispatcher:
             ],
             "refused": [search.model_dump() for search in refused],
         }
-        agent.remember_plan(
-            query,
-            tenant_id,
-            [
-                *((source, asked, len(reply["results"])) for source, reply in first),
-                *(
-                    (search.source, search.query, reply["results_count"])
-                    for search, reply in planned
-                    if "degraded" not in reply
-                ),
-            ],
-        )
-        if reported or deep:
-            return await composed_from(final)
+        if steering.stopped_before is None:
+            agent.remember_plan(
+                query,
+                tenant_id,
+                [
+                    *(
+                        (source, asked, len(reply["results"]))
+                        for source, reply in first
+                    ),
+                    *(
+                        (search.source, search.query, reply["results_count"])
+                        for search, reply in planned
+                        if "degraded" not in reply
+                    ),
+                ],
+            )
+            if reported or deep:
+                try:
+                    final = await composed_from(final)
+                except RequestStopped:
+                    pass
+        if steering.stopped_before is not None:
+            await ran.stop_stepping()
+        steps = [await step for step in ran.stepping.values() if not step.cancelled()]
+        if steps:
+            final["plan"] = {**final["plan"], "steps": steps}
         return final
+
+    def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
+        """The agents the router may name to take a step on what a planned
+        request of ``tenant_id`` finds, each with what the tenant's
+        configuration says it does.
+
+        A registered agent is one of them when the configuration describes
+        it and does not disable it, the router does not route to it itself
+        (``SIMPLE_ROUTE_MAP``: the searches, the summary and the report), it
+        does not route requests itself, and a step can give it every input
+        it requires (``step_can_fill``). Blocking:
+        config-store reads."""
+        from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+        from cogniverse_foundation.config.utils import get_config
+
+        described = get_config(
+            tenant_id=tenant_id, config_manager=self._config_manager
+        ).get("agents", {})
+        routed = set(SIMPLE_ROUTE_MAP.values())
+        agents: Dict[str, str] = {}
+        for name in self._registry.list_agents():
+            entry = described.get(name) or {}
+            does = str(entry.get("description") or "").strip()
+            if (
+                does
+                and entry.get("enabled", True)
+                and name not in routed
+                and "gateway" not in self._registry.get_agent(name).capabilities
+                and step_can_fill(name)
+            ):
+                agents[name] = does
+        return agents
+
+    async def _planned_step(
+        self,
+        agent_name: str,
+        query: str,
+        hits: List[Dict[str, Any]],
+        tenant_id: str,
+        context: Dict[str, Any],
+        ran: PlannedRun,
+    ) -> Dict[str, Any]:
+        """What ``agent_name`` made of ``hits`` as a step of a plan:
+        ``{agent, status: completed, reply}`` with its own reply, or
+        ``{agent, status: unavailable, reason}`` when it fails, answers with
+        an error or does not answer within its registered timeout, recorded
+        as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
+
+        The agent is dispatched in this process with the request as its
+        query and the hits as ``search_results``, as ``documents`` (each a
+        ``label`` and its ``content``) and as ``text``
+        (``evidence_lines``), with the request's ``rlm`` setting, or one set
+        for hits large enough (``promoted_context``)."""
+        since = time.monotonic()
+        budget = self._registry.get_agent(agent_name).timeout
+        handed = {
+            **step_context(tenant_id, context.get("session_id")),
+            **({"rlm": context["rlm"]} if "rlm" in context else {}),
+            "task": query,
+            "search_results": hits,
+            "documents": [
+                {"label": item.title, "content": item.text}
+                for item in found_items(hits)
+            ],
+            "text": "\n".join(evidence_lines(hits)),
+        }
+        try:
+            reply = await asyncio.wait_for(
+                self.dispatch(
+                    agent_name, query, promoted_context(agent_name, query, handed)
+                ),
+                timeout=budget,
+            )
+            take_reply_degradations(reply, agent_name)
+            if reply.get("status") == "error":
+                raise RuntimeError(str(reply.get("error") or "the agent failed"))
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            reason = (
+                past_budget_reason(budget)
+                if isinstance(exc, TimeoutError)
+                else f"{type(exc).__name__}: {exc}"
+            )
+            logger.warning(
+                "Planned step %s unavailable for tenant %s: %s",
+                agent_name,
+                tenant_id,
+                reason,
+            )
+            record_degradation(PLANNED_STEP_UNAVAILABLE, f"{agent_name}: {reason}")
+            ran.step(agent_name, since, False)
+            return {"agent": agent_name, "status": "unavailable", "reason": reason}
+        ran.step(agent_name, since, True)
+        return {"agent": agent_name, "status": "completed", "reply": reply}
 
     async def _report_from(
         self,
@@ -5234,7 +5256,9 @@ class AgentDispatcher:
         report agent's own reply under ``downstream_result``, its report under
         ``result`` and its ``message``. With no hits there is no report and
         ``written`` is ``not_found``. When the report cannot be written
-        ``written`` is ``unavailable`` with the reason; the hits stand."""
+        ``written`` is ``unavailable`` with the reason; the hits stand. Hits
+        large enough have the report agent read them through its RLM
+        (``promoted_context``)."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:
@@ -5242,7 +5266,11 @@ class AgentDispatcher:
                 agent_name="detailed_report_agent",
                 query=query,
                 tenant_id=tenant_id,
-                context={**context, "search_results": reply["results"]},
+                context=promoted_context(
+                    "detailed_report_agent",
+                    query,
+                    {**context, "search_results": reply["results"]},
+                ),
             )
         except TaskCancelled:
             raise
@@ -5264,7 +5292,11 @@ class AgentDispatcher:
         }
 
     async def _deep_synthesis_from(
-        self, reply: Dict[str, Any], query: str, tenant_id: str
+        self,
+        reply: Dict[str, Any],
+        query: str,
+        tenant_id: str,
+        steering: RequestSteering,
     ) -> Dict[str, Any]:
         """``reply`` with what deep synthesis made of its hits under
         ``deep_synthesis``.
@@ -5280,8 +5312,9 @@ class AgentDispatcher:
         that was not submitted is recorded as degraded
         (``DEEP_SYNTHESIS_NOT_SUBMITTED``). When the workflow cannot be built
         or fails, the block is ``{status: unavailable, reason}``, recorded as
-        degraded (``DEEP_SYNTHESIS_UNAVAILABLE``). The hits stand either
-        way."""
+        degraded (``DEEP_SYNTHESIS_UNAVAILABLE``). A run the session stopped
+        (``steering``, read before each iteration) is ``status: stopped``
+        with no answer and is not degraded. The hits stand either way."""
         from cogniverse_agents.deep_synthesis_workflow import (
             build_deep_synthesis_workflow,
         )
@@ -5303,10 +5336,8 @@ class AgentDispatcher:
                 query=query,
                 tenant_id=tenant_id,
                 seed_subagents=[],
-                evidence=[
-                    f"[{item.source}] {item.title}: {item.text}"
-                    for item in found_items(reply["results"])
-                ],
+                evidence=evidence_lines(reply["results"]),
+                should_stop=lambda: steering.stopped("deep_synthesis"),
             )
         except TaskCancelled:
             raise
@@ -5324,7 +5355,13 @@ class AgentDispatcher:
             }
         submitted = outcome.was_submitted and bool(outcome.answer.strip())
         block: Dict[str, Any] = {
-            "status": "success" if submitted else "failed",
+            "status": (
+                "success"
+                if submitted
+                else "stopped"
+                if outcome.was_stopped
+                else "failed"
+            ),
             "answer": outcome.answer if submitted else "",
             "iterations_used": outcome.iterations_used,
             "subagent_calls_made": outcome.subagent_calls_made,
@@ -5333,7 +5370,7 @@ class AgentDispatcher:
             "was_submitted": outcome.was_submitted,
             "was_rate_limited": outcome.was_rate_limited,
         }
-        if not submitted:
+        if not submitted and not outcome.was_stopped:
             block["message"] = DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE
             record_degradation(
                 DEEP_SYNTHESIS_NOT_SUBMITTED,
@@ -5351,7 +5388,6 @@ class AgentDispatcher:
         the run), or a note that it is not registered or that its call
         failed."""
         from cogniverse_agents.deep_synthesis_workflow import reply_snippet
-        from cogniverse_agents.orchestrator_agent import step_context
 
         if self._registry.get_agent(agent_name) is None:
             return f"(sub-agent {agent_name} not registered)"
@@ -5642,98 +5678,6 @@ class AgentDispatcher:
             )
         return final
 
-    async def _execute_orchestration_task(
-        self,
-        query: str,
-        context: Dict[str, Any],
-        tenant_id: str,
-        gateway_context: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Execute full orchestration pipeline via OrchestratorAgent."""
-        await asyncio.to_thread(self.consult_egress_policy, "orchestrator_agent")
-        await asyncio.to_thread(self._verify_egress, "orchestrator_agent", tenant_id)
-
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorInput,
-            orchestration_status,
-        )
-
-        gateway_ctx = gateway_context or {}
-        # Propagate the synthesis_depth opt-in from the caller's context.
-        # Three precedence levels, gateway-trust > admin override > none:
-        #   1. function-arg gateway_context (set by the dispatcher's own
-        #      gateway → orchestration handoff)
-        #   2. context["gateway_context"]["synthesis_depth"] (HTTP callers
-        #      that want to mimic the gateway-classified shape)
-        #   3. context["synthesis_depth"] (plain admin / direct callers)
-        nested_gateway = context.get("gateway_context") or {}
-        synthesis_depth = (
-            gateway_ctx.get("synthesis_depth")
-            or (
-                nested_gateway.get("synthesis_depth")
-                if isinstance(nested_gateway, dict)
-                else None
-            )
-            or context.get("synthesis_depth")
-        )
-        # The planner reads the history, but the agents it runs get only the
-        # query, so a follow-up is resolved before it reaches them.
-        conversation_history = context.get("conversation_history")
-        resolved_query = await self._resolve_history_query(query, conversation_history)
-        input_data = OrchestratorInput(
-            query=resolved_query,
-            tenant_id=tenant_id,
-            session_id=context.get("session_id"),
-            conversation_history=conversation_history,
-            modality=gateway_ctx.get("modality"),
-            detected_modalities=context.get("detected_modalities"),
-            generation_type=gateway_ctx.get("generation_type"),
-            router_decision=gateway_ctx.get("router_decision"),
-            synthesis_depth=synthesis_depth,
-        )
-
-        session_id = context.get("session_id")
-        try:
-            async with self.workflow_run(
-                "orchestrator_agent", context, tenant_id
-            ) as run:
-                # Cached per tenant: the agent, its WorkflowIntelligence corpus,
-                # and its policy http client are built once and TTL-reloaded,
-                # not rebuilt per complex query.
-                agent = await self._get_or_build_orchestrator(tenant_id)
-                # Apply per-request artefact overlay so OrchestratorAgent's
-                # planner DSPy module honors the canary/variant decision.
-                # Task-isolated ContextVar, never the shared cached instance, so
-                # concurrent requests don't bleed.
-                self._apply_artefact_overlay(agent, context)
-                with self._session_context(agent, tenant_id, session_id):
-                    with self._scoped_session(agent, session_id):
-                        result = await agent.process(input_data)
-
-                orchestration_result = (
-                    result.model_dump()
-                    if hasattr(result, "model_dump")
-                    else vars(result)
-                )
-                final_output = orchestration_result.get("final_output") or {}
-                envelope = {
-                    "status": orchestration_status(final_output),
-                    "agent": "orchestrator_agent",
-                    "message": final_output.get("message")
-                    or f"Orchestrated '{resolved_query[:50]}' via A2A pipeline",
-                    "orchestration_result": orchestration_result,
-                    "gateway_context": gateway_context,
-                }
-                if conversation_history:
-                    envelope["original_query"] = query
-                    envelope["rewritten_query"] = resolved_query
-                if run is not None:
-                    run.result = {"status": envelope["status"]}
-                    run.summary = envelope["message"]
-        except TaskCancelled as cancelled:
-            return cancelled_workflow_envelope("orchestrator_agent", cancelled)
-        return envelope
-
     async def _execute_downstream_agent(
         self,
         agent_name: str,
@@ -5944,7 +5888,9 @@ class AgentDispatcher:
             agent = TextAnalysisAgent(
                 tenant_id=tenant_id, config_manager=self._config_manager
             )
-            return agent.analyze_text(text=query, analysis_type=analysis_type)
+            return agent.analyze_text(
+                text=context.get("text") or query, analysis_type=analysis_type
+            )
 
         result = await asyncio.to_thread(build_and_analyze)
 

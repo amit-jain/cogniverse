@@ -441,21 +441,6 @@ async def fresh_resolution():
     await close_redis()
 
 
-async def test_route_and_orchestrator_resolve_through_core():
-    from cogniverse_agents import orchestrator_agent
-    from cogniverse_core import messaging_redis
-    from cogniverse_runtime.routers import agents as agents_router
-
-    assert (
-        orchestrator_agent.resolve_inbound_queue_registry
-        is messaging_redis.resolve_inbound_queue_registry
-    )
-    assert (
-        agents_router.resolve_inbound_queue_registry
-        is messaging_redis.resolve_inbound_queue_registry
-    )
-
-
 async def test_empty_redis_url_resolves_the_in_pod_registry(fresh_resolution):
     from cogniverse_core.messaging import (
         InboundQueueRegistry,
@@ -523,3 +508,113 @@ async def test_redis_down_fails_session_registration_naming_the_port(
         f"Error 111 connecting to 127.0.0.1:{dead_port}. "
         f"Connect call failed ('127.0.0.1', {dead_port})."
     )
+
+
+async def test_a_request_is_steered_by_messages_another_pod_received(
+    redis_url, reg_b, fresh_resolution
+):
+    from cogniverse_runtime.request_steering import RequestSteering, RequestStopped
+
+    steering = await RequestSteering.open("sess-1", "tenant-x", lambda: redis_url)
+    other = await RequestSteering.open("sess-2", "tenant-x", lambda: redis_url)
+    other_pod = await reg_b.get_queue("sess-1")
+    await other_pod.enqueue(_msg("steer left"))
+    await other_pod.enqueue(_msg("keep it short", tags=("interrupt",)))
+
+    await steering.check("search_plan")
+    await other.check("search_plan")
+    assert steering.constraints() == ["steer left", "keep it short"]
+    assert other.constraints() == []
+    steering.mark_applied(["steer left", "keep it short"])
+    assert steering.reply() == {
+        "steering": {"applied": ["steer left", "keep it short"]}
+    }
+
+    await other_pod.enqueue(_msg("", tags=("stop",)))
+    with pytest.raises(RequestStopped) as stopped:
+        await steering.check("written_answer")
+    assert stopped.value.step == "written_answer"
+    assert await steering.stopped("deep_synthesis") is True
+    assert steering.reply() == {
+        "steering": {
+            "exit_reason": "user_stop",
+            "stopped_before": "written_answer",
+            "applied": ["steer left", "keep it short"],
+        }
+    }
+    assert await other.stopped("written_answer") is False
+    assert other.reply() == {}
+
+    await steering.close()
+    assert await reg_b.get_queue("sess-1") is None
+    assert [
+        (active["session_id"], active["tenant_id"])
+        for active in await reg_b.list_active_queues()
+    ] == [("sess-2", "tenant-x")]
+    await other.close()
+    assert await reg_b.list_active_queues() == []
+
+
+async def test_a_store_that_stops_answering_mid_request_ends_its_steering(
+    redis_url, redis_client, fresh_resolution, monkeypatch
+):
+    """The request reaches Redis through a relay that stops passing bytes
+    after the session opened: the next read and the close each give up
+    within their budget, and no read is tried after the first that failed."""
+    from cogniverse_foundation.telemetry.request_degradation import (
+        Degradation,
+        collecting_degradations,
+    )
+    from cogniverse_runtime import request_steering
+    from cogniverse_runtime.request_steering import RequestSteering
+
+    target = redis_url.removeprefix("redis://").split("/")[0]
+    host, port = target.rsplit(":", 1)
+    passing = asyncio.Event()
+    passing.set()
+    relayed: list = []
+
+    async def relay(reader, writer):
+        up_reader, up_writer = await asyncio.open_connection(host, int(port))
+
+        async def pipe(source, sink):
+            while data := await source.read(65536):
+                await passing.wait()
+                sink.write(data)
+                await sink.drain()
+
+        pipes = [
+            asyncio.ensure_future(pipe(reader, up_writer)),
+            asyncio.ensure_future(pipe(up_reader, writer)),
+        ]
+        relayed.extend(pipes)
+
+    server = await asyncio.start_server(relay, "127.0.0.1", 0)
+    relay_port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(request_steering, "STEERING_CALL_BUDGET_S", 1.0)
+    try:
+        with collecting_degradations() as collected:
+            steering = await RequestSteering.open(
+                "sess-1", "tenant-x", lambda: f"redis://127.0.0.1:{relay_port}/0"
+            )
+            await steering.check("search_plan")
+            assert collected == []
+            assert await redis_client.get("session:sess-1:tenant") == "tenant-x"
+
+            passing.clear()
+            started = time.monotonic()
+            await steering.check("written_answer")
+            await steering.check("search_plan")
+            await steering.close()
+            elapsed = time.monotonic() - started
+    finally:
+        for pipe in relayed:
+            pipe.cancel()
+        server.close()
+
+    assert collected == [
+        Degradation("steering_unavailable", "read session sess-1: TimeoutError: "),
+        Degradation("steering_unavailable", "close session sess-1: TimeoutError: "),
+    ]
+    assert steering.reply() == {}
+    assert 2.0 <= elapsed < 3.5

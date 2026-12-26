@@ -2,7 +2,7 @@
 SSE Streaming Endpoints for Real-Time Event Notifications
 
 Provides Server-Sent Events (SSE) streaming for:
-- Orchestrator and deep-research workflow progress
+- Workflow progress (planned requests and deep research)
 - Ingestion job progress
 - Task cancellation
 
@@ -242,8 +242,8 @@ async def stream_workflow_events(
     """
     Stream workflow events via SSE.
 
-    Subscribe to real-time updates for an orchestrator or deep-research
-    workflow, whichever runtime process runs it. Supports replay from offset
+    Subscribe to real-time updates for a workflow, whichever runtime
+    process runs it. Supports replay from offset
     for reconnection.
 
     Args:

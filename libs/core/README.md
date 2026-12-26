@@ -324,15 +324,11 @@ tenant_id = require_tenant_id("acme:production", source="MyRequest")
 
 ```python
 from cogniverse_core.agents import AgentBase, AgentInput, AgentOutput, AgentDeps, A2AAgent, A2AAgentConfig
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
-config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(deps=OrchestratorDeps(), registry=registry)
+gateway = GatewayAgent(deps=GatewayDeps())
 
-result = await orchestrator.process(OrchestratorInput(
+result = await gateway.process(GatewayInput(
     query="Find and summarize videos about AI",
     tenant_id="acme:production",
 ))

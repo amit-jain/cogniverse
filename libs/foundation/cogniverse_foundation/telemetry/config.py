@@ -79,8 +79,8 @@ class TelemetryConfig:
     max_cached_tenants: int = 100  # LRU cache size
     tenant_cache_ttl_seconds: int = 3600  # 1 hour
     # Seconds a retired provider waits for its recording spans to end before
-    # it is shut down anyway: the longest request (an orchestrator request,
-    # minutes) with headroom. Bounds the retirement slot a leaked span holds.
+    # it is shut down anyway: the longest request (a planned request with a
+    # step, minutes) with headroom. Bounds the retirement slot a leaked span holds.
     retirement_lease_timeout_seconds: float = 300.0
 
     # Batch export settings

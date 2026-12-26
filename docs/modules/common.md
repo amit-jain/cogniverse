@@ -142,7 +142,7 @@ surface without repeating their implementation guides.
 ```mermaid
 flowchart TB
     subgraph "cogniverse_agents Package"
-        AgentLayer["<span style='color:#000'>Agent Layer<br/>OrchestratorAgent, SearchAgent, etc.</span>"]
+        AgentLayer["<span style='color:#000'>Agent Layer<br/>GatewayAgent, SearchAgent, etc.</span>"]
     end
 
     subgraph "cogniverse_foundation Package"
@@ -285,16 +285,6 @@ class SystemConfig:
     colpali_inference_url: str = ""
     inference_service_urls: Dict[str, str] = field(default_factory=dict)
 
-    # Orchestrator iterative-retrieval-loop tuning. Deployed runtimes can
-    # override via ITER_RETRIEVAL_MAX_ITER / ITER_RETRIEVAL_TOKEN_BUDGET /
-    # ITER_RETRIEVAL_WALL_CLOCK_MS env vars (read once at runtime startup);
-    # the chart sets ITER_RETRIEVAL_WALL_CLOCK_MS from
-    # runtime.iterRetrieval.wallClockMs (default 120000 — the 30s library
-    # default assumes a faster LM than the in-cluster one).
-    iter_retrieval_max_iter: int = 3
-    iter_retrieval_token_budget: int = 8000
-    iter_retrieval_wall_clock_ms: int = 30000
-
     # Cross-pod routing and durability (empty = in-pod InboundQueueRegistry)
     redis_url: str = ""
 
@@ -356,7 +346,6 @@ class RoutingConfigUnified:
     routing_mode: str = "tiered"
 
     # Fast-path routing
-    enable_fast_path: bool = True
     fast_path_confidence_threshold: float = 0.4
 
     # GLiNER configuration (Fast Path)
@@ -551,7 +540,7 @@ def add_memory(
     Args:
         content: Memory content (natural language)
         tenant_id: Tenant identifier
-        agent_name: Agent name (e.g., "orchestrator_agent")
+        agent_name: Agent name (e.g., "gateway_agent")
         metadata: Optional metadata dict
         infer: If True (default), Mem0 runs an LLM extraction pass before
             storing. If False, content is stored verbatim — use this for
@@ -697,7 +686,7 @@ metadata):
 {
   "id": "mem_abc123",
   "user_id": "acme",
-  "agent_id": "orchestrator_agent",
+  "agent_id": "gateway_agent",
   "text": "User prefers detailed technical explanations with code examples",
   "embedding": [0.23, -0.15, 0.87],
   "metadata_": "{\"source\":\"user_feedback\"}",
@@ -709,7 +698,7 @@ metadata):
 
 ```mermaid
 sequenceDiagram
-    participant Agent as <span style='color:#000'>OrchestratorAgent<br/>cogniverse_agents</span>
+    participant Agent as <span style='color:#000'>SearchAgent<br/>cogniverse_agents</span>
     participant MemMgr as <span style='color:#000'>Mem0MemoryManager<br/>cogniverse_core</span>
     participant Backend as <span style='color:#000'>VespaBackend<br/>cogniverse_vespa</span>
     participant Vespa as <span style='color:#000'>Vespa<br/>agent_memories_acme_acme</span>
@@ -728,12 +717,12 @@ sequenceDiagram
     Note over MemMgr: Configure Mem0 with backend storage
     MemMgr-->>Agent: Initialized
 
-    Agent->>MemMgr: add_memory("User prefers videos", "acme", "orchestrator_agent")
+    Agent->>MemMgr: add_memory("User prefers videos", "acme", "search_agent")
     MemMgr->>Vespa: Store in agent_memories_acme_acme
     Vespa-->>MemMgr: memory_id
     MemMgr-->>Agent: memory_id
 
-    Agent->>MemMgr: search_memory("preferences?", "acme", "orchestrator_agent")
+    Agent->>MemMgr: search_memory("preferences?", "acme", "search_agent")
     MemMgr->>Vespa: Search agent_memories_acme_acme
     Vespa-->>MemMgr: [{"memory": "...", "score": 0.92}]
     MemMgr-->>Agent: memories
@@ -1449,7 +1438,7 @@ memory.initialize(
     schema_loader=schema_loader,
 )
 
-agent_name = "orchestrator_agent"
+agent_name = "gateway_agent"
 
 # Add memories from user interactions
 memory.add_memory(

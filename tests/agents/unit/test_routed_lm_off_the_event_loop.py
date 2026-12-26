@@ -168,26 +168,10 @@ async def _run_deep_research(agent, bound):
         )
 
 
-def _orchestrator(tenant_id):
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent
-
-    agent = object.__new__(OrchestratorAgent)
-    agent._config_manager = object()
-    agent._orchestrator_tenant_id = tenant_id
-    return agent
-
-
-async def _run_orchestrator(agent, bound):
-    context = await agent._semantic_router_lm_context(agent._orchestrator_tenant_id)
-    with context:
-        bound["lm"] = dspy.settings.lm
-
-
 AGENTS = {
     "summarizer_agent": (_summarizer, _run_summarizer),
     "detailed_report_agent": (_detailed_report, _run_detailed_report),
     "deep_research_agent": (_deep_research, _run_deep_research),
-    "orchestrator_agent": (_orchestrator, _run_orchestrator),
 }
 
 

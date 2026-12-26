@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph "Implementation Layer"
-        Agents["<span style='color:#000'>cogniverse_agents<br/><br/>• Routing Agent<br/>• Search Agent<br/>• Orchestrator</span>"]
+        Agents["<span style='color:#000'>cogniverse_agents<br/><br/>• Gateway Agent<br/>• Search Agent<br/>• Search Planner</span>"]
         Vespa["<span style='color:#000'>cogniverse_vespa<br/><br/>• Vespa Backend<br/>• Schema Mgmt<br/>• Multi-Tenant</span>"]
     end
 
@@ -488,7 +488,7 @@ flowchart TB
 
     subgraph GenRoutingSubg["<span style='color:#000'>Generation + Routing Agents</span>"]
         GatewayAgent["<span style='color:#000'>GatewayAgent</span>"]
-        OrchestratorAgent["<span style='color:#000'>OrchestratorAgent</span>"]
+        SearchPlanAgent["<span style='color:#000'>SearchPlanAgent</span>"]
         SummarizerAgent["<span style='color:#000'>SummarizerAgent</span>"]
         DetailedReportAgent["<span style='color:#000'>DetailedReportAgent</span>"]
         ProfileSelectionAgent["<span style='color:#000'>ProfileSelectionAgent</span>"]
@@ -547,7 +547,7 @@ flowchart TB
     end
 
     AgentsPkg --> GatewayAgent
-    AgentsPkg --> OrchestratorAgent
+    AgentsPkg --> SearchPlanAgent
     AgentsPkg --> SummarizerAgent
     AgentsPkg --> DetailedReportAgent
     AgentsPkg --> ProfileSelectionAgent
@@ -585,7 +585,7 @@ flowchart TB
 
     style AgentsPkg fill:#ffcc80,stroke:#ef6c00,stroke-width:3px,color:#000
     style GatewayAgent fill:#ffcc80,stroke:#ef6c00,color:#000
-    style OrchestratorAgent fill:#ffcc80,stroke:#ef6c00,color:#000
+    style SearchPlanAgent fill:#ffcc80,stroke:#ef6c00,color:#000
     style SummarizerAgent fill:#ffcc80,stroke:#ef6c00,color:#000
     style DetailedReportAgent fill:#ffcc80,stroke:#ef6c00,color:#000
     style ProfileSelectionAgent fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -1021,9 +1021,9 @@ sequenceDiagram
         Runtime->>Agents: search_agent = registry.get_agent(routed_to)
         Agents-->>Runtime: downstream_result with search results
     else complexity == "complex"
-        Runtime->>Runtime: AgentDispatcher._execute_orchestration_task(query, gateway_context)
-        Runtime->>Agents: OrchestratorAgent plans a dynamic<br/>agent_sequence via DSPy OrchestrationSignature
-        Agents-->>Runtime: orchestration result
+        Runtime->>Runtime: AgentDispatcher._execute_planned_search(result, query, context)
+        Runtime->>Agents: SearchPlanAgent plans the searches,<br/>retrieval agents run them, CitedAnswerAgent writes the answer
+        Agents-->>Runtime: results, written, plan
     end
 
     Runtime-->>User: routing metadata + downstream_result
@@ -1206,7 +1206,7 @@ flowchart TB
     end
 
     subgraph AgentsImports["<span style='color:#000'>cogniverse_agents Imports</span>"]
-        AgentsRouting["<span style='color:#000'>from cogniverse_agents.orchestrator_agent import OrchestratorAgent</span>"]
+        AgentsRouting["<span style='color:#000'>from cogniverse_agents.gateway_agent import GatewayAgent</span>"]
         AgentsSearch["<span style='color:#000'>from cogniverse_agents.search_agent import SearchAgent</span>"]
         AgentsReranker["<span style='color:#000'>from cogniverse_agents.search.multi_modal_reranker import MultiModalReranker</span>"]
     end

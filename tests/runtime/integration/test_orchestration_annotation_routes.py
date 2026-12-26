@@ -14,7 +14,6 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import dspy
@@ -24,12 +23,12 @@ from fastapi import FastAPI
 
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
 import tests.runtime.unit.test_reply_while_it_is_made as planned_search
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
 from cogniverse_agents.routing.orchestration_annotation_storage import (
     OrchestrationAnnotationStorage,
 )
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.telemetry import span_contract
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ORCHESTRATION,
     BatchExportConfig,
@@ -43,7 +42,6 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
 )
 from cogniverse_runtime.routers import orchestration_annotations
-from tests.utils.approval_review import run_in_own_loop
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.recorded_endpoints import recorded_completion_lm
 
@@ -130,13 +128,8 @@ def _client(app):
 
 
 def _emit(telemetry, tenant_id, workflow):
-    """Emit ``workflow`` through the orchestrator's span writer."""
-    emitter = SimpleNamespace(telemetry_manager=telemetry)
-    run_in_own_loop(
-        OrchestratorAgent._emit_orchestration_span(
-            emitter, tenant_id=tenant_id, **workflow
-        )
-    )
+    """Record ``workflow`` the way a served request does."""
+    span_contract.record_workflow(telemetry, tenant_id=tenant_id, **workflow)
     telemetry.force_flush(timeout_millis=10000)
 
 

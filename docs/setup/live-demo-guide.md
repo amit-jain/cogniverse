@@ -403,12 +403,11 @@ The routing system uses a DSPy-powered decision pipeline with an A2A agent archi
 | Entity extraction | `EntityExtractionAgent` | Tiered NER: fast GLiNER + SpaCy path, DSPy ChainOfThought fallback |
 | Query enhancement | `QueryEnhancementAgent` | Expand/rewrite queries with synonyms, context, and RRF fusion variants |
 | Profile selection | `ProfileSelectionAgent` | DSPy picks the best backend search profile, with a heuristic fallback |
-| Orchestration planning | `OrchestratorAgent` | DSPy plans a multi-agent workflow for queries the gateway routes as complex |
 | Execution | `SearchAgent` / other execution agents | Run the routed single- or multi-agent workflow |
 
 ### Full Agent Roster
 
-The system ships 25 agents (`configs/config.json` `agents.*`); most run
+The system ships 24 agents (`configs/config.json` `agents.*`); most run
 in-process inside the unified Runtime and share port 8000 internally
 (`28000` on the host under `cogniverse up`). See
 [Agents Module](../modules/agents.md) for full architecture detail.
@@ -418,7 +417,6 @@ in-process inside the unified Runtime and share port 8000 internally
 | Agent | Port | Purpose |
 |-------|------|---------|
 | `gateway_agent` | 8000 | LLM-free entry point: GLiNER classification + deterministic routing |
-| `orchestrator_agent` | 8013 | Autonomous multi-agent planner + A2A executor |
 | `profile_selection_agent` | 8000 | DSPy backend-profile selection |
 | `query_enhancement_agent` | 8000 | DSPy query expansion and RRF variant generation |
 | `entity_extraction_agent` | 8000 | Tiered GLiNER/SpaCy + DSPy fallback NER |
@@ -807,7 +805,7 @@ The user sends `/start abc123def456...` to the bot to link their Telegram accoun
 | `/instructions` | — | View system instructions |
 | `/jobs create ...` | — | Create background processing jobs |
 | `/jobs list` | — | List job status |
-| Plain text | orchestrator_agent | `what videos do you have on transformers?` |
+| Plain text | gateway_agent | `what videos do you have on transformers?` |
 | Photo/video | search_agent | Send media to search for similar content |
 | `/help` | — | Show all available commands |
 
@@ -905,7 +903,7 @@ cogniverse graph search "query encoder" --top-k 10
 cogniverse graph neighbors "SearchAgent" --depth 2
 
 # Find path between two nodes
-cogniverse graph path "OrchestratorAgent" "SearchAgent" --max-depth 5
+cogniverse graph path "GatewayAgent" "SearchAgent" --max-depth 5
 ```
 
 ### REST API
@@ -918,7 +916,7 @@ curl "http://localhost:28000/graph/search?query=encoder&tenant_id=acme:productio
 curl "http://localhost:28000/graph/neighbors?node_id=SearchAgent&tenant_id=acme:production&depth=2"
 
 # Find path between nodes
-curl "http://localhost:28000/graph/path?source=OrchestratorAgent&target=SearchAgent&tenant_id=acme:production"
+curl "http://localhost:28000/graph/path?source=GatewayAgent&target=SearchAgent&tenant_id=acme:production"
 
 # Graph statistics
 curl "http://localhost:28000/graph/stats?tenant_id=acme:production"

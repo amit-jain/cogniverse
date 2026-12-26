@@ -26,8 +26,10 @@ from cogniverse_agents.search_plan_agent import (
     collection_lines,
     found_lines,
     kept_searches,
+    learned_plan_statement,
 )
 from cogniverse_foundation.telemetry.span_contract import OP_SEARCH_PLAN
+from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
 from tests.agents.unit._recording_telemetry import (
     FailingTelemetryManager,
     RecordingTelemetryManager,
@@ -376,3 +378,84 @@ def test_an_item_found_at_several_passages_shows_the_start_of_each():
     assert found_lines([FoundItem(source="image", title="a.png", passages=[])]) == [
         "[1] image: a.png"
     ]
+
+
+def _template(agents, queries, success_rate=2 / 3, seconds=12.34) -> WorkflowTemplate:
+    return WorkflowTemplate(
+        template_id="workflow-0123456789abcdef",
+        name="comparison planned_search workflow",
+        description="Workflow learned from checked orchestration outcomes",
+        query_patterns=queries,
+        task_sequence=[
+            {"agent": agent, "task": "process", "dependencies": []} for agent in agents
+        ],
+        expected_execution_time=seconds,
+        success_rate=success_rate,
+    )
+
+
+class TestTheLearnedPlanStatement:
+    def test_it_names_the_latest_requests_what_they_searched_and_how_they_went(
+        self,
+    ):
+        template = _template(
+            [
+                "document_agent",
+                "search_agent",
+                "wiki_search_agent",
+                "search_plan_agent",
+                "code_search_agent",
+                "cited_answer_agent",
+            ],
+            [
+                "compare the oldest crane notes",
+                "compare the crane   notes\nwith the crane code",
+                "compare the pier notes with the pier clips",
+                "compare the " + "tide " * 60 + "tables",
+            ],
+        )
+
+        assert learned_plan_statement(template) == (
+            "LEARNED PLAN - Requests like 'compare the crane notes with the crane "
+            "code'; 'compare the pier notes with the pier clips'; 'compare the "
+            + ("tide " * 60)[:188]
+            + "' searched document, video, wiki, code and ran cited_answer_agent: "
+            "67% completed, 12.3 s on average."
+        )
+
+    @pytest.mark.parametrize(
+        "agents, steps",
+        [
+            (["search_agent", "search_plan_agent"], "searched video"),
+            (
+                ["search_plan_agent", "deep_synthesis", "detailed_report_agent"],
+                "ran deep_synthesis, detailed_report_agent",
+            ),
+        ],
+        ids=["searches only", "no search recorded"],
+    )
+    def test_it_names_only_the_steps_that_ran(self, agents, steps):
+        assert learned_plan_statement(
+            _template(agents, ["list the snow clips"], success_rate=1.0, seconds=0.0)
+        ) == (
+            f"LEARNED PLAN - Requests like 'list the snow clips' {steps}: "
+            "100% completed, 0.0 s on average."
+        )
+
+    @pytest.mark.parametrize(
+        "success_rate, seconds, outcome",
+        [(None, 4.0, "4.0 s on average"), (0.5, None, "50% completed")],
+        ids=["rate unobserved", "seconds unobserved"],
+    )
+    def test_an_unobserved_measure_is_left_out(self, success_rate, seconds, outcome):
+        assert learned_plan_statement(
+            _template(
+                ["search_agent", "search_plan_agent"],
+                ["list the snow clips"],
+                success_rate=success_rate,
+                seconds=seconds,
+            )
+        ) == (
+            f"LEARNED PLAN - Requests like 'list the snow clips' searched video: "
+            f"{outcome}."
+        )

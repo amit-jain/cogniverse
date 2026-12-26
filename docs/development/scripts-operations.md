@@ -65,8 +65,7 @@ scripts/
 ├── Dataset Management
 │   ├── manage_datasets.py            # Create/list/inspect datasets (tenant-scoped)
 │   ├── manage_golden_datasets.py     # Golden dataset management
-│   ├── create_golden_dataset_from_traces.py  # Golden dataset from traces
-│   └── seed_bright_corpus.py         # Seed corpus data
+│   └── create_golden_dataset_from_traces.py  # Golden dataset from traces
 │
 ├── Reporting & Analysis
 │   ├── generate_integrated_evaluation_report.py  # Integrated evaluation report

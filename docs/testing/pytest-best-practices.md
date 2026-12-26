@@ -328,11 +328,11 @@ uv run pytest tests/agents/
 # ✅ Good: Absolute imports from workspace packages
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+from cogniverse_agents.gateway_agent import GatewayAgent
 from cogniverse_vespa.backend import VespaBackend
 
 # ❌ Bad: Old src-style imports (not valid in uv workspace)
-from src.agents.orchestrator_agent import OrchestratorAgent  # ❌ Will fail
+from src.agents.gateway_agent import GatewayAgent  # ❌ Will fail
 ```
 
 ---
@@ -372,10 +372,10 @@ def test_core_package_imports():
 
 def test_agents_package_imports():
     """Verify cogniverse_agents package imports work"""
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+    from cogniverse_agents.gateway_agent import GatewayAgent
     from cogniverse_agents.search_agent import SearchAgent
 
-    assert OrchestratorAgent is not None
+    assert GatewayAgent is not None
     assert SearchAgent is not None
 
 def test_retrieval_package_imports():
@@ -412,44 +412,26 @@ def test_evaluation_package_imports():
 import pytest
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+from cogniverse_agents.gateway_agent import GatewayAgent
 
 def test_agents_depends_on_foundation_and_core():
     """Verify agents package can use foundation and core packages"""
-    from cogniverse_agents.orchestrator_agent import OrchestratorDeps
-    from cogniverse_core.registries.agent_registry import AgentRegistry
-    from cogniverse_foundation.config.manager import ConfigManager
-    from cogniverse_foundation.config.unified_config import LLMEndpointConfig
-    from cogniverse_foundation.telemetry.config import TelemetryConfig
-    from tests.utils.memory_store import InMemoryConfigStore
+    from cogniverse_agents.gateway_agent import GatewayDeps
+    from cogniverse_core.agents.a2a_agent import A2AAgent
 
-    telemetry_config = TelemetryConfig()
-    deps = OrchestratorDeps(
-        telemetry_config=telemetry_config,
-        llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-            api_base="http://localhost:29010/v1",
-        ),
-    )
+    agent = GatewayAgent(deps=GatewayDeps())
 
-    # OrchestratorAgent requires deps, registry, and config_manager
-    store = InMemoryConfigStore()
-    store.initialize()
-    config_manager = ConfigManager(store=store)
-    registry = AgentRegistry(tenant_id="test-tenant", config_manager=config_manager)
-    agent = OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
-
-    assert agent.deps is not None
-    assert agent.deps == deps
+    assert isinstance(agent, A2AAgent)
+    assert agent.deps.fast_path_confidence_threshold == 0.4
 
 def test_runtime_depends_on_all():
     """Verify runtime package can use all dependencies"""
     from cogniverse_foundation.config.unified_config import SystemConfig
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+    from cogniverse_agents.gateway_agent import GatewayAgent
     from cogniverse_vespa.backend import VespaBackend
 
     # Runtime should be able to import all packages
-    assert OrchestratorAgent is not None
+    assert GatewayAgent is not None
     assert VespaBackend is not None
     assert SystemConfig is not None
 
@@ -622,8 +604,7 @@ all tenants — it does not hold a `tenant_id` field.
 ```python
 import pytest
 from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 
 @pytest.fixture
 def backend_config():
@@ -643,24 +624,10 @@ def multi_tenant_ids():
 
 @pytest.fixture
 def tenant_agent():
-    """Create orchestrator agent (tenant_id is passed per-operation)."""
-    from cogniverse_foundation.config.manager import ConfigManager
-    from cogniverse_foundation.config.unified_config import LLMEndpointConfig
-    from cogniverse_foundation.telemetry.config import TelemetryConfig
-    from tests.utils.memory_store import InMemoryConfigStore
+    """Create gateway agent (tenant_id is passed per-operation)."""
+    from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 
-    store = InMemoryConfigStore()
-    store.initialize()
-    config_manager = ConfigManager(store=store)
-    deps = OrchestratorDeps(
-        telemetry_config=TelemetryConfig(),
-        llm_config=LLMEndpointConfig(
-            model="openai/google/gemma-4-12B-it-qat-w4a16-ct",
-            api_base="http://localhost:29010/v1",
-        ),
-    )
-    registry = AgentRegistry(tenant_id="test-tenant", config_manager=config_manager)
-    return OrchestratorAgent(deps=deps, registry=registry, config_manager=config_manager)
+    return GatewayAgent(deps=GatewayDeps())
 
 # Use in tests:
 def test_with_tenant_fixtures(multi_tenant_ids, tenant_agent):

@@ -611,7 +611,6 @@ class TestImageInputDeclarations:
             path.name for path in (self.REPO_ROOT / _DEFAULT_POLICY_DIR).glob("*.yaml")
         ) == [
             "coding_agent.yaml",
-            "orchestrator_agent.yaml",
             "routing_agent.yaml",
             "search_agent.yaml",
             "summarizer_agent.yaml",

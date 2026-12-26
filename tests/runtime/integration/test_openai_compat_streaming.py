@@ -880,17 +880,12 @@ class ArtifactCacheDispatcher(AgentDispatcher):
     async def _build_gateway_agent(self, tenant_id):
         return await self._build(tenant_id)
 
-    async def _build_orchestrator_agent(self, tenant_id):
-        return await self._build(tenant_id)
-
     async def _build_generic_agent(self, agent_name, tenant_id, agent_cls, deps_cls):
         return await self._build(tenant_id)
 
     async def cached(self, tenant_id):
         if self.cache_kind == "gateway":
             return await self._get_or_build_gateway_agent(tenant_id)
-        if self.cache_kind == "orchestrator":
-            return await self._get_or_build_orchestrator(tenant_id)
         return await self._get_or_build_generic_agent(
             "fixture_agent", tenant_id, None, None
         )
@@ -952,7 +947,7 @@ async def _wait_cache_predicate(predicate):
             await asyncio.sleep(0.005)
 
 
-@pytest.mark.parametrize("cache_kind", ["gateway", "orchestrator", "generic"])
+@pytest.mark.parametrize("cache_kind", ["gateway", "generic"])
 @pytest.mark.parametrize("disconnect", ["owner", "follower"])
 @pytest.mark.asyncio
 async def test_cold_cache_socket_disconnect_preserves_other_waiter(
@@ -1026,7 +1021,6 @@ async def test_cold_cache_socket_disconnect_preserves_other_waiter(
                 "answer": f"Stored answer for {TENANT_A}."
             }
             assert dispatcher._gateway_build_inflight == {}
-            assert dispatcher._orchestrator_build_inflight == {}
             assert dispatcher._generic_build_inflight == {}
             await _wait_cache_predicate(lambda: openai_compat.in_flight_count() == 0)
             assert openai_compat.in_flight_count() == 0
@@ -1042,7 +1036,7 @@ async def test_cold_cache_socket_disconnect_preserves_other_waiter(
         openai_compat.set_model_map(None)
 
 
-@pytest.mark.parametrize("cache_kind", ["gateway", "orchestrator", "generic"])
+@pytest.mark.parametrize("cache_kind", ["gateway", "generic"])
 @pytest.mark.asyncio
 async def test_cold_cache_failed_dependency_settles_waiters_and_retries(
     cold_artifact_managers, cache_kind, monkeypatch
@@ -1090,5 +1084,4 @@ async def test_cold_cache_failed_dependency_settles_waiters_and_retries(
     }
     assert dispatcher.builds == {TENANT_A: 2}
     assert dispatcher._gateway_build_inflight == {}
-    assert dispatcher._orchestrator_build_inflight == {}
     assert dispatcher._generic_build_inflight == {}

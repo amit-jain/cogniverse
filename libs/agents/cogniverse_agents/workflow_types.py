@@ -1,8 +1,8 @@
 """
 Shared workflow data types for multi-agent orchestration system
 
-This module contains common data classes and enums used by both the
-multi-agent orchestrator and workflow intelligence components.
+Data classes and enums shared by workflow intelligence and the workflow
+optimizer.
 """
 
 from dataclasses import dataclass, field

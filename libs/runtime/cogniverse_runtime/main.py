@@ -1432,27 +1432,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if library_env["semantic_embed_model"] != system_config.embedding_model:
         system_config.embedding_model = library_env["semantic_embed_model"]
         updated = True
-    # Orchestrator iterative-loop knobs. Env reads belong here at the
-    # startup boundary — the orchestrator itself reads them from
-    # SystemConfig (no env access).
-    if os.environ.get("ITER_RETRIEVAL_MAX_ITER"):
-        system_config.iter_retrieval_max_iter = int(
-            os.environ["ITER_RETRIEVAL_MAX_ITER"]
-        )
-        updated = True
-    if os.environ.get("ITER_RETRIEVAL_TOKEN_BUDGET"):
-        system_config.iter_retrieval_token_budget = int(
-            os.environ["ITER_RETRIEVAL_TOKEN_BUDGET"]
-        )
-        updated = True
-    if os.environ.get("ITER_RETRIEVAL_WALL_CLOCK_MS"):
-        system_config.iter_retrieval_wall_clock_ms = int(
-            os.environ["ITER_RETRIEVAL_WALL_CLOCK_MS"]
-        )
-        updated = True
-    # REDIS_URL: env override for cross-pod inbound messaging. The
-    # orchestrator reads this from SystemConfig (no env access in
-    # the agent module).
+    # REDIS_URL: the store of cross-pod session messages, read from
+    # SystemConfig by the message route and by request steering.
     if os.environ.get("REDIS_URL"):
         system_config.redis_url = os.environ["REDIS_URL"]
         updated = True

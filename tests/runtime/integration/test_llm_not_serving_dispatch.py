@@ -1,7 +1,7 @@
-"""A complex query against an undeployed chat LLM gets a 503 that names it.
+"""An agent whose chat LLM is undeployed gets a 503 that names it.
 
 The whole request path is real: the agents route, the dispatcher, the
-orchestrator and its planner, the routed LM, and the shipped Envoy -> vLLM
+agent, the routed LM, and the shipped Envoy -> vLLM
 Semantic Router -> stub upstream stack, whose student is put into the state
 Modal answers for an undeployed app.
 """
@@ -37,9 +37,9 @@ from tests.utils.memory_store import InMemoryConfigStore
 pytestmark = pytest.mark.integration
 
 TENANT = "llmdown:production"
-CLASSIFICATION = SemanticRouterConfig().classification_model
-PLAN_AGENTS = ("search_agent", "summarizer_agent")
-COMPLEX_QUERY = "find machine learning videos and summarize them"
+ROUTED = SemanticRouterConfig().routed_model
+AGENT = "text_analysis_agent"
+QUERY = "find machine learning videos and summarize them"
 RETRY_AFTER = str(int(NOT_SERVING_RECHECK_S))
 
 
@@ -107,19 +107,15 @@ def app(undeployed_student, telemetry_off):
         )
     )
     registry = AgentRegistry(tenant_id=TENANT, config_manager=manager)
-    for name, capability in (
-        ("orchestrator_agent", "orchestration"),
-        *((name, name.removesuffix("_agent")) for name in PLAN_AGENTS),
-    ):
-        registry.register_agent(
-            AgentEndpoint(
-                name=name,
-                url="http://127.0.0.1:9",
-                capabilities=[capability],
-                health_endpoint="/health",
-                process_endpoint=f"/agents/{name}/process",
-            )
+    registry.register_agent(
+        AgentEndpoint(
+            name=AGENT,
+            url="http://127.0.0.1:9",
+            capabilities=["text_analysis"],
+            health_endpoint="/health",
+            process_endpoint=f"/agents/{AGENT}/process",
         )
+    )
     # /health answers from the registry injected into the agents router, so
     # this app injects its own rather than read one an earlier test left.
     saved = (agents._agent_registry, agents._dispatcher)
@@ -136,7 +132,7 @@ def app(undeployed_student, telemetry_off):
 
 def _task(query: str) -> dict:
     return {
-        "agent_name": "orchestrator_agent",
+        "agent_name": AGENT,
         "query": query,
         "context": {"tenant_id": TENANT},
     }
@@ -146,33 +142,29 @@ def _expected_detail(request_id: str, *, retry_after_s: int) -> dict:
     return {
         "error": "llm_unavailable",
         "dependency": "llm",
-        "agent": "orchestrator_agent",
-        "failure": "UpstreamNotServing",
+        "agent": AGENT,
+        "failure": "LMEndpointNotServing",
         "upstream_status": 404,
-        "model": CLASSIFICATION,
+        "model": ROUTED,
         "retry_after_s": retry_after_s,
         "request_id": request_id,
         "message": (
-            "Agent 'orchestrator_agent' could not complete: the chat LLM is not "
-            "serving: nothing is deployed for the model (UpstreamNotServing, "
+            f"Agent '{AGENT}' could not complete: the chat LLM is not "
+            "serving: nothing is deployed for the model (LMEndpointNotServing, "
             f"upstream HTTP 404). Retry after {retry_after_s}s."
         ),
     }
 
 
-def test_a_complex_query_gets_a_503_naming_the_llm_and_the_next_fails_fast(
+def test_a_request_gets_a_503_naming_the_llm_and_the_next_fails_fast(
     app, undeployed_student
 ):
-    first_query = f"{COMPLEX_QUERY} {uuid.uuid4()}"
-    second_query = f"{COMPLEX_QUERY} {uuid.uuid4()}"
+    first_query = f"{QUERY} {uuid.uuid4()}"
+    second_query = f"{QUERY} {uuid.uuid4()}"
     with TestClient(app, raise_server_exceptions=False) as client:
-        first = client.post(
-            "/agents/orchestrator_agent/process", json=_task(first_query)
-        )
+        first = client.post(f"/agents/{AGENT}/process", json=_task(first_query))
         started = time.perf_counter()
-        second = client.post(
-            "/agents/orchestrator_agent/process", json=_task(second_query)
-        )
+        second = client.post(f"/agents/{AGENT}/process", json=_task(second_query))
         second_s = time.perf_counter() - started
         health_body = client.get("/health").json()
 
@@ -192,19 +184,17 @@ def test_a_complex_query_gets_a_503_naming_the_llm_and_the_next_fails_fast(
         second_detail["request_id"], retry_after_s=retry_after_s
     )
     assert _student_requests(undeployed_student, second_query) == 0
-    assert second_s < 2.0, f"a refused planner call took {second_s:.2f}s"
+    assert second_s < 2.0, f"a refused call took {second_s:.2f}s"
 
     llm = health_body["dependencies"]["llm"]
     assert llm["status"] == "not_serving"
     assert [
         (e["endpoint"], e["model"], e["route"], e["state"], e["upstream_status"])
         for e in llm["endpoints"]
-    ] == [
-        (undeployed_student["base_url"], CLASSIFICATION, "default", "not_serving", 404)
-    ]
+    ] == [(undeployed_student["base_url"], ROUTED, None, "not_serving", 404)]
 
 
-async def test_concurrent_complex_queries_behind_the_404_all_fail_fast(
+async def test_concurrent_requests_behind_the_404_all_fail_fast(
     app, undeployed_student
 ):
     transport = httpx.ASGITransport(app=app)
@@ -212,20 +202,20 @@ async def test_concurrent_complex_queries_behind_the_404_all_fail_fast(
         transport=transport, base_url="http://runtime"
     ) as client:
         first = await client.post(
-            "/agents/orchestrator_agent/process",
-            json=_task(f"{COMPLEX_QUERY} {uuid.uuid4()}"),
+            f"/agents/{AGENT}/process",
+            json=_task(f"{QUERY} {uuid.uuid4()}"),
         )
-        queries = [f"{COMPLEX_QUERY} concurrent {uuid.uuid4()}" for _ in range(6)]
+        queries = [f"{QUERY} concurrent {uuid.uuid4()}" for _ in range(6)]
         responses = await asyncio.gather(
             *(
-                client.post("/agents/orchestrator_agent/process", json=_task(query))
+                client.post(f"/agents/{AGENT}/process", json=_task(query))
                 for query in queries
             )
         )
 
     assert first.status_code == 503
     assert [(r.status_code, r.json()["detail"]["failure"]) for r in responses] == [
-        (503, "UpstreamNotServing")
+        (503, "LMEndpointNotServing")
     ] * len(queries)
     assert len({r.json()["detail"]["request_id"] for r in responses}) == len(queries)
     assert sum(_student_requests(undeployed_student, q) for q in queries) == 0

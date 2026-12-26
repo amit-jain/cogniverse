@@ -21,10 +21,6 @@ from cogniverse_agents.entity_extraction_agent import (
     EntityExtractionAgent,
     EntityExtractionDeps,
 )
-from cogniverse_agents.orchestrator_agent import (
-    OrchestratorAgent,
-    OrchestratorDeps,
-)
 from cogniverse_agents.profile_selection_agent import (
     ProfileSelectionAgent,
     ProfileSelectionDeps,
@@ -93,25 +89,6 @@ class TestAgentConstructionNoEnvVars:
         assert agent.agent_name == "query_enhancement_agent"
         assert "query_enhancement" in agent.capabilities
 
-    def test_orchestrator_no_env_vars(self):
-        """OrchestratorAgent constructs without env vars."""
-        registry = Mock()
-        registry.list_agents = Mock(return_value=[])
-        registry.agents = {}
-
-        with patch("dspy.ChainOfThought"):
-            deps = OrchestratorDeps()
-            mock_config_manager = Mock()
-            agent = OrchestratorAgent(
-                deps=deps,
-                registry=registry,
-                config_manager=mock_config_manager,
-                port=8013,
-            )
-
-        assert agent.agent_name == "orchestrator_agent"
-        assert "orchestration" in agent.capabilities
-
     def test_search_agent_no_env_vars(self):
         """SearchAgent constructs without env vars (requires schema_loader)."""
         mock_schema_loader = Mock()
@@ -156,13 +133,6 @@ class TestDepsHaveNoTenantId:
     def test_entity_extraction_deps_no_tenant(self):
         """EntityExtractionDeps creates without tenant_id."""
         deps = EntityExtractionDeps()
-        assert (
-            not hasattr(deps, "tenant_id") or deps.model_fields.get("tenant_id") is None
-        )
-
-    def test_orchestrator_deps_no_tenant(self):
-        """OrchestratorDeps creates without tenant_id."""
-        deps = OrchestratorDeps()
         assert (
             not hasattr(deps, "tenant_id") or deps.model_fields.get("tenant_id") is None
         )
@@ -217,7 +187,6 @@ class TestNoOsGetenvInAgentModules:
         "module_path",
         [
             "cogniverse_agents._rlm_promotion",
-            "cogniverse_agents.orchestrator_agent",
             "cogniverse_agents.entity_extraction_agent",
             "cogniverse_agents.profile_selection_agent",
             "cogniverse_agents.query_enhancement_agent",

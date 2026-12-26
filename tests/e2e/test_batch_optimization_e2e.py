@@ -104,7 +104,7 @@ from tests.e2e.batch_optimization import (
 from tests.e2e.cluster import (
     IN_POD_TELEMETRY_PRELUDE,
     KUBECTL_CONTEXT,
-    ORCHESTRATOR_PROCESS_TIMEOUT_S,
+    PLANNED_PROCESS_TIMEOUT_S,
     TENANT_ID,
 )
 from tests.e2e.conftest import (
@@ -955,7 +955,7 @@ def _call_agent(
             "context": {"tenant_id": tenant_id, **(context_extra or {})},
             "top_k": 3,
         },
-        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
+        timeout=PLANNED_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"{agent_name} rejected span-seeding query {query!r}: "
@@ -964,9 +964,7 @@ def _call_agent(
     body = resp.json()
     assert body["status"] == "success", body
     assert body["agent"] == agent_name, body
-    if agent_name == "orchestrator_agent":
-        echoed = body["orchestration_result"]["query"]
-    elif agent_name == "query_enhancement_agent":
+    if agent_name == "query_enhancement_agent":
         echoed = body["original_query"]
     else:
         echoed = body["query"]
@@ -990,7 +988,7 @@ def _drive_gateway_decision(
             "context": {"tenant_id": tenant_id},
             "top_k": 3,
         },
-        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
+        timeout=PLANNED_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"gateway rejected span-seeding query {query!r}: "
@@ -1368,9 +1366,7 @@ def gateway_threshold_tenant(_kubectl_cluster_ready) -> GatewayThresholdTenant:
     span_count = int(os.environ.get("BATCH_SPAN_COUNT", "20"))
     assert span_count > 0, "BATCH_SPAN_COUNT must be a positive integer"
     decisions: list[tuple[str, float]] = []
-    with httpx.Client(
-        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
-    ) as client:
+    with httpx.Client(base_url=RUNTIME, timeout=PLANNED_PROCESS_TIMEOUT_S) as client:
         for i in range(span_count):
             query = GATEWAY_VIDEO_QUERIES[i % len(GATEWAY_VIDEO_QUERIES)]
             resp = client.post(
@@ -1509,9 +1505,7 @@ def simba_selection_tenant(_kubectl_cluster_ready) -> SimbaSelectionTenant:
     holdout_minimum = _served_holdout_minimum_in_pod("query_enhancement")
     target_trainable = SIMBA_SELECTION_TRAINSET_CAP + holdout_minimum + 1
 
-    with httpx.Client(
-        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
-    ) as client:
+    with httpx.Client(base_url=RUNTIME, timeout=PLANNED_PROCESS_TIMEOUT_S) as client:
         _seed_query_enhancement_rows(client, tenant_id, seeded_queries)
         served, trainable = _wait_for_served_query_enhancement_rows_in_pod(
             tenant_id, len(seeded_queries)
@@ -1674,12 +1668,12 @@ def generate_spans_for_batch_jobs(_kubectl_cluster_ready):
             q = PROFILE_QUERIES[i % len(PROFILE_QUERIES)]
             _call_agent("profile_selection_agent", q)
 
-        # Orchestration spans: the gateway searches first and plans from the
-        # hits, so the orchestrator is named. Each query also produces
-        # entity_extraction and search spans via the A2A pipeline.
+        # Workflow spans: the gateway searches each query first and plans
+        # from the hits, and a planned request is recorded as one workflow.
         for q in COMPLEX_QUERIES:
-            body = _call_agent("orchestrator_agent", q)
-            assert body["orchestration_result"]["plan_steps"] != [], body
+            body = _drive_gateway_decision(q)
+            assert body["gateway"]["complexity"] == "complex", body["gateway"]
+            assert body["plan"]["status"] == "planned", body["plan"]
 
         # Wait for Phoenix to ingest EVERY seeded span type before any optimizer
         # reads them. Emitters are async best-effort (batch export), so seeded
@@ -2846,12 +2840,10 @@ def seeded_gateway_traffic():
     ]
     # The gateway span is emitted as soon as the gateway CLASSIFIES the
     # query — the downstream agent's answer is irrelevant here, so keep the
-    # orchestrator's per-query budget and tolerate slow dispatches; one
+    # planned request's per-query budget and tolerate slow dispatches; one
     # classified query is enough for the job's span analysis.
     seeded = 0
-    with httpx.Client(
-        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
-    ) as client:
+    with httpx.Client(base_url=RUNTIME, timeout=PLANNED_PROCESS_TIMEOUT_S) as client:
         for query in queries:
             try:
                 resp = client.post(
@@ -2869,7 +2861,7 @@ def seeded_gateway_traffic():
                 continue
     assert seeded == len(queries), (
         f"Expected all {len(queries)} gateway seeding queries to succeed within "
-        f"{ORCHESTRATOR_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
+        f"{PLANNED_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
     )
     # OTLP export is batched; give the exporter time to flush to Phoenix.
     time.sleep(15)
@@ -3296,7 +3288,7 @@ def _served_query_enhancement_queries_in_pod(
 
     Read from the tenant's Phoenix spans in-pod — the population the SIMBA job
     builds its records from. It holds the fixture's seeded calls AND the
-    sub-queries the orchestrator issued to the agent while the complex
+    sub-queries a planned request issued to the agent while the complex
     seeding queries ran; both are real served traffic.
     """
     if lookback_hours is None:
@@ -3596,7 +3588,7 @@ def _assert_simba_served_the_best_module(result: dict, blob_before: str) -> dict
     """The contract of one ``--mode simba`` run against the seeded tenant.
 
     Every query-enhancement span in the module window (the fixture's seeded
-    calls and the orchestrator's own sub-calls) plus every approved synthetic
+    calls and a planned request's own sub-calls) plus every approved synthetic
     example is a record; the holdout is the deterministic quarter of the
     served-scoreable records; the module persisted after the run is the one
     that scored best on that holdout and never scores below the base module.

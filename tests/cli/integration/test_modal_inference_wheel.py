@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import textwrap
 import zipfile
 from pathlib import Path
@@ -201,6 +202,8 @@ def test_installed_cli_wheel_owns_modal_deployments_and_servers(tmp_path):
             "run",
             "--isolated",
             "--no-project",
+            "--python",
+            sys.executable,
             *with_requirements,
             "python",
             "-c",

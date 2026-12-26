@@ -1498,9 +1498,6 @@ class TestWorkflowGeneratorIntegration:
         ]
         assert template.expected_execution_time is None
         assert template.success_rate is None
-        assert (
-            intelligence._find_matching_template("find Marie Curie radium") is template
-        )
 
     @pytest.mark.asyncio
     async def test_workflow_intelligence_rejects_recycled_source_plans_before_save(

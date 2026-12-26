@@ -75,9 +75,9 @@ async def test_each_tenant_gets_its_own_gateway_with_its_own_thresholds(dispatch
 
 @pytest.mark.asyncio
 async def test_gateway_seeds_gliner_config_from_routing_config(dispatcher):
-    """The tenant's editable RoutingConfigUnified GLiNER model and
-    threshold reach the live GatewayDeps (they were ignored before — the gateway
-    only ever saw its own defaults plus the optimization artifact)."""
+    """The tenant's RoutingConfigUnified GLiNER model, threshold and device
+    reach the live GatewayDeps; its fast-path threshold is replaced by the
+    tenant's artifact."""
     from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 
     d, _ = dispatcher
@@ -87,7 +87,7 @@ async def test_gateway_seeds_gliner_config_from_routing_config(dispatcher):
             gliner_model="acme/custom-gliner",
             gliner_threshold=0.55,
             gliner_device="cuda",
-            enable_fast_path=False,
+            fast_path_confidence_threshold=0.65,
         ),
         tenant_id="acme:acme",
     )
@@ -97,7 +97,7 @@ async def test_gateway_seeds_gliner_config_from_routing_config(dispatcher):
     assert agent.deps.gliner_model_name == "acme/custom-gliner"
     assert agent.deps.gliner_threshold == 0.55
     assert agent.deps.gliner_device == "cuda"
-    assert agent.deps.enable_fast_path is False
+    assert agent.deps.fast_path_confidence_threshold == _TENANT_THRESHOLD["acme:acme"]
 
 
 @pytest.mark.asyncio

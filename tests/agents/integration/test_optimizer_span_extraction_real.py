@@ -20,7 +20,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-import dspy
 import pytest
 
 from cogniverse_agents.routing.relationship_extraction_tools import (
@@ -28,13 +27,11 @@ from cogniverse_agents.routing.relationship_extraction_tools import (
 )
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_foundation.telemetry.span_contract import read_span_io
 from cogniverse_runtime.optimization_cli import (
     _entity_extraction_pairs,
     _profile_selection_pairs,
     _query_enhancement_pairs,
 )
-from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
 
 pytestmark = pytest.mark.integration
 
@@ -218,98 +215,3 @@ async def test_profile_selection_span_yields_training_pair(
     assert pairs[0]["selected_profile"] == "video_embeddinggemma2_sv_chunk_30s"
     assert pairs[0]["modality"] == "video"
     assert pairs[0]["confidence"] == 0.8
-
-
-@pytest.mark.asyncio
-async def test_orchestration_span_carries_canonical_workflow(
-    real_telemetry, gliner_url
-):
-    from cogniverse_agents.orchestrator_agent import (
-        AgentStep,
-        OrchestrationPlan,
-        OrchestratorAgent,
-        OrchestratorDeps,
-        OrchestratorInput,
-    )
-    from cogniverse_core.common.agent_models import AgentEndpoint
-    from cogniverse_core.registries.agent_registry import AgentRegistry
-    from cogniverse_foundation.config.manager import ConfigManager
-    from cogniverse_foundation.config.unified_config import SystemConfig
-    from tests.utils.memory_store import InMemoryConfigStore
-
-    tenant_id = "orch-opt-real"
-
-    with patch.object(AgentRegistry, "__init__", lambda self, **kw: None):
-        registry = AgentRegistry.__new__(AgentRegistry)
-    registry.agents = {}
-    registry.capabilities = {}
-    registry.tenant_id = tenant_id
-    registry.config_manager = MagicMock()
-    registry.config = {}
-    registry._http_client = MagicMock()
-    registry.register_agent(
-        AgentEndpoint(
-            name="search_agent",
-            url="http://localhost:8002",
-            capabilities=["search"],
-            process_endpoint="/tasks/send",
-        )
-    )
-
-    config_manager = ConfigManager(store=InMemoryConfigStore())
-    config_manager.set_system_config(
-        SystemConfig(
-            backend_url="http://localhost",
-            backend_port=8080,
-            iter_retrieval_max_iter=3,
-            iter_retrieval_token_budget=10000,
-            iter_retrieval_wall_clock_ms=10000,
-            inference_service_urls={"gliner": gliner_url},
-        )
-    )
-
-    agent = OrchestratorAgent(
-        deps=OrchestratorDeps(),
-        registry=registry,
-        config_manager=config_manager,
-        port=19113,
-    )
-    agent.set_telemetry_manager(real_telemetry)
-
-    plan = OrchestrationPlan(
-        query="find machine learning videos",
-        steps=[
-            AgentStep(
-                agent_name="search_agent",
-                input_data={"query": "find machine learning videos"},
-                depends_on=[],
-                reasoning="Search for ML videos",
-            ),
-        ],
-        parallel_groups=[],
-        reasoning="Single search step",
-        unavailable_agents=[],
-    )
-    results = {"search_agent": {"status": "success", "results": []}}
-
-    with (
-        recorded_completion_lm(RECORDED_REFUSAL) as lm,
-        dspy.context(lm=lm),
-        patch.object(agent, "_create_plan", return_value=plan),
-        patch.object(agent, "_execute_plan", return_value=results),
-    ):
-        await agent.process(
-            OrchestratorInput(query="find machine learning videos", tenant_id=tenant_id)
-        )
-
-    spans = await _fetch_named_spans(
-        real_telemetry, tenant_id, "cogniverse.orchestration"
-    )
-    assert spans is not None, "cogniverse.orchestration span not indexed"
-
-    span_io = read_span_io(spans.iloc[0])
-    assert span_io["input"] == "find machine learning videos"
-    output = span_io["output"]
-    assert isinstance(output, dict)
-    assert output["workflow_id"]
-    assert output["agent_sequence"] == ["search_agent"]

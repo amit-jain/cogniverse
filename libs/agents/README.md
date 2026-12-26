@@ -7,7 +7,7 @@ Agent implementations for routing, multi-modal search, and orchestration.
 
 ## Overview
 
-The Agents package sits in the **Implementation Layer**, providing concrete agent implementations that power the Cogniverse platform. It includes routing agents with DSPy optimization, multi-modal search agents (video, image, document), and OrchestratorAgent for A2A orchestration. Every agent is described in [docs/modules/agents.md](../../docs/modules/agents.md).
+The Agents package sits in the **Implementation Layer**, providing concrete agent implementations that power the Cogniverse platform. It includes routing agents with DSPy optimization, multi-modal search agents (video, image, document), and the search planner for several-step queries. Every agent is described in [docs/modules/agents.md](../../docs/modules/agents.md).
 
 Agents build on the base classes from `cogniverse-core`. Search agents use
 the configured Vespa backends and query encoders from `cogniverse-vespa`.
@@ -18,7 +18,7 @@ the configured Vespa backends and query encoders from `cogniverse-vespa`.
 cogniverse_agents/
 ├── __init__.py
 ├── gateway_agent.py         # A2A gateway entry point
-├── orchestrator_agent.py    # Central A2A orchestration (OrchestratorAgent)
+├── gateway_agent.py    # Central A2A orchestration (GatewayAgent)
 ├── image_search_agent.py    # Image search with visual embeddings
 ├── document_agent.py        # Document retrieval agent
 ├── summarizer_agent.py      # Content summarization
@@ -56,8 +56,6 @@ cogniverse_agents/
 ├── graph/                  # Knowledge-graph extraction and management
 ├── inference/              # RLM inference, instrumentation, evaluation
 ├── routing/                # Routing module
-│   ├── dspy_routing_signatures.py  # DSPy routing signatures
-│   ├── dspy_relationship_router.py # Relationship-based routing
 │   ├── annotation_agent.py         # Annotation generation
 │   ├── annotation_queue.py         # UTC-aware review queue
 │   ├── annotation_storage.py       # Phoenix annotation persistence
@@ -85,8 +83,6 @@ cogniverse_agents/
 │   ├── *_ground_truth.py        # Ground-truth builders
 │   ├── ground_truth_blob.py, entity_self_consistency.py, example_selection.py
 │   └── strategy_learner.py      # Learned strategy persistence
-├── orchestrator/           # Orchestration utilities
-│   └── sufficient_context_signature.py
 └── approval/               # Approval workflows
 ```
 
@@ -94,7 +90,7 @@ cogniverse_agents/
 
 ### Gateway Agent (`cogniverse_agents.gateway_agent`)
 
-A2A entry point that classifies queries without an LM call (GLiNER, plus the router service when the tenant has it on) and routes a simple query to its execution agent, a several-step one to `search_plan_agent`, and the rest to `orchestrator_agent`:
+A2A entry point that classifies queries without an LM call (GLiNER, plus the router service when the tenant has it on) and routes a simple query to its execution agent, and a complex one to `search_plan_agent`:
 
 **Key Classes:**
 - `GatewayAgent`: query classification and route choice
@@ -124,17 +120,6 @@ Document search over the tenant's text profile and page-image profile:
 **Features:**
 - `visual`, `text`, `hybrid` and `auto` strategies
 - ColBERT second pass over text hits, when configured
-
-### OrchestratorAgent (`cogniverse_agents.orchestrator_agent`)
-
-Central A2A entry point with DSPy-based multi-agent orchestration:
-
-**Features:**
-- DSPy planning via `OrchestrationModule`
-- Agent discovery via `AgentRegistry`
-- Parallel execution groups
-- A2A calls to downstream agents
-- Graceful error handling and result aggregation
 
 ### Summarizer Agent (`cogniverse_agents.summarizer_agent`)
 
@@ -169,8 +154,6 @@ Report generation from search results:
 Comprehensive routing infrastructure:
 
 **Components:**
-- DSPy-based routing signatures (`dspy_routing_signatures.py`)
-- Relationship-based routing (`dspy_relationship_router.py`)
 - `AnnotationAgent`: finds agent decisions that need review
 - `LLMAutoAnnotator`: Automatic annotation via LLM
 - `TrainingDecisionModel`, `TrainingStrategyModel`, `FusionBenefitModel`: XGBoost models
@@ -239,24 +222,16 @@ In the workspace and the runtime images it comes from the root
 
 ## Usage Examples
 
-### OrchestratorAgent (Direct Use)
+### GatewayAgent (Direct Use)
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
-config_manager = create_default_config_manager()
+gateway = GatewayAgent(deps=GatewayDeps())
 
-# Create orchestrator with agent registry
-registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
-)
-
-# Execute multi-agent workflow — DSPy plans the pipeline automatically
-result = await orchestrator.process(
-    OrchestratorInput(
+# The gateway's triage: complexity and the agent to run
+result = await gateway.process(
+    GatewayInput(
         query="show me videos about quantum computing",
         tenant_id="acme:production",
     )
@@ -306,21 +281,13 @@ for r in result.results:
 ### Multi-Agent Orchestration
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
-config_manager = create_default_config_manager()
+gateway = GatewayAgent(deps=GatewayDeps())
 
-# Create orchestrator with agent registry
-registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
-orchestrator = OrchestratorAgent(
-    deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
-)
-
-# Execute multi-agent workflow — DSPy plans the pipeline automatically
-result = await orchestrator.process(
-    OrchestratorInput(
+# The gateway decides: this query is complex and is planned
+result = await gateway.process(
+    GatewayInput(
         query="Find videos about neural networks and create a summary",
         tenant_id="acme:production",
     )
@@ -330,23 +297,12 @@ result = await orchestrator.process(
 ### A2A (Agent-to-Agent) Communication
 
 ```python
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
-from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_foundation.telemetry.config import TelemetryConfig
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
-config_manager = create_default_config_manager()
-registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
+gateway = GatewayAgent(deps=GatewayDeps())
 
-# Initialize orchestrator with A2A registry. Its LM resolves from config.json
-# llm_config (the orchestrator_agent override, else primary).
-deps = OrchestratorDeps(telemetry_config=TelemetryConfig())
-orchestrator = OrchestratorAgent(
-    deps=deps, registry=registry, config_manager=config_manager
-)
-
-# Orchestrator routes and delegates via A2A protocol
-result = await orchestrator.process(OrchestratorInput(
+# The gateway names the agent the dispatcher runs
+result = await gateway.process(GatewayInput(
     query="Find and summarize videos about AI",
     tenant_id="acme:production",
 ))
@@ -384,7 +340,7 @@ pipeline = DSPyAgentOptimizerPipeline()
 AgentBase (cogniverse_core.agents.base)
     └── A2AAgent (cogniverse_core.agents.a2a_agent)
         ├── GatewayAgent
-        ├── OrchestratorAgent (+ MemoryAwareMixin)
+        ├── GatewayAgent (+ MemoryAwareMixin)
         ├── ImageSearchAgent
         ├── DocumentAgent (+ MemoryAwareMixin)
         ├── AudioAnalysisAgent
@@ -432,7 +388,7 @@ uv pip install -e .
 uv run pytest tests/agents/ tests/routing/ -v --tb=long
 
 # Run specific agent tests
-uv run pytest tests/agents/unit/test_orchestrator_agent.py -v --tb=long
+uv run pytest tests/agents/unit/test_gateway_agent.py -v --tb=long
 
 # Static checks
 uv run ruff check libs/agents/cogniverse_agents tests/agents tests/routing

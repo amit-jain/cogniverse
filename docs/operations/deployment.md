@@ -20,21 +20,20 @@ This guide covers verified, implemented deployment patterns:
 ### Runtime and Agents
 The deployed system runs a single **Runtime** process (port 8000) that
 exposes REST + an in-process A2A JSON-RPC server (`/a2a`). All **25**
-agents registered in `configs/config.json` `agents.*` (17 enabled by
+agents registered in `configs/config.json` `agents.*` (16 enabled by
 default, 8 knowledge/federation agents shipped disabled — see the full
 roster table below) are registered with an in-process `AgentRegistry`
 and dispatched directly by the
 Runtime — they are not separate deployments or A2A services on their
 own ports. `gateway_agent` is the routing entry point that hands off
-to the specialized agents; `orchestrator_agent` plans a multi-agent workflow
-for requests that name it.
+to the specialized agents.
 
 `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`,
 and `text_analysis_agent.py` each expose their own standalone FastAPI
 app with a `uvicorn.run(...)` call, for running that one agent alone
 during development (default ports 8002, 8003, 8004, 8005
 respectively) — this is not how the chart deploys the system. All
-other agent classes (`orchestrator_agent`, `gateway_agent`,
+other agent classes (`gateway_agent`,
 `entity_extraction_agent`, `query_enhancement_agent`,
 `profile_selection_agent`, `image_search_agent`,
 `audio_analysis_agent`, `document_agent`, `deep_research_agent`,
@@ -55,7 +54,7 @@ flowchart TB
 
     subgraph Registry["<span style='color:#000'>In-process AgentRegistry dispatch</span>"]
       Gateway["<span style='color:#000'>gateway_agent</span>"]
-      Orchestrator["<span style='color:#000'>orchestrator_agent</span>"]
+      Planner["<span style='color:#000'>search_plan_agent</span>"]
       Search["<span style='color:#000'>search_agent</span>"]
       Summarizer["<span style='color:#000'>summarizer_agent</span>"]
       DetailedReport["<span style='color:#000'>detailed_report_agent</span>"]
@@ -64,15 +63,14 @@ flowchart TB
     end
 
     Runtime --> Gateway
-    Runtime --> Orchestrator
     Gateway --> Search
     Gateway --> DetailedReport
-    Gateway -->|fast path off| Orchestrator
-    Orchestrator --> Search
-    Orchestrator --> Summarizer
-    Orchestrator --> DetailedReport
-    Orchestrator --> QueryEnh
-    Orchestrator --> EntityExt
+    Gateway -->|complex| Planner
+    Planner --> Search
+    Planner --> DetailedReport
+    Planner -->|step the router names| QueryEnh
+    Planner -->|step the router names| EntityExt
+    Runtime --> Summarizer
 
     Search --> Vespa["<span style='color:#000'>Vespa<br/>Port 8080, 19071<br/>Vector Database</span>"]
     Runtime -.-> Phoenix["<span style='color:#000'>Phoenix<br/>Port 6006, 4317<br/>Telemetry</span>"]
@@ -85,7 +83,7 @@ flowchart TB
     style Client fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#ffcc80,stroke:#ef6c00,color:#000
     style Gateway fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Planner fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Search fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Summarizer fill:#ce93d8,stroke:#7b1fa2,color:#000
     style DetailedReport fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -106,7 +104,7 @@ separate deployments.
 
 ### Complete Agent Roster
 
-`configs/config.json` `agents.*` registers 25 agents. 17 are enabled
+`configs/config.json` `agents.*` registers 24 agents. 16 are enabled
 by default; the 8 disabled ones are knowledge-graph and multi-tenant
 federation agents.
 
@@ -115,7 +113,6 @@ federation agents.
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
 | `gateway_agent` | yes | LLM-free A2A entry point that classifies queries via GLiNER and routes simple ones directly, complex ones to the planned search. |
-| `orchestrator_agent` | yes | Autonomous coordinator that plans a multi-agent workflow with DSPy then executes it by calling sub-agents over A2A HTTP. |
 | `summarizer_agent` | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | yes | A2A agent that generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
 | `profile_selection_agent` | yes | Uses DSPy LLM reasoning to pick the optimal backend search profile for a query, with a heuristic fallback. |
@@ -160,7 +157,7 @@ federation agents.
 | `cross_tenant_comparison_agent` | no | Read-only A2A agent that compares per-tenant views of one subject across all tenants in an org via the federation read path. |
 | `federated_query_agent` | no | Read-only A2A agent that answers a free-text query by aggregating federated reads across multiple tenants in the same org, with an optional RLM summariser. |
 
-None of the 25 agents run on their own port in a deployed cluster —
+None of the 24 agents run on their own port in a deployed cluster —
 they are all dispatched in-process by the Runtime. See
 [Runtime and Agents](#runtime-and-agents) above for which ones also
 expose a standalone dev-mode FastAPI server.
@@ -215,7 +212,7 @@ serving `google/gemma-4-12B-it-qat-w4a16-ct`.
 | **vLLM student** | 8000 (k3d host: 29010) | HTTP | OpenAI-compatible chat completions |
 | **Runtime** | 8000 | HTTP | REST API + in-process A2A JSON-RPC entry point |
 
-None of the 25 agents registered under `configs/config.json`
+None of the 24 agents registered under `configs/config.json`
 `agents.*` (see [Complete Agent Roster](#complete-agent-roster) above)
 have their own port in a deployed cluster — all are dispatched
 in-process by the Runtime. Only `search_agent.py`, `summarizer_agent.py`,
@@ -223,8 +220,7 @@ in-process by the Runtime. Only `search_agent.py`, `summarizer_agent.py`,
 own standalone FastAPI app + `uvicorn.run(...)` for running that one
 agent on its own during development (default ports 8002, 8003, 8004,
 and 8005 respectively). All other agent classes have no standalone
-entry point — `orchestrator_agent`'s constructor defaults `port=8013`,
-`gateway_agent`'s `port=8014`, `entity_extraction_agent`'s `port=8010`,
+entry point — `gateway_agent`'s constructor defaults `port=8014`, `entity_extraction_agent`'s `port=8010`,
 `profile_selection_agent`'s `port=8011`, and `query_enhancement_agent`'s
 `port=8012`, but these are only agent-config metadata (used to build
 the A2A card), not a way to run the agent as its own server. The nine

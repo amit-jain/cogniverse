@@ -1,4 +1,4 @@
-"""Unit tests for Orchestrator's RLM promotion of sub-agent payloads."""
+"""RLM promotion of a dispatch whose input is large."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from cogniverse_agents._rlm_promotion import (
     _RLM_PROMOTION_DEFAULT_THRESHOLD,
     _projected_payload_chars,
     configure_rlm_promotion,
+    promoted_context,
 )
 from cogniverse_agents._rlm_promotion import (
     maybe_promote_to_rlm as _maybe_promote_to_rlm,
@@ -61,7 +62,7 @@ class TestPromotionDecision:
         agent_input = {"query": "q", "context": big_value}
         # Routing / gateway / orchestrator agents are NOT in the promotable
         # set — they do not accept an rlm field on their input schema.
-        _maybe_promote_to_rlm("orchestrator_agent", agent_input)
+        _maybe_promote_to_rlm("gateway_agent", agent_input)
         assert "rlm" not in agent_input
         _maybe_promote_to_rlm("entity_extraction_agent", agent_input)
         assert "rlm" not in agent_input
@@ -125,3 +126,65 @@ class TestPromotionDecision:
         agent_input = {"query": "q", "context": big_value}
         _maybe_promote_to_rlm(agent, agent_input)
         assert agent_input.get("rlm", {}).get("enabled") is True
+
+
+PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
+
+
+class TestPromotedContext:
+    """The cutoff is 37,500 characters: 75% of the 50,000 threshold."""
+
+    @pytest.fixture(autouse=True)
+    def _shipped_knobs(self, monkeypatch):
+        monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", True)
+        monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", 0.75)
+
+    @staticmethod
+    def _hits(chars: int) -> list:
+        """One hit whose ``str`` is ``chars`` characters long."""
+        hits = [{"t": ""}]
+        hits[0]["t"] = "x" * (chars - len(str(hits)))
+        assert len(str(hits)) == chars
+        return hits
+
+    def test_found_items_at_the_cutoff_set_rlm_and_keep_the_rest(self):
+        hits = self._hits(37_499)
+        context = {"tenant_id": "acme:prod", "search_results": hits}
+
+        promoted = promoted_context("detailed_report_agent", "q", context)
+
+        assert promoted == {
+            "tenant_id": "acme:prod",
+            "search_results": hits,
+            "rlm": PROMOTED,
+        }
+        assert context == {"tenant_id": "acme:prod", "search_results": hits}
+
+    def test_found_items_one_character_under_the_cutoff_are_left(self):
+        context = {"search_results": self._hits(37_498)}
+        assert promoted_context("detailed_report_agent", "q", context) is context
+
+    def test_the_found_items_are_measured_once_however_often_they_are_handed(self):
+        """A step is handed its hits as hits, as documents and as text."""
+        hits = self._hits(20_000)
+        context = {
+            "search_results": hits,
+            "documents": [{"label": "t", "content": hits[0]["t"]}],
+            "text": hits[0]["t"],
+            "task": "q",
+        }
+        assert promoted_context("coding_agent", "q", context) is context
+
+    @pytest.mark.parametrize("named", [None, {"enabled": False}])
+    def test_a_context_that_names_its_own_rlm_is_left(self, named):
+        context = {"search_results": self._hits(60_000), "rlm": named}
+        assert promoted_context("deep_research_agent", "q", context) is context
+
+    def test_an_agent_with_no_rlm_input_is_left(self):
+        context = {"search_results": self._hits(60_000)}
+        assert promoted_context("text_analysis_agent", "q", context) is context
+
+    def test_promotion_switched_off_leaves_the_context(self, monkeypatch):
+        monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", False)
+        context = {"search_results": self._hits(60_000)}
+        assert promoted_context("detailed_report_agent", "q", context) is context

@@ -538,7 +538,7 @@ flowchart TB
 **Classes:**
 
 - PascalCase: `SearchAgent`, `VespaSchemaManager`
-- Descriptive names: `OrchestratorAgent` not `OA`
+- Descriptive names: `GatewayAgent` not `GA`
 
 **Functions:**
 
@@ -563,7 +563,7 @@ cd libs/agents
 uv pip install -e .
 
 # Make changes
-vim cogniverse_agents/orchestrator_agent.py
+vim cogniverse_agents/gateway_agent.py
 
 # Run package tests
 cd ../..
@@ -583,7 +583,7 @@ uv run ruff format libs/agents/
 vim libs/core/cogniverse_core/agents/base.py
 
 # Make changes in agents (uses core)
-vim libs/agents/cogniverse_agents/orchestrator_agent.py
+vim libs/agents/cogniverse_agents/gateway_agent.py
 
 # Changes in core immediately visible to agents (workspace)
 uv run pytest tests/agents/ -v
@@ -799,7 +799,7 @@ uv run pytest tests/routing/integration/ -v
 
 **Single test**:
 ```bash
-uv run pytest tests/agents/unit/test_orchestrator_agent.py -v
+uv run pytest tests/agents/unit/test_gateway_agent.py -v
 ```
 
 **With coverage**:
@@ -811,44 +811,36 @@ uv run pytest tests/agents/ --cov=cogniverse_agents --cov-report=html
 
 **Unit test example**:
 ```python
-# tests/agents/unit/test_orchestrator_agent.py
+# tests/agents/unit/test_gateway_agent.py
 import pytest
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 
 @pytest.fixture
-def orchestrator(config_manager):
-    registry = AgentRegistry(tenant_id="test:unit", config_manager=config_manager)
-    return OrchestratorAgent(
-        deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
-    )
+def gateway(config_manager):
+    return GatewayAgent(deps=GatewayDeps())
 
 @pytest.mark.unit
-class TestOrchestratorAgent:
+class TestGatewayAgent:
     @pytest.mark.ci_fast
-    def test_orchestrator_initialization(self, orchestrator):
-        """Test OrchestratorAgent initializes correctly"""
-        assert orchestrator.deps == OrchestratorDeps()
+    def test_orchestrator_initialization(self, gateway):
+        """Test GatewayAgent initializes correctly"""
+        assert gateway.deps == GatewayDeps()
 ```
 
 **Integration test example**:
 ```python
 # Full real-service version: tests/agents/integration/test_orchestrator_with_search.py
 import pytest
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps, GatewayInput
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_full_orchestration_pipeline(config_manager):
-    """Test the orchestrator end to end"""
-    registry = AgentRegistry(tenant_id="test:integration", config_manager=config_manager)
-    orchestrator = OrchestratorAgent(
-        deps=OrchestratorDeps(), registry=registry, config_manager=config_manager
-    )
+    """Test the gateway end to end"""
+    gateway = GatewayAgent(deps=GatewayDeps())
 
-    result = await orchestrator._process_impl(
-        OrchestratorInput(
+    result = await gateway._process_impl(
+        GatewayInput(
             query="machine learning tutorial",
             tenant_id="test:integration",
         )

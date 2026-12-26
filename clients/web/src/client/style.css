@@ -167,7 +167,7 @@ pre.traceback { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflo
 .result-metrics { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 8px; font-size: 12px; }
 .result-metrics dt { color: var(--muted); }
 .result-metrics dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.summary, .annotations, .evaluation, .history, .key-points, .orchestration-summary { margin-top: 12px; font-size: 13px; }
+.summary, .annotations, .evaluation, .history, .key-points { margin-top: 12px; font-size: 13px; }
 .entities, .query-enhancement, .profile-selection { margin-top: 12px; font-size: 13px; }
 .enrichment-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
 .enrichment-facts div { display: contents; }

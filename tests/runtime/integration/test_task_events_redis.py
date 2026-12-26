@@ -668,7 +668,7 @@ def _stored(read):
 
 
 class TestWorkflowRuns:
-    """The dispatcher reports each orchestration or deep-research run as a
+    """The dispatcher reports each deep-research run as a
     workflow task, its queue bound to the request."""
 
     async def test_a_run_reports_its_phases_and_completes(self, shared_state_redis):
@@ -676,7 +676,7 @@ class TestWorkflowRuns:
         dispatcher = _dispatcher(store)
 
         async with dispatcher.workflow_run(
-            "orchestrator_agent", {"workflow_id": "wf-run"}, "acme"
+            "deep_research_agent", {"workflow_id": "wf-run"}, "acme"
         ) as run:
             await publish_phase("planning", "Creating execution plan...")
             run.result = {"status": "success"}
@@ -689,7 +689,7 @@ class TestWorkflowRuns:
             (event["event_type"], event.get("phase"), event.get("message"))
             for event in stored
         ] == [
-            ("status", "started", "orchestrator_agent started"),
+            ("status", "started", "deep_research_agent started"),
             ("status", "planning", "Creating execution plan..."),
             ("complete", None, None),
         ]
@@ -731,7 +731,7 @@ class TestWorkflowRuns:
 
         with pytest.raises(LookupError):
             async with dispatcher.workflow_run(
-                "orchestrator_agent", {"workflow_id": "wf-fail"}, TENANT
+                "deep_research_agent", {"workflow_id": "wf-fail"}, TENANT
             ):
                 raise LookupError("secret backend url http://user:pw@host")
         stored = _stored(await store.read("wf-fail", kind=WORKFLOW))
@@ -744,7 +744,7 @@ class TestWorkflowRuns:
         } == {
             "event_type": "error",
             "error_type": "LookupError",
-            "error_message": "orchestrator_agent failed with LookupError",
+            "error_message": "deep_research_agent failed with LookupError",
             "recoverable": False,
         }
         assert len(stored) == 2
@@ -758,7 +758,7 @@ class TestWorkflowRuns:
 
         async def request():
             async with dispatcher.workflow_run(
-                "orchestrator_agent", {"workflow_id": "wf-gone"}, TENANT
+                "deep_research_agent", {"workflow_id": "wf-gone"}, TENANT
             ):
                 entered.set()
                 await asyncio.sleep(60)
@@ -771,7 +771,7 @@ class TestWorkflowRuns:
         stored = _stored(await store.read("wf-gone", kind=WORKFLOW))
 
         assert [(event.get("state"), event.get("message")) for event in stored] == [
-            ("working", "orchestrator_agent started"),
+            ("working", "deep_research_agent started"),
             (
                 "cancelled",
                 "the request running the workflow ended before it finished",
@@ -782,16 +782,16 @@ class TestWorkflowRuns:
         store = _store(shared_state_redis)
         dispatcher = _dispatcher(store)
         async with dispatcher.workflow_run(
-            "orchestrator_agent", {"workflow_id": "wf-once"}, TENANT
+            "deep_research_agent", {"workflow_id": "wf-once"}, TENANT
         ):
             pass
 
         with pytest.raises(TaskAlreadyExists) as taken:
             async with dispatcher.workflow_run(
-                "orchestrator_agent", {"workflow_id": "wf-once"}, TENANT
+                "deep_research_agent", {"workflow_id": "wf-once"}, TENANT
             ):
                 pass
-        async with dispatcher.workflow_run("orchestrator_agent", {}, TENANT) as run:
+        async with dispatcher.workflow_run("deep_research_agent", {}, TENANT) as run:
             unnamed = run.workflow_id
 
         assert taken.value.task_id == "wf-once"
@@ -801,11 +801,11 @@ class TestWorkflowRuns:
     async def test_without_a_store_a_run_is_unreported_unless_named(self):
         dispatcher = _dispatcher(None)
 
-        async with dispatcher.workflow_run("orchestrator_agent", {}, TENANT) as run:
+        async with dispatcher.workflow_run("deep_research_agent", {}, TENANT) as run:
             unreported = run
         with pytest.raises(TaskEventsUnavailable) as refused:
             async with dispatcher.workflow_run(
-                "orchestrator_agent", {"workflow_id": "wf-x"}, TENANT
+                "deep_research_agent", {"workflow_id": "wf-x"}, TENANT
             ):
                 pass
 
@@ -827,7 +827,7 @@ class TestWorkflowRuns:
 
         async def request(index):
             async with dispatcher.workflow_run(
-                "orchestrator_agent", {"workflow_id": f"wf-{index}"}, TENANT
+                "deep_research_agent", {"workflow_id": f"wf-{index}"}, TENANT
             ):
                 await barrier.wait()
                 for step in range(3):
@@ -886,7 +886,7 @@ def _streaming_dispatcher(store, agent):
 
     dispatcher = _dispatcher(store)
     endpoint = MagicMock()
-    endpoint.capabilities = ["orchestration", "planning"]
+    endpoint.capabilities = ["deep_research", "analysis"]
     dispatcher._registry.get_agent.return_value = endpoint
 
     async def streaming_agent(agent_name, query, tenant_id, context=None):
@@ -900,7 +900,7 @@ def _streaming_dispatcher(store, agent):
 
 
 class TestStreamedWorkflows:
-    """A streamed orchestrator run (A2A ``message/stream``, ``/v1`` with
+    """A streamed deep-research run (A2A ``message/stream``, ``/v1`` with
     ``stream``) is reported as a workflow task like a dispatched one."""
 
     async def test_a_streamed_run_reports_its_phases_and_completes(
@@ -915,7 +915,7 @@ class TestStreamedWorkflows:
             event
             async for event in stream_agent_events(
                 dispatcher,
-                "orchestrator_agent",
+                "deep_research_agent",
                 "find cats",
                 TENANT,
                 {"workflow_id": "wf-stream"},
@@ -954,7 +954,7 @@ class TestStreamedWorkflows:
         async def consume():
             async for event in stream_agent_events(
                 dispatcher,
-                "orchestrator_agent",
+                "deep_research_agent",
                 "find cats",
                 TENANT,
                 {"workflow_id": "wf-stream-stop"},
@@ -980,7 +980,7 @@ class TestStreamedWorkflows:
         ]
         assert streamed[2]["data"] == {
             "status": "cancelled",
-            "agent": "orchestrator_agent",
+            "agent": "deep_research_agent",
             "workflow_id": "wf-stream-stop",
             "message": "Workflow wf-stream-stop was cancelled: operator",
         }
@@ -1017,7 +1017,7 @@ class TestStreamedWorkflows:
         async with contextlib.aclosing(
             stream_agent_events(
                 dispatcher,
-                "orchestrator_agent",
+                "deep_research_agent",
                 "find cats",
                 TENANT,
                 {"workflow_id": "wf-stream-left"},
@@ -1031,7 +1031,7 @@ class TestStreamedWorkflows:
         assert first["phase"] == "planning"
         assert agent.reached == ["planning"]
         assert [(event.get("state"), event.get("message")) for event in stored] == [
-            ("working", "orchestrator_agent started"),
+            ("working", "deep_research_agent started"),
             ("working", "Creating execution plan..."),
             (
                 "cancelled",

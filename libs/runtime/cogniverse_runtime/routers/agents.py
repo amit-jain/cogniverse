@@ -261,10 +261,9 @@ class AgentTask(BaseModel):
     multi-turn conversations via REST (mirrors A2A contextId semantics).
 
     Enrichment fields (``enhanced_query``, ``entities``, ``relationships``,
-    ``query_variants``, ``profiles``) are populated by the orchestrator
-    from preprocessing agent outputs (QueryEnhancementAgent,
-    EntityExtractionAgent, ProfileSelectionAgent) and forwarded to the
-    execution agent so it can skip redundant preprocessing.
+    ``query_variants``, ``profiles``) carry what a caller already has from
+    the preprocessing agents (QueryEnhancementAgent, EntityExtractionAgent,
+    ProfileSelectionAgent), so the execution agent can skip that work.
     """
 
     agent_name: str
@@ -283,8 +282,8 @@ class AgentTask(BaseModel):
     # planned search's hits; any other value is ignored.
     synthesis_depth: Optional[str] = None
     session_id: Optional[str] = None
-    # RLM promotion stamped by the orchestrator (or an explicit caller
-    # opt-in); threaded into the dispatch context and consumed by the
+    # RLM promotion stamped by the dispatcher for large hits (or an explicit
+    # caller opt-in); threaded into the dispatch context and consumed by the
     # promotable agents' typed inputs as RLMOptions.
     rlm: Optional[Dict[str, Any]] = None
     # Whether a gateway request gets a written answer; None: ``auto``.
@@ -962,16 +961,14 @@ async def post_agent_message(
 ) -> Dict[str, Any]:
     """Enqueue an inbound message for a running agent session.
 
-    The agent's running ``process()`` registered the session via
-    ``InboundQueueRegistry.get_or_create_queue`` at loop entry. Until
-    its ``finally`` block calls ``close_queue``, this route delivers
-    messages to the same queue. Tags drive agent behaviour:
+    A request that runs in steps opens the session's queue
+    (``RequestSteering.open``) and closes it when it ends; until then
+    this route delivers messages to that queue. Tags drive the request:
 
-      * ``"stop"`` — cooperative cancellation, agent drains and exits
-        with ``exit_reason="user_stop"`` returning partial state.
-      * ``"constraint"`` / ``"interrupt"`` — content is prepended to
-        the next iteration's ``missing_aspects`` and feeds the
-        reformulator.
+      * ``"stop"`` — the request ends before its next step with
+        ``exit_reason="user_stop"`` and what it has so far.
+      * ``"constraint"`` / ``"interrupt"`` — the content is handed to
+        the request's next planning step.
 
     ``agent_name`` is reserved for future per-agent routing (so an
     operator can address a specific running agent by name); today

@@ -21,15 +21,13 @@
 ## Module Overview
 
 ### Purpose
-The Routing Module provides intelligent query routing via A2A agents: `GatewayAgent` for fast rule-based/GLiNER classification, `OrchestratorAgent` for complex multi-agent coordination, `QueryEnhancementAgent` for query enrichment, `ProfileSelectionAgent` for backend-profile selection, and supporting infrastructure in `routing/` and `orchestrator/` for offline optimization, annotation, and relationship extraction.
+The Routing Module provides intelligent query routing via A2A agents: `GatewayAgent` for fast rule-based/GLiNER classification, `SearchPlanAgent` for the further searches of a complex query, `QueryEnhancementAgent` for query enrichment, `ProfileSelectionAgent` for backend-profile selection, and supporting infrastructure in `routing/` for offline optimization, annotation, and relationship extraction.
 
 ### Key Features
 - **Gateway Classification**: `GatewayAgent` uses the router service, with GLiNER zero-shot NER (and a deterministic keyword fallback) when the router does not decide, to classify modality, generation type, and simple-vs-complex — **no LLM call**, targeting <100ms
 - **Planned Search**: Complex queries are searched as typed, then `SearchPlanAgent` plans further searches from what that found
-- **Orchestrated Routing**: `OrchestratorAgent` (DSPy planner + A2A HTTP fan-out) serves requests that name it and tenants whose fast path is off
 - **Query Enhancement**: `QueryEnhancementAgent` enriches queries via a DSPy `ChainOfThought` module with a heuristic fallback
 - **Entity Extraction**: `EntityExtractionAgent` uses DSPy first, with GLiNER + SpaCy fallback
-- **Composable Query Analysis**: `OrchestratorAgent`'s iterative retrieval loop uses `ComposableQueryAnalysisModule` (GLiNER fast path / LLM unified path) from `routing/dspy_relationship_router.py` for query reformulation when the plan has no `query_enhancement_agent` step
 - **Profile Selection**: `ProfileSelectionAgent` uses DSPy reasoning (with a keyword fallback) to pick the best backend search profile; `ProfilePerformanceOptimizer` learns profile choice from Phoenix evaluation data via XGBoost
 - **Offline Optimization**: An annotation-driven feedback loop (`AnnotationAgent`, `LLMAutoAnnotator`, `OrchestrationEvaluator`) plus XGBoost meta-models feed a batch optimization CLI that recompiles DSPy modules (`BootstrapFewShot`) and gateway thresholds as tenant artifacts
 
@@ -37,20 +35,14 @@ The Routing Module provides intelligent query routing via A2A agents: `GatewayAg
 ```text
 libs/agents/cogniverse_agents/
 ├── gateway_agent.py                       # GLiNER + keyword-fallback classification (<100ms, no LLM)
-├── orchestrator_agent.py                  # A2A orchestrator (DSPy planner + HTTP dispatch)
 ├── query_enhancement_agent.py             # Query enhancement A2A agent (DSPy ChainOfThought + fallback)
 ├── profile_selection_agent.py             # Per-query backend profile classifier (DSPy + heuristic fallback)
-├── orchestrator/
-│   ├── __init__.py
-│   └── sufficient_context_signature.py    # SufficientContextSignature (DSPy gate for the iterative retrieval loop)
 ├── routing/
 │   ├── __init__.py
 │   ├── annotation_agent.py                # AnnotationAgent (identifies routing spans needing human review)
 │   ├── annotation_queue.py                # AnnotationQueue (Redis-backed pending/assigned/completed queue)
 │   ├── annotation_storage.py              # AnnotationStorage (persists per-agent-type annotations; RoutingAnnotationStorage alias)
 │   ├── config.py                          # AutomationRulesConfig + annotation/optimization threshold schemas
-│   ├── dspy_relationship_router.py        # ComposableQueryAnalysisModule, DSPyBasicRoutingModule, DSPyAdvancedRoutingModule
-│   ├── dspy_routing_signatures.py         # DSPy signatures (BasicQueryAnalysis, QueryReformulation, AdvancedRouting, ...)
 │   ├── llm_auto_annotator.py              # LLMAutoAnnotator (LLM-based auto-labeling of routing spans)
 │   ├── orchestration_annotation_storage.py # OrchestrationAnnotationStorage (persists orchestration-workflow annotations)
 │   ├── orchestration_evaluator.py         # OrchestrationEvaluator (extracts WorkflowExecution from telemetry spans)
@@ -87,8 +79,6 @@ flowchart TB
 
     IsComplex -->|Yes| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused;<br/>a report is written from the hits</span>"]
 
-    IsComplex -->|enable_fast_path False| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
-
     RouteMap --> ExecAgent["<span style='color:#000'>Execution Agent<br/>(search_agent, summarizer_agent, ...)</span>"]
 
     style QueryInput fill:#90caf9,stroke:#1565c0,color:#000
@@ -96,14 +86,13 @@ flowchart TB
     style Classify fill:#a5d6a7,stroke:#388e3c,color:#000
     style IsComplex fill:#ffcc80,stroke:#ef6c00,color:#000
     style RouteMap fill:#b0bec5,stroke:#546e7a,color:#000
-    style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Planned fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
 `fast_path_confidence_threshold` defaults to **0.4** on `GatewayDeps` and on
 `RoutingConfigUnified`, which the dispatcher seeds into the deps. A query with no modality signal at
-all (confidence below the threshold) is always routed to the orchestrator, never guessed.
+all (confidence below the threshold) is always planned, never guessed.
 
 ### Annotation-Driven Optimization Loop
 
@@ -159,41 +148,6 @@ flowchart TB
 current codebase outside its own tests — it is not wired into any live fusion decision. Document it as an
 available, standalone model, not as an active pipeline stage.
 
-### Composable Query Analysis (used by OrchestratorAgent)
-
-`ComposableQueryAnalysisModule` (in `routing/dspy_relationship_router.py`) is lazily built and cached by
-`OrchestratorAgent._get_query_analysis_module()` for reuse across iterations of the orchestrator's iterative
-retrieval loop, one module per GLiNER model and endpoint. The model is the request tenant's
-`RoutingConfigUnified.gliner_model` (the setting the dispatcher also seeds the gateway with) and the endpoint is
-`SystemConfig.inference_service_urls["gliner"]`; a config read that fails raises. It is **not** part of `QueryEnhancementAgent`, which uses a separate, simpler DSPy module
-(see [QueryEnhancementAgent](#3-queryenhancementagent-query_enhancement_agentpy)).
-
-```mermaid
-flowchart TB
-    Query["<span style='color:#000'>Query (orchestrator retrieval-loop iteration)</span>"] --> GlinerExtract["<span style='color:#000'>GLiNERRelationshipExtractor.extract_entities</span>"]
-
-    GlinerExtract --> PathDecision{"<span style='color:#000'>GLiNER available AND<br/>entity count ≥ min_entities_for_fast_path AND<br/>avg confidence ≥ entity_confidence_threshold (0.6)?</span>"}
-
-    PathDecision -->|Yes| PathA["<span style='color:#000'>Path A: GLiNER fast path<br/>• GLiNER + SpaCy heuristic relationships<br/>• LLM reformulates query only</span>"]
-    PathDecision -->|No| PathB["<span style='color:#000'>Path B: LLM unified path<br/>• Single LLM call: entities +<br/>  relationships + reformulation + variants</span>"]
-
-    PathA --> Prediction["<span style='color:#000'>dspy.Prediction<br/>entities, relationships, enhanced_query,<br/>query_variants, confidence, path_used</span>"]
-    PathB --> Prediction
-
-    style Query fill:#90caf9,stroke:#1565c0,color:#000
-    style GlinerExtract fill:#a5d6a7,stroke:#388e3c,color:#000
-    style PathDecision fill:#ffcc80,stroke:#ef6c00,color:#000
-    style PathA fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style PathB fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Prediction fill:#a5d6a7,stroke:#388e3c,color:#000
-```
-
-Both paths are individually optimizable via DSPy optimizers (SIMBA, MIPROv2, BootstrapFewShot, GEPA — per the
-module's own docstring); the batch optimization CLI (`optimization_cli.py`) currently wires up `BootstrapFewShot`
-only (see [Optimization Systems](#optimization-systems)).
-
----
-
 ## Core Components
 
 ### 1. RoutingConfigUnified (`libs/foundation/cogniverse_foundation/config/unified_config.py`)
@@ -207,11 +161,8 @@ class RoutingConfigUnified:
     # tenant_id is REQUIRED — omitting it raises ValueError via __post_init__
     tenant_id: Optional[str] = None  # runtime-required
 
-    # Routing mode. Only "tiered" is meaningful. enable_fast_path is seeded into
-    # GatewayDeps by the dispatcher; when False the gateway routes every query
-    # through orchestration (skips the fast path).
+    # Routing mode. Only "tiered" is meaningful.
     routing_mode: str = "tiered"
-    enable_fast_path: bool = True
 
     # fast_path_confidence_threshold IS seeded into GatewayDeps by the dispatcher
     # (default aligned to 0.4 so an untouched tenant is a no-op); the optimization
@@ -296,7 +247,7 @@ config_dict = config.to_dict()
 - Sources: a tenant's sources are the types of its servable profiles, in `ROUTER_SOURCES` order
   (`video`, `image`, `audio`, `document`, `code`, `wiki`), from `served_sources(config_manager,
   tenant_id)` (`sources_of_profiles(profiles)` over profiles already read); the router labels and
-  the orchestrator's planning both read them. Each source has one
+  the search planner both read them. Each source has one
   retrieval agent (`RETRIEVAL_AGENT_OF_SOURCE`, inverted as `SOURCE_OF_AGENT`): `search_agent`,
   `image_search_agent`, `audio_analysis_agent`, `document_agent`, `code_search_agent` and
   `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
@@ -322,7 +273,7 @@ config_dict = config.to_dict()
 - Complex: a query the router judges to need several steps, one that names several media, a detailed report, or a summary below `fast_path_confidence_threshold` is routed to `search_plan_agent` when the tenant's fast path is on: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), or in every source it names when it names several, then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers. A detailed report asked for is then written by `detailed_report_agent` from those hits: its report is under `result`, its reply under `downstream_result`, the hits under `results`. With no hits there is no report and `written` is `{status: not_found}`; when the report fails, `written` is `{status: unavailable, reason}`, the hits stand and the request is recorded as degraded (`detailed_report_unavailable`). A summary asked for without the router judging several steps always gets a written answer unless the request's `answer` is `never`.
 - Reply form: in the same request the gateway asks whether the query asks for a written report or a summary of what is found (`FORM_INSTRUCTION`, `FORM_CRITERIA`), of the router's base model; `form_decision` is `report` when that label's probability reaches `FORM_FLOOR` (0.5), else `summary` when its does, else `neither`, and the failure names of `steps_decision` otherwise. The form sets `generation_type`: `report` is `detailed_report` and `summary` is `summary`, each with its label's probability as the generation confidence, and `neither` is `raw_results` at 1.0. With the router off or unable to answer, GLiNER's generation labels (`GENERATION_LABELS`, `_classify_generation_type`) set it.
 - Answer first: a one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing` (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing. The request's `answer` setting (`auto`, `always`, `never`) overrides whether an answer is written, and a streamed request shows the hits, then each checked sentence, while it is made ([Reply progress](./runtime.md#reply-progress-and-the-answer-setting)).
-- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision`, `steps_several_probability`, `wants_decision`, `wants_answer_probability`, `form_decision`, `form_report_probability` and `form_summary_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id`, `steps_several_probability`, `wants_decision`, `wants_adapter_id`, `wants_answer_probability`, `form_decision`, `form_report_probability` and `form_summary_probability`
+- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision`, `steps_several_probability`, `wants_decision`, `wants_answer_probability`, `form_decision`, `form_report_probability`, `form_summary_probability`, `step_decision`, `step_agent` and `step_agent_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id`, `steps_several_probability`, `wants_decision`, `wants_adapter_id`, `wants_answer_probability`, `form_decision`, `form_report_probability`, `form_summary_probability`, `step_decision`, `step_agent` and `step_agent_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
 
@@ -338,8 +289,8 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
        entity/keyword labels; classify generation_type from the entities
     3. Determine complexity via _is_complex() (a source the router did not bind is not
        complex for its probability alone)
-    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP, "search_plan_agent"
-       for a several-step query searched first, or "orchestrator_agent")
+    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP, or
+       "search_plan_agent" for a query searched first and then planned)
     """
 ```
 
@@ -351,7 +302,7 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 # 2. modality == "both" (entities/keywords span more than one modality)
 # 3. generation_type == "detailed_report" (always needs search -> analysis -> report)
 # 4. steps_decision == "several" (the router judged the query to need several steps)
-# 5. The tenant's fast path is off (enable_fast_path False)
+# 5. step_agent is set (the router named an agent to take a step)
 ```
 
 **Performance**:
@@ -426,9 +377,7 @@ reply alone.
 ### 3. QueryEnhancementAgent (`query_enhancement_agent.py`)
 
 **Purpose**: A2A agent that expands and rewrites a query with synonyms, context, and RRF query variants using a
-single DSPy `ChainOfThought` module, with a heuristic fallback. This is a separate, simpler component from the
-`ComposableQueryAnalysisModule` used internally by `OrchestratorAgent` (see
-[Composable Query Analysis](#composable-query-analysis-used-by-orchestratoragent)).
+single DSPy `ChainOfThought` module, with a heuristic fallback.
 
 **Key Features**:
 
@@ -463,8 +412,7 @@ async def _process_impl(self, input: QueryEnhancementInput) -> QueryEnhancementO
 
 `QueryEnhancementOutput` fields: `original_query`, `enhanced_query`, `expansion_terms: List[str]`,
 `synonyms: List[str]`, `context_additions: List[str]`, `query_variants: List[str]`, `confidence: float`,
-`reasoning: str`. The orchestrator's `_normalize_query_variants` later converts the raw string variants into
-`{"name": ..., "query": ...}` dicts before handing them to `SearchInput.query_variants` for RRF multi-query
+`reasoning: str`. `SearchInput.query_variants` takes the variants for RRF multi-query
 fusion (see [Ensemble Composition](../architecture/ensemble-composition.md#multi-query-fusion)).
 
 ---
@@ -493,35 +441,6 @@ a keyword/word-count heuristic fallback.
 async def _process_impl(self, input: ProfileSelectionInput) -> ProfileSelectionOutput:
     """Select the best backend search profile for a query, with alternatives."""
 ```
-
----
-
-### 5. ComposableQueryAnalysisModule and Routing DSPy Modules (`routing/dspy_relationship_router.py`)
-
-See [Composable Query Analysis](#composable-query-analysis-used-by-orchestratoragent) for the diagram. This
-module also defines:
-
-- **`DSPyBasicRoutingModule`**: fast routing for simple queries via keyword + structure heuristics
-  (`_analyze_query_characteristics`) — no LLM call
-- **`DSPyAdvancedRoutingModule`**: LLM-based routing over `AdvancedRoutingSignature` for more nuanced decisions
-
-Failures are handled by class. A malformed LM answer (`AdapterParseError`) is the only one that
-degrades: `ComposableQueryAnalysisModule` returns its fallback prediction with
-`fallback_reason: "schema_refused"`, and `DSPyAdvancedRoutingModule` takes the deterministic
-routing decision. A GLiNER outage returns the `"extractor_unavailable"` fallback. An unreachable
-LM, a missing spaCy pipeline and any other error propagate from all three modules; every
-fallback prediction carries a `fallback_reason`.
-
-Both routing modules accept `available_agents` only as `list[str]` (or `None`
-when the caller has no registry). An explicit list must contain at least one
-non-empty agent name with no surrounding whitespace; CSV strings and other
-iterables are rejected at the routing boundary.
-
-`routing/dspy_routing_signatures.py` hosts the DSPy `Signature` classes these modules use, plus
-`create_routing_signature(complexity_level)` and `validate_signature_output()` helpers.
-`QueryReformulationSignature` and `UnifiedExtractionReformulationSignature` type `query_variants` as
-`List[Dict[str, str]]` and `entities`/`relationships` as `List[Dict[str, Any]]`; a list the adapter
-cannot parse is a malformed answer (`schema_refused`).
 
 ---
 
@@ -810,16 +729,15 @@ predictions from it.
 
 ### 11. Relationship Extraction Tools (`routing/relationship_extraction_tools.py`)
 
-**Purpose**: Non-LLM entity/relationship extraction used by the GLiNER fast path of
-`ComposableQueryAnalysisModule` and by `entity_extraction_agent`'s fast path.
+**Purpose**: Non-LLM entity/relationship extraction used by `entity_extraction_agent`'s fast path.
 
 - **`GLiNERRelationshipExtractor`**: `extract_entities(query)` (GLiNER zero-shot NER),
   `infer_relationships_from_entities(query, entities)` (heuristic relation inference).
   `extract_entities` raises `GLiNEREntityExtractionUnavailableError` (naming the model and the
   inference URL) when the model cannot be loaded or the prediction fails, so a GLiNER outage is
   never returned as an empty entity list. `EntityExtractionAgent` then reports the failed fast
-  path instead of an empty extraction; `ComposableQueryAnalysisModule` and
-  `RelationshipExtractorTool.extract_comprehensive_relationships` return their fallback with
+  path instead of an empty extraction;
+  `RelationshipExtractorTool.extract_comprehensive_relationships` returns its fallback with
   `fallback_reason: "extractor_unavailable"`.
 - **`SpaCyDependencyAnalyzer`**: `analyze_dependencies(text)`, `extract_semantic_relationships(text)`
   (dependency-parse-based relationship extraction, enriches the GLiNER fast path). Both raise
@@ -841,14 +759,6 @@ separate settings each caller passes explicitly.
 
 ---
 
-### 12. Sufficient Context Gate (`orchestrator/sufficient_context_signature.py`)
-
-`orchestrator/sufficient_context_signature.py`'s `SufficientContextSignature` is the DSPy signature backing
-`OrchestratorAgent._run_sufficiency_gate` — the check that decides whether the iterative retrieval loop has
-gathered enough evidence to stop.
-
----
-
 ## Routing Strategies
 
 There is no pluggable "strategy" class hierarchy (no `GLiNERStrategy`/`LLMStrategy`/`KeywordStrategy`/
@@ -860,7 +770,6 @@ There is no pluggable "strategy" class hierarchy (no `GLiNERStrategy`/`LLMStrate
 | Simple-query target agent | `SIMPLE_ROUTE_MAP` | Static `(modality, generation_type) -> agent name` lookup | No |
 | Backend search profile | `ProfileSelectionAgent` | DSPy `ChainOfThought` with a keyword/word-count heuristic fallback | Yes (fallback: no) |
 | Backend search profile (learned) | `ProfilePerformanceOptimizer` | XGBoost model trained on Phoenix evaluation data (query features → best profile by NDCG) | No |
-| Query analysis path (orchestrator loop) | `ComposableQueryAnalysisModule` | GLiNER-confidence-gated Path A (GLiNER + LLM reformulation) vs. Path B (single unified LLM call) | Yes (both paths) |
 
 ---
 
@@ -893,10 +802,6 @@ The sequence behind the diagram above, spelled out step by step:
 7. **Artifact loading** (next agent startup, per tenant) — `QueryEnhancementAgent._load_artifact` loads compiled
    few-shot demos; `GatewayAgent._load_artifact` loads recalibrated thresholds
 
-`ComposableQueryAnalysisModule`'s two paths are individually optimizable via DSPy optimizers named in its own
-docstring (SIMBA, MIPROv2, BootstrapFewShot, GEPA); the batch CLI above currently wires up `BootstrapFewShot`
-only, scaled by training-set size — there is no dataset-size-tiered auto-selection across all four optimizers.
-
 ### Query Enhancement Fallback
 
 `QueryEnhancementModule.forward` (in `query_enhancement_agent.py`) treats three shapes as LLM failure and falls
@@ -924,7 +829,6 @@ flowchart TB
 
     RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>direct dispatch to execution agent</span>"]
 
-    Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning (_create_plan) →<br/>A2A HTTP fan-out (_execute_plan)<br/>+ iterative retrieval loop<br/>(ComposableQueryAnalysisModule reformulation)</span>"]
 
     ExecAgent["<span style='color:#000'>Execution Agent<br/>search_agent / summarizer_agent /<br/>detailed_report_agent / image_search_agent / ...</span>"]
 
@@ -937,10 +841,8 @@ flowchart TB
     Gateway --> Simple
     Simple -->|Yes| RouteMap
     Simple -->|No| Planned
-    Simple -->|enable_fast_path False| Orchestrator
     Planned --> ExecAgent
     RouteMap --> ExecAgent
-    Orchestrator --> ExecAgent
     ExecAgent --> Spans
     Gateway --> Spans
     ExecAgent --> Response
@@ -950,7 +852,6 @@ flowchart TB
     style Gateway fill:#a5d6a7,stroke:#388e3c,color:#000
     style Simple fill:#ffcc80,stroke:#ef6c00,color:#000
     style RouteMap fill:#b0bec5,stroke:#546e7a,color:#000
-    style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Planned fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
     style Spans fill:#81d4fa,stroke:#0288d1,color:#000
@@ -1088,15 +989,12 @@ config.optimizer_floors = {
 config.gliner_device = "cuda"
 ```
 
-`enable_fast_path` is editable via the web client's Configuration view, round-tripped by
-`to_dict`/`from_dict`, and seeded into `GatewayDeps` by the dispatcher: when `False`, `GatewayAgent._is_complex`
-returns `True` for every query, so the fast path is skipped and everything is orchestrated.
 
 ### Error Handling
 
-**Gateway path has no automatic fallback to the orchestrator on exception.** `AgentDispatcher._execute_gateway_task`
-calls `GatewayAgent._process_impl` directly, with no surrounding `try/except` that reroutes to
-`OrchestratorAgent` on failure — a `GatewayAgent` exception propagates to the dispatcher's own error handling.
+**Gateway path has no automatic fallback on exception.** `AgentDispatcher._execute_gateway_task`
+calls `GatewayAgent._process_impl` directly, with no surrounding `try/except` that reroutes
+on failure — a `GatewayAgent` exception propagates to the dispatcher's own error handling.
 `GatewayAgent` itself has no circuit breaker; a GLiNER failure at the model layer is expected to fall through to
 the deterministic keyword classifier inside `_classify_modality`/`_classify_generation_type`, not to trigger a
 breaker-open state.
@@ -1186,8 +1084,6 @@ Located in: `tests/routing/unit/`
 - `test_annotation_queue.py` - `AnnotationQueue` state-transition tests against the test-owned Redis
 - `test_learned_reranker.py` / `test_learned_reranker_integration.py` / `test_learned_reranker_auth.py` - learned reranker tests
 - `test_multi_modal_reranker.py` - multi-modal reranker tests
-- `test_relationship_router_confidence.py` - `ComposableQueryAnalysisModule` path-selection confidence tests
-- `test_routing_signatures_shape.py` - DSPy routing signature shape tests
 - `test_xgboost_meta_models.py` - XGBoost meta-model tests
 
 ### Integration Tests
@@ -1215,8 +1111,7 @@ For detailed information on related modules:
 
 **Study Tips**:
 1. Start with the Gateway Decision Flow before the optimization loop
-2. `GatewayAgent` and `ComposableQueryAnalysisModule` are LLM-free-capable / LLM-optional respectively — trace
-   through both branches to see where an LLM call is and isn't made
+2. `GatewayAgent` makes no LLM call — trace its branches to see what decides each one
 3. Review the annotation pipeline (`AnnotationAgent` → `LLMAutoAnnotator` → `optimization_cli.py`) to understand
    how routing quality actually improves over time
 4. Test query enhancement with real queries to see the DSPy-vs-fallback behavior
@@ -1225,7 +1120,6 @@ For detailed information on related modules:
 **Key Takeaways**:
 
 - `GatewayAgent` never calls an LLM; complexity is decided by thresholds and the router's several-steps judgement
-- `OrchestratorAgent`'s iterative retrieval loop — not `QueryEnhancementAgent` — owns `ComposableQueryAnalysisModule`
 - There is no in-process per-modality cache, GRPO loop, or confidence calibrator in this module today
 - Routing/orchestration quality improves via an offline annotation + XGBoost + DSPy-recompilation pipeline, not
   online reinforcement learning

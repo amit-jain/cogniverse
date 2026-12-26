@@ -6,7 +6,6 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -124,21 +123,21 @@ def test_https_lm_on_its_allowlisted_port_is_not_drift(monkeypatch):
     )
     dispatcher._egress_kinds_for = lambda agent_name: frozenset({"llm"})
 
-    assert dispatcher._verify_egress("orchestrator_agent", TENANT) == []
+    assert dispatcher._verify_egress("summarizer_agent", TENANT) == []
 
     dispatcher._sandbox_manager = SimpleNamespace(
         get_policy=lambda agent_name: {
             "egress": {"allow": [{"host": host, "port": 11434, "protocol": "tcp"}]}
         }
     )
-    assert dispatcher._verify_egress("orchestrator_agent", TENANT) == [
+    assert dispatcher._verify_egress("summarizer_agent", TENANT) == [
         {
             "host": host,
             "port": 443,
             "protocol": "tcp",
             "reason": (
                 f"host={host} port=443 protocol=tcp "
-                "not in egress allowlist for agent=orchestrator_agent"
+                "not in egress allowlist for agent=summarizer_agent"
             ),
         }
     ]
@@ -243,12 +242,9 @@ def test_policy_rules_name_services_at_these_default_addresses():
 
 def test_shipped_policies_name_each_service_at_its_default_address():
     vespa = default_service_addresses()["vespa"]
-    runtime_url = urlparse(SystemConfig().agent_registry_url)
-    runtime = (runtime_url.hostname, runtime_url.port)
 
     assert {name: _rule_addresses(p) for name, p in SHIPPED_POLICIES.items()} == {
         "coding_agent": {DEFAULT_LLM_ADDRESS},
-        "orchestrator_agent": {runtime, DEFAULT_LLM_ADDRESS},
         "routing_agent": {vespa, DEFAULT_LLM_ADDRESS},
         "search_agent": {vespa, DEFAULT_LLM_ADDRESS},
         "summarizer_agent": {DEFAULT_LLM_ADDRESS},

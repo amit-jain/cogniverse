@@ -313,6 +313,8 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             "steps_decision": "one",
             "wants_decision": None,
             "form_decision": None,
+            "step_decision": None,
+            "step_agent": None,
         }
         assert final["results"] == [_HIT]
         assert final["modality"] == "video"

@@ -148,9 +148,9 @@ def web_corpus() -> str:
 
 
 @pytest.mark.e2e
-class TestOrchestratedFollowUp:
-    """A follow-up the orchestrator answers is resolved against the turn
-    before it, so the agents it runs know what "the first one" is."""
+class TestGatewayFollowUp:
+    """A follow-up the gateway answers is resolved against the turn before
+    it, so the search it runs knows what "the first one" is."""
 
     def test_a_follow_up_is_answered_about_the_video_the_first_turn_found(
         self, web_corpus
@@ -176,9 +176,9 @@ class TestOrchestratedFollowUp:
             assert SAMPLE_VIDEO_PATH.name in found["answer"], found["answer"]
 
             second = client.post(
-                "/agents/orchestrator_agent/process",
+                "/agents/gateway_agent/process",
                 json={
-                    "agent_name": "orchestrator_agent",
+                    "agent_name": "gateway_agent",
                     "query": follow_up,
                     "context": {"tenant_id": WEB_TENANT},
                     "conversation_history": [
@@ -191,14 +191,14 @@ class TestOrchestratedFollowUp:
         assert second.status_code == 200, second.text
         answered = second.json()
         assert answered["status"] == "success", answered
-        assert SAMPLE_VIDEO_PATH.stem in answered["orchestration_result"]["query"], (
-            answered["orchestration_result"]["query"]
-        )
+        assert answered["agent"] == "gateway_agent", answered
         assert answered["original_query"] == follow_up
         assert SAMPLE_VIDEO_PATH.stem in answered["rewritten_query"], answered[
             "rewritten_query"
         ]
-        assert answered["orchestration_result"]["query"] == answered["rewritten_query"]
+        assert SAMPLE_VIDEO_CONTENT_ID in [
+            hit["metadata"].get("video_id") for hit in answered["results"]
+        ], answered["results"]
 
 
 @pytest.mark.e2e

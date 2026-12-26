@@ -1,10 +1,9 @@
-"""The orchestrator's cutoff for each preprocessing step covers the step.
+"""The cutoff for each preprocessing agent's step covers the step.
 
-OrchestratorAgent posts every plan step to ``/agents/{agent}/process`` with
-the agent's configured ``timeout`` as the read timeout, and a step that runs
-past it is dropped: the run turns partial even when the agent finished a
-moment later. So the cutoff must hold an ordinary call on the chat model the
-cluster serves, not only a fast one.
+A planned request runs a step agent under the agent's configured ``timeout``,
+and a step that runs past it is recorded as unavailable even when the agent
+finished a moment later. So the cutoff must hold an ordinary call on the chat
+model the cluster serves, not only a fast one.
 
 Each call is a question the tenant has never asked, from a tenant minted for
 this module, so the tenant-scoped LM response cache answers none of them and

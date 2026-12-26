@@ -2,8 +2,8 @@
 
 Read-only agent that walks a memory's provenance chain back to its primary
 sources. Wraps :class:`ProvenanceWalker` inside the standard A2A +
-MemoryAware harness so the orchestrator can dispatch citation queries the
-same way it dispatches search.
+MemoryAware harness so citation queries are dispatched the same way a
+search is.
 
 Use cases:
   * "show me the sources for this answer" — operator audit, trust dashboard
@@ -11,8 +11,8 @@ Use cases:
   * debugging: see why a particular memory was promoted by the system
 
 The agent does NOT write to memory and does NOT call out to the LLM. It is
-deterministic and cheap; orchestrator can chain it after any synthesis
-agent that returned a memory id.
+deterministic and cheap, so it can follow any synthesis agent that
+returned a memory id.
 """
 
 from __future__ import annotations
@@ -40,8 +40,7 @@ class CitationTracingInput(AgentInput):
         "",
         description=(
             "Optional context label for telemetry; the actual trace target is "
-            "memory_id. Kept on the AgentInput contract for orchestrator "
-            "compatibility."
+            "memory_id. Kept on the AgentInput contract for generic dispatch."
         ),
     )
     memory_id: str = Field(..., description="ID of the memory whose chain to walk")
@@ -260,7 +259,7 @@ class CitationTracingAgent(
         )
         # Use the agent's resolved tenant id, NOT input.tenant_id directly,
         # so the dispatcher's stamping always wins (input.tenant_id can be
-        # missing when the orchestrator forwards an enrichment payload).
+        # missing from a forwarded enrichment payload).
         tenant_id = getattr(self, "_memory_tenant_id", None) or input.tenant_id or ""
         # Each level of the walk is a blocking Vespa query plus one Mem0 read
         # per node — off the loop, as AuditExplanationAgent does.

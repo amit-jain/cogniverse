@@ -109,8 +109,6 @@ class TestShippedOutputCoverage:
                 "summary",
             ),
             ("multi_document_synthesis_agent", "MultiDocSynthesisOutput"): ("answer",),
-            ("orchestrator_agent", "OrchestrationResult"): ("final_output",),
-            ("orchestrator_agent", "OrchestratorOutput"): ("final_output",),
             ("profile_selection_agent", "ProfileSelectionOutput"): (),
             ("query_enhancement_agent", "QueryEnhancementOutput"): (),
             ("search_agent", "SearchOutput"): (),
@@ -299,51 +297,6 @@ class TestAnswerGoldens:
             "Selected profile video_embeddinggemma2_sv_chunk_30s for a video search "
             "(confidence 0.95)."
         )
-
-    def test_orchestrator_deep_synthesis_final_output(self):
-        from cogniverse_agents.orchestrator_agent import OrchestratorOutput
-
-        output = OrchestratorOutput(
-            query="what changed in the filings",
-            workflow_id="wf-17",
-            final_output={
-                "answer": "The supplier list grew by two names.",
-                "iterations_used": 2,
-                "subagent_calls_made": 3,
-            },
-        )
-        envelope = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Orchestrated 'what changed in the filings' via A2A pipeline",
-            "orchestration_result": output.model_dump(),
-            "gateway_context": None,
-        }
-        assert extract_answer_text(envelope) == "The supplier list grew by two names."
-
-    def test_orchestrator_fusion_aggregated_content(self):
-        from cogniverse_agents.orchestrator_agent import OrchestratorOutput
-
-        output = OrchestratorOutput(
-            query="red bikes",
-            workflow_id="wf-18",
-            final_output={
-                "query": "red bikes",
-                "status": "success",
-                "results": {"search_agent": {"results_count": 2}},
-                "fusion_strategy": "simple",
-                "fusion_quality": {"strategy": "simple", "modality_count": 1},
-                "aggregated_content": "Two clips show a red bike on a wall.",
-            },
-        )
-        envelope = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Orchestrated 'red bikes' via A2A pipeline",
-            "orchestration_result": output.model_dump(),
-            "gateway_context": None,
-        }
-        assert extract_answer_text(envelope) == "Two clips show a red bike on a wall."
 
     def test_detailed_report_joins_summary_and_findings(self):
         from cogniverse_agents.detailed_report_agent import DetailedReportOutput
@@ -758,26 +711,6 @@ class TestErrorEnvelopesAreNotAnswers:
         )
         assert excinfo.value.status == "error"
 
-    def test_orchestrator_error_final_output_is_not_an_answer(self):
-        from cogniverse_agents.orchestrator_agent import OrchestratorOutput
-
-        output = OrchestratorOutput(
-            query="",
-            workflow_id="wf-19",
-            final_output={"status": "error", "message": "Empty query"},
-        )
-        envelope = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Orchestrated '' via A2A pipeline",
-            "orchestration_result": output.model_dump(),
-        }
-        with pytest.raises(NoAnswerError) as excinfo:
-            extract_answer_text(envelope)
-        assert str(excinfo.value) == (
-            "'final_output' reported status=error: Empty query"
-        )
-
     def test_empty_envelope_raises_naming_its_keys(self):
         with pytest.raises(NoAnswerError) as excinfo:
             extract_answer_text({"status": "success", "agent": "search_agent"})
@@ -899,37 +832,3 @@ class TestOpenAIToolCalls:
         assert str(excinfo.value) == (
             "pending_tool_calls[1] is str, expected a mapping with 'id' and 'name'"
         )
-
-
-@pytest.mark.parametrize("status", ["error", "failed"])
-def test_orchestration_failed_status_cannot_render_answer(status):
-    payload = {
-        "agent": "orchestrator_agent",
-        "final_output": {
-            "status": status,
-            "message": "No orchestration step completed successfully",
-            "aggregated_content": "untrusted child error text",
-        },
-    }
-    with pytest.raises(NoAnswerError) as raised:
-        extract_answer_text(payload)
-    assert raised.value.status == status
-    assert str(raised.value) == (
-        f"'final_output' reported status={status}: "
-        "No orchestration step completed successfully"
-    )
-
-
-def test_orchestration_partial_status_preserves_valid_answer():
-    assert (
-        extract_answer_text(
-            {
-                "agent": "orchestrator_agent",
-                "status": "partial",
-                "orchestration_result": {
-                    "final_output": {"status": "partial", "aggregated_content": "42"}
-                },
-            }
-        )
-        == "42"
-    )

@@ -147,15 +147,14 @@ class TestEmitFromRealRepo:
         return out
 
     def test_outputs_one_yaml_per_eligible_agent(self, emit_dir: Path):
-        # All 5 shipped agents have deny_all_other: true, so all 5
-        # should produce a NetworkPolicy.
+        # Every shipped agent policy has deny_all_other: true, so each
+        # produces a NetworkPolicy.
         emitted = sorted(p.name for p in emit_dir.glob("*-egress-netpol.yaml"))
         for required in (
             "coding_agent-egress-netpol.yaml",
             "search_agent-egress-netpol.yaml",
             "summarizer_agent-egress-netpol.yaml",
             "routing_agent-egress-netpol.yaml",
-            "orchestrator_agent-egress-netpol.yaml",
         ):
             assert required in emitted, (
                 f"{required} not emitted; got {emitted}. Either the source "
@@ -225,17 +224,6 @@ class TestEmitFromRealRepo:
             "only declares the chat LLM. Cross-contamination across agent "
             "policies would defeat the per-agent allow-list contract."
         )
-
-    def test_orchestrator_netpol_reaches_the_runtime_and_the_llm(self, emit_dir: Path):
-        """Both share port 8000; each rule reaches its own service."""
-        with open(emit_dir / "orchestrator_agent-egress-netpol.yaml") as f:
-            doc = yaml.safe_load(f)
-        assert _destinations(doc) == [
-            ("cogniverse", "cogniverse-runtime", 8000, "TCP"),
-            ("cogniverse", "cogniverse-vllm-llm-student", 8000, "TCP"),
-            ("kube-system", "kube-dns", 53, "UDP"),
-            ("kube-system", "kube-dns", 53, "TCP"),
-        ]
 
     def test_pod_selector_scopes_to_specific_agent(self, emit_dir: Path):
         # Each NetworkPolicy must select only its own agent's pods.

@@ -1012,27 +1012,20 @@ def test_body_only_teacher_lm_reference_requests_no_lm_roles(monkeypatch, tmp_pa
     assert item.fixturenames == []
 
 
-@pytest.mark.parametrize(
-    "stale_reason",
-    [
-        "Configured LM endpoint not reachable",
-        "Live Vespa at http://localhost:8080 unreachable: connection refused",
-    ],
-)
-def test_stale_bright_stack_skip_requests_runtime_provisioning(
-    monkeypatch,
-    tmp_path,
-    stale_reason,
-):
+def test_stale_lm_skip_requests_runtime_provisioning(monkeypatch, tmp_path):
     import tests.conftest as root_conftest
 
     stale_skip = pytest.mark.skipif(
         True,
-        reason=stale_reason,
+        reason="Configured LM endpoint not reachable",
+    ).mark
+    other_skip = pytest.mark.skipif(
+        True,
+        reason="Live Vespa at http://localhost:8080 unreachable: connection refused",
     ).mark
 
     class Parent:
-        own_markers = [stale_skip]
+        own_markers = [stale_skip, other_skip]
 
     class FixtureInfo:
         initialnames = ()
@@ -1041,11 +1034,7 @@ def test_stale_bright_stack_skip_requests_runtime_provisioning(
     class Item:
         def __init__(self, test_name):
             self.path = (
-                tmp_path
-                / "tests"
-                / "agents"
-                / "integration"
-                / "test_bright_video_probes.py"
+                tmp_path / "tests" / "agents" / "integration" / "test_served_answer.py"
             )
             self.name = test_name
             self.fixturenames: list[str] = []
@@ -1083,9 +1072,9 @@ def test_stale_bright_stack_skip_requests_runtime_provisioning(
 
     root_conftest.pytest_collection_modifyitems(items)
 
-    assert Parent.own_markers == []
+    assert Parent.own_markers == [other_skip]
     for item in items:
-        assert item.get_closest_marker("skipif") is None
+        assert item.get_closest_marker("skipif") == other_skip
         assert item.get_closest_marker("requires_lm") == pytest.mark.requires_lm.mark
         assert item._cogniverse_lm_roles == frozenset({"primary"})
         assert item.fixturenames == ["ensure_served_llms"]
@@ -1142,78 +1131,58 @@ def test_agent_vespa_fixture_injects_exact_inference_url(monkeypatch):
         fixture.close()
 
 
-def test_agent_backend_fixture_routes_bright_module_to_test_vespa(monkeypatch):
+def test_agent_backend_fixture_routes_a_module_to_the_shared_vespa(monkeypatch):
     import tests.agents.integration.conftest as agents_conftest
-    from cogniverse_agents import orchestrator_agent
-
-    def original_endpoint():
-        return ("http://localhost", 8080, 19071)
-
-    class Module:
-        pass
 
     class Request:
         pass
 
-    module = Module()
-    module.__name__ = "tests.agents.integration.test_bright_video_probes"
-    module._live_vespa_endpoint = original_endpoint
-    module.BRIGHT_BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
-    module.BRIGHT_TENANT_ID = "bright_probe_test"
-    module.BRIGHT_FULL_SCHEMA = "video_embeddinggemma2_sv_chunk_30s_bright_probe_test"
-    request = Request()
-    request.module = module
-    request.node = type(
-        "Node",
-        (),
-        {"get_closest_marker": staticmethod(lambda name: None)},
-    )()
+    def request_for(markers):
+        request = Request()
+        request.module = type("Module", (), {})()
+        request.node = type(
+            "Node",
+            (),
+            {"get_closest_marker": staticmethod(lambda name: markers.get(name))},
+        )()
+        request.asked = []
 
-    def getfixturevalue(name):
-        if name == "shared_memory_vespa":
+        def getfixturevalue(name):
+            request.asked.append(name)
             return shared_vespa
-        raise AssertionError(f"unexpected fixture request: {name}")
 
-    request.getfixturevalue = getfixturevalue
+        request.getfixturevalue = getfixturevalue
+        return request
 
     monkeypatch.delenv("BACKEND_URL", raising=False)
     monkeypatch.delenv("BACKEND_PORT", raising=False)
-    monkeypatch.setattr(
-        orchestrator_agent,
-        "_ITER_RETRIEVAL_WALL_CLOCK_MS",
-        30_000,
-    )
     shared_vespa = {
         "base_url": "http://127.0.0.1:34180",
         "http_port": 34180,
         "config_port": 34181,
     }
 
+    request = request_for({})
     fixture = agents_conftest._set_test_backend_env.__wrapped__(request)
     next(fixture)
     try:
-        assert module._live_vespa_endpoint() == (
-            "http://127.0.0.1",
-            34180,
-            34181,
-        )
+        assert request.asked == ["shared_memory_vespa"]
         assert os.environ["BACKEND_URL"] == "http://127.0.0.1"
         assert os.environ["BACKEND_PORT"] == "34180"
-        assert module.BRIGHT_FULL_SCHEMA == (
-            "video_embeddinggemma2_sv_chunk_30s_bright_probe_test_bright_probe_test"
-        )
-        assert orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS == 600_000
     finally:
         fixture.close()
-
-    assert module._live_vespa_endpoint is original_endpoint
-    assert (
-        module.BRIGHT_FULL_SCHEMA
-        == "video_embeddinggemma2_sv_chunk_30s_bright_probe_test"
-    )
-    assert orchestrator_agent._ITER_RETRIEVAL_WALL_CLOCK_MS == 30_000
     assert "BACKEND_URL" not in os.environ
     assert "BACKEND_PORT" not in os.environ
+
+    owning = request_for({"no_shared_memory_vespa": pytest.mark.no_shared_memory_vespa})
+    fixture = agents_conftest._set_test_backend_env.__wrapped__(owning)
+    next(fixture)
+    try:
+        assert owning.asked == []
+        assert "BACKEND_URL" not in os.environ
+        assert "BACKEND_PORT" not in os.environ
+    finally:
+        fixture.close()
 
 
 def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):

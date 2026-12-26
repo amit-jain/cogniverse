@@ -1,14 +1,12 @@
 """Routing subsystem.
 
-Live routing entry points:
-  - ``cogniverse_agents.gateway_agent.GatewayAgent``     — GLiNER triage
-  - ``cogniverse_agents.orchestrator_agent.OrchestratorAgent`` — DSPy planner
+The live routing entry point is
+``cogniverse_agents.gateway_agent.GatewayAgent`` (GLiNER triage).
 
 Preprocessing agents (``entity_extraction_agent``, ``query_enhancement_agent``,
-``profile_selection_agent``) produce enrichment that the orchestrator threads
-onto each execution agent's typed input fields (``enhanced_query``,
-``entities``, ``relationships``, ``query_variants``, ``profiles``) via
-``OrchestratorAgent._merge_enrichment``.
+``profile_selection_agent``) produce enrichment an execution agent reads from
+its typed input fields (``enhanced_query``, ``entities``, ``relationships``,
+``query_variants``, ``profiles``).
 
 This package also holds:
   - ``cogniverse_agents.routing.config`` — pydantic schemas for the

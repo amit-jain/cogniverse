@@ -1,85 +1,94 @@
-"""BRIGHT-shaped video probe-set integration test.
+"""BRIGHT-shaped video probes through the gateway's own path.
 
-30 hand-curated reasoning-intensive queries against ActivityNet-shaped
-video clips. The CSV's existence and shape are checked at collection
-time; recall@1 and trajectory assertions provision the full orchestrator,
-Vespa, and LM stack through session-owned fixtures.
-Every per-query / per-type / trajectory result is locked against a
-hand-reviewed golden via byte-equal comparison.
+30 hand-curated reasoning-intensive queries, each with a video of 30-second
+chunks whose text is engineered: the chunks of the ground-truth range say
+what the query asks for, the others say something neutral, and six rows
+carry a decoy chunk just above the range holding the range's text three
+times over.
+Every chunk is embedded by the cluster's EmbeddingGemma 2 service and fed
+through the tenant's ingestion backend into a Vespa this module owns.
 
-Corpus seeding strategy
-~~~~~~~~~~~~~~~~~~~~~~~
-
-The orchestrator corpus is hand-engineered for BM25 retrieval against the
-tenant-scoped ``video_embeddinggemma2_sv_chunk_30s`` schema. Each
-``segment_id_range`` (per row) gets per-segment text where the
-ground-truth segments carry the query keywords and the out-of-range
-segments are either neutral (for the 24 "hit" rows) or carry STRONGER
-keyword overlap than the in-range segments (for the 6 deliberate "miss"
-rows). The miss rows are picked so the sentinel trajectory queries stay
-among the 24 hits. BM25 ranking is applied via
-``ranking_strategy="bm25_only"`` — no patch embeddings, no ColBERT
-encoder load: the harness exists to exercise the orchestrator + LM +
-Vespa stack, not visual recall.
+Each query is sent through ``AgentDispatcher._execute_gateway_task`` with
+the served router, GLiNER, embedder and LM: the gateway routes it, the
+tenant's video profile is searched, and a query the gateway judges complex
+is planned and answered. A probe counts when the first result is its video
+at a chunk of its range. The counted probes are locked against recordings
+(``RECORD_GOLDEN=1`` records them).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from tests.utils.vespa_test_helpers import schema_full_name
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.models.model_loaders import (
+    SEGMENT_EMBED_TIMEOUT_S,
+    ModelLoaderFactory,
+)
+from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import (
+    BackendProfileConfig,
+    SystemConfig,
+)
+from cogniverse_foundation.config.utils import get_config
+from cogniverse_runtime.admin import tenant_manager
+from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
+from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.runtime.integration.test_wiki_beside_routed_search import (
+    _adapter,
+    _wait_for_documents,
+)
+from tests.utils.vespa_docker import VespaDockerManager
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.no_shared_memory_vespa]
 
 
-# ---------------------------------------------------------------------------
-# Paths + golden helper
-# ---------------------------------------------------------------------------
-
-CSV_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "data"
-    / "testset"
-    / "evaluation"
-    / "bright_video_probes.csv"
-)
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+CSV_PATH = _REPO_ROOT / "data" / "testset" / "evaluation" / "bright_video_probes.csv"
 GOLDEN_DIR = Path(__file__).parent / "goldens"
 RECORD_GOLDEN = os.environ.get("RECORD_GOLDEN") == "1"
-
-# The schema name comes from ``schema_full_name``, including canonicalization
-# of the bare tenant id before delimiter replacement. The base schema already
-# ships a ``bm25_only`` rank profile, so no schema fork is needed.
-BRIGHT_TENANT_ID = "bright_probe_test"
-
-# The recall contract the engineered corpus is built to hold, and the number
-# of loop iterations each sentinel trajectory records. The golden pins in
-# tests/agents/unit/test_integration_goldens.py read them from here.
-BRIGHT_RECALL_AT_1 = 24
-BRIGHT_RECALL_BY_TYPE = {
-    "causal": 5,
-    "contradiction": 3,
-    "counterfactual": 4,
-    "lateral": 5,
-    "temporal": 7,
+SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
+_SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+_PROFILES = _SHIPPED["backend"]["profiles"]
+BRIGHT_PROFILE = _SHIPPED["backend"]["default_profiles"]["video"]["profile"]
+BRIGHT_SCHEMA = _PROFILES[BRIGHT_PROFILE]["schema_name"]
+OMNI_SERVICE = _PROFILES[BRIGHT_PROFILE]["inference_services"]["embedding"]
+_SERVICE_URLS = {
+    service: "http://inference.invalid"
+    for data in _PROFILES.values()
+    for service in [(data.get("inference_services") or {}).get("embedding")]
+    if service
 }
-BRIGHT_TRAJECTORY_ITERATIONS = 2
-BRIGHT_BASE_SCHEMA = "video_embeddinggemma2_sv_chunk_30s"
-BRIGHT_FULL_SCHEMA = schema_full_name(BRIGHT_BASE_SCHEMA, BRIGHT_TENANT_ID)
+BRIGHT_TENANT_ID = "bright:probes"
 
-# ASGI host for the in-process search agent. Production routes through
-# AgentRegistry → AgentEndpoint.url; here we point the orchestrator at a
-# constant host that ``httpx.ASGITransport`` short-circuits to the
-# in-memory FastAPI app.
-_ASGI_BASE = "http://asgi.bright.test"
+# The probes the recording counts: those whose first result is their video
+# at a chunk of its range. The golden pins in
+# tests/agents/unit/test_integration_goldens.py read them from here.
+BRIGHT_RECALL_AT_1 = 30
+BRIGHT_RECALL_BY_TYPE = {
+    "causal": 6,
+    "contradiction": 4,
+    "counterfactual": 5,
+    "lateral": 7,
+    "temporal": 8,
+}
 
 
 def _canonical_json(obj: Any) -> str:
@@ -102,57 +111,6 @@ def assert_golden_json(actual: Any, name: str) -> None:
         f"Golden mismatch for {name}\n--- expected ---\n{expected}\n"
         f"--- actual ---\n{actual_json}"
     )
-
-
-# ---------------------------------------------------------------------------
-# Session-owned service endpoints
-# ---------------------------------------------------------------------------
-
-
-def _live_vespa_endpoint() -> Tuple[str, int, int]:
-    """Return the exact session-owned Vespa endpoint configured by the fixture."""
-    url = os.environ["BACKEND_URL"]
-    http_port = int(os.environ["BACKEND_PORT"])
-    config_port = int(os.environ["VESPA_CONFIG_PORT"])
-    return url, http_port, config_port
-
-
-@pytest.fixture(scope="class")
-def bright_services(shared_vespa, tmp_path_factory):
-    """Point the production config path at session-owned Vespa and LM services."""
-    saved = {
-        name: os.environ.get(name)
-        for name in (
-            "COGNIVERSE_CONFIG",
-            "BACKEND_URL",
-            "BACKEND_PORT",
-            "VESPA_CONFIG_PORT",
-        )
-    }
-    source_config = Path(os.environ["COGNIVERSE_CONFIG"])
-    config = json.loads(source_config.read_text())
-    config["backend"]["url"] = "http://localhost"
-    config["backend"]["port"] = shared_vespa["http_port"]
-    config["backend"]["config_port"] = shared_vespa["config_port"]
-    config_dir = tmp_path_factory.mktemp("bright-services")
-    (config_dir / "schemas").symlink_to(
-        (Path(__file__).resolve().parents[3] / "configs" / "schemas").resolve(),
-        target_is_directory=True,
-    )
-    config_path = config_dir / "config.json"
-    config_path.write_text(json.dumps(config))
-    os.environ["COGNIVERSE_CONFIG"] = str(config_path)
-    os.environ["BACKEND_URL"] = "http://localhost"
-    os.environ["BACKEND_PORT"] = str(shared_vespa["http_port"])
-    os.environ["VESPA_CONFIG_PORT"] = str(shared_vespa["config_port"])
-    try:
-        yield shared_vespa
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 # ---------------------------------------------------------------------------
@@ -193,11 +151,8 @@ def _parse_range(seg_range: str) -> Tuple[int, int]:
 # Corpus engineering — per-row segment texts
 # ---------------------------------------------------------------------------
 
-# Six rows are deliberately engineered to miss (the per-reasoning-type
-# spec distribution is 5/3/4/5/7 hits). The miss set is chosen so the
-# sentinel trajectory queries (bright_q1, bright_q5, bright_q12,
-# bright_q24) all stay in the hit set.
-_MISS_QUERY_IDS = frozenset(
+# The rows whose video carries a decoy chunk just above the range.
+_DECOY_QUERY_IDS = frozenset(
     {"bright_q11", "bright_q14", "bright_q17", "bright_q19", "bright_q21", "bright_q29"}
 )
 
@@ -208,28 +163,14 @@ def _engineer_segments(
     segment_id_range: str,
     reasoning_type: str,
 ) -> List[Dict[str, Any]]:
-    """Produce per-segment documents for one BRIGHT probe row.
+    """The chunks of one probe's video.
 
-    Each row spans segments ``seg_1`` .. ``seg_N`` where ``N`` is the
-    end of the segment range plus 2 (giving the loop both in-range and
-    out-of-range decoys). Text fields (``audio_transcript`` +
-    ``segment_description`` + ``video_title``) are engineered so that
-    BM25 ranking on the query text returns the correct segment top-1
-    for the 24 hit rows. For the 6 miss rows, an out-of-range segment
-    in the SAME video carries STRONGER keyword overlap than every
-    in-range segment — so ``top1_video_id == video_id`` holds but
-    ``top1_segment_id`` falls outside the range, causing
-    ``_segment_in_range`` to return ``False``.
-
-    Returns a list of dicts with keys: ``id``, ``video_id``,
-    ``segment_id`` (int), ``video_title``, ``segment_description``,
-    ``audio_transcript``, ``start_time``, ``end_time``.
+    The video spans chunks 1 to the end of the range plus two (at least
+    six). Every chunk of the range carries the text that says what the
+    query asks for, the others a neutral text. A decoy row's chunk just
+    above the range is the range's text three times over.
     """
     start, end = _parse_range(segment_id_range)
-    # Cover the range plus 2 segments out-of-range above. We also seed
-    # seg_1 (and seg_2 if start>2) as below-range filler. This gives
-    # the BM25 ranker a real candidate set rather than a one-document
-    # corpus.
     last_seg = max(end + 2, 6)
 
     matching_text = _matching_text_for(query_id, query, reasoning_type)
@@ -237,17 +178,17 @@ def _engineer_segments(
     decoy_text = _decoy_text_for(query_id, query)
 
     docs: List[Dict[str, Any]] = []
-    is_miss = query_id in _MISS_QUERY_IDS
+    has_decoy = query_id in _DECOY_QUERY_IDS
     for seg_idx in range(1, last_seg + 1):
         in_range = start <= seg_idx <= end
         if in_range:
             # All in-range segments carry full keyword payload so any of
-            # them can win top-1; the orchestrator's ``_segment_in_range``
+            # them can win top-1; the ``_segment_in_range``
             # check only cares that top-1 lands SOMEWHERE in the range.
             transcript = matching_text["transcript"]
             description = matching_text["description"]
         else:
-            if is_miss and seg_idx == end + 1:
+            if has_decoy and seg_idx == end + 1:
                 # One decoy segment immediately above the range — keyword
                 # overlap engineered to outscore the in-range segments.
                 transcript = decoy_text["transcript"]
@@ -270,13 +211,8 @@ def _engineer_segments(
     return docs
 
 
-# Per-query hand-engineered text. Each value carries:
-#  - ``transcript``: BM25-rich text overlapping query keywords for the
-#    in-range segments of "hit" rows. For "miss" rows this still goes
-#    on the in-range segments, but ``_decoy_text_for`` (below) produces
-#    a strictly stronger keyword overlap that the BM25 ranker prefers.
-#  - ``description``: secondary BM25-indexed field with paraphrased
-#    keyword overlap so single-word query rewordings still match.
+# What the chunks of each probe's range say: a transcript that states what
+# the query asks for, and a description that paraphrases it.
 _MATCHING_TEXT: Dict[str, Dict[str, str]] = {
     "bright_q1": {
         "transcript": (
@@ -518,13 +454,8 @@ def _matching_text_for(
 
 
 def _neutral_text_for(query_id: str, reasoning_type: str) -> Dict[str, str]:
-    """Out-of-range filler text — deliberately disjoint from any query.
-
-    Uses a fixed neutral topic ("studio recap intro music and credits")
-    keyed off the query_id so every video's filler differs lexically
-    from every other video's matching text. BM25 of any BRIGHT query
-    against this filler should be near zero.
-    """
+    """Out-of-range filler text on a topic no query asks about, keyed by
+    the query id so every video's filler differs."""
     return {
         "transcript": (
             f"Studio recap of episode {query_id}: intro music plays over the "
@@ -535,18 +466,9 @@ def _neutral_text_for(query_id: str, reasoning_type: str) -> Dict[str, str]:
 
 
 def _decoy_text_for(query_id: str, query: str) -> Dict[str, str]:
-    """Stronger-than-in-range keyword text for the 6 miss queries.
-
-    Repeats the matching text plus extra copies of the same key phrases
-    so BM25 of the query against this out-of-range decoy beats the
-    in-range matching text. We do not invent fictitious extra phrases —
-    just duplicate the matching content so BM25's term-frequency
-    weighting prefers this decoy segment.
-    """
+    """The decoy chunk's text: the range's text three times over, which a
+    ranking by term frequency puts above the range."""
     base = _MATCHING_TEXT[query_id]
-    # Repeat 3x so term-frequency dominates the in-range single-copy
-    # segments. BM25 saturates with TF but at single-copy density we
-    # safely outrank.
     return {
         "transcript": " ".join([base["transcript"]] * 3),
         "description": " ".join([base["description"]] * 3),
@@ -588,548 +510,363 @@ class TestBrightVideoProbesShape:
             "temporal": 8,
         }, f"Distribution mismatch: {dist}"
 
+    def test_engineered_corpus_shape(self):
+        """The corpus is 250 chunks: 136 of a range, 108 neutral, and one
+        decoy just above the range in each of six videos."""
+        kinds = {"range": 0, "neutral": 0}
+        decoys = []
+        for row in _probe_rows():
+            start, end = _parse_range(row["segment_id_range"])
+            matching = _MATCHING_TEXT[row["query_id"]]["transcript"]
+            for chunk in _engineer_segments(
+                query_id=row["query_id"],
+                query=row["query"],
+                segment_id_range=row["segment_id_range"],
+                reasoning_type=row["reasoning_type"],
+            ):
+                in_range = start <= chunk["segment_id"] <= end
+                if chunk["audio_transcript"] == matching:
+                    assert in_range, (row["query_id"], chunk["segment_id"])
+                    kinds["range"] += 1
+                elif chunk["audio_transcript"] == " ".join([matching] * 3):
+                    decoys.append((chunk["video_id"], chunk["segment_id"] - end))
+                else:
+                    assert not in_range, (row["query_id"], chunk["segment_id"])
+                    kinds["neutral"] += 1
+        assert kinds == {"range": 136, "neutral": 108}
+        assert decoys == [(query_id, 1) for query_id in sorted(_DECOY_QUERY_IDS)]
+
 
 # ---------------------------------------------------------------------------
-# Schema deploy + corpus seeding
+# The tenant, its corpus and its dispatcher
 # ---------------------------------------------------------------------------
 
 
-def _deploy_bright_schema() -> None:
-    """Deploy the canonical tenant-scoped BRIGHT video schema.
-
-    Uses ``deploy_tenant_schema`` so the schema lands alongside any
-    others already registered (e.g. ``knowledge_graph_g4test`` from
-    the joint-trace fixture). Idempotent at the SchemaRegistry layer.
-    """
-    from cogniverse_foundation.config.manager import ConfigManager
-    from cogniverse_foundation.config.unified_config import SystemConfig
-    from cogniverse_vespa.config.config_store import VespaConfigStore
-    from tests.utils.vespa_test_helpers import deploy_tenant_schema
-
-    base_url, http_port, _ = _live_vespa_endpoint()
-    store = VespaConfigStore(backend_url=base_url, backend_port=http_port)
-    cm = ConfigManager(store=store)
-    cm.set_system_config(SystemConfig(backend_url=base_url, backend_port=http_port))
-
-    deployed = deploy_tenant_schema(
+def _probe_rows() -> List[Dict[str, str]]:
+    df = pd.read_csv(CSV_PATH).sort_values("video_id").reset_index(drop=True)
+    return [
         {
-            "http_port": http_port,
-            "config_port": _live_vespa_endpoint()[2],
-            "backend_url": base_url,
-        },
-        tenant_id=BRIGHT_TENANT_ID,
-        base_schema_name=BRIGHT_BASE_SCHEMA,
-        config_manager=cm,
-    )
-    assert deployed == BRIGHT_FULL_SCHEMA
+            "query_id": str(row["video_id"]),
+            "query": str(row["query"]),
+            "video_id": str(row["video_id"]),
+            "segment_id_range": str(row["segment_id_range"]),
+            "reasoning_type": str(row["reasoning_type"]),
+        }
+        for _, row in df.iterrows()
+    ]
 
 
-def _ingest_bright_corpus(rows: List[Dict[str, str]]) -> int:
-    """Ingest the engineered BRIGHT corpus via pyvespa.
+def _chunk_documents(rows: List[Dict[str, str]], embedder) -> List[Document]:
+    """Every engineered chunk as the Document ingestion feeds, its text
+    embedded once per distinct text."""
+    vectors: Dict[str, np.ndarray] = {}
 
-    Returns the total document count fed. Each row contributes
-    ``last_seg`` documents (per ``_engineer_segments``); the global
-    total lands in the ~250-300 range for 30 rows.
-    """
-    from vespa.application import Vespa
+    def vector_of(text: str) -> np.ndarray:
+        if text not in vectors:
+            vectors[text] = np.asarray(
+                embedder.client.embed_messages(
+                    [{"type": "text", "text": text}],
+                    timeout=SEGMENT_EMBED_TIMEOUT_S,
+                    retried=True,
+                )
+            ).reshape(-1)
+        return vectors[text]
 
-    base_url, http_port, _ = _live_vespa_endpoint()
-    app = Vespa(url=f"{base_url}:{http_port}")
-    total = 0
+    documents = []
     for row in rows:
-        docs = _engineer_segments(
+        for chunk in _engineer_segments(
             query_id=row["query_id"],
             query=row["query"],
             segment_id_range=row["segment_id_range"],
             reasoning_type=row["reasoning_type"],
+        ):
+            document = Document(
+                id=chunk["id"],
+                content_type=ContentType.VIDEO,
+                content_id=chunk["video_id"],
+                status=ProcessingStatus.COMPLETED,
+            )
+            document.add_embedding(
+                "embedding",
+                vector_of(
+                    f"{chunk['segment_description']} {chunk['audio_transcript']}"
+                ),
+                {"type": "float", "raw": True},
+            )
+            document.add_metadata("video_id", chunk["video_id"])
+            document.add_metadata("video_title", chunk["video_title"])
+            document.add_metadata(
+                "source_url", f"s3://corpus/videos/{chunk['video_id']}.mp4"
+            )
+            document.add_metadata("segment_index", chunk["segment_id"])
+            document.add_metadata("start_time", chunk["start_time"])
+            document.add_metadata("end_time", chunk["end_time"])
+            document.add_metadata("description", chunk["segment_description"])
+            document.add_metadata("audio_transcript", chunk["audio_transcript"])
+            documents.append(document)
+    return documents
+
+
+@pytest.fixture(scope="module")
+def probe_vespa():
+    """A Vespa this module owns, carrying the metadata schemas."""
+    from cogniverse_vespa.metadata_schemas import (
+        create_adapter_registry_schema,
+        create_config_metadata_schema,
+        create_organization_metadata_schema,
+        create_tenant_metadata_schema,
+    )
+    from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
+    from tests.conftest import _shared_vespa_application_package
+
+    manager = VespaDockerManager()
+    info = manager.start_container(f"bright-probes-{uuid.uuid4().hex}")
+    try:
+        manager.wait_for_config_ready(info)
+        package = _shared_vespa_application_package(
+            [
+                create_organization_metadata_schema(),
+                create_tenant_metadata_schema(),
+                create_config_metadata_schema(),
+                create_adapter_registry_schema(),
+            ]
         )
-        for doc in docs:
-            fields = {
-                "video_id": doc["video_id"],
-                "video_title": doc["video_title"],
-                "segment_id": doc["segment_id"],
-                "start_time": doc["start_time"],
-                "end_time": doc["end_time"],
-                "segment_description": doc["segment_description"],
-                "audio_transcript": doc["audio_transcript"],
-                "entity_ids": [],
-                "relation_ids": [],
-                "claim_ids": [],
-            }
-            response = app.feed_data_point(
-                schema=BRIGHT_FULL_SCHEMA,
-                data_id=doc["id"],
-                fields=fields,
-            )
-            if not response.is_successful():
-                raise RuntimeError(
-                    f"Failed to feed {doc['id']} to {BRIGHT_FULL_SCHEMA}: "
-                    f"HTTP {response.get_status_code()} - {response.get_json()}"
-                )
-            total += 1
-    return total
+        VespaSchemaManager(
+            backend_endpoint="http://localhost", backend_port=info["config_port"]
+        )._deploy_package(lambda: package)
+        manager.wait_for_application_ready(info)
+        yield info
+    finally:
+        manager.stop_container(info)
 
 
-def _wait_for_corpus_searchable(expected_min: int) -> None:
-    """Block until at least ``expected_min`` documents are visible in the schema.
+@pytest.fixture(scope="module")
+def probe_telemetry():
+    """A telemetry manager that exports nothing, for the module's requests."""
+    import cogniverse_foundation.telemetry.manager as telemetry_manager_module
+    from cogniverse_foundation.telemetry.config import TelemetryConfig
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
 
-    Uses a ``where true`` clause to avoid any BM25 keyword dependency
-    (the engineered matching text intentionally avoids the literal
-    word "video", so a userInput probe would undercount during indexing
-    lag and time out spuriously). ``totalCount`` from a match-all query
-    reflects the count of indexed documents.
-    """
-    import time
+    installed = None
+    if telemetry_manager_module._telemetry_manager is None:
+        TelemetryManager.reset()
+        installed = TelemetryManager(TelemetryConfig(enabled=False))
+        telemetry_manager_module._telemetry_manager = installed
+    yield
+    if (
+        installed is not None
+        and telemetry_manager_module._telemetry_manager is installed
+    ):
+        telemetry_manager_module._telemetry_manager = None
 
-    import httpx
 
-    base_url, http_port, _ = _live_vespa_endpoint()
-    yql = f"select video_id, segment_id from sources {BRIGHT_FULL_SCHEMA} where true"
-    deadline = time.monotonic() + 60.0
-    while time.monotonic() < deadline:
-        try:
-            resp = httpx.post(
-                f"{base_url}:{http_port}/search/",
-                json={
-                    "yql": yql,
-                    "hits": 0,
-                },
-                timeout=5.0,
-            )
-            if resp.status_code == 200:
-                count = (
-                    resp.json().get("root", {}).get("fields", {}).get("totalCount", 0)
-                )
-                if count >= expected_min:
-                    return
-        except httpx.HTTPError:
-            pass
-        time.sleep(1.0)
-    raise RuntimeError(
-        f"BRIGHT corpus never became searchable: <{expected_min} docs "
-        f"after 60s in {BRIGHT_FULL_SCHEMA}"
+@pytest.fixture(scope="module")
+def probe_dispatcher(
+    probe_vespa, probe_telemetry, remote_inference, ensure_served_llms
+):
+    """A dispatcher serving the shipped enabled agents to the probe tenant,
+    whose video profile holds the engineered corpus."""
+    from cogniverse_agents.adapter_loader import ActiveAdapterResolver
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_runtime.ingestion.processors.embedding_generator.backend_factory import (
+        BackendFactory,
     )
+    from cogniverse_runtime.main import preload_served_context_windows
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    http_port = probe_vespa["http_port"]
+    omni = remote_inference.resolve(OMNI_SERVICE)
+    BackendRegistry.clear_instances()
+    config_manager = ConfigManager(
+        store=VespaConfigStore(backend_url="http://localhost", backend_port=http_port)
+    )
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=http_port,
+            inference_service_urls={
+                **_SERVICE_URLS,
+                OMNI_SERVICE: omni.base_url,
+                "gliclass": remote_inference.resolve("gliclass").base_url,
+                "gliner": remote_inference.resolve("gliner").base_url,
+            },
+        )
+    )
+    schema_loader = FilesystemSchemaLoader(SCHEMAS_DIR)
+    previous = (tenant_manager._config_manager, tenant_manager._schema_loader)
+    tenant_manager.set_config_manager(config_manager)
+    tenant_manager.set_schema_loader(schema_loader)
+    adapters = AdapterRegistry(
+        store=VespaAdapterStore(backend_url="http://localhost", backend_port=http_port)
+    )
+    try:
+        profile = _PROFILES[BRIGHT_PROFILE]
+        config_manager.add_backend_profile(
+            BackendProfileConfig.from_dict(BRIGHT_PROFILE, profile),
+            tenant_id=BRIGHT_TENANT_ID,
+        )
+        backend = BackendFactory.create(
+            "vespa",
+            BRIGHT_TENANT_ID,
+            {},
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+        backend.schema_registry.deploy_schemas(BRIGHT_TENANT_ID, [BRIGHT_SCHEMA])
+        embedder = ModelLoaderFactory.create_loader(
+            profile["embedding_model"],
+            {
+                "model_loader": profile["model_loader"],
+                "remote_inference_url": omni.base_url,
+                "modalities": profile["modalities"],
+            },
+            _resolved_headers=omni.headers,
+        ).load_model()[0]
+        documents = _chunk_documents(_probe_rows(), embedder)
+        fed = backend.ingest_documents(documents, BRIGHT_SCHEMA)
+        assert (fed["success_count"], fed["failed_documents"]) == (len(documents), [])
+        safe = canonical_tenant_id(BRIGHT_TENANT_ID).replace(":", "_")
+        _wait_for_documents(http_port, f"{BRIGHT_SCHEMA}_{safe}", len(documents))
+        _adapter(adapters, BRIGHT_TENANT_ID)
+
+        wait_for_test_lm_to_answer()
+        preload_served_context_windows(
+            get_config(
+                tenant_id=BRIGHT_TENANT_ID, config_manager=config_manager
+            ).get_llm_config(),
+            config_manager.get_system_config().inference_service_urls,
+        )
+        registry = AgentRegistry(
+            tenant_id=BRIGHT_TENANT_ID, config_manager=config_manager
+        )
+        for name, entry in _SHIPPED["agents"].items():
+            if entry.get("enabled", True):
+                registry.register_agent(
+                    AgentEndpoint(
+                        name=name,
+                        url=entry["url"],
+                        capabilities=list(entry["capabilities"]),
+                        streams_answer_tokens=entry.get("streams_answer_tokens", False),
+                    )
+                )
+        dispatcher = AgentDispatcher(
+            agent_registry=registry,
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+        dispatcher._adapter_resolver = ActiveAdapterResolver(
+            registry_factory=lambda: adapters, ttl_s=0.0
+        )
+        yield dispatcher
+    finally:
+        tenant_manager.set_config_manager(previous[0])
+        tenant_manager.set_schema_loader(previous[1])
+        BackendRegistry.clear_instances()
 
 
-# ---------------------------------------------------------------------------
-# In-process BM25 search agent (FastAPI / ASGITransport)
-# ---------------------------------------------------------------------------
+def _first_result(reply: Dict[str, Any]) -> Tuple[str, str]:
+    """The video and chunk of a reply's first result, empty when it found
+    nothing. The chunks of a range carry one text and so one vector: which
+    of them stands for the video is not defined, only that it is one of
+    them."""
+    if not reply["results"]:
+        return "", ""
+    metadata = reply["results"][0]["metadata"]
+    return str(metadata["video_id"]), str(metadata["segment_id"])
 
 
-def _build_bright_search_app():
-    """Return a FastAPI app that mounts a BM25-only search route at
-    ``/agents/search/process``.
+@pytest.fixture(scope="module")
+def probe_runs(probe_dispatcher, tmp_path_factory) -> Dict[str, Dict[str, Any]]:
+    """Each probe sent through the gateway once, in the order of its id."""
 
-    Bypasses the full ``SearchAgent`` stack to avoid loading the
-    query encoder (BRIGHT scoring is pure BM25 — no embeddings
-    needed). The route accepts the orchestrator's raw ``AgentTask``
-    payload as a dict (``{agent_name, query, context, ...}``) and
-    returns the canonical public agent envelope ``{status, results:
-    [...]}`` so ``_extract_evidence_from_results`` finds the snippets.
-    Using a typed Pydantic model here would 422-reject the extra
-    enrichment fields the orchestrator forwards (entities,
-    enhanced_query, profiles, ...).
-    """
-    import httpx
-    from fastapi import Body, FastAPI
-
-    app = FastAPI()
-    base_url, http_port, _ = _live_vespa_endpoint()
-
-    def _yql_bm25_search(query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        # Use ``weakAnd`` over the default fieldset so BM25 ranks against
-        # video_title + segment_description + audio_transcript. Pure
-        # userInput would expand to OR of every token which is what we
-        # want for unordered keyword matching.
-        payload = {
-            "yql": (
-                f"select video_id, segment_id, video_title, "
-                f"segment_description, audio_transcript, start_time, end_time "
-                f"from sources {BRIGHT_FULL_SCHEMA} where userInput(@uquery)"
-            ),
-            "uquery": query,
-            "ranking.profile": "bm25_only",
-            "hits": top_k,
-        }
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(f"{base_url}:{http_port}/search/", json=payload)
-            resp.raise_for_status()
-        body = resp.json()
-        hits = body.get("root", {}).get("children", []) or []
-        results: List[Dict[str, Any]] = []
-        for hit in hits:
-            fields = hit.get("fields", {}) or {}
-            results.append(
-                {
-                    # ``source_doc_id`` + ``segment_id`` are the
-                    # orchestrator's canonical evidence identifiers
-                    # (see ``OrchestratorAgent._coerce_evidence_snippet``
-                    # — it prefers these over ``documentid`` /
-                    # ``metadata.video_id``). Setting them at the top
-                    # level keeps ``top1_video_id`` == the ingested
-                    # ``video_id`` rather than the Vespa internal
-                    # ``index:...`` document handle.
-                    "source_doc_id": fields.get("video_id", ""),
-                    "segment_id": str(fields.get("segment_id", "")),
-                    "ts_start": float(fields.get("start_time", 0.0)),
-                    "ts_end": float(fields.get("end_time", 0.0)),
-                    "score": hit.get("relevance", 0.0),
-                    "text": fields.get("audio_transcript", ""),
-                    "metadata": {
-                        "video_id": fields.get("video_id", ""),
-                        "segment_id": str(fields.get("segment_id", "")),
-                        "video_title": fields.get("video_title", ""),
-                        "description": fields.get("segment_description", ""),
-                        "transcript": fields.get("audio_transcript", ""),
-                        "start_time": fields.get("start_time", 0.0),
-                        "end_time": fields.get("end_time", 0.0),
-                        "modality": "video",
-                    },
-                    "temporal_info": {
-                        "start_time": fields.get("start_time", 0.0),
-                        "end_time": fields.get("end_time", 0.0),
-                    },
-                }
+    async def run_all() -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for row in _probe_rows():
+            reply = await probe_dispatcher._execute_gateway_task(
+                row["query"], {}, BRIGHT_TENANT_ID
             )
-        return results
-
-    @app.post("/agents/search/process")
-    async def _search_route(payload: Dict[str, Any] = Body(...)):
-        query = str(payload.get("query") or "")
-        results = _yql_bm25_search(query, top_k=5)
-        return {
-            "status": "success",
-            "agent": "search",
-            "results": results,
-            "total_results": len(results),
-        }
-
-    # Lightweight passthrough routes for the auxiliary agents the DSPy
-    # planner sometimes proposes alongside ``search``. Mounting them
-    # matches the canonical multi-agent fixture (see
-    # ``test_orchestrator_with_search.py``) so the orchestrator never
-    # hits the empty-plan terminal fallback during BRIGHT runs. Each
-    # echoes its input back as a single-result envelope — the
-    # orchestrator's evidence aggregator treats them as zero-signal
-    # passes, leaving the actual retrieval work to ``search``.
-    def _echo_route_factory(agent_name: str, echo_field: str):
-        async def _echo(payload: Dict[str, Any] = Body(...)):
-            query = str(payload.get("query") or "")
-            return {
-                "status": "success",
-                "agent": agent_name,
-                "results": [
-                    {
-                        "source_doc_id": "",
-                        "segment_id": "",
-                        "ts_start": 0.0,
-                        "ts_end": 0.0,
-                        "score": 0.0,
-                        "text": "",
-                        "metadata": {echo_field: query, "modality": "passthrough"},
-                    }
+            video_id, segment_id = _first_result(reply)
+            out[row["query_id"]] = {
+                "top1_video_id": video_id,
+                "top1_segment_id": segment_id,
+                "complexity": reply["gateway"]["complexity"],
+                "routed_to": reply["gateway"]["routed_to"],
+                "plan": (reply.get("plan") or {}).get("status"),
+                "found": [
+                    (hit["metadata"]["video_id"], hit["metadata"]["segment_id"])
+                    for hit in reply["results"][:5]
                 ],
-                "total_results": 1,
-                echo_field: query,
             }
+        return out
 
-        return _echo
-
-    app.post("/agents/query_enhancement/process")(
-        _echo_route_factory("query_enhancement", "enhanced_query")
+    loop = asyncio.new_event_loop()
+    try:
+        runs = loop.run_until_complete(run_all())
+    finally:
+        loop.close()
+    (tmp_path_factory.mktemp("bright-probes") / "runs.json").write_text(
+        _canonical_json(runs)
     )
-    app.post("/agents/entity_extraction/process")(
-        _echo_route_factory("entity_extraction", "entities")
+    return runs
+
+
+def _found_in_range(row: Dict[str, str], run: Dict[str, Any]) -> bool:
+    return run["top1_video_id"] == row["video_id"] and _segment_in_range(
+        run["top1_segment_id"], row["segment_id_range"]
     )
-    app.post("/agents/profile_selection/process")(
-        _echo_route_factory("profile_selection", "selected_profile")
-    )
-
-    return app
-
-
-# ---------------------------------------------------------------------------
-# Orchestrator-loop assertions
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.requires_lm
-class TestBrightVideoProbesOrchestrator:
-    """Orchestrator iterative loop recall + trajectory on BRIGHT probes."""
+class TestBrightVideoProbesThroughTheGateway:
+    """What the gateway's reply puts first for each BRIGHT probe."""
 
-    @pytest.fixture(scope="class")
-    def probe_rows(self) -> List[Dict[str, str]]:
-        df = pd.read_csv(CSV_PATH)
-        # Stable order: by video_id ascending so the loop runs and
-        # downstream goldens are deterministic.
-        df = df.sort_values("video_id").reset_index(drop=True)
-        return [
-            {
-                "query_id": str(row["video_id"]),
-                "query": str(row["query"]),
-                "video_id": str(row["video_id"]),
-                "segment_id_range": str(row["segment_id_range"]),
-                "reasoning_type": str(row["reasoning_type"]),
-            }
-            for _, row in df.iterrows()
-        ]
-
-    @pytest.fixture(scope="class")
-    def bright_corpus(self, probe_rows, bright_services) -> int:
-        """Deploy schema + ingest the engineered BRIGHT corpus.
-
-        Returns the document count fed. Class-scoped so the corpus is
-        seeded once for all 30 query runs.
-        """
-        _deploy_bright_schema()
-        total = _ingest_bright_corpus(probe_rows)
-        _wait_for_corpus_searchable(expected_min=min(total, 30))
-        return total
-
-    @pytest.fixture(scope="class")
-    def loop_runs(self, probe_rows, bright_corpus) -> Dict[str, Dict[str, Any]]:
-        """Run the orchestrator loop once per probe; cache class-scoped.
-
-        Wires an in-process FastAPI app carrying the BM25 search route
-        through ``httpx.ASGITransport`` so the orchestrator's HTTP
-        dispatch to ``/agents/search/process`` reaches a real Vespa
-        BM25 query without binding a network port. Restricts the DSPy
-        planner's ``available_agents`` to ``["search"]`` so the planner
-        only ever produces a single-search plan (no preprocessing,
-        no detour).
-
-        The session fixture guarantees the exact LM endpoint before this
-        class-scoped run, and this fixture configures DSPy for all probe calls.
-        """
-        import asyncio
-
-        import dspy
-        import httpx
-
-        from cogniverse_agents.orchestrator_agent import (
-            OrchestratorAgent,
-            OrchestratorDeps,
-            OrchestratorInput,
+    def test_per_query_recall_at_1(self, probe_runs):
+        """The probes whose first result is their video at a chunk of its
+        range are exactly the recorded ones."""
+        correct_ids = sorted(
+            row["query_id"]
+            for row in _probe_rows()
+            if _found_in_range(row, probe_runs[row["query_id"]])
         )
-        from cogniverse_core.common.agent_models import AgentEndpoint
-        from cogniverse_core.registries.agent_registry import AgentRegistry
-        from cogniverse_foundation.config.llm_factory import create_dspy_lm
-        from cogniverse_foundation.config.unified_config import LLMEndpointConfig
-        from cogniverse_foundation.config.utils import (
-            create_default_config_manager,
-            get_config,
-        )
-
-        cm = create_default_config_manager()
-        cfg = get_config(tenant_id="test:unit", config_manager=cm)
-        primary = cfg.get("llm_config", {}).get("primary", {})
-        endpoint = LLMEndpointConfig(
-            model=primary.get("model"),
-            api_base=primary.get("api_base"),
-            api_key=primary.get("api_key"),
-            temperature=0.0,
-            max_tokens=800,
-        )
-        dspy.configure(lm=create_dspy_lm(endpoint))
-
-        registry = AgentRegistry(tenant_id=BRIGHT_TENANT_ID, config_manager=cm)
-        for name, caps in (
-            ("search", ["search"]),
-            ("query_enhancement", ["query_enhancement"]),
-            ("entity_extraction", ["entity_extraction"]),
-            ("profile_selection", ["profile_selection"]),
-        ):
-            registry.register_agent(
-                AgentEndpoint(
-                    name=name,
-                    url=_ASGI_BASE,
-                    capabilities=caps,
-                    process_endpoint=f"/agents/{name}/process",
-                )
-            )
-
-        # Build the in-process search app and an ASGI-bound httpx client.
-        app = _build_bright_search_app()
-        transport = httpx.ASGITransport(app=app)
-        asgi_client = httpx.AsyncClient(
-            transport=transport,
-            base_url=_ASGI_BASE,
-            timeout=60.0,
-        )
-
-        orchestrator = OrchestratorAgent(
-            deps=OrchestratorDeps(),
-            registry=registry,
-            config_manager=cm,
-            port=8013,
-            http_client=asgi_client,
-        )
-
-        # Replace the orchestrator's planning phase with a deterministic
-        # single-step ``[search]`` plan. Restricting only the DSPy
-        # planner's ``available_agents`` was not enough: the gemma-class
-        # student model still occasionally emits a multi-agent sequence
-        # like ``"query_enhancement_agent,search_agent"``. After the
-        # unknown ``query_enhancement_agent`` is filtered out, the
-        # surviving ``search`` step retains its original
-        # ``depends_on=[0]`` index pointing at the (now-removed) first
-        # agent, so ``_execute_plan`` reports "No steps ready" and
-        # returns an empty result set. The fix is to bypass the planner
-        # entirely for the BRIGHT probe corpus: every query gets the
-        # same fixed single-step plan.
-        from cogniverse_agents.orchestrator_agent import (
-            AgentStep,
-            OrchestrationPlan,
-        )
-
-        async def _fixed_search_plan(
-            query, conversation_context="", gateway_context="", **planning
-        ):
-            return OrchestrationPlan(
-                query=query,
-                steps=[
-                    AgentStep(
-                        agent_name="search",
-                        input_data={"query": query},
-                        depends_on=[],
-                        reasoning="bright probe single-step plan",
-                    )
-                ],
-                parallel_groups=[],
-                reasoning="bright probe fixture: single-step search-only plan",
-                unavailable_agents=[],
-            )
-
-        orchestrator._create_plan = _fixed_search_plan
-
-        loop = asyncio.new_event_loop()
-        out: Dict[str, Dict[str, Any]] = {}
-        try:
-            asyncio.set_event_loop(loop)
-            for row in probe_rows:
-                result = loop.run_until_complete(
-                    orchestrator.process(
-                        OrchestratorInput(
-                            query=row["query"], tenant_id=BRIGHT_TENANT_ID
-                        )
-                    )
-                )
-                iter_loop = (getattr(result, "metadata", {}) or {}).get(
-                    "iterative_loop", {}
-                ) or {}
-                top_hits = iter_loop.get("top_hits") or []
-                top1 = top_hits[0] if top_hits else {}
-                out[row["query_id"]] = {
-                    "top1_video_id": str(top1.get("video_id") or ""),
-                    "top1_segment_id": str(top1.get("segment_id") or ""),
-                    "iterations_executed": int(
-                        iter_loop.get("iterations_executed") or 0
-                    ),
-                    "missing_aspects": list(iter_loop.get("missing_aspects") or []),
-                    "final_answer_id": str(iter_loop.get("final_answer_id") or ""),
-                }
-            loop.run_until_complete(asgi_client.aclose())
-        finally:
-            asyncio.set_event_loop(None)
-            loop.close()
-            dspy.configure(lm=None)
-        return out
-
-    def test_per_query_recall_at_1(self, probe_rows, loop_runs):
-        """Exactly 24 of 30 queries hit the ground-truth segment range.
-
-        The 24 expected correct query_ids are pinned in
-        ``goldens/bright_probes_correct_ids.json`` (list equality).
-        """
-        correct_ids: List[str] = []
-        for row in probe_rows:
-            res = loop_runs[row["query_id"]]
-            top_video = res["top1_video_id"]
-            top_segment = res["top1_segment_id"]
-            if top_video == row["video_id"] and _segment_in_range(
-                top_segment, row["segment_id_range"]
-            ):
-                correct_ids.append(row["query_id"])
-        correct_ids.sort()
         assert len(correct_ids) == BRIGHT_RECALL_AT_1, (
             f"Expected recall@1 == {BRIGHT_RECALL_AT_1}, got "
             f"{len(correct_ids)}: {correct_ids}"
         )
         assert_golden_json(correct_ids, "bright_probes_correct_ids.json")
 
-    def test_per_reasoning_type_recall_at_1(self, probe_rows, loop_runs):
-        """Per-type recall distribution byte-equal to the locked spec."""
-        per_type: Dict[str, int] = {}
-        for row in probe_rows:
-            res = loop_runs[row["query_id"]]
-            hit = res["top1_video_id"] == row["video_id"] and _segment_in_range(
-                res["top1_segment_id"], row["segment_id_range"]
-            )
-            if hit:
-                per_type[row["reasoning_type"]] = (
-                    per_type.get(row["reasoning_type"], 0) + 1
-                )
-        # Ensure all five categories present even if zero (so a
-        # regression to "0 lateral" still surfaces as a dict-equality
-        # failure rather than a missing key).
-        for cat in ("causal", "contradiction", "counterfactual", "lateral", "temporal"):
-            per_type.setdefault(cat, 0)
-        per_type = {k: int(v) for k, v in sorted(per_type.items())}
-        assert per_type == BRIGHT_RECALL_BY_TYPE, (
-            f"Per-type recall mismatch: {per_type}"
-        )
+    def test_per_reasoning_type_recall_at_1(self, probe_runs):
+        """Recall per reasoning type equals the recorded distribution."""
+        per_type = {key: 0 for key in BRIGHT_RECALL_BY_TYPE}
+        for row in _probe_rows():
+            if _found_in_range(row, probe_runs[row["query_id"]]):
+                per_type[row["reasoning_type"]] += 1
+        assert per_type == BRIGHT_RECALL_BY_TYPE
 
-    def test_baseline_lock(self, probe_rows, loop_runs):
-        """Delta against the pinned baseline equals the locked delta.
-
-        Reads ``goldens/bright_probes_baseline.json`` (created by the
-        previous iterative-loop run that established the baseline);
-        asserts ``current - K_baseline == delta_locked``. Runs under
-        both normal replay and ``RECORD_GOLDEN=1`` — when recording is
-        on, also rewrites the golden so the locked delta stays
-        consistent with the freshly-measured ``current_correct`` value.
-        """
+    def test_baseline_lock(self, probe_runs):
+        """Recall@1 equals the recorded baseline."""
         baseline_path = GOLDEN_DIR / "bright_probes_baseline.json"
-        current_correct = 0
-        for row in probe_rows:
-            res = loop_runs[row["query_id"]]
-            if res["top1_video_id"] == row["video_id"] and _segment_in_range(
-                res["top1_segment_id"], row["segment_id_range"]
-            ):
-                current_correct += 1
-
+        current_correct = sum(
+            _found_in_range(row, probe_runs[row["query_id"]]) for row in _probe_rows()
+        )
         if RECORD_GOLDEN:
-            # First-time record OR explicit re-record: lock the current
-            # recall@1 as the baseline and a zero delta against itself.
-            # Subsequent replay runs assert ``current - baseline == 0``.
             payload = {
                 "correct_at_1": current_correct,
                 "delta_to_target": 0,
                 "note": (
-                    "Auto-recorded baseline from a full BRIGHT-corpus run. "
-                    "delta_to_target=0 means subsequent runs must reproduce "
-                    "this exact recall@1 value byte-equal."
+                    "Recorded from a full BRIGHT-corpus run through the "
+                    "gateway. delta_to_target=0 means later runs must "
+                    "reproduce this exact recall@1."
                 ),
             }
-            baseline_path.parent.mkdir(parents=True, exist_ok=True)
             baseline_path.write_text(
                 json.dumps(payload, indent=2, sort_keys=True) + "\n"
             )
             return
-
-        if not baseline_path.exists():
-            pytest.fail(
-                f"Baseline golden missing: {baseline_path}. Re-run with "
-                "RECORD_GOLDEN=1 to record it from the current corpus."
-            )
         baseline = json.loads(baseline_path.read_text())
-        k_baseline = int(baseline["correct_at_1"])
-        delta_locked = int(baseline["delta_to_target"])
-        assert current_correct - k_baseline == delta_locked, (
-            f"Baseline delta mismatch: current={current_correct} "
-            f"baseline={k_baseline} expected_delta={delta_locked} "
-            f"actual_delta={current_correct - k_baseline}"
-        )
+        assert current_correct - int(baseline["correct_at_1"]) == int(
+            baseline["delta_to_target"]
+        ), (current_correct, baseline)
 
     @pytest.mark.parametrize(
         "query_id,golden",
@@ -1140,21 +877,17 @@ class TestBrightVideoProbesOrchestrator:
             pytest.param("bright_q24", "bright_q24.json", id="bright_q24"),
         ],
     )
-    def test_per_query_trajectory(self, query_id, golden, probe_rows, loop_runs):
-        """Trajectory dict byte-equal to per-query goldens for the 4 sentinels."""
-        if query_id not in loop_runs:
-            pytest.fail(
-                f"Probe {query_id} not present in loop_runs — corpus "
-                f"sort/filter changed unexpectedly."
-            )
-        res = loop_runs[query_id]
-        assert res["iterations_executed"] == BRIGHT_TRAJECTORY_ITERATIONS, res
-        trajectory = {
-            "query_id": query_id,
-            "iterations_executed": res["iterations_executed"],
-            "missing_aspects": res["missing_aspects"],
-            "final_answer_id": res["final_answer_id"],
-            "top1_video_id": res["top1_video_id"],
-            "top1_segment_id": res["top1_segment_id"],
-        }
-        assert_golden_json(trajectory, golden)
+    def test_per_query_first_result(self, query_id, golden, probe_runs):
+        """The first result of each sentinel probe equals its recording."""
+        run = probe_runs[query_id]
+        row = next(row for row in _probe_rows() if row["query_id"] == query_id)
+        assert_golden_json(
+            {
+                "query_id": query_id,
+                "top1_video_id": run["top1_video_id"],
+                "top1_in_range": _segment_in_range(
+                    run["top1_segment_id"], row["segment_id_range"]
+                ),
+            },
+            golden,
+        )

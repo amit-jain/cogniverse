@@ -1,10 +1,9 @@
 """A GLiNER outage reaches the routing consumers as a named degrade.
 
 GLiNERRelationshipExtractor raises GLiNEREntityExtractionUnavailableError when
-it cannot answer. The two consumers that keep serving on their own fallback --
-ComposableQueryAnalysisModule and RelationshipExtractorTool -- carry the
-entity-extraction reason vocabulary on what they return, so an outage is told
-apart from a query that genuinely holds no entities.
+it cannot answer. RelationshipExtractorTool, which keeps serving on its own
+fallback, carries the entity-extraction reason vocabulary on what it returns,
+so an outage is told apart from a query that genuinely holds no entities.
 
 A failure that is NOT an outage is not degraded at all: it propagates, so a
 defect in the extractor cannot arrive as a query holding no entities.
@@ -23,14 +22,10 @@ import time
 
 import pytest
 
-from cogniverse_agents.routing.dspy_relationship_router import (
-    ComposableQueryAnalysisModule,
-)
 from cogniverse_agents.routing.relationship_extraction_tools import (
     GLiNEREntityExtractionUnavailableError,
     GLiNERRelationshipExtractor,
     RelationshipExtractorTool,
-    SpaCyDependencyAnalyzer,
 )
 from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 from cogniverse_foundation.telemetry.span_contract import (
@@ -78,42 +73,6 @@ class TestExtractorRaisesAtTheDeadPort:
         assert excinfo.value.inference_url == DEAD_URL
         assert MODEL in str(excinfo.value)
         assert DEAD_URL in str(excinfo.value)
-
-
-class TestQueryAnalysisNamesTheOutage:
-    def _module(self, extractor):
-        return ComposableQueryAnalysisModule(
-            gliner_extractor=extractor, spacy_analyzer=SpaCyDependencyAnalyzer()
-        )
-
-    def test_outage_is_carried_on_the_prediction(self):
-        prediction = self._module(_dead_port_extractor())(query=QUERY)
-
-        assert prediction.fallback_reason == (
-            ENTITY_EXTRACTION_FALLBACK_EXTRACTOR_UNAVAILABLE
-        )
-        assert prediction.fallback_model == MODEL
-        assert prediction.fallback_inference_url == DEAD_URL
-        assert prediction.path_used == "fallback"
-        assert prediction.entities == []
-        assert prediction.enhanced_query == QUERY
-
-    def test_a_non_outage_failure_is_not_degraded_at_all(self):
-        """Only the typed outage degrades; a plain failure raises."""
-        failing = _PlainFailureExtractor()
-        with pytest.raises(RuntimeError) as excinfo:
-            self._module(failing)(query=QUERY)
-
-        assert type(excinfo.value) is RuntimeError
-        assert str(excinfo.value) == _PlainFailureExtractor.MESSAGE
-        assert failing.calls == 1
-        # A consumer raising on every failure passes the lines above; the typed
-        # outage on the same consumer must still degrade.
-        degraded = self._module(_dead_port_extractor())(query=QUERY)
-        assert degraded.fallback_reason == (
-            ENTITY_EXTRACTION_FALLBACK_EXTRACTOR_UNAVAILABLE
-        )
-        assert degraded.path_used == "fallback"
 
 
 class TestRelationshipToolNamesTheOutage:
@@ -275,26 +234,17 @@ class TestPausedInferencePeerIsAnOutage:
         assert elapsed < self.TIMEOUT_S * 3
 
     @pytest.mark.asyncio
-    async def test_paused_peer_reaches_both_consumers_as_a_named_degrade(
+    async def test_paused_peer_reaches_the_relationship_tool_as_a_named_degrade(
         self, paused_inference_peer
     ):
         name, url = paused_inference_peer
         extractor = self._extractor(url)
         subprocess.run(["docker", "pause", name], capture_output=True, check=True)
 
-        module = ComposableQueryAnalysisModule(
-            gliner_extractor=extractor, spacy_analyzer=SpaCyDependencyAnalyzer()
-        )
-        prediction = module(query=QUERY)
-
         tool = RelationshipExtractorTool()
         tool.gliner_extractor = extractor
         result = await tool.extract_comprehensive_relationships(QUERY)
 
-        assert prediction.fallback_reason == (
-            ENTITY_EXTRACTION_FALLBACK_EXTRACTOR_UNAVAILABLE
-        )
-        assert prediction.fallback_inference_url == url
         assert result["fallback_reason"] == (
             ENTITY_EXTRACTION_FALLBACK_EXTRACTOR_UNAVAILABLE
         )

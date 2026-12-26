@@ -222,8 +222,6 @@ _STREAMING_CAPABILITIES = frozenset(
         "video_search",
         "retrieval",
         "detailed_report",
-        "orchestration",
-        "planning",
         "query_enhancement",
         "entity_extraction",
         "profile_selection",

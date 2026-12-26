@@ -60,8 +60,8 @@ class SummarizerInput(AgentInput):
     max_results_to_analyze: int = Field(10, description="Maximum results to analyze")
     context: Optional[Dict[str, Any]] = Field(None, description="Additional context")
 
-    # Enrichment fields forwarded by the orchestrator from preprocessing
-    # agents. Optional — summarization works on raw query without them.
+    # Enrichment fields a caller forwards from the preprocessing agents.
+    # Optional — summarization works on raw query without them.
     enhanced_query: Optional[str] = Field(
         None,
         description="Rewritten query from QueryEnhancementAgent",
@@ -1022,14 +1022,14 @@ and structure summary based on identified themes and content categories.
         """
         Process summarization request with typed input/output.
 
-        When the orchestrator forwards enrichment (`enhanced_query`, `entities`,
+        When the caller forwards enrichment (`enhanced_query`, `entities`,
         `relationships` from preprocessing agents), the summarizer uses them
         as authoritative context and skips the memory-based prompt injection.
         """
         if input.tenant_id is not None:
             self.set_tenant_for_context(input.tenant_id)
 
-        # Prefer the upstream-enhanced query when the orchestrator forwards
+        # Prefer the upstream-enhanced query when the caller forwards
         # one; otherwise apply per-tenant memory context to the raw query.
         if input.enhanced_query:
             summary_query = input.enhanced_query

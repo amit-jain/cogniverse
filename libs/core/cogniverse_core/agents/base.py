@@ -184,7 +184,7 @@ _PROGRESS_QUEUE: contextvars.ContextVar[Optional[asyncio.Queue]] = (
 )
 # The agent whose _stream_with_progress set the queue. Token streaming in
 # call_dspy is gated on identity: an agent nested inside a streaming agent's
-# task (orchestrator → sub-agent) inherits the queue through the context, and
+# task (a request's step agent) inherits the queue through the context, and
 # without this gate its own LM output would be streamed into the outer answer.
 _STREAM_OWNER: contextvars.ContextVar[Optional["AgentBase"]] = contextvars.ContextVar(
     "_agent_stream_owner", default=None
