@@ -18,11 +18,12 @@ config events channel), so the next request anywhere reads the write.
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from cogniverse_core.common.router_vocabulary import route_agents_problems
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.sections import (
@@ -49,6 +50,12 @@ HISTORY_LIMIT = 100
 
 # How long a config write waits for every worker to drop what it held.
 CONFIG_CHANGE_ACK_TIMEOUT_S = 15.0
+
+# What a section's field must hold beyond its type, by section and field:
+# the problems with a value a save changes it to.
+FIELD_CHECKS: Dict[str, Dict[str, Callable[[Any], List[str]]]] = {
+    "routing": {"route_agents": route_agents_problems},
+}
 
 # Delivers config changes to every runtime and ingestion worker; wired at
 # startup.
@@ -361,8 +368,8 @@ async def write_section(
 
     Raises:
         HTTPException 409: Another write replaced the version the editor read
-        HTTPException 422: A field the section does not have, or a value its
-            dataclass refuses
+        HTTPException 422: A field the section does not have, a value its
+            dataclass refuses, or one its ``FIELD_CHECKS`` refuse
         HTTPException 503: The config store did not answer
     """
     _require_config_change_channel()
@@ -383,6 +390,14 @@ async def write_section(
             else section.default(stored_tenant, entry_service)
         )
         updated = section.from_form(request.value, current)
+        problems = [
+            problem
+            for name, check in FIELD_CHECKS.get(section.name, {}).items()
+            if getattr(updated, name) != getattr(current, name)
+            for problem in check(getattr(updated, name))
+        ]
+        if problems:
+            raise ConfigValueError(problems)
         written = config_manager.compare_and_set_entry(
             stored_tenant,
             section.scope,

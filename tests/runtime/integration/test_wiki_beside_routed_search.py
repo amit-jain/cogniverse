@@ -22,8 +22,10 @@ import uuid
 from pathlib import Path
 
 import dspy
+import httpx
 import pytest
 import requests
+from fastapi import FastAPI
 
 from cogniverse_agents.adapter_loader import ActiveAdapterResolver
 from cogniverse_core.common.agent_models import AgentEndpoint
@@ -1288,6 +1290,8 @@ async def test_the_agent_a_tenant_prefers_answers_its_document_queries(
                 "session_id": "sess-7",
                 "detected_modalities": ["document"],
                 "tenant_id": ALPHA,
+                "top_k": 10,
+                "modality": "document",
             },
         }
     ]
@@ -1308,6 +1312,97 @@ async def test_the_agent_a_tenant_prefers_answers_its_document_queries(
         _built_in_search(ALPHA),
     )
     assert collected == []
+
+
+async def test_route_agents_saved_over_http_route_the_tenants_next_request(
+    stack, registrations, config_change_events
+):
+    from cogniverse_runtime.routers import admin, config_entries
+
+    app = FastAPI()
+    app.include_router(config_entries.router, prefix="/admin")
+    app.dependency_overrides[admin.get_config_manager_dependency] = lambda: (
+        stack.config_manager
+    )
+    section = "/admin/config/sections/routing"
+
+    async def routing(client, tenant_id: str) -> dict:
+        read = await client.get(section, params={"tenant_id": tenant_id})
+        assert read.status_code == 200, read.text
+        return read.json()
+
+    async def save(client, route_agents: dict):
+        return await client.put(
+            section,
+            json={
+                "tenant_id": ALPHA,
+                "version": (await routing(client, ALPHA))["version"],
+                "value": {"route_agents": route_agents},
+            },
+        )
+
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(_elsewhere(url, NOTES, "retrieval"))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runtime"
+        ) as client:
+            try:
+                saved = await save(client, {DOCUMENT_SEARCH: NOTES})
+                read = [
+                    (await routing(client, tenant))["value"]["route_agents"]
+                    for tenant in (ALPHA, BETA)
+                ]
+                preferred = await dispatcher._execute_gateway_task(
+                    DOC_QUERY, {"session_id": "sess-7"}, ALPHA
+                )
+                other = await dispatcher._execute_gateway_task(DOC_QUERY, {}, BETA)
+                cleared = await save(client, {})
+                unpreferred = await dispatcher._execute_gateway_task(
+                    DOC_QUERY, {}, ALPHA
+                )
+            finally:
+                stack.config_manager.set_routing_config(
+                    dataclasses.replace(
+                        stack.config_manager.get_routing_config(ALPHA),
+                        route_agents={},
+                    )
+                )
+                await dispatcher.close_registered_agent_calls()
+
+    assert (saved.status_code, saved.json()["value"]["route_agents"]) == (
+        200,
+        {DOCUMENT_SEARCH: NOTES},
+    )
+    assert read == [{DOCUMENT_SEARCH: NOTES}, {}]
+    assert (preferred["gateway"]["routed_to"], preferred["results"]) == (
+        NOTES,
+        NOTES_REPLY["results"],
+    )
+    assert [request["body"] for request in requests] == [
+        {
+            "agent_name": NOTES,
+            "query": DOC_QUERY,
+            "context": {
+                "session_id": "sess-7",
+                "detected_modalities": ["document"],
+                "tenant_id": ALPHA,
+                "top_k": 10,
+                "modality": "document",
+            },
+        }
+    ]
+    assert (other["gateway"]["routed_to"], sorted(_doc_ids(other["results"]))) == (
+        "document_agent",
+        ["beta_poster_brief", "beta_tide_table"],
+    )
+    assert (cleared.status_code, cleared.json()["value"]["route_agents"]) == (200, {})
+    assert (unpreferred["gateway"]["routed_to"], _doc_ids(unpreferred["results"])) == (
+        "document_agent",
+        ["alpha_shot_list", "alpha_dredging"],
+    )
 
 
 async def test_a_registered_agent_serves_the_route_of_a_disabled_built_in(
@@ -1416,6 +1511,8 @@ async def test_a_summary_goes_to_the_agent_the_tenant_prefers_for_it(
             "context": {
                 "detected_modalities": ["document", "wiki"],
                 "tenant_id": ALPHA,
+                "top_k": 10,
+                "modality": "document",
             },
         }
     ]

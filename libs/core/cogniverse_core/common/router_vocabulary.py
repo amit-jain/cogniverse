@@ -7,7 +7,7 @@ types of the profiles it can serve, in ``ROUTER_SOURCES`` order."""
 from __future__ import annotations
 
 import re
-from typing import Literal, get_args
+from typing import Literal, Mapping, get_args
 
 RouterSource = Literal["video", "image", "audio", "document", "code", "wiki"]
 ROUTER_SOURCES: tuple[RouterSource, ...] = get_args(RouterSource)
@@ -27,6 +27,29 @@ def route_key(source: str, form: str) -> str:
     """The name of one route, ``<source>:<form>``, as a tenant's routing
     configuration keys the agent it uses for it (``route_agents``)."""
     return f"{source}:{form}"
+
+
+ROUTE_KEYS: frozenset[str] = frozenset(
+    route_key(source, form) for source in ROUTER_SOURCES for form in REPLY_FORMS
+)
+
+
+def route_agents_problems(route_agents: Mapping[str, str]) -> list[str]:
+    """What a tenant's ``route_agents`` gets wrong, a line per key that names
+    no route and per route given no agent name, in key order. Whether a named
+    agent is registered is not checked: a request for a route whose named
+    agent does not serve it goes to the configured one."""
+    problems = []
+    for key, agent in sorted(route_agents.items()):
+        if key not in ROUTE_KEYS:
+            problems.append(
+                f"route_agents.{key}: not a route; a route is <source>:<form> "
+                f"with a source of {', '.join(ROUTER_SOURCES)} and a form of "
+                f"{', '.join(REPLY_FORMS)}"
+            )
+        elif not agent.strip():
+            problems.append(f"route_agents.{key}: names no agent")
+    return problems
 
 
 QueryStyle = Literal["phrase", "question", "description"]

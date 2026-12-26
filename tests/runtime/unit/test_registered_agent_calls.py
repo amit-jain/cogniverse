@@ -284,6 +284,43 @@ class TestADispatchToAnAgentServedElsewhere:
             },
         ]
 
+    async def test_a_request_routed_for_a_source_also_names_it_and_how_many_to_find(
+        self, closing
+    ):
+        """As a search beside the routed source is asked
+        (``TestASearchBesideTheRoutedSource``)."""
+        with registered_agent_service(_answers()) as (url, requests):
+            dispatcher = _dispatcher(_notes(url, capabilities=["retrieval"]))
+            closing(dispatcher)
+            ran = _runs_here(dispatcher)
+            with request_trace_context({"traceparent": TRACEPARENT}):
+                routed = await dispatcher._execute_downstream_agent(
+                    NOTES,
+                    QUESTION,
+                    TENANT,
+                    top_k=4,
+                    context={"session_id": "sess-7", "_artefact_overlay": object()},
+                    modality="document",
+                )
+
+        assert ran == []
+        assert routed == REPLY
+        [request] = requests
+        assert (request["path"], request["headers"]["traceparent"]) == (
+            "/tasks/send",
+            TRACEPARENT,
+        )
+        assert request["body"] == {
+            "agent_name": NOTES,
+            "query": QUESTION,
+            "context": {
+                "session_id": "sess-7",
+                "tenant_id": TENANT,
+                "top_k": 4,
+                "modality": "document",
+            },
+        }
+
     async def test_a_request_routed_to_the_agent_records_the_fallbacks_it_names(
         self, closing
     ):

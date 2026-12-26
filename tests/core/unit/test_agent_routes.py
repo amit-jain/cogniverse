@@ -12,7 +12,9 @@ from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import (
     CAPABILITY_OF_FORM,
     REPLY_FORMS,
+    ROUTE_KEYS,
     ROUTER_SOURCES,
+    route_agents_problems,
     route_key,
 )
 from cogniverse_core.registries.agent_registry import (
@@ -442,3 +444,48 @@ class TestWhichAgentDoesWhatACapabilityNames:
             (name, serves_a_route(registry.get_agent(name)))
             for name in ("search_plan_agent", "cited_answer_agent")
         ] == [("search_plan_agent", False), ("cited_answer_agent", False)]
+
+
+class TestWhatATenantsRouteAgentsMayHold:
+    def test_the_routes_are_every_source_in_every_form(self):
+        assert sorted(ROUTE_KEYS) == sorted(
+            f"{source}:{form}"
+            for source in ("video", "image", "audio", "document", "code", "wiki")
+            for form in ("raw_results", "summary", "detailed_report")
+        )
+
+    def test_routes_naming_agents_registered_or_not_have_no_problem(self):
+        assert (
+            route_agents_problems(
+                {
+                    "document:raw_results": "notes_agent",
+                    "wiki:detailed_report": "an_agent_nobody_registered",
+                }
+            )
+            == []
+        )
+        assert route_agents_problems({}) == []
+
+    def test_each_key_that_is_no_route_and_each_unnamed_agent_is_named(self):
+        not_a_route = (
+            "not a route; a route is <source>:<form> with a source of video, "
+            "image, audio, document, code, wiki and a form of raw_results, "
+            "summary, detailed_report"
+        )
+
+        assert route_agents_problems(
+            {
+                "video:summary": "  ",
+                "documents:raw_results": "notes_agent",
+                "document": "notes_agent",
+                "document:answer": "notes_agent",
+                "audio:raw_results": "",
+                "image:raw_results": "photo_agent",
+            }
+        ) == [
+            "route_agents.audio:raw_results: names no agent",
+            f"route_agents.document: {not_a_route}",
+            f"route_agents.document:answer: {not_a_route}",
+            f"route_agents.documents:raw_results: {not_a_route}",
+            "route_agents.video:summary: names no agent",
+        ]

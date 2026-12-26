@@ -334,16 +334,30 @@ The dispatcher resolves a tenant's routes per request (`AgentDispatcher._tenant_
 `TenantRoutes.agent`): the gateway's `routed_to` (`GatewayAgent.set_routes`), each search beside
 the routed source, each planned search and the planned path's detailed report all go to the agent
 it names. A route whose agent left the registry between the decision and the call is resolved
-again. Set a tenant's route agents with `ConfigManager.set_routing_config`:
+again.
 
-```python
-import dataclasses
+A tenant's route agents are a field of its routing config section, read and saved over HTTP
+([runtime.md](runtime.md), **Configuration**):
 
-routing = config_manager.get_routing_config("acme:prod")
-config_manager.set_routing_config(
-    dataclasses.replace(routing, route_agents={"document:raw_results": "notes_agent"})
-)
+```bash
+# value.route_agents and the version to save over
+curl "http://localhost:8000/admin/config/sections/routing?tenant_id=acme:prod"
+
+curl -X PUT http://localhost:8000/admin/config/sections/routing \
+  -H "Content-Type: application/json" \
+  -d '{"tenant_id": "acme:prod", "version": 3,
+       "value": {"route_agents": {"document:raw_results": "notes_agent"}}}'
 ```
+
+The save replaces the whole mapping (`{}` names no agent) and leaves the section's other fields
+as stored. It answers with the section at its next version once every worker has dropped the
+routing config it held, so the tenant's next request anywhere takes the route. A changed mapping
+is checked (`route_agents_problems`): each key is a route (`ROUTE_KEYS`: a source of
+`ROUTER_SOURCES`, `:`, a form of `REPLY_FORMS`) and each value names an agent; otherwise the
+save is refused whole with 422 `config_value_invalid`, `errors` naming each key. A name no
+registered agent carries is stored: its route falls back at request time
+(`route_agent_unavailable`). A save over a version another write replaced answers 409; a config
+store that does not answer, 503 `config_store_unavailable`, and nothing is stored.
 
 The shipped configuration declares one agent per route:
 

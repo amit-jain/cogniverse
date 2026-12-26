@@ -308,7 +308,7 @@ flowchart LR
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
 - Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`
-- Route agents: `route_agents` (default `{}`); the agent the tenant uses for a route, keyed `<source>:<form>` (`"document:raw_results": "notes_agent"`), when several registered agents serve it ([routing.md](../modules/routing.md), **Simple routes**)
+- Route agents: `route_agents` (default `{}`); the agent the tenant uses for a route, keyed `<source>:<form>` (`"document:raw_results": "notes_agent"`), when several registered agents serve it. Read and saved with `GET` and `PUT /admin/config/sections/routing`; a key that is no route or a route given no agent name is refused with 422 ([routing.md](../modules/routing.md), **Simple routes**)
 - Search rewrite: `search_query_rewrite` (default `False`); True rewrites each dispatched search's query with the search agent's optimizer before searching it
 
 - Auto-optimization: `enable_auto_optimization`, `optimization_interval_seconds`, `min_samples_for_optimization`, `min_unique_queries`, `optimizer_floors`, `training_selection`, `optimization_gap_share`, `optimization_skip_above_score`

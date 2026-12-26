@@ -2484,6 +2484,7 @@ class AgentDispatcher:
             enrichment=enrichment or None,
             context=context,
             task_context=context,
+            elsewhere_context={},
             modality=agent.modalities[0] if agent.modalities else "video",
             image_b64=context.get("media_content_b64"),
             routed=False,
@@ -2541,6 +2542,7 @@ class AgentDispatcher:
         enrichment: Optional[Dict[str, Any]],
         context: Optional[Dict[str, Any]],
         task_context: Dict[str, Any],
+        elsewhere_context: Dict[str, Any],
         modality: str,
         image_b64: Optional[str],
         routed: bool,
@@ -2551,7 +2553,8 @@ class AgentDispatcher:
 
         ``context`` goes to the searches and the answer agents as the caller
         holds it; ``task_context`` is the whole task as an agent that takes
-        one gets it. ``routed`` is a request the gateway routed, which
+        one gets it, and an agent another process serves is sent it with
+        ``elsewhere_context``. ``routed`` is a request the gateway routed, which
         ``DISPATCH_ONLY_RUNNERS`` do not run.
 
         Raises:
@@ -2571,7 +2574,9 @@ class AgentDispatcher:
                 )
             )
         if how == ELSEWHERE:
-            reply = await self._registered_agents.call(agent, query, task_context)
+            reply = await self._registered_agents.call(
+                agent, query, {**task_context, **elsewhere_context}
+            )
             take_reply_degradations(reply, name)
             return reply
         if how == GATEWAY:
@@ -6055,7 +6060,10 @@ class AgentDispatcher:
         router's ``enrichment`` to the search runner, a supplied query image
         to image search, and the request ``context`` to the runners so the
         artefact overlay and threaded search results apply on gateway-routed
-        traffic exactly as on direct dispatch.
+        traffic exactly as on direct dispatch. An agent another process
+        serves is sent the request ``context`` and the tenant, and, when the
+        request names the source it is routed for (``modality``), that source
+        and ``top_k``, as a search beside the routed source sends them.
         """
         agent = agent or self._registry.get_agent(agent_name)
         if not agent:
@@ -6073,6 +6081,9 @@ class AgentDispatcher:
             enrichment=enrichment,
             context=context,
             task_context={**(context or {}), "tenant_id": tenant_id},
+            elsewhere_context=(
+                {"top_k": top_k, "modality": modality} if modality else {}
+            ),
             modality=modality or "video",
             image_b64=image_b64,
             routed=True,
