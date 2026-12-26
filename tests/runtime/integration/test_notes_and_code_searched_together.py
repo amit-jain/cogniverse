@@ -2648,7 +2648,7 @@ async def test_a_planner_that_fails_for_what_is_missing_leaves_the_first_answer(
         for record in caplog.records
         if record.getMessage().startswith("No further search plan")
     ] == [
-        f"No further search plan for tenant {BOTH} after an answer missing "
+        f"No further search plan for tenant {BOTH}, searching again for "
         "'the port the code binds': the planner answered outside its schema"
     ]
     assert remembered == []
