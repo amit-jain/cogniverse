@@ -13,7 +13,17 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Protocol
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Collection,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+)
 
 import httpx
 
@@ -21,6 +31,7 @@ from cogniverse_core.common.agent_models import (
     DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
     AgentEndpoint,
 )
+from cogniverse_core.common.router_vocabulary import CAPABILITY_OF_FORM, route_key
 
 if TYPE_CHECKING:
     from cogniverse_foundation.config.manager import ConfigManager
@@ -89,6 +100,7 @@ def endpoint_data(agent: AgentEndpoint) -> Dict[str, Any]:
         "process_endpoint": agent.process_endpoint,
         "timeout": agent.timeout,
         "description": agent.description,
+        "modalities": list(agent.modalities),
     }
 
 
@@ -103,7 +115,77 @@ def endpoint_from_data(data: Dict[str, Any]) -> AgentEndpoint:
         process_endpoint=data.get("process_endpoint", "/tasks/send"),
         timeout=data.get("timeout", DEFAULT_AGENT_CALL_TIMEOUT_SECONDS),
         description=data.get("description", ""),
+        modalities=list(data.get("modalities", [])),
     )
+
+
+class NoAgentServesRouteError(LookupError):
+    """No registered agent serves a form of reply for a source."""
+
+    def __init__(self, source: str, form: str):
+        self.source = source
+        self.form = form
+        super().__init__(
+            f"No registered agent serves {form} for {source}: none declares "
+            f"the modality '{source}' with the capability "
+            f"'{CAPABILITY_OF_FORM.get(form, form)}'"
+        )
+
+
+@dataclass(frozen=True)
+class RouteChoice:
+    """The agent a route goes to. ``unavailable`` names the agent the tenant
+    prefers for the route when that agent does not serve it."""
+
+    agent: str
+    unavailable: Optional[str] = None
+
+
+def serves_a_route(agent: AgentEndpoint) -> bool:
+    """Whether ``agent`` declares a source with the capability of a form of
+    reply, so the gateway can route to it."""
+    return bool(agent.modalities) and bool(
+        set(agent.capabilities) & set(CAPABILITY_OF_FORM.values())
+    )
+
+
+def retrieval_agent_sources(
+    declarations: Mapping[str, Mapping[str, Any]],
+) -> Dict[str, str]:
+    """``{agent: source}`` of each declared agent that searches exactly one
+    source: it declares the retrieval capability and that one modality.
+    ``declarations`` is the ``agents`` section of a configuration."""
+    retrieval = CAPABILITY_OF_FORM["raw_results"]
+    return {
+        name: entry["modalities"][0]
+        for name, entry in declarations.items()
+        if retrieval in (entry.get("capabilities") or ())
+        and len(entry.get("modalities") or ()) == 1
+    }
+
+
+def configured_routes(
+    tenant_id: str,
+    config_manager: "ConfigManager",
+    declarations: Mapping[str, Mapping[str, Any]],
+    preferred: Mapping[str, str],
+):
+    """Names the agent of a route (``agent_serving``) among the enabled
+    agents of ``declarations``, the ``agents`` section of a configuration,
+    for a process that serves no registry of its own: an async
+    ``(source, form) -> agent``. ``preferred`` is the tenant's
+    ``route_agents``."""
+    registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
+    for name, entry in declarations.items():
+        if entry.get("enabled", True):
+            registry.register_agent(endpoint_from_data({**entry, "name": name}))
+
+    async def route_agent(source: str, form: str) -> str:
+        return registry.agent_serving(
+            source, form, preferred=preferred.get(route_key(source, form))
+        ).agent
+
+    return route_agent
 
 
 class AgentRegistry:
@@ -324,6 +406,52 @@ class AgentRegistry:
         agent_names = self.capabilities.get(capability, [])
         return [self.agents[name] for name in agent_names if name in self.agents]
 
+    def agents_serving(
+        self, source: str, form: str, disabled: Collection[str] = ()
+    ) -> List[AgentEndpoint]:
+        """The registered agents that serve ``form`` for ``source``, by name:
+        each declares the modality ``source`` and the form's capability
+        (``CAPABILITY_OF_FORM``) and is not among ``disabled``."""
+        capability = CAPABILITY_OF_FORM[form]
+        return sorted(
+            (
+                agent
+                for agent in self.agents.values()
+                if agent.name not in disabled
+                and source in agent.modalities
+                and capability in agent.capabilities
+            ),
+            key=lambda agent: agent.name,
+        )
+
+    def agent_serving(
+        self,
+        source: str,
+        form: str,
+        *,
+        preferred: Optional[str] = None,
+        disabled: Collection[str] = (),
+    ) -> RouteChoice:
+        """The agent ``form`` for ``source`` is routed to.
+
+        Of the agents that serve the route (``agents_serving``): the
+        ``preferred`` one when it is among them; otherwise the first by name
+        of those registered under a configured agent's name; otherwise the
+        first by name. A ``preferred`` agent that does not serve the route is
+        named in the choice's ``unavailable``.
+
+        Raises:
+            NoAgentServesRouteError: no agent serves the route.
+        """
+        serving = self.agents_serving(source, form, disabled)
+        if not serving:
+            raise NoAgentServesRouteError(source, form)
+        names = [agent.name for agent in serving]
+        if preferred in names:
+            return RouteChoice(preferred)
+        built_in = [name for name in names if name in self._configured]
+        return RouteChoice((built_in or names)[0], preferred or None)
+
     def get_healthy_agents(self) -> List[AgentEndpoint]:
         """
         Get all healthy agents.
@@ -536,6 +664,7 @@ class AgentRegistry:
             process_endpoint=card_data.get("process_endpoint", "/tasks/send"),
             timeout=DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
             description=card_data.get("description", ""),
+            modalities=list(card_data.get("modalities", [])),
         )
 
         logger.info(f"Discovered agent: {agent_endpoint.name} at {agent_url}")

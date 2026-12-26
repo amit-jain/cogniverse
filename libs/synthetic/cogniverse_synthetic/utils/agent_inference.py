@@ -135,7 +135,7 @@ class AgentInferrer:
                     f"'{agent_name}'"
                 )
             target = self.AGENT_CAPABILITIES[agent_name]
-            if modality not in target["modalities"]:
+            if modality.lower() not in target["modalities"]:
                 raise ValueError(
                     f"agent '{agent_name}' does not declare mapped modality "
                     f"'{modality}'"
@@ -382,7 +382,7 @@ class AgentInferrer:
         compatible = []
 
         for agent_name, info in self.AGENT_CAPABILITIES.items():
-            if modality in info["modalities"]:
+            if modality.lower() in info["modalities"]:
                 compatible.append(agent_name)
 
         return compatible

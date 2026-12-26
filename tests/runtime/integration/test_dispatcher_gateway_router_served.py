@@ -56,6 +56,11 @@ from tests.utils.memory_store import (
     register_deployed_schema,
     unregister_deployed_schema,
 )
+from tests.utils.shipped_agents import (
+    SHIPPED_ROUTE_AGENTS,
+    register_shipped_agents,
+    shipped_route_agent,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.local_only]
 
@@ -262,8 +267,9 @@ async def test_concurrent_tenants_route_each_with_its_own_served_adapter(
         for tenant, uri in zip(tenants, adapter_uris)
     }
     dispatcher = AgentDispatcher(
-        agent_registry=AgentRegistry(
-            tenant_id=tenants[0], config_manager=config_manager
+        agent_registry=register_shipped_agents(
+            AgentRegistry(tenant_id=tenants[0], config_manager=config_manager),
+            SHIPPED_ROUTE_AGENTS,
         ),
         config_manager=config_manager,
         schema_loader=None,
@@ -310,6 +316,7 @@ async def test_the_served_base_model_decides_the_form_of_each_reply(
             gliner_inference_url=remote_inference.resolve("gliner").base_url
         )
     )
+    agent.set_routes(shipped_route_agent)
     agent.set_telemetry_manager(telemetry)
     agent.set_router(
         RouterBinding(

@@ -233,6 +233,7 @@ class TestAgentRegistryHTTPEndpoints:
             "health_endpoint": "/health",
             "process_endpoint": "/tasks/send",
             "description": "Reads the operator's notes",
+            "modalities": [],
             "agent_card_url": (
                 "http://notes.internal:8090/.well-known/agent-card.json"
             ),
@@ -247,6 +248,7 @@ class TestAgentRegistryHTTPEndpoints:
             "health_endpoint": "/health",
             "process_endpoint": "/tasks/send",
             "description": "Reads the operator's notes",
+            "modalities": [],
         }
 
     def test_get_agent_info_not_found(self, test_client):

@@ -32,7 +32,10 @@ from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
 from cogniverse_core.conversation import ConversationStore
 from cogniverse_core.query.encoders import EncoderUnavailableError
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    NoAgentServesRouteError,
+)
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
@@ -42,10 +45,15 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.telemetry.request_degradation import (
+    Degradation,
+    collecting_degradations,
+)
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
     CITABLE_WIKI_FILTERS,
     GROUNDING_SEARCH_TIMEOUT_KEY,
+    ROUTE_AGENT_UNAVAILABLE,
     AgentDispatcher,
     document_search_target,
     fuse_hits,
@@ -57,7 +65,9 @@ from tests.utils.recorded_endpoints import (
     GLICLASS_MODEL,
     recorded_gliclass_router,
     recorded_gliner_client,
+    registered_agent_service,
 )
+from tests.utils.shipped_agents import shipped_endpoint
 from tests.utils.vespa_docker import VespaDockerManager
 from tests.utils.vespa_test_helpers import feed_text_documents
 
@@ -90,14 +100,19 @@ NO_WIKI = "wikibeside:nowiki"
 DOC_QUERY = "which snow footage did we pick for the safety reel"
 WIKI_QUERY = "what did the wiki record about the hive inspections"
 SUMMARY_QUERY = "give me the gist of the safety reel footage choice"
+REPORT_QUERY = "write up in full how the safety reel footage was chosen"
 TORN_QUERY = "what was written down about dredging the northern berth"
 ANSWERS = {
     f"{ROUTER_QUERY_PREFIX}{TORN_QUERY}": {"document": 0.42, "wiki": 0.58},
     f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}": {"document": 0.95, "wiki": 0.05},
     f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {"document": 0.04, "wiki": 0.96},
     f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"document": 0.93, "wiki": 0.07},
+    f"{ROUTER_QUERY_PREFIX}{REPORT_QUERY}": {"document": 0.94, "wiki": 0.06},
 }
-FORM = {f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82}}
+FORM = {
+    f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82},
+    f"{ROUTER_QUERY_PREFIX}{REPORT_QUERY}": {"report": 0.88},
+}
 THRESHOLDS = {
     "bind": 0.9,
     "top2_floor": 0.3,
@@ -494,24 +509,25 @@ def stack(beside_vespa, services, text_embedder_url, served_semantic_embedder):
         BackendRegistry.clear_instances()
 
 
-def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher:
-    """A dispatcher serving the shipped document, wiki and summarizer agents."""
-    registry = AgentRegistry(tenant_id=ALPHA, config_manager=stack.config_manager)
-    for name in (
-        "gateway_agent",
-        "document_agent",
-        "wiki_search_agent",
-        "summarizer_agent",
-    ):
-        entry = _SHIPPED["agents"][name]
-        registry.register_agent(
-            AgentEndpoint(
-                name=name,
-                url=entry["url"],
-                capabilities=list(entry["capabilities"]),
-                streams_answer_tokens=entry.get("streams_answer_tokens", False),
-            )
-        )
+SERVED_AGENTS = (
+    "gateway_agent",
+    "document_agent",
+    "wiki_search_agent",
+    "summarizer_agent",
+    "detailed_report_agent",
+)
+
+
+def _dispatcher(
+    stack: Stack, dispatcher_cls=AgentDispatcher, store=None, agents=SERVED_AGENTS
+) -> AgentDispatcher:
+    """A dispatcher serving the shipped ``agents``, its registry sharing the
+    registrations in ``store``."""
+    registry = AgentRegistry(
+        tenant_id=ALPHA, config_manager=stack.config_manager, store=store
+    )
+    for name in agents:
+        registry.register_agent(shipped_endpoint(name))
     dispatcher = dispatcher_cls(
         agent_registry=registry,
         config_manager=stack.config_manager,
@@ -872,7 +888,7 @@ async def test_a_failed_routed_search_raises_and_cancels_the_wiki_search(stack):
 async def test_a_config_store_outage_fails_the_call_before_any_search(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     # Builds the tenant's gateway and rails, so the next call's first store
-    # read is whether the tenant serves a wiki.
+    # read is the agents the tenant's routing configuration names.
     await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
     dispatcher.searches.clear()
     dead_port = _free_port()
@@ -890,8 +906,8 @@ async def test_a_config_store_outage_fails_the_call_before_any_search(stack):
     assert (
         f"ConnectionError: HTTPConnectionPool(host='127.0.0.1', port={dead_port}): "
         "Max retries exceeded with url: /document/v1/config_version_counter/"
-        "config_metadata/docid/wikibeside%3Aalpha%3Abackend%3Abackend%3A"
-        "backend_config "
+        "config_metadata/docid/wikibeside%3Aalpha%3Arouting%3Agateway_agent%3A"
+        "routing_config "
     ) in message
     assert dispatcher.searches == []
 
@@ -1144,3 +1160,421 @@ async def test_a_listed_reply_is_not_filed_and_the_turn_keeps_the_wiki_section(
         {"role": "user", "content": DOC_QUERY},
         {"role": "assistant", "content": reply["answer"]},
     ]
+
+
+NOTES = "notes_agent"
+BRIEF = "brief_agent"
+DOCUMENT_SEARCH = "document:raw_results"
+NOTES_REPLY = {
+    "status": "success",
+    "agent": NOTES,
+    "message": "Found 1 results",
+    "results_count": 1,
+    "results": [
+        {
+            "document_id": "note-7",
+            "content": "Reel 12 holds the snow footage picked for the safety reel.",
+            "score": 0.91,
+        }
+    ],
+}
+BRIEF_REPLY = {
+    "status": "success",
+    "agent": BRIEF,
+    "message": "Wrote from 2 documents",
+    "result": {"result": "Reel 12 was picked for its clear ridge line."},
+}
+GHOST_NOT_SERVED = (
+    "ghost_agent does not serve document:raw_results; routed to document_agent"
+)
+
+
+def _elsewhere(url: str, name: str, capability: str) -> AgentEndpoint:
+    """An agent served at ``url`` for a tenant's documents."""
+    return AgentEndpoint(
+        name=name,
+        url=url,
+        capabilities=[capability],
+        modalities=["document"],
+        process_endpoint="/tasks/send",
+        timeout=20,
+    )
+
+
+def _answering(reply: dict):
+    return 200, json.dumps(reply).encode()
+
+
+@contextlib.contextmanager
+def _prefers(stack: Stack, tenant_id: str, route_agents: dict):
+    """``tenant_id``'s routing configuration names ``route_agents``."""
+    routing = stack.config_manager.get_routing_config(tenant_id)
+    stack.config_manager.set_routing_config(
+        dataclasses.replace(routing, route_agents=dict(route_agents))
+    )
+    try:
+        yield
+    finally:
+        stack.config_manager.set_routing_config(
+            dataclasses.replace(
+                stack.config_manager.get_routing_config(tenant_id), route_agents={}
+            )
+        )
+
+
+@pytest.fixture
+async def registrations(shared_state_redis_url):
+    """Builds a store of the registrations every process shares."""
+    from cogniverse_runtime.agent_registry_store import RedisAgentRegistryStore
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    prefix = f"test:routes:{uuid.uuid4().hex}"
+    clients: list = []
+
+    async def build():
+        client = await connect_shared_state_redis(shared_state_redis_url)
+        clients.append(client)
+        return RedisAgentRegistryStore(client, key_prefix=prefix)
+
+    yield build
+    for client in clients:
+        await client.aclose()
+
+
+def _built_in_search(tenant_id: str) -> list:
+    return [
+        (tenant_id, "document", "document_agent", 10),
+        (tenant_id, "wiki", "wiki_search_agent", 3),
+    ]
+
+
+async def test_the_agent_a_tenant_prefers_answers_its_document_queries(
+    stack, registrations
+):
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(_elsewhere(url, NOTES, "retrieval"))
+        try:
+            with (
+                _prefers(stack, ALPHA, {DOCUMENT_SEARCH: NOTES}),
+                collecting_degradations() as collected,
+            ):
+                preferred = await dispatcher._execute_gateway_task(
+                    DOC_QUERY, {"session_id": "sess-7"}, ALPHA
+                )
+                asked = list(dispatcher.searches)
+                other = await dispatcher._execute_gateway_task(DOC_QUERY, {}, BETA)
+            dispatcher.searches.clear()
+            unpreferred = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+        finally:
+            await dispatcher.close_registered_agent_calls()
+
+    assert (preferred["agent"], preferred["gateway"]["routed_to"]) == (
+        "gateway_agent",
+        NOTES,
+    )
+    assert preferred["downstream_result"] == NOTES_REPLY
+    assert preferred["results"] == NOTES_REPLY["results"]
+    assert _wiki_ids(preferred["wiki"]["results"])[0] == stack.pages[ALPHA][0]
+    assert [request["body"] for request in requests] == [
+        {
+            "agent_name": NOTES,
+            "query": DOC_QUERY,
+            "context": {
+                "session_id": "sess-7",
+                "detected_modalities": ["document"],
+                "tenant_id": ALPHA,
+            },
+        }
+    ]
+    # The built-in document search did not run for the tenant that prefers
+    # the registered agent.
+    assert asked == [(ALPHA, "wiki", "wiki_search_agent", 3)]
+    assert (other["gateway"]["routed_to"], sorted(_doc_ids(other["results"]))) == (
+        "document_agent",
+        ["beta_poster_brief", "beta_tide_table"],
+    )
+    assert (
+        unpreferred["gateway"]["routed_to"],
+        _doc_ids(unpreferred["results"]),
+        sorted(dispatcher.searches),
+    ) == (
+        "document_agent",
+        ["alpha_shot_list", "alpha_dredging"],
+        _built_in_search(ALPHA),
+    )
+    assert collected == []
+
+
+async def test_a_registered_agent_serves_the_route_of_a_disabled_built_in(
+    stack, registrations, monkeypatch, tmp_path
+):
+    import os
+
+    blob = json.loads(Path(os.environ["COGNIVERSE_CONFIG"]).read_text())
+    blob["agents"]["document_agent"]["enabled"] = False
+    (tmp_path / "config.json").write_text(json.dumps(blob))
+    (tmp_path / "schemas").symlink_to(SCHEMAS_DIR, target_is_directory=True)
+    monkeypatch.setenv("COGNIVERSE_CONFIG", str(tmp_path / "config.json"))
+
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(_elsewhere(url, NOTES, "retrieval"))
+        try:
+            reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+        finally:
+            await dispatcher.close_registered_agent_calls()
+
+    assert (reply["gateway"]["routed_to"], reply["results"]) == (
+        NOTES,
+        NOTES_REPLY["results"],
+    )
+    assert [request["body"]["agent_name"] for request in requests] == [NOTES]
+    assert dispatcher.searches == [(ALPHA, "wiki", "wiki_search_agent", 3)]
+
+
+async def test_a_preferred_agent_that_is_not_registered_falls_back_and_is_named(
+    stack, caplog
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+
+    with (
+        _prefers(stack, ALPHA, {DOCUMENT_SEARCH: "ghost_agent"}),
+        caplog.at_level(logging.WARNING, logger="cogniverse_runtime.agent_dispatcher"),
+        collecting_degradations() as collected,
+    ):
+        reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+
+    assert (reply["gateway"]["routed_to"], _doc_ids(reply["results"])) == (
+        "document_agent",
+        ["alpha_shot_list", "alpha_dredging"],
+    )
+    assert sorted(dispatcher.searches) == _built_in_search(ALPHA)
+    assert collected == [Degradation(ROUTE_AGENT_UNAVAILABLE, GHOST_NOT_SERVED)]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if "Route preference" in record.getMessage()
+    ] == [f"Route preference of tenant {ALPHA} not served: {GHOST_NOT_SERVED}"]
+
+
+async def test_a_routed_source_no_agent_searches_fails_naming_the_route(stack):
+    dispatcher = _dispatcher(
+        stack,
+        _RecordingDispatcher,
+        agents=("gateway_agent", "wiki_search_agent", "summarizer_agent"),
+    )
+
+    with pytest.raises(NoAgentServesRouteError) as raised:
+        await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+
+    assert (str(raised.value), raised.value.source, raised.value.form) == (
+        "No registered agent serves raw_results for document: none declares the "
+        "modality 'document' with the capability 'retrieval'",
+        "document",
+        "raw_results",
+    )
+    assert dispatcher.searches == []
+
+
+async def test_a_summary_goes_to_the_agent_the_tenant_prefers_for_it(
+    stack, registrations
+):
+    with registered_agent_service(_answering(BRIEF_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(
+            _elsewhere(url, BRIEF, "summarization")
+        )
+        try:
+            with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+                preferred = await dispatcher._execute_gateway_task(
+                    SUMMARY_QUERY, {}, ALPHA
+                )
+                other = await dispatcher._route_agent(BETA, "document", "summary")
+            built_in = await dispatcher._route_agent(ALPHA, "document", "summary")
+        finally:
+            await dispatcher.close_registered_agent_calls()
+
+    assert (
+        preferred["gateway"]["complexity"],
+        preferred["gateway"]["generation_type"],
+        preferred["gateway"]["routed_to"],
+        preferred["downstream_result"],
+    ) == ("simple", "summary", BRIEF, BRIEF_REPLY)
+    assert [request["body"] for request in requests] == [
+        {
+            "agent_name": BRIEF,
+            "query": SUMMARY_QUERY,
+            "context": {
+                "detected_modalities": ["document", "wiki"],
+                "tenant_id": ALPHA,
+            },
+        }
+    ]
+    assert dispatcher.searches == []
+    assert (built_in, other) == ("summarizer_agent", "summarizer_agent")
+
+
+async def test_a_report_is_written_by_the_agent_the_tenant_prefers_for_it(
+    stack, registrations, ensure_served_llms
+):
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    report = {
+        **BRIEF_REPLY,
+        "grounding": {"state": "threaded_results", "result_count": 2},
+    }
+    with registered_agent_service(_answering(report)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(
+            _elsewhere(url, BRIEF, "detailed_report")
+        )
+        try:
+            with _prefers(stack, ALPHA, {"document:detailed_report": BRIEF}):
+                preferred = await dispatcher._execute_gateway_task(
+                    REPORT_QUERY, {}, ALPHA
+                )
+                other = await dispatcher._route_agent(
+                    BETA, "document", "detailed_report"
+                )
+            built_in = await dispatcher._route_agent(
+                ALPHA, "document", "detailed_report"
+            )
+        finally:
+            await dispatcher.close_registered_agent_calls()
+
+    assert (
+        preferred["gateway"]["generation_type"],
+        preferred["gateway"]["routed_to"],
+        preferred["downstream_result"],
+        preferred["result"],
+        preferred["message"],
+    ) == (
+        "detailed_report",
+        "search_plan_agent",
+        report,
+        report["result"],
+        report["message"],
+    )
+    [request] = requests
+    assert (request["body"]["agent_name"], request["body"]["query"]) == (
+        BRIEF,
+        REPORT_QUERY,
+    )
+    assert request["body"]["context"]["search_results"] == preferred["results"]
+    assert (built_in, other) == ("detailed_report_agent", "detailed_report_agent")
+
+
+async def test_requests_in_flight_resolve_against_the_registry_as_it_changes(
+    stack, registrations
+):
+    in_flight = 6
+    arrived: list = []
+    all_arrived, released = asyncio.Event(), asyncio.Event()
+
+    class _GatedRoutes(AgentDispatcher):
+        gated = False
+
+        async def _route_agent(self, tenant_id, source, form):
+            if self.gated:
+                arrived.append(tenant_id)
+                if len(arrived) == in_flight:
+                    all_arrived.set()
+                await asyncio.wait_for(released.wait(), timeout=60)
+            return await super()._route_agent(tenant_id, source, form)
+
+    async def routed(dispatcher) -> list:
+        """Each of ``in_flight`` concurrent requests' agent and degradations."""
+
+        async def one():
+            with collecting_degradations() as collected:
+                reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+            return reply["gateway"]["routed_to"], list(collected)
+
+        return await asyncio.gather(*(one() for _ in range(in_flight)))
+
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(stack, _GatedRoutes, store=await registrations())
+        registry = dispatcher._registry
+        notes = _elsewhere(url, NOTES, "retrieval")
+        await registry.add_registration(notes)
+        try:
+            with _prefers(stack, ALPHA, {DOCUMENT_SEARCH: NOTES}):
+                await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+                served_first = len(requests)
+                dispatcher.gated = True
+                rounds = []
+                for change in (
+                    lambda: registry.remove_registration(NOTES),
+                    lambda: registry.add_registration(notes),
+                ):
+                    arrived.clear()
+                    all_arrived.clear()
+                    released.clear()
+                    running = asyncio.ensure_future(routed(dispatcher))
+                    await asyncio.wait_for(all_arrived.wait(), timeout=60)
+                    await change()
+                    released.set()
+                    rounds.append(await running)
+                dispatcher.gated = False
+                served_gated = len(requests)
+
+                async def toggling():
+                    for _ in range(4):
+                        await registry.remove_registration(NOTES)
+                        await registry.add_registration(notes)
+
+                free, _ = await asyncio.gather(routed(dispatcher), toggling())
+        finally:
+            await dispatcher.close_registered_agent_calls()
+
+    not_served = (
+        f"{NOTES} does not serve document:raw_results; routed to document_agent"
+    )
+    assert (served_first, arrived) == (1, [ALPHA] * in_flight)
+    assert rounds == [
+        [("document_agent", [Degradation(ROUTE_AGENT_UNAVAILABLE, not_served)])]
+        * in_flight,
+        [(NOTES, [])] * in_flight,
+    ]
+    assert served_gated == 1 + in_flight
+    fell_back = ("document_agent", [Degradation(ROUTE_AGENT_UNAVAILABLE, not_served)])
+    assert [
+        outcome for outcome in free if outcome not in ((NOTES, []), fell_back)
+    ] == []
+    assert len(requests) - served_gated == free.count((NOTES, []))
+    assert len(free) == in_flight
+
+
+async def test_a_config_store_outage_fails_the_route_and_names_the_read(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    assert await dispatcher._route_agent(ALPHA, "document", "raw_results") == (
+        "document_agent"
+    )
+    dead_port = _free_port()
+    dispatcher._config_manager = ConfigManager(
+        store=VespaConfigStore(backend_url="http://127.0.0.1", backend_port=dead_port)
+    )
+
+    with pytest.raises(ConfigStoreUnavailableError) as raised:
+        await dispatcher._route_agent(ALPHA, "document", "raw_results")
+
+    message = str(raised.value)
+    assert message.startswith(
+        "Failed to read Vespa config document after 5 attempts over "
+    ), message
+    assert (
+        f"ConnectionError: HTTPConnectionPool(host='127.0.0.1', port={dead_port}): "
+        "Max retries exceeded with url: /document/v1/config_version_counter/"
+        "config_metadata/docid/wikibeside%3Aalpha%3Arouting%3Agateway_agent%3A"
+        "routing_config "
+    ) in message

@@ -21,16 +21,25 @@ import yaml
 from fastapi import FastAPI
 
 from cogniverse_core.common.agent_models import AgentEndpoint
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    NoAgentServesRouteError,
+)
 from cogniverse_foundation.config.manager import ConfigManager
-from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.config.unified_config import (
+    RoutingConfigUnified,
+    SystemConfig,
+)
 from cogniverse_foundation.config.utils import ConfigUtils
 from cogniverse_foundation.telemetry.context import request_trace_context
 from cogniverse_foundation.telemetry.request_degradation import (
     Degradation,
     collecting_degradations,
 )
-from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.agent_dispatcher import (
+    ROUTE_AGENT_UNAVAILABLE,
+    AgentDispatcher,
+)
 from cogniverse_runtime.registered_agent_calls import (
     REGISTERED_AGENTS_POLICY,
     RegisteredAgentCallError,
@@ -48,6 +57,7 @@ from cogniverse_runtime.sandbox_http import (
 from tests.utils.agent_policies import SHIPPED_POLICIES, shipped_policies
 from tests.utils.memory_store import InMemoryConfigStore
 from tests.utils.recorded_endpoints import registered_agent_service
+from tests.utils.shipped_agents import shipped_endpoint
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast, pytest.mark.asyncio]
 
@@ -773,6 +783,16 @@ class TestTheAgentsTheRouterMayNameForAStep:
             elsewhere("paused_agent", description="Reads the paused queue."),
             elsewhere("front_agent", "gateway", description="Routes requests."),
             AgentEndpoint(
+                name="lookup_agent",
+                url="http://agents.example:9000",
+                capabilities=["retrieval"],
+                modalities=["document"],
+                description="Searches the tenant's ledger.",
+            ),
+            shipped_endpoint("search_agent"),
+            shipped_endpoint("summarizer_agent"),
+            shipped_endpoint("detailed_report_agent"),
+            AgentEndpoint(
                 name="local_agent",
                 url="http://localhost:8000",
                 capabilities=[],
@@ -792,5 +812,273 @@ class TestTheAgentsTheRouterMayNameForAStep:
             "silent_agent": False,
             "paused_agent": False,
             "front_agent": False,
+            "lookup_agent": False,
+            "search_agent": True,
+            "summarizer_agent": True,
+            "detailed_report_agent": True,
             "local_agent": False,
         }
+
+
+OTHER_TENANT = "globex:prod"
+DOCUMENT_ROUTE = "document:raw_results"
+FOUND = {
+    "status": "success",
+    "agent": NOTES,
+    "message": "Found 1 results",
+    "results_count": 1,
+    "results": [{"document_id": "note-7", "content": "The port is 8090."}],
+}
+NOT_SERVED = "ghost_agent does not serve document:raw_results; routed to document_agent"
+NO_DOCUMENT_SEARCH = (
+    "No registered agent serves raw_results for document: none declares the "
+    "modality 'document' with the capability 'retrieval'"
+)
+
+
+def _searches_documents(url: str, name: str = NOTES) -> AgentEndpoint:
+    return AgentEndpoint(
+        name=name,
+        url=url,
+        capabilities=["retrieval"],
+        modalities=["document"],
+        process_endpoint="/tasks/send",
+        timeout=5,
+    )
+
+
+def _prefers(dispatcher: AgentDispatcher, tenant_id: str, **route_agents) -> None:
+    dispatcher._config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id=tenant_id,
+            route_agents={
+                route.replace("__", ":"): agent for route, agent in route_agents.items()
+            },
+        )
+    )
+
+
+def _deployed(monkeypatch, tmp_path, **agents) -> None:
+    """Serve the shipped configuration with ``agents`` entries laid over it."""
+    shipped = json.loads(Path("configs/config.json").read_text())
+    for name, entry in agents.items():
+        shipped["agents"][name] = {**shipped["agents"].get(name, {}), **entry}
+    deployed = tmp_path / "config.json"
+    deployed.write_text(json.dumps(shipped))
+    monkeypatch.setattr(
+        ConfigUtils, "_discover_config_file", staticmethod(lambda: deployed)
+    )
+
+
+class TestTheAgentARouteGoesTo:
+    async def test_each_tenant_gets_the_agent_its_routing_configuration_names(
+        self, closing
+    ):
+        dispatcher = _dispatcher(
+            shipped_endpoint("document_agent"),
+            shipped_endpoint("summarizer_agent"),
+            _searches_documents("http://agents.example:9000"),
+        )
+        closing(dispatcher)
+        _prefers(dispatcher, TENANT, document__raw_results=NOTES)
+
+        with collecting_degradations() as collected:
+            routed = {
+                (tenant, form): await dispatcher._route_agent(tenant, "document", form)
+                for tenant in (TENANT, OTHER_TENANT)
+                for form in ("raw_results", "summary")
+            }
+
+        assert routed == {
+            (TENANT, "raw_results"): NOTES,
+            (TENANT, "summary"): "summarizer_agent",
+            (OTHER_TENANT, "raw_results"): "document_agent",
+            (OTHER_TENANT, "summary"): "summarizer_agent",
+        }
+        assert collected == []
+
+    async def test_an_agent_the_configuration_disables_serves_no_route(
+        self, closing, monkeypatch, tmp_path
+    ):
+        _deployed(monkeypatch, tmp_path, document_agent={"enabled": False})
+        dispatcher = _dispatcher(
+            shipped_endpoint("document_agent"),
+            _searches_documents("http://agents.example:9000"),
+        )
+        closing(dispatcher)
+
+        assert [
+            await dispatcher._route_agent(tenant, "document", "raw_results")
+            for tenant in (TENANT, OTHER_TENANT)
+        ] == [NOTES, NOTES]
+
+    async def test_a_preferred_agent_that_does_not_serve_the_route_is_named_once(
+        self, closing, caplog
+    ):
+        dispatcher = _dispatcher(shipped_endpoint("document_agent"))
+        closing(dispatcher)
+        _prefers(dispatcher, TENANT, document__raw_results="ghost_agent")
+
+        with (
+            caplog.at_level("WARNING", logger="cogniverse_runtime.agent_dispatcher"),
+            collecting_degradations() as collected,
+        ):
+            routes = await dispatcher._tenant_routes(TENANT)
+            routed = [
+                routes.agent("document"),
+                await dispatcher._route_agent(TENANT, "document", "raw_results"),
+                await dispatcher._route_agent(OTHER_TENANT, "document", "raw_results"),
+            ]
+
+        assert routed == ["document_agent"] * 3
+        assert collected == [Degradation(ROUTE_AGENT_UNAVAILABLE, NOT_SERVED)]
+        assert [record.getMessage() for record in caplog.records] == [
+            f"Route preference of tenant {TENANT} not served: {NOT_SERVED}"
+        ]
+
+    async def test_a_route_no_agent_serves_raises_naming_it(self, closing):
+        dispatcher = _dispatcher(shipped_endpoint("summarizer_agent"))
+        closing(dispatcher)
+        _prefers(dispatcher, TENANT, document__raw_results=NOTES)
+
+        with pytest.raises(NoAgentServesRouteError) as raised:
+            await dispatcher._route_agent(TENANT, "document", "raw_results")
+
+        assert (str(raised.value), raised.value.source, raised.value.form) == (
+            NO_DOCUMENT_SEARCH,
+            "document",
+            "raw_results",
+        )
+
+    async def test_a_config_store_that_cannot_answer_fails_the_route(self, closing):
+        from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+
+        dispatcher = _dispatcher(shipped_endpoint("document_agent"))
+        closing(dispatcher)
+        store = dispatcher._config_manager.store
+        read = store.get_config
+
+        def down(*args, **kwargs):
+            raise ConfigStoreUnavailableError("config store at vespa.test:8080 is down")
+
+        store.get_config = down
+        try:
+            with pytest.raises(ConfigStoreUnavailableError) as raised:
+                await dispatcher._route_agent(TENANT, "document", "raw_results")
+        finally:
+            store.get_config = read
+
+        assert str(raised.value) == "config store at vespa.test:8080 is down"
+
+    async def test_a_hung_config_store_holds_the_route_and_not_the_loop(self, closing):
+        from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+
+        dispatcher = _dispatcher(shipped_endpoint("document_agent"))
+        closing(dispatcher)
+        store = dispatcher._config_manager.store
+        read = store.get_config
+        reached, released = threading.Event(), threading.Event()
+
+        def hung(*args, **kwargs):
+            reached.set()
+            released.wait(timeout=30)
+            raise ConfigStoreUnavailableError("config store read timed out after 30 s")
+
+        store.get_config = hung
+        try:
+            routing = asyncio.create_task(
+                dispatcher._route_agent(TENANT, "document", "raw_results")
+            )
+            await asyncio.to_thread(reached.wait, 10)
+            await asyncio.sleep(0.05)
+            held = (reached.is_set(), routing.done())
+            released.set()
+            with pytest.raises(ConfigStoreUnavailableError) as raised:
+                await routing
+        finally:
+            released.set()
+            store.get_config = read
+
+        assert held == (True, False)
+        assert str(raised.value) == "config store read timed out after 30 s"
+
+
+class TestASearchBesideTheRoutedSource:
+    async def test_the_preferred_agent_served_elsewhere_gets_exactly_the_search(
+        self, closing
+    ):
+        with registered_agent_service(_answers(FOUND)) as (url, requests):
+            dispatcher = _dispatcher(
+                shipped_endpoint("document_agent"), _searches_documents(url)
+            )
+            closing(dispatcher)
+            ran = _runs_here(dispatcher)
+            _prefers(dispatcher, TENANT, document__raw_results=NOTES)
+            with request_trace_context({"traceparent": TRACEPARENT}):
+                reply = await dispatcher._search_beside(
+                    "document",
+                    QUESTION,
+                    TENANT,
+                    4,
+                    None,
+                    {"session_id": "sess-7", "_artefact_overlay": object()},
+                )
+
+        assert reply == FOUND
+        assert ran == []
+        [request] = requests
+        assert (request["path"], request["headers"]["traceparent"]) == (
+            "/tasks/send",
+            TRACEPARENT,
+        )
+        assert request["body"] == {
+            "agent_name": NOTES,
+            "query": QUESTION,
+            "context": {
+                "session_id": "sess-7",
+                "tenant_id": TENANT,
+                "top_k": 4,
+                "modality": "document",
+            },
+        }
+
+    async def test_a_tenant_without_the_preference_is_searched_by_the_built_in(
+        self, closing
+    ):
+        with registered_agent_service(_answers(FOUND)) as (url, requests):
+            dispatcher = _dispatcher(
+                shipped_endpoint("document_agent"), _searches_documents(url)
+            )
+            closing(dispatcher)
+            _prefers(dispatcher, TENANT, document__raw_results=NOTES)
+            searched: list = []
+
+            async def documents(query, tenant_id, top_k):
+                searched.append((query, tenant_id, top_k))
+                return {"agent": "document_agent", "results": [], "results_count": 0}
+
+            dispatcher._execute_document_search_task = documents
+            reply = await dispatcher._search_beside(
+                "document", QUESTION, OTHER_TENANT, 4, None, {}
+            )
+
+        assert reply == {"agent": "document_agent", "results": [], "results_count": 0}
+        assert searched == [(QUESTION, OTHER_TENANT, 4)]
+        assert requests == []
+
+    async def test_a_source_no_agent_searches_is_named_as_degraded(self, closing):
+        dispatcher = _dispatcher(shipped_endpoint("summarizer_agent"))
+        closing(dispatcher)
+        ran = _runs_here(dispatcher)
+
+        with collecting_degradations() as collected:
+            reply = await dispatcher._search_beside(
+                "document", QUESTION, TENANT, 4, None, {}
+            )
+
+        reason = (
+            f"document search failed: NoAgentServesRouteError: {NO_DOCUMENT_SEARCH}"
+        )
+        assert reply == {"degraded": reason}
+        assert collected == [Degradation("document_search_failed", reason)]
+        assert ran == []

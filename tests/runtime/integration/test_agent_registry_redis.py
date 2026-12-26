@@ -24,6 +24,8 @@ from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     AgentRegistryUnavailableError,
+    NoAgentServesRouteError,
+    RouteChoice,
     endpoint_data,
     endpoint_from_data,
 )
@@ -52,6 +54,7 @@ EXTERNAL = AgentEndpoint(
     process_endpoint="/tasks/send",
     timeout=30,
     description="Summarises what a search found.",
+    modalities=["video", "document"],
 )
 
 
@@ -122,6 +125,7 @@ class TestSharedView:
                 "process_endpoint": "/tasks/send",
                 "timeout": 30,
                 "description": "Summarises what a search found.",
+                "modalities": ["video", "document"],
             },
         }
         assert second.capabilities == {
@@ -130,6 +134,20 @@ class TestSharedView:
             "summarization": ["external_agent"],
         }
         assert second.list_agents() == ["search_agent", "external_agent"]
+        assert {
+            (source, form): [
+                agent.name for agent in second.agents_serving(source, form)
+            ]
+            for source in ("video", "document", "code")
+            for form in ("summary", "raw_results")
+        } == {
+            ("video", "summary"): ["external_agent"],
+            ("video", "raw_results"): [],
+            ("document", "summary"): ["external_agent"],
+            ("document", "raw_results"): [],
+            ("code", "summary"): [],
+            ("code", "raw_results"): [],
+        }
 
     async def test_a_removal_is_served_by_another_process(self, registries):
         first, second = await registries(2)
@@ -242,6 +260,99 @@ class TestSharedView:
         assert str(refused.value) == "Agent must have name and URL"
         await registry.refresh()
         assert registry.list_agents() == ["search_agent"]
+
+
+def _serves_video(name: str, url: str = "http://external:9000") -> AgentEndpoint:
+    return AgentEndpoint(
+        name=name, url=url, capabilities=["retrieval"], modalities=["video"]
+    )
+
+
+class TestTheAgentARouteGoesTo:
+    """``search_agent`` is configured in every process; the others are
+    registered through the shared store."""
+
+    @pytest.fixture
+    async def processes(self, registries):
+        first, second = await registries(2)
+        for registry in (first, second):
+            registry.register_agent(
+                _serves_video("search_agent", "http://localhost:8000")
+            )
+        return first, second
+
+    async def test_the_configured_agent_serves_a_route_others_registered_for(
+        self, processes
+    ):
+        first, second = processes
+        await first.add_registration(_serves_video("zebra_agent"))
+        await first.add_registration(_serves_video("alpha_agent"))
+        await second.refresh()
+
+        assert [
+            agent.name for agent in second.agents_serving("video", "raw_results")
+        ] == [
+            "alpha_agent",
+            "search_agent",
+            "zebra_agent",
+        ]
+        assert second.agent_serving("video", "raw_results") == RouteChoice(
+            "search_agent"
+        )
+        assert second.agent_serving(
+            "video", "raw_results", preferred="zebra_agent"
+        ) == RouteChoice("zebra_agent")
+        assert second.agent_serving(
+            "video", "raw_results", preferred="ghost_agent"
+        ) == RouteChoice("search_agent", unavailable="ghost_agent")
+
+    async def test_registered_agents_serve_a_route_the_configured_one_left(
+        self, processes
+    ):
+        first, second = processes
+        await first.add_registration(_serves_video("zebra_agent"))
+        await second.refresh()
+        only = second.agent_serving("video", "raw_results", disabled={"search_agent"})
+        await first.add_registration(_serves_video("alpha_agent"))
+        await first.remove_registration("search_agent")
+        await second.refresh()
+
+        assert only == RouteChoice("zebra_agent")
+        # Neither is configured: the first by name serves it.
+        assert second.agent_serving("video", "raw_results") == RouteChoice(
+            "alpha_agent"
+        )
+        assert second.agent_serving(
+            "video", "raw_results", preferred="search_agent"
+        ) == RouteChoice("alpha_agent", unavailable="search_agent")
+
+    async def test_a_configured_agent_registered_elsewhere_still_serves_its_route(
+        self, processes
+    ):
+        first, second = processes
+        await first.add_registration(_serves_video("alpha_agent"))
+        await first.add_registration(_serves_video("search_agent"))
+        await second.refresh()
+
+        assert second.get_agent("search_agent").url == "http://external:9000"
+        assert second.agent_serving("video", "raw_results") == RouteChoice(
+            "search_agent"
+        )
+
+    async def test_a_route_whose_only_agent_was_removed_raises_naming_it(
+        self, processes
+    ):
+        first, second = processes
+        await first.remove_registration("search_agent")
+        await second.refresh()
+
+        with pytest.raises(NoAgentServesRouteError) as raised:
+            second.agent_serving("video", "raw_results", preferred="search_agent")
+
+        assert str(raised.value) == (
+            "No registered agent serves raw_results for video: none declares the "
+            "modality 'video' with the capability 'retrieval'"
+        )
 
 
 class TestConcurrentProcesses:
@@ -412,6 +523,7 @@ class TestRoutes:
                 "process_endpoint": "/tasks/send",
                 "timeout": 30,
                 "description": "Summarises what a search found.",
+                "modalities": ["video", "document"],
             },
         )
         info = await second.get("/agents/external_agent")
@@ -438,6 +550,7 @@ class TestRoutes:
                 "health_endpoint": "/health",
                 "process_endpoint": "/tasks/send",
                 "description": "Summarises what a search found.",
+                "modalities": ["video", "document"],
             },
         )
         assert card.json()["endpoints"] == {
@@ -452,6 +565,34 @@ class TestRoutes:
         assert listed.json() == {
             "count": 2,
             "agents": ["search_agent", "external_agent"],
+        }
+
+    async def test_a_registration_naming_an_unknown_modality_is_refused(
+        self, processes
+    ):
+        first, second = processes
+
+        refused = await first.post(
+            "/agents/register",
+            json={
+                "name": "external_agent",
+                "url": "http://external:9000",
+                "capabilities": ["retrieval"],
+                "modalities": ["VIDEO"],
+            },
+        )
+
+        assert (refused.status_code, refused.json()) == (
+            400,
+            {
+                "detail": "Failed to register agent 'external_agent': Agent "
+                "'external_agent' declares modalities ['VIDEO']; a modality is "
+                "one of ['video', 'image', 'audio', 'document', 'code', 'wiki']"
+            },
+        )
+        assert (await second.get("/agents/")).json() == {
+            "count": 1,
+            "agents": ["search_agent"],
         }
 
     async def test_a_second_registration_updates_the_first(self, processes):

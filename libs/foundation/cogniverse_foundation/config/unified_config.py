@@ -554,6 +554,11 @@ class RoutingConfigUnified:
     # rewrite an earlier step made (the planner, query enhancement) is used
     # either way.
     search_query_rewrite: bool = False
+    # The registered agent this tenant uses for a route, by route key
+    # ``<source>:<form>`` (``video:raw_results``, ``document:summary``, ...),
+    # when several registered agents serve it. A route not named here goes to
+    # the configured agent.
+    route_agents: Dict[str, str] = field(default_factory=dict)
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -614,6 +619,7 @@ class RoutingConfigUnified:
             "gliner_device": self.gliner_device,
             "router_enabled": self.router_enabled,
             "search_query_rewrite": self.search_query_rewrite,
+            "route_agents": dict(self.route_agents),
             "enable_auto_optimization": self.enable_auto_optimization,
             "optimization_interval_seconds": self.optimization_interval_seconds,
             "min_samples_for_optimization": self.min_samples_for_optimization,
@@ -652,6 +658,7 @@ class RoutingConfigUnified:
             gliner_device=data.get("gliner_device", "cpu"),
             router_enabled=data.get("router_enabled", True),
             search_query_rewrite=data.get("search_query_rewrite", False),
+            route_agents=dict(data.get("route_agents") or {}),
             enable_auto_optimization=data.get("enable_auto_optimization", True),
             optimization_interval_seconds=data.get(
                 "optimization_interval_seconds", 3600

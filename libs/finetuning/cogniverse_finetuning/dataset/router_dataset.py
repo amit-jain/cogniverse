@@ -10,11 +10,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Optional, Sequence, get_args
+from typing import Literal, Mapping, Optional, Sequence, get_args
 
 import pandas as pd
 
-from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
 from cogniverse_agents.routing.annotation_storage import review_annotation_name
 from cogniverse_core.common.router_vocabulary import (
     QUERY_STYLES,
@@ -52,6 +51,7 @@ async def routed_examples(
     provider: TelemetryProvider,
     project: str,
     labels: Sequence[str],
+    source_of_agent: Mapping[str, str],
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
 ) -> list[RouterExample]:
@@ -60,7 +60,8 @@ async def routed_examples(
     A decision becomes an example only through its review
     (``routing_annotation``). A review naming a ``suggested_agent`` labels it
     with that agent's index; an approved one without a suggestion, with the
-    index of the agent it routed to. Unreviewed and undecided decisions,
+    index of the agent it routed to. ``source_of_agent`` gives the index each
+    searching agent serves (``retrieval_agent_sources``). Unreviewed and undecided decisions,
     rejected ones without a suggestion, and labels outside ``labels`` give
     none. Store failures propagate.
     """
@@ -89,7 +90,7 @@ async def routed_examples(
         review = latest.get(span_id)
         if review is None:
             continue
-        label = _reviewed_index(review, read_span_io(span)["output"])
+        label = _reviewed_index(review, read_span_io(span)["output"], source_of_agent)
         if label is None or label not in labels:
             continue
         query = read_span_io(span)["input"]
@@ -112,22 +113,24 @@ def _latest_per_span(annotations: pd.DataFrame) -> dict[str, pd.Series]:
     return {str(row["span_id"]): row for _, row in annotations.iterrows()}
 
 
-def _reviewed_index(review: pd.Series, decision: dict) -> Optional[str]:
+def _reviewed_index(
+    review: pd.Series, decision: dict, source_of_agent: Mapping[str, str]
+) -> Optional[str]:
     verdict = classify_preference_annotation(review, ROUTING_AGENT_TYPE)
     if verdict is None:
         return None
     metadata = review.get("metadata")
     suggested = metadata.get("suggested_agent") if isinstance(metadata, dict) else None
     if suggested:
-        if suggested not in SOURCE_OF_AGENT:
+        if suggested not in source_of_agent:
             raise ValueError(
                 f"routing review on span {review['span_id']} suggests "
-                f"{suggested!r}, not one of {sorted(SOURCE_OF_AGENT)}"
+                f"{suggested!r}, not one of {sorted(source_of_agent)}"
             )
-        return SOURCE_OF_AGENT[suggested]
+        return source_of_agent[suggested]
     if verdict != "approved":
         return None
-    return SOURCE_OF_AGENT.get(decision["chosen_agent"])
+    return source_of_agent.get(decision["chosen_agent"])
 
 
 def group_split(

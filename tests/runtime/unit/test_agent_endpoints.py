@@ -60,6 +60,7 @@ from cogniverse_runtime.routers import agents as agents_router
 from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
 from tests.utils.memory_store import register_deployed_schema
+from tests.utils.shipped_agents import serve_shipped_routes, shipped_endpoint
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 
@@ -78,7 +79,7 @@ def mock_telemetry_manager():
 
 def _dispatcher_over(schema_loader) -> AgentDispatcher:
     """An AgentDispatcher reading its schemas through ``schema_loader``."""
-    registry = MagicMock()
+    registry = serve_shipped_routes(MagicMock())
     registry.refresh = AsyncMock()
     from cogniverse_foundation.config.unified_config import SystemConfig
     from tests.utils.stub_search import memory_config_manager
@@ -543,11 +544,7 @@ def _serving_the_shipped_agents() -> tuple[AgentDispatcher, list]:
     config_manager = memory_config_manager()
     registry = AgentRegistry(tenant_id=RUN_TENANT, config_manager=config_manager)
     for name, entry in SHIPPED_AGENTS.items():
-        registry.register_agent(
-            AgentEndpoint(
-                name=name, url=entry["url"], capabilities=list(entry["capabilities"])
-            )
-        )
+        registry.register_agent(shipped_endpoint(name))
     dispatcher = AgentDispatcher(
         agent_registry=registry,
         config_manager=config_manager,
@@ -860,8 +857,7 @@ class TestAgentDispatcherRunsOneAgent:
     @pytest.mark.ci_fast
     async def test_dispatch_search_agent(self, dispatcher):
         """The search agent is run by the search runner."""
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["search"]
+        agent_ep = shipped_endpoint("search_agent", url="http://runtime.test")
         dispatcher._registry.get_agent.return_value = agent_ep
 
         with patch.object(
@@ -898,8 +894,7 @@ class TestAgentDispatcherRunsOneAgent:
     async def test_a_source_search_agent_searches_its_source(
         self, dispatcher, agent_name, source
     ):
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["search", "retrieval"]
+        agent_ep = shipped_endpoint(agent_name, url="http://runtime.test")
         dispatcher._registry.get_agent.return_value = agent_ep
 
         with patch.object(

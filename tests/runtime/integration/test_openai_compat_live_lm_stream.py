@@ -403,6 +403,7 @@ def dispatcher(stream_vespa, text_embedder_url):
                 name=name,
                 url=shipped["url"],
                 capabilities=shipped["capabilities"],
+                modalities=shipped.get("modalities", []),
                 streams_answer_tokens=shipped["streams_answer_tokens"],
             )
         )

@@ -221,7 +221,7 @@ The knowledge-tier and multi-tenant/federation agents (ports 8019–8027, mostly
 
 ### Scenario 1: Simple Video Search with Tenant Context
 
-`AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, `SIMPLE_ROUTE_MAP` routes straight to `search_agent` — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
+`AgentDispatcher._execute_gateway_task` runs `GatewayAgent` in-process, and for a `(video, raw_results)` classification, the registry names `search_agent` for the route (`AgentRegistry.agent_serving`), which is — also instantiated and called in-process via `_execute_search_task` (no network hop between gateway and search agent). The separate `POST /search/` REST route (`routers/search.py`) is a lower-level path that calls `SearchService` directly and never touches the agent/gateway system at all; it is not shown here.
 
 ```mermaid
 sequenceDiagram
@@ -244,7 +244,7 @@ sequenceDiagram
     Gateway-->>Runtime: routed_to="search_agent"
     deactivate Gateway
 
-    Note over Runtime: SIMPLE_ROUTE_MAP[(video, raw_results)]<br/>= search_agent → _execute_search_task (in-process)
+    Note over Runtime: registry route (video, raw_results)<br/>= search_agent → _execute_search_task (in-process)
 
     Runtime->>SearchAgent: SearchAgent._process_impl(SearchInput)
 

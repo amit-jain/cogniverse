@@ -19,6 +19,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
     record_span_io,
 )
+from tests.utils.shipped_agents import SHIPPED_SOURCE_OF_AGENT
 
 pytestmark = pytest.mark.integration
 
@@ -119,7 +120,9 @@ def _example(ids, query, label):
 async def _settled(provider, project, n):
     deadline = time.monotonic() + 60
     while True:
-        examples = await routed_examples(provider, project, LABELS)
+        examples = await routed_examples(
+            provider, project, LABELS, SHIPPED_SOURCE_OF_AGENT
+        )
         if len(examples) == n or time.monotonic() > deadline:
             return examples
         await asyncio.sleep(2)
@@ -169,7 +172,7 @@ async def test_concurrent_reads_of_two_tenants_return_each_tenants_own_examples(
     await _settled(second[0], second[1], 1)
 
     calls = [
-        routed_examples(provider, project, LABELS)
+        routed_examples(provider, project, LABELS, SHIPPED_SOURCE_OF_AGENT)
         for provider, project, _ in (first, second, first, second)
     ]
     results = await asyncio.gather(*calls)
@@ -197,7 +200,9 @@ async def test_routed_examples_raise_when_phoenix_is_down():
     )
 
     with pytest.raises(RuntimeError) as raised:
-        await routed_examples(provider, "cogniverse-router_down", LABELS)
+        await routed_examples(
+            provider, "cogniverse-router_down", LABELS, SHIPPED_SOURCE_OF_AGENT
+        )
 
     assert str(raised.value) == (
         "Failed to query every span from Phoenix project cogniverse-router_down"

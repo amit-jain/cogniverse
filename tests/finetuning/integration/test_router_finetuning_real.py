@@ -42,6 +42,7 @@ from tests.finetuning.integration.router_real import (
     tiny_open_mirror,
     two_word,
 )
+from tests.utils.shipped_agents import SHIPPED_SOURCE_OF_AGENT
 from tests.utils.tiny_gliclass import tiny_gliclass
 
 pytestmark = pytest.mark.integration
@@ -80,7 +81,9 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         result.metrics["holdout_examples"],
     ) == (12, 3, 5)
     _, _, holdout = router_training_split(
-        await routed_examples(provider, project, ROUTER_SOURCES),
+        await routed_examples(
+            provider, project, ROUTER_SOURCES, SHIPPED_SOURCE_OF_AGENT
+        ),
         [],
         [],
         config.router_holdout_fraction,

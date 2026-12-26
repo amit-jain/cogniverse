@@ -741,6 +741,7 @@ def agent_registry(config_manager):
     registry.register_agent(
         AgentEndpoint(
             name="search_agent",
+            modalities=["video"],
             url="http://localhost:8000",
             capabilities=["search", "video_search"],
         )

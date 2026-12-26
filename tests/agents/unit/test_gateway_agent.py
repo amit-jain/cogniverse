@@ -11,7 +11,6 @@ from cogniverse_agents.gateway_agent import (
     ALL_LABELS,
     GENERATION_LABELS,
     MODALITY_LABELS,
-    SIMPLE_ROUTE_MAP,
     GatewayAgent,
     GatewayDeps,
     GatewayInput,
@@ -21,6 +20,13 @@ from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
 from tests.agents.unit._recording_telemetry import (
     FailingTelemetryManager,
     RecordingTelemetryManager,
+)
+from tests.utils.shipped_agents import (
+    SHIPPED_RETRIEVAL_AGENT,
+    SHIPPED_SOURCE_OF_AGENT,
+    shipped_registry,
+    shipped_route,
+    shipped_route_agent,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -57,6 +63,7 @@ def mock_gliner_model():
 def _make_gateway(**kwargs) -> GatewayAgent:
     deps = GatewayDeps(**kwargs)
     agent = GatewayAgent(deps=deps)
+    agent.set_routes(shipped_route_agent)
     agent.bind_config_manager(_memory_config_manager())
     return agent
 
@@ -105,6 +112,7 @@ class TestGatewayAgentInit:
             fast_path_confidence_threshold=0.9,
         )
         agent = GatewayAgent(deps=deps)
+        agent.set_routes(shipped_route_agent)
         agent.bind_config_manager(_memory_config_manager())
         assert agent.deps.gliner_model_name == "custom/model"
         assert agent.deps.gliner_threshold == 0.5
@@ -182,13 +190,15 @@ class TestLabelMappings:
             expected.update(labels)
         assert set(ALL_LABELS) == expected
 
-    def test_route_map_covers_all_modality_gen_combos(self):
-        """Every (modality, gen_type) pair has a route."""
-        modalities = list(MODALITY_LABELS.keys())
+    def test_every_modality_and_form_has_one_shipped_agent(self):
+        registry = shipped_registry()
         gen_types = ["raw_results", "summary", "detailed_report"]
-        for mod in modalities:
-            for gt in gen_types:
-                assert (mod, gt) in SIMPLE_ROUTE_MAP, f"Missing route for ({mod}, {gt})"
+
+        assert {
+            (mod, gt): len(registry.agents_serving(mod, gt))
+            for mod in MODALITY_LABELS
+            for gt in gen_types
+        } == {(mod, gt): 1 for mod in MODALITY_LABELS for gt in gen_types}
 
 
 # ---------------------------------------------------------------------------
@@ -2385,13 +2395,9 @@ class TestSources:
     sources only among the tenant's."""
 
     def test_each_source_has_its_own_retrieval_agent(self):
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            SOURCE_OF_AGENT,
-        )
         from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 
-        assert RETRIEVAL_AGENT_OF_SOURCE == {
+        assert SHIPPED_RETRIEVAL_AGENT == {
             "video": "search_agent",
             "image": "image_search_agent",
             "audio": "audio_analysis_agent",
@@ -2399,12 +2405,16 @@ class TestSources:
             "code": "code_search_agent",
             "wiki": "wiki_search_agent",
         }
-        assert SOURCE_OF_AGENT == {
-            agent: source for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
+        assert SHIPPED_SOURCE_OF_AGENT == {
+            agent: source for source, agent in SHIPPED_RETRIEVAL_AGENT.items()
         }
-        assert SIMPLE_ROUTE_MAP == {
+        assert {
+            (source, form): shipped_route(source, form)
+            for form in ("raw_results", "summary", "detailed_report")
+            for source in ROUTER_SOURCES
+        } == {
             **{
-                (source, "raw_results"): RETRIEVAL_AGENT_OF_SOURCE[source]
+                (source, "raw_results"): SHIPPED_RETRIEVAL_AGENT[source]
                 for source in ROUTER_SOURCES
             },
             **{(source, "summary"): "summarizer_agent" for source in ROUTER_SOURCES},

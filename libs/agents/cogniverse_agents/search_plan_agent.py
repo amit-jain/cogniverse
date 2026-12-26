@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Iterable, List, Literal, Mapping, Optional, Tuple
 
 import dspy
 from pydantic import BaseModel, Field
@@ -227,22 +227,22 @@ def kept_searches(
     return kept[:MAX_PLANNED_SEARCHES], refused
 
 
-def learned_plan_statement(template: Any) -> str:
+def learned_plan_statement(template: Any, source_of_agent: Mapping[str, str]) -> str:
     """What the workflow optimizer learned from the planned requests that ran
     one set of steps (a ``WorkflowTemplate``), as the planner's memory holds
     it: the latest ``LEARNED_PLAN_REQUESTS`` of them that completed, the
-    collections they searched, every other step they ran but the plan
-    itself, the share that completed and their mean seconds."""
-    from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
-
+    collections they searched (the source of each step agent in
+    ``source_of_agent``, ``retrieval_agent_sources``), every other step they
+    ran but the plan itself, the share that completed and their mean
+    seconds."""
     agents = [task["agent"] for task in template.task_sequence]
     searched = ", ".join(
-        SOURCE_OF_AGENT[agent] for agent in agents if agent in SOURCE_OF_AGENT
+        source_of_agent[agent] for agent in agents if agent in source_of_agent
     )
     ran = ", ".join(
         agent
         for agent in agents
-        if agent not in SOURCE_OF_AGENT and agent != SEARCH_PLAN_AGENT
+        if agent not in source_of_agent and agent != SEARCH_PLAN_AGENT
     )
     steps = " and ".join(
         part
@@ -267,7 +267,10 @@ def learned_plan_statement(template: Any) -> str:
 
 
 def remember_learned_plans(
-    memory: Any, tenant_id: str, templates: Iterable[Any]
+    memory: Any,
+    tenant_id: str,
+    templates: Iterable[Any],
+    source_of_agent: Mapping[str, str],
 ) -> int:
     """Have the planner's memory for ``tenant_id`` hold one statement
     (``learned_plan_statement``) for each of ``templates`` that a planned
@@ -279,7 +282,7 @@ def remember_learned_plans(
     be read or written, with every statement it held before still there."""
     statements = list(
         dict.fromkeys(
-            learned_plan_statement(template)
+            learned_plan_statement(template, source_of_agent)
             for template in templates
             if any(
                 task["agent"] == SEARCH_PLAN_AGENT for task in template.task_sequence

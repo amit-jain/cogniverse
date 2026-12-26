@@ -31,6 +31,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
 )
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.shipped_agents import shipped_route_agent
 
 pytestmark = [pytest.mark.integration, pytest.mark.local_only]
 
@@ -89,6 +90,7 @@ def step_agents() -> dict:
                     name=name,
                     url="http://runtime.test",
                     capabilities=entry["capabilities"],
+                    modalities=entry.get("modalities", []),
                 )
             )
     dispatcher = AgentDispatcher(
@@ -122,7 +124,9 @@ def _gateway(url: str, step_agents: dict) -> tuple[GatewayAgent, RouterBinding]:
         None,
         step_agents,
     )
-    return GatewayAgent(deps=GatewayDeps()), binding
+    gateway = GatewayAgent(deps=GatewayDeps())
+    gateway.set_routes(shipped_route_agent)
+    return gateway, binding
 
 
 @pytest.fixture(scope="module")

@@ -75,7 +75,7 @@ flowchart TB
 
     Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>modality == both<br/>OR generation_type == detailed_report<br/>OR summary below fast_path_confidence_threshold (0.4)<br/>OR the router judges several steps</span>"}
 
-    IsComplex -->|No: simple| RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP[(modality, generation_type)]<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
+    IsComplex -->|No: simple| RouteMap["<span style='color:#000'>registry route (modality, generation_type)<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
 
     IsComplex -->|Yes| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused;<br/>a report is written from the hits</span>"]
 
@@ -243,12 +243,12 @@ config_dict = config.to_dict()
 - GLiNER zero-shot entity detection (`gliner_large-v2.1`, sidecar URL or in-process) plus `MODALITY_KEYWORDS`
   deterministic fallback when GLiNER misses or is unavailable
 - Rule-based modality (`_classify_modality`) and generation-type (`_classify_generation_type`) classification of GLiNER's entities, used when the router does not decide
-- `SIMPLE_ROUTE_MAP[(modality, generation_type)]` direct dispatch for simple queries
+- Direct dispatch for simple queries to the registered agent that serves `(modality, generation_type)` for the tenant (see **Simple routes** below)
 - Sources: a tenant's sources are the types of its servable profiles, in `ROUTER_SOURCES` order
   (`video`, `image`, `audio`, `document`, `code`, `wiki`), from `served_sources(config_manager,
   tenant_id)` (`sources_of_profiles(profiles)` over profiles already read); the router labels and
-  the search planner both read them. Each source has one
-  retrieval agent (`RETRIEVAL_AGENT_OF_SOURCE`, inverted as `SOURCE_OF_AGENT`): `search_agent`,
+  the search planner both read them. The shipped configuration declares one
+  retrieval agent per source: `search_agent`,
   `image_search_agent`, `audio_analysis_agent`, `document_agent`, `code_search_agent` and
   `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
   `wiki` profile
@@ -289,7 +289,7 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
        entity/keyword labels; classify generation_type from the entities
     3. Determine complexity via _is_complex() (a source the router did not bind is not
        complex for its probability alone)
-    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP, or
+    4. Return routing decision with target agent name (the registry's route, or
        "search_plan_agent" for a query searched first and then planned)
     """
 ```
@@ -309,9 +309,43 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
 - No LLM call — GLiNER (or keyword fallback) and one router request answering two questions
 - `fast_path_confidence_threshold`: 0.4 (on `GatewayDeps`, configurable)
-- Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries are searched first, then planned (`search_plan_agent`)
+- Simple queries route directly to the agent the registry names for the route; complex queries are searched first, then planned (`search_plan_agent`)
 
-**SIMPLE_ROUTE_MAP** (`(modality, generation_type) -> agent name`):
+**Simple routes** (`(modality, generation_type) -> agent name`). A registered agent serves a route
+when its registration declares the source among its `modalities` (the router's sources,
+`ROUTER_SOURCES`) and the capability of the form of reply (`CAPABILITY_OF_FORM` in
+`router_vocabulary.py`: `raw_results` → `retrieval`, `summary` → `summarization`,
+`detailed_report` → `detailed_report`), and the configuration does not disable it
+(`agents.<name>.enabled`). `AgentRegistry.agent_serving(source, form, preferred=, disabled=)`
+names the one a route goes to:
+
+1. the agent the tenant's routing configuration names for the route
+   (`RoutingConfigUnified.route_agents`, keyed `<source>:<form>`, e.g.
+   `{"document:raw_results": "notes_agent"}`), when that agent serves it;
+2. otherwise the agent registered under a configured agent's name (the first by name when
+   several are);
+3. otherwise the first by name of the agents that serve it.
+
+No agent serving the route raises `NoAgentServesRouteError`, which names the source and the
+form. A named agent that does not serve the route falls back by rules 2 and 3, is logged, and is
+recorded on the request as the degradation `route_agent_unavailable`.
+
+The dispatcher resolves a tenant's routes per request (`AgentDispatcher._tenant_routes` →
+`TenantRoutes.agent`): the gateway's `routed_to` (`GatewayAgent.set_routes`), each search beside
+the routed source, each planned search and the planned path's detailed report all go to the agent
+it names. A route whose agent left the registry between the decision and the call is resolved
+again. Set a tenant's route agents with `ConfigManager.set_routing_config`:
+
+```python
+import dataclasses
+
+routing = config_manager.get_routing_config("acme:prod")
+config_manager.set_routing_config(
+    dataclasses.replace(routing, route_agents={"document:raw_results": "notes_agent"})
+)
+```
+
+The shipped configuration declares one agent per route:
 
 | Modality | raw_results | summary | detailed_report |
 |---|---|---|---|
@@ -767,7 +801,7 @@ There is no pluggable "strategy" class hierarchy (no `GLiNERStrategy`/`LLMStrate
 | Decision | Component | Mechanism | LLM call? |
 |---|---|---|---|
 | Simple vs. complex query | `GatewayAgent._is_complex` | Confidence threshold, modality, generation type, and the router's one-search-or-several-steps judgement | No |
-| Simple-query target agent | `SIMPLE_ROUTE_MAP` | Static `(modality, generation_type) -> agent name` lookup | No |
+| Simple-query target agent | `AgentRegistry.agent_serving` | The registered agent that serves `(modality, generation_type)`; a tenant's `route_agents` names its choice | No |
 | Backend search profile | `ProfileSelectionAgent` | DSPy `ChainOfThought` with a keyword/word-count heuristic fallback | Yes (fallback: no) |
 | Backend search profile (learned) | `ProfilePerformanceOptimizer` | XGBoost model trained on Phoenix evaluation data (query features → best profile by NDCG) | No |
 
@@ -827,7 +861,7 @@ flowchart TB
 
     Planned["<span style='color:#000'>Search as typed, then SearchPlanAgent</span>"]
 
-    RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>direct dispatch to execution agent</span>"]
+    RouteMap["<span style='color:#000'>registry route<br/>direct dispatch to execution agent</span>"]
 
 
     ExecAgent["<span style='color:#000'>Execution Agent<br/>search_agent / summarizer_agent /<br/>detailed_report_agent / image_search_agent / ...</span>"]
@@ -885,7 +919,7 @@ print(f"Generation type: {result.generation_type}")
 print(f"Routed to: {result.routed_to}")
 print(f"Confidence: {result.confidence}")
 
-# Simple query output (video, raw_results -> search_agent per SIMPLE_ROUTE_MAP):
+# Simple query output (video, raw_results -> search_agent, the shipped agent of the route):
 # Complexity: simple
 # Modality: video
 # Generation type: raw_results

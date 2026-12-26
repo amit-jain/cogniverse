@@ -94,6 +94,7 @@ def dispatch_env(shared_vespa, monkeypatch):
         registry.register_agent(
             AgentEndpoint(
                 name="document_agent",
+                modalities=["document"],
                 url="http://localhost:8000",
                 capabilities=["document_analysis", "pdf_processing"],
             )

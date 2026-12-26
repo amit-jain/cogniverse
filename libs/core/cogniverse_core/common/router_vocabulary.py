@@ -12,6 +12,23 @@ from typing import Literal, get_args
 RouterSource = Literal["video", "image", "audio", "document", "code", "wiki"]
 ROUTER_SOURCES: tuple[RouterSource, ...] = get_args(RouterSource)
 
+ReplyForm = Literal["raw_results", "summary", "detailed_report"]
+REPLY_FORMS: tuple[ReplyForm, ...] = get_args(ReplyForm)
+# The capability a registered agent declares to serve each form of reply for
+# the sources it declares (its ``modalities``).
+CAPABILITY_OF_FORM: dict[ReplyForm, str] = {
+    "raw_results": "retrieval",
+    "summary": "summarization",
+    "detailed_report": "detailed_report",
+}
+
+
+def route_key(source: str, form: str) -> str:
+    """The name of one route, ``<source>:<form>``, as a tenant's routing
+    configuration keys the agent it uses for it (``route_agents``)."""
+    return f"{source}:{form}"
+
+
 QueryStyle = Literal["phrase", "question", "description"]
 QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)
 

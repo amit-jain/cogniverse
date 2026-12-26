@@ -83,6 +83,12 @@ from tests.utils.recorded_endpoints import (
     recorded_completion_lm,
     registered_agent_service,
 )
+from tests.utils.shipped_agents import (
+    SHIPPED_AGENTS,
+    SHIPPED_ROUTE_AGENTS,
+    register_shipped_agents,
+    shipped_endpoint,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast, pytest.mark.asyncio]
 
@@ -236,12 +242,8 @@ def serving(monkeypatch):
         store.initialize()
         config_manager = ConfigManager(store=store)
         registry = AgentRegistry(tenant_id=TENANT, config_manager=config_manager)
-        registry.register_agent(
-            AgentEndpoint(
-                name=GATEWAY,
-                url="http://runtime.test",
-                capabilities=["gateway", "classification"],
-            )
+        register_shipped_agents(
+            registry, [GATEWAY, *SHIPPED_ROUTE_AGENTS], url="http://runtime.test"
         )
         dispatcher = AgentDispatcher(
             agent_registry=registry,
@@ -1929,8 +1931,10 @@ class TestAPlannedRequestIsRecordedAsAWorkflow:
 def test_a_step_carries_the_seconds_it_took():
     ran = agent_dispatcher.PlannedRun(planned=True)
     since = time.monotonic() - 2.0
-    ran.searched("code", "serve port", {"results": CODE}, since)
-    ran.searched("video", QUESTION, {"degraded": "video index gone"}, since)
+    ran.searched("code", "serve port", {"results": CODE}, since, "code_search_agent")
+    ran.searched(
+        "video", QUESTION, {"degraded": "video index gone"}, since, "search_agent"
+    )
 
     assert [(agent, done) for agent, _, done in ran.steps] == [
         ("code_search_agent", True),
@@ -2096,11 +2100,7 @@ class TestDeepSynthesisThroughTheGateway:
         ]
         dispatcher = served()
         dispatcher._registry.register_agent(
-            AgentEndpoint(
-                name="document_agent",
-                url="http://runtime.test",
-                capabilities=["document_analysis"],
-            )
+            shipped_endpoint("document_agent", url="http://runtime.test")
         )
         stepped: list = []
         dispatch = dispatcher.dispatch
@@ -2147,11 +2147,7 @@ class TestDeepSynthesisThroughTheGateway:
         rlm.script = ["ASK(document_agent: heap size)", f"Unknown. {SUBMIT_TOKEN}"]
         dispatcher = served()
         dispatcher._registry.register_agent(
-            AgentEndpoint(
-                name="document_agent",
-                url="http://runtime.test",
-                capabilities=["document_analysis"],
-            )
+            shipped_endpoint("document_agent", url="http://runtime.test")
         )
         find = dispatcher._execute_document_search_task
 
@@ -2373,11 +2369,14 @@ ANALYSIS = {
 
 
 def _endpoint(name: str, *capabilities: str, timeout: int = 30) -> AgentEndpoint:
+    """``name`` registered with ``capabilities`` and the sources the shipped
+    configuration declares for it."""
     return AgentEndpoint(
         name=name,
         url="http://runtime.test",
         capabilities=list(capabilities),
         timeout=timeout,
+        modalities=list(SHIPPED_AGENTS.get(name, {}).get("modalities", [])),
     )
 
 

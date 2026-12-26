@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
     Iterable,
@@ -360,35 +361,12 @@ def next_ranked_source(
 
 
 # ---------------------------------------------------------------------------
-# Simple route map: (source, generation_type) -> agent name
+# Simple routes: (source, form of reply) -> the registered agent serving it
 # ---------------------------------------------------------------------------
 
-# The agent that searches each source, one agent per source, so an agent's
-# name also names its source (in reviews, spans and plans). Code and wiki run
-# the search agent's search on their own default profile.
-RETRIEVAL_AGENT_OF_SOURCE: Dict[str, str] = {
-    "video": "search_agent",
-    "image": "image_search_agent",
-    "audio": "audio_analysis_agent",
-    "document": "document_agent",
-    "code": "code_search_agent",
-    "wiki": "wiki_search_agent",
-}
-SOURCE_OF_AGENT: Dict[str, str] = {
-    agent: source for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
-}
-
-SIMPLE_ROUTE_MAP: Dict[Tuple[str, str], str] = {
-    **{
-        (source, "raw_results"): agent
-        for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
-    },
-    **{(source, "summary"): "summarizer_agent" for source in ROUTER_SOURCES},
-    **{
-        (source, "detailed_report"): "detailed_report_agent"
-        for source in ROUTER_SOURCES
-    },
-}
+# Names the registered agent a form of reply for a source is routed to, for
+# one tenant (``AgentRegistry.agent_serving``). Raises when none serves it.
+RouteAgent = Callable[[str, str], Awaitable[str]]
 
 # ---------------------------------------------------------------------------
 # Modality classification (pure: no model, no I/O)
@@ -675,6 +653,24 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             deps.fast_path_confidence_threshold, deps.gliner_threshold
         )
         self._router: Optional[RouterBinding] = None
+        self._route_agent: Optional[RouteAgent] = None
+
+    def set_routes(self, route_agent: RouteAgent) -> None:
+        """Name the agent of every simple route with ``route_agent``."""
+        self._route_agent = route_agent
+
+    async def _routed_agent(self, source: str, form: str) -> str:
+        """The registered agent ``form`` for ``source`` is routed to.
+
+        Raises:
+            RuntimeError: the gateway was given no routes (``set_routes``).
+        """
+        if self._route_agent is None:
+            raise RuntimeError(
+                f"GatewayAgent cannot route {form} for {source}: it was given "
+                "no agent registry to route through (set_routes)"
+            )
+        return await self._route_agent(source, form)
 
     def set_router(self, binding: Optional[RouterBinding]) -> None:
         """Serve this tenant's source decisions from ``binding`` (None: GLiNER
@@ -1343,8 +1339,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
         else:
             complexity = "simple"
-            route_key = (modality, generation_type)
-            routed_to = SIMPLE_ROUTE_MAP[route_key]
+            routed_to = await self._routed_agent(modality, generation_type)
             reasoning = (
                 f"Single {modality} {generation_type} query routed to {routed_to} "
                 f"(confidence={overall_confidence:.2f})"

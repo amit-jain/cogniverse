@@ -539,8 +539,8 @@ flowchart TB
 
     Gateway -.->|"complex query"| Planner["<span style='color:#000'><b>SearchPlanAgent</b><br/>cogniverse_agents (in-process)</span>"]
 
-    Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| SearchAnalysis
-    Gateway -.->|"simple query,<br/>SIMPLE_ROUTE_MAP"| GenRouting
+    Gateway -.->|"simple query,<br/>registry route"| SearchAnalysis
+    Gateway -.->|"simple query,<br/>registry route"| GenRouting
 
     Planner --> SearchAnalysis["<span style='color:#000'><b>Search &amp; Analysis Agents</b><br/>search · image_search · document ·<br/>text_analysis · audio_analysis (5)</span>"]
     Planner --> GenRouting["<span style='color:#000'><b>Generation &amp; Routing Helpers</b><br/>summarizer · detailed_report ·<br/>profile_selection · query_enhancement ·<br/>entity_extraction (5, in-process on 8000)</span>"]

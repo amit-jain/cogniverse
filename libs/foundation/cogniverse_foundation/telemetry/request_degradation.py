@@ -74,6 +74,19 @@ def record_degradation(reason: str, detail: str) -> None:
         collected.append(Degradation(reason, detail))
 
 
+def record_degradation_once(reason: str, detail: str) -> bool:
+    """``record_degradation`` unless the current request already holds this
+    fallback with this detail; False only then."""
+    collected = _collected.get()
+    entry = Degradation(reason, detail)
+    if collected is None:
+        return True
+    if entry in collected:
+        return False
+    collected.append(entry)
+    return True
+
+
 def degradations_reply(
     degradations: Sequence[Degradation],
 ) -> Dict[str, List[Dict[str, str]]]:

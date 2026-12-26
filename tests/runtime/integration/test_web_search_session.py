@@ -196,12 +196,16 @@ def runtime_url(telemetry, workflow_state_redis_url):
     registry = AgentRegistry(tenant_id="acme:web", config_manager=config_manager)
     registry.register_agent(
         AgentEndpoint(
-            name="search_agent", url="http://localhost:8000", capabilities=["search"]
+            name="search_agent",
+            modalities=["video"],
+            url="http://localhost:8000",
+            capabilities=["search"],
         )
     )
     registry.register_agent(
         AgentEndpoint(
             name="summarizer_agent",
+            modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://localhost:8000",
             capabilities=["web_summary"],
         )

@@ -1313,6 +1313,7 @@ class TestGatewayHandoff:
             conversation_history,
             enrichment=None,
             image_b64=None,
+            agent=None,
             context=None,
             modality=None,
         ):
@@ -1369,6 +1370,7 @@ class TestGatewayHandoff:
             conversation_history,
             enrichment=None,
             image_b64=None,
+            agent=None,
             context=None,
             modality=None,
         ):

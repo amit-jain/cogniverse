@@ -1,8 +1,10 @@
 """Shared agent data models"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import List, Optional
+
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 
 # Default per-agent call timeout (seconds), long enough for slow agent calls
 # (deep synthesis, long LM chains) when a config omits ``timeout``.
@@ -26,9 +28,21 @@ class AgentEndpoint:
     # What the agent does, as the router reads it when it names an agent to
     # take a step of a planned request.
     description: str = ""
+    # The sources the agent serves, among ``ROUTER_SOURCES``. With the
+    # capability of a reply form (``CAPABILITY_OF_FORM``) it makes the agent
+    # one the gateway can route that form of reply for those sources to.
+    modalities: List[str] = field(default_factory=list)
     last_health_check: Optional[datetime] = None
     health_status: str = "unknown"  # unknown, healthy, unhealthy, unreachable
     health_check_interval: int = 60  # seconds
+
+    def __post_init__(self) -> None:
+        unknown = [m for m in self.modalities if m not in ROUTER_SOURCES]
+        if unknown:
+            raise ValueError(
+                f"Agent '{self.name}' declares modalities {unknown}; a modality "
+                f"is one of {list(ROUTER_SOURCES)}"
+            )
 
     def is_healthy(self) -> bool:
         """Check if agent is considered healthy"""

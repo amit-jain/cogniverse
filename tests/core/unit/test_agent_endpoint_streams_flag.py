@@ -113,6 +113,7 @@ def test_what_an_agent_does_travels_with_its_stored_registration():
         "process_endpoint": "/tasks/send",
         "timeout": 30,
         "description": "Reads the tenant's notes.",
+        "modalities": [],
     }
     endpoint = AgentEndpoint(
         name="notes_agent",

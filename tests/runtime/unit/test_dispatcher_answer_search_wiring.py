@@ -54,11 +54,12 @@ from tests.utils.memory_store import (
     register_deployed_schema,
     serve_listed_profiles_as_backend_config,
 )
+from tests.utils.shipped_agents import serve_shipped_routes, shipped_endpoint
 
 
 def _registry_mock() -> MagicMock:
     """A registry stand-in whose shared-store refresh does nothing."""
-    registry = MagicMock()
+    registry = serve_shipped_routes(MagicMock())
     registry.refresh = AsyncMock()
     return registry
 
@@ -561,6 +562,9 @@ class TestSearchBesideRunsEachSourcesOwnSearch:
         dispatcher._execute_search_task = generic
         dispatcher._resolve_history_query = _AsyncReturn("resolved q")
         dispatcher._grounding_search_budget_s = _AsyncReturn(5.0)
+        dispatcher._registry.get_agent = lambda name: shipped_endpoint(
+            name, url="http://runtime.test"
+        )
 
         reply = await dispatcher._search_beside(source, "q", "acme:prod", 7, [], {})
 
@@ -1088,6 +1092,7 @@ class TestGatewayTopKForwarding:
             conversation_history,
             enrichment=None,
             image_b64=None,
+            agent=None,
             context=None,
             modality=None,
         ):
@@ -1114,7 +1119,10 @@ def _shipped_endpoint(agent_name: str) -> AgentEndpoint:
     """``agent_name`` as configs/config.json registers it."""
     entry = json.loads(Path("configs/config.json").read_text())["agents"][agent_name]
     return AgentEndpoint(
-        name=agent_name, url=entry["url"], capabilities=list(entry["capabilities"])
+        name=agent_name,
+        url=entry["url"],
+        capabilities=list(entry["capabilities"]),
+        modalities=list(entry.get("modalities", [])),
     )
 
 

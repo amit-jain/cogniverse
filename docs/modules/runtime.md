@@ -1051,11 +1051,12 @@ curl -X POST http://localhost:8000/agents/register \
     "health_endpoint": "/health",
     "process_endpoint": "/tasks/send",
     "timeout": 30,
-    "description": "Finds moments in videos by what happens in them."
+    "description": "Finds moments in videos by what happens in them.",
+    "modalities": ["video"]
   }'
 ```
 
-`description` (default empty) says what the agent does; `GET /agents/{agent_name}` returns it with the other registered fields. An agent registered at an address other than the runtime's own (`agent_registry_url`), under a name the runtime holds no class for (`ConfigLoader.AGENT_CLASSES`), is served by its own process: the dispatcher sends it each task as `POST {url}{process_endpoint}` (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
+`description` (default empty) says what the agent does and `modalities` (default empty) the router sources it serves; `GET /agents/{agent_name}` returns both with the other registered fields. A modality outside `video`, `image`, `audio`, `document`, `code`, `wiki` is refused with 400. An agent whose `modalities` hold a source and whose `capabilities` hold `retrieval`, `summarization` or `detailed_report` serves that route ([routing.md](routing.md), **Simple routes**); the gateway routes to it when the tenant's `route_agents` names it or no configured agent serves the route. An agent registered at an address other than the runtime's own (`agent_registry_url`), under a name the runtime holds no class for (`ConfigLoader.AGENT_CLASSES`), is served by its own process: the dispatcher sends it each task as `POST {url}{process_endpoint}` (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
 
 **GET /agents/** - List all registered agents
 ```bash

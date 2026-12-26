@@ -19,6 +19,7 @@ import pytest
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from tests.utils.shipped_agents import serve_shipped_routes
 from tests.utils.stub_search import memory_config_manager
 
 
@@ -45,7 +46,7 @@ def mock_dispatcher():
     )
 
     schema_loader = MagicMock()
-    registry = MagicMock()
+    registry = serve_shipped_routes(MagicMock())
     registry.refresh = AsyncMock()
 
     return AgentDispatcher(
@@ -351,6 +352,9 @@ class TestGatewayAgentCaching:
 
             def set_router(self, binding):
                 self.router = binding
+
+            def set_routes(self, route_agent):
+                self.route_agent = route_agent
 
             async def _process_impl(self, input_data):
                 return MagicMock(complexity="simple", recommended_agent="search_agent")

@@ -1,0 +1,366 @@
+"""Which registered agent serves a form of reply for a source."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.router_vocabulary import (
+    CAPABILITY_OF_FORM,
+    REPLY_FORMS,
+    ROUTER_SOURCES,
+    route_key,
+)
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    NoAgentServesRouteError,
+    RouteChoice,
+    configured_routes,
+    endpoint_data,
+    endpoint_from_data,
+    retrieval_agent_sources,
+    serves_a_route,
+)
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import RoutingConfigUnified
+from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.shipped_agents import SHIPPED_AGENTS, shipped_registry
+
+pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
+
+TENANT = "acme:prod"
+REPO = Path(__file__).resolve().parents[3]
+# The agent each route went to when a fixed table named it.
+ROUTES = {
+    ("video", "raw_results"): "search_agent",
+    ("image", "raw_results"): "image_search_agent",
+    ("audio", "raw_results"): "audio_analysis_agent",
+    ("document", "raw_results"): "document_agent",
+    ("code", "raw_results"): "code_search_agent",
+    ("wiki", "raw_results"): "wiki_search_agent",
+    ("video", "summary"): "summarizer_agent",
+    ("image", "summary"): "summarizer_agent",
+    ("audio", "summary"): "summarizer_agent",
+    ("document", "summary"): "summarizer_agent",
+    ("code", "summary"): "summarizer_agent",
+    ("wiki", "summary"): "summarizer_agent",
+    ("video", "detailed_report"): "detailed_report_agent",
+    ("image", "detailed_report"): "detailed_report_agent",
+    ("audio", "detailed_report"): "detailed_report_agent",
+    ("document", "detailed_report"): "detailed_report_agent",
+    ("code", "detailed_report"): "detailed_report_agent",
+    ("wiki", "detailed_report"): "detailed_report_agent",
+}
+
+
+def _config_manager() -> ConfigManager:
+    store = InMemoryConfigStore()
+    store.initialize()
+    return ConfigManager(store=store)
+
+
+def _registry(*agents: AgentEndpoint) -> AgentRegistry:
+    registry = AgentRegistry(tenant_id=TENANT, config_manager=_config_manager())
+    for agent in agents:
+        registry.register_agent(agent)
+    return registry
+
+
+def _agent(name: str, capabilities=("retrieval",), modalities=("document",)):
+    return AgentEndpoint(
+        name=name,
+        url="http://agents.example:9000",
+        capabilities=list(capabilities),
+        modalities=list(modalities),
+    )
+
+
+def test_the_vocabulary_names_one_capability_for_each_form_of_reply():
+    assert REPLY_FORMS == ("raw_results", "summary", "detailed_report")
+    assert CAPABILITY_OF_FORM == {
+        "raw_results": "retrieval",
+        "summary": "summarization",
+        "detailed_report": "detailed_report",
+    }
+    assert route_key("video", "raw_results") == "video:raw_results"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "configs/config.json",
+        "configs/examples/config.example.json",
+    ],
+)
+def test_each_route_has_exactly_the_one_shipped_agent_the_table_named(path):
+    declared = json.loads((REPO / path).read_text())["agents"]
+    registry = _registry(
+        *(
+            endpoint_from_data({**entry, "name": name})
+            for name, entry in declared.items()
+            if entry.get("enabled", True)
+        )
+    )
+
+    serving = {
+        (source, form): [agent.name for agent in registry.agents_serving(source, form)]
+        for form in REPLY_FORMS
+        for source in ROUTER_SOURCES
+    }
+
+    assert serving == {route: [agent] for route, agent in ROUTES.items()}
+    assert {route: registry.agent_serving(*route) for route in ROUTES} == {
+        route: RouteChoice(agent) for route, agent in ROUTES.items()
+    }
+
+
+def test_the_chart_serves_every_route_with_the_shipped_declarations():
+    """The chart's configuration is a template, so its declarations are read
+    as text: each agent's modalities and capabilities lines."""
+    chart = (REPO / "charts/cogniverse/files/config.json").read_text()
+    section = chart[chart.index('"agents": {') :]
+    section = section[: section.index("\n  },")]
+    names = re.findall(r'^    "([a-z_]+)": \{', section, re.MULTILINE)
+
+    def declared(name: str, key: str) -> list:
+        entry = section[section.index(f'"{name}": {{') :]
+        entry = entry[: entry.index("\n    }")]
+        if f'"{key}": [' not in entry:
+            return []
+        listed = entry[entry.index(f'"{key}": [') + len(f'"{key}": [') :]
+        return json.loads("[" + listed[: listed.index("]")] + "]")
+
+    assert sorted(set(ROUTES.values()) - set(names)) == []
+    assert {
+        name: (declared(name, "modalities"), declared(name, "capabilities"))
+        for name in names
+    } == {
+        name: (
+            SHIPPED_AGENTS[name].get("modalities", []),
+            SHIPPED_AGENTS[name]["capabilities"],
+        )
+        for name in names
+    }
+
+
+def test_the_shipped_searching_agents_each_name_their_one_source():
+    assert retrieval_agent_sources(SHIPPED_AGENTS) == {
+        "search_agent": "video",
+        "image_search_agent": "image",
+        "audio_analysis_agent": "audio",
+        "document_agent": "document",
+        "code_search_agent": "code",
+        "wiki_search_agent": "wiki",
+    }
+    assert (
+        retrieval_agent_sources(
+            {
+                "both_agent": {
+                    "capabilities": ["retrieval"],
+                    "modalities": ["video", "audio"],
+                },
+                "writer_agent": {
+                    "capabilities": ["summarization"],
+                    "modalities": ["video"],
+                },
+                "bare_agent": {},
+            }
+        )
+        == {}
+    )
+
+
+def test_which_shipped_agents_the_gateway_routes_to():
+    registry = shipped_registry()
+
+    assert sorted(
+        name for name, agent in registry.agents.items() if serves_a_route(agent)
+    ) == sorted(set(ROUTES.values()))
+    assert [
+        serves_a_route(agent)
+        for agent in (
+            _agent("no_source", modalities=()),
+            _agent("no_form", capabilities=("search",)),
+            _agent("report_only", capabilities=("detailed_report",)),
+        )
+    ] == [False, False, True]
+
+
+def test_a_modality_outside_the_router_sources_is_refused():
+    with pytest.raises(ValueError) as refused:
+        _agent("loud_agent", modalities=("VIDEO", "document", "notes"))
+
+    assert str(refused.value) == (
+        "Agent 'loud_agent' declares modalities ['VIDEO', 'notes']; a modality "
+        "is one of ['video', 'image', 'audio', 'document', 'code', 'wiki']"
+    )
+
+
+def test_a_registration_keeps_its_modalities_through_its_stored_form():
+    agent = _agent("notes_agent", modalities=("document", "wiki"))
+
+    data = endpoint_data(agent)
+
+    assert data["modalities"] == ["document", "wiki"]
+    assert endpoint_from_data(json.loads(json.dumps(data))) == agent
+    assert endpoint_from_data({"name": "bare", "url": "http://a:1"}).modalities == []
+
+
+class TestWhichAgentARouteGoesTo:
+    def test_the_agent_the_tenant_prefers_when_it_serves_the_route(self):
+        registry = _registry(_agent("document_agent"), _agent("notes_agent"))
+
+        assert registry.agent_serving(
+            "document", "raw_results", preferred="notes_agent"
+        ) == RouteChoice("notes_agent")
+
+    def test_several_configured_agents_go_by_name(self):
+        registry = _registry(_agent("notes_agent"), _agent("document_agent"))
+
+        assert [a.name for a in registry.agents_serving("document", "raw_results")] == [
+            "document_agent",
+            "notes_agent",
+        ]
+        assert registry.agent_serving("document", "raw_results") == RouteChoice(
+            "document_agent"
+        )
+
+    @pytest.mark.parametrize(
+        "preferred, why",
+        [
+            ("ghost_agent", "not registered"),
+            ("video_agent", "serves another source"),
+            ("writer_agent", "serves another form"),
+            ("paused_agent", "disabled"),
+        ],
+    )
+    def test_a_preferred_agent_that_does_not_serve_the_route_is_named(
+        self, preferred, why
+    ):
+        registry = _registry(
+            _agent("document_agent"),
+            _agent("video_agent", modalities=("video",)),
+            _agent("writer_agent", capabilities=("summarization",)),
+            _agent("paused_agent"),
+        )
+
+        assert registry.agent_serving(
+            "document", "raw_results", preferred=preferred, disabled={"paused_agent"}
+        ) == RouteChoice("document_agent", unavailable=preferred)
+
+    def test_a_disabled_agent_serves_nothing(self):
+        registry = _registry(_agent("document_agent"), _agent("notes_agent"))
+
+        assert registry.agent_serving(
+            "document", "raw_results", disabled={"document_agent"}
+        ) == RouteChoice("notes_agent")
+
+    @pytest.mark.parametrize(
+        "source, form, message",
+        [
+            (
+                "audio",
+                "raw_results",
+                "No registered agent serves raw_results for audio: none declares "
+                "the modality 'audio' with the capability 'retrieval'",
+            ),
+            (
+                "document",
+                "summary",
+                "No registered agent serves summary for document: none declares "
+                "the modality 'document' with the capability 'summarization'",
+            ),
+            (
+                "document",
+                "detailed_report",
+                "No registered agent serves detailed_report for document: none "
+                "declares the modality 'document' with the capability "
+                "'detailed_report'",
+            ),
+        ],
+    )
+    def test_a_route_no_agent_serves_raises_naming_it(self, source, form, message):
+        registry = _registry(_agent("document_agent"))
+
+        with pytest.raises(NoAgentServesRouteError) as raised:
+            registry.agent_serving(source, form, preferred="document_agent")
+
+        assert (str(raised.value), raised.value.source, raised.value.form) == (
+            message,
+            source,
+            form,
+        )
+
+    def test_the_only_agent_left_enabled_raises_once_it_is_disabled_too(self):
+        registry = _registry(_agent("document_agent"))
+
+        with pytest.raises(NoAgentServesRouteError) as raised:
+            registry.agent_serving(
+                "document", "raw_results", disabled={"document_agent"}
+            )
+
+        assert str(raised.value) == (
+            "No registered agent serves raw_results for document: none declares "
+            "the modality 'document' with the capability 'retrieval'"
+        )
+
+
+class TestRoutesOfAProcessWithoutARegistry:
+    async def test_it_names_the_enabled_declared_agent_or_the_preferred_one(self):
+        declared = {
+            **SHIPPED_AGENTS,
+            "notes_agent": {
+                "url": "http://agents.example:9000",
+                "capabilities": ["retrieval"],
+                "modalities": ["document"],
+            },
+            "paused_agent": {
+                "enabled": False,
+                "url": "http://agents.example:9000",
+                "capabilities": ["retrieval"],
+                "modalities": ["code"],
+            },
+        }
+        route_agent = configured_routes(
+            TENANT,
+            _config_manager(),
+            declared,
+            {"document:raw_results": "notes_agent", "code:raw_results": "paused_agent"},
+        )
+
+        assert [
+            await route_agent(source, form)
+            for source, form in (
+                ("document", "raw_results"),
+                ("code", "raw_results"),
+                ("video", "raw_results"),
+                ("document", "summary"),
+            )
+        ] == ["notes_agent", "code_search_agent", "search_agent", "summarizer_agent"]
+
+
+class TestTheTenantsRouteAgents:
+    def test_a_tenants_route_agents_come_back_as_they_were_saved(self):
+        config_manager = _config_manager()
+        config_manager.set_routing_config(
+            RoutingConfigUnified(
+                tenant_id=TENANT,
+                route_agents={
+                    "document:raw_results": "notes_agent",
+                    "video:summary": "brief_agent",
+                },
+            )
+        )
+
+        assert ConfigManager(store=config_manager.store).get_routing_config(
+            TENANT
+        ).route_agents == {
+            "document:raw_results": "notes_agent",
+            "video:summary": "brief_agent",
+        }
+        assert config_manager.get_routing_config("other:tenant").route_agents == {}
+        assert RoutingConfigUnified(tenant_id=TENANT).to_dict()["route_agents"] == {}

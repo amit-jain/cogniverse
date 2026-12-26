@@ -374,6 +374,7 @@ def _dispatcher(stack: Stack, cls=AgentDispatcher) -> AgentDispatcher:
                 name=name,
                 url=entry["url"],
                 capabilities=list(entry["capabilities"]),
+                modalities=list(entry.get("modalities", [])),
             )
         )
     return cls(

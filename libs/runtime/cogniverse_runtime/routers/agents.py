@@ -309,6 +309,9 @@ class AgentRegistrationData(BaseModel):
     timeout: int = 30
     # What the agent does; the router reads it to name the agent for a step.
     description: str = ""
+    # The sources it serves (``ROUTER_SOURCES``); with the capability of a
+    # reply form, the gateway can route that form for those sources to it.
+    modalities: List[str] = []
 
 
 @router.post("/register", status_code=201)
@@ -323,10 +326,10 @@ async def register_agent(data: AgentRegistrationData) -> Dict[str, Any]:
 
     try:
         await registry.add_registration(endpoint_from_data(data.model_dump()))
-    except ValueError:
+    except ValueError as exc:
         raise HTTPException(
-            status_code=400, detail=f"Failed to register agent '{data.name}'"
-        )
+            status_code=400, detail=f"Failed to register agent '{data.name}': {exc}"
+        ) from exc
     except AgentRegistryUnavailableError as exc:
         raise _registry_unavailable(exc, agent=data.name) from exc
 
@@ -696,6 +699,7 @@ async def get_agent_info(agent_name: str) -> Dict[str, Any]:
         "health_endpoint": agent.health_endpoint,
         "process_endpoint": agent.process_endpoint,
         "description": agent.description,
+        "modalities": agent.modalities,
     }
 
 

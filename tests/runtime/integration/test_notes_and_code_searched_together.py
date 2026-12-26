@@ -553,6 +553,7 @@ def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher
                 name=name,
                 url=entry["url"],
                 capabilities=list(entry["capabilities"]),
+                modalities=list(entry.get("modalities", [])),
                 streams_answer_tokens=entry.get("streams_answer_tokens", False),
             )
         )

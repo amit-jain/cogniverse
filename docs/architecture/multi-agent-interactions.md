@@ -450,7 +450,7 @@ flowchart TD
 
 `AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. An agent the runtime holds a class for runs in-process. Only an agent registered at its own address, with no class in the runtime, is called over HTTP: `RegisteredAgentCalls.call` POSTs the task to `agent_endpoint.url + process_endpoint` under the `registered_agents` egress policy (see [Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
-**Simple query** (Gateway routes directly via `SIMPLE_ROUTE_MAP`):
+**Simple query** (Gateway routes directly to the registered agent of the route):
 
 - **Total**: 0 HTTP calls — Gateway → execution agent is an in-process dispatch within the same runtime process
 

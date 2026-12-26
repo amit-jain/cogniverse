@@ -153,7 +153,7 @@ class _StrategyRecorder:
 PROBE_AGENTS_CONFIG = {
     "search_agent": {
         "enabled": True,
-        "modalities": ["VIDEO"],
+        "modalities": ["video"],
         "capabilities": ["video_search"],
     },
     "query_enhancement_agent": {

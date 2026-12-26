@@ -23,6 +23,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
     record_span_io,
 )
+from tests.utils.shipped_agents import SHIPPED_SOURCE_OF_AGENT
 
 QUERIES = [
     "man lifting",
@@ -153,6 +154,7 @@ def router_config(tenant_id, project, base, output_dir, **overrides):
         generate_synthetic=False,
         output_dir=str(output_dir),
         router_sources=["video", "audio"],
+        router_agent_sources=SHIPPED_SOURCE_OF_AGENT,
     )
     values.update(overrides)
     return OrchestrationConfig(**values)
@@ -162,7 +164,9 @@ async def settled_examples(provider, project, label="audio", expected=len(QUERIE
 
     deadline = time.monotonic() + 60
     while True:
-        examples = await routed_examples(provider, project, (label,))
+        examples = await routed_examples(
+            provider, project, (label,), SHIPPED_SOURCE_OF_AGENT
+        )
         if len(examples) == expected or time.monotonic() > deadline:
             return examples
         await asyncio.sleep(2)

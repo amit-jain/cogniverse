@@ -200,7 +200,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
       "url": "http://localhost:8002",
       "enabled": true,
       "capabilities": ["search", "video_search", "retrieval"],
-      "modalities": ["VIDEO"]
+      "modalities": ["video"]
     },
     "gateway_agent": {
       "url": "http://localhost:8000",
@@ -290,7 +290,7 @@ for the full routing architecture.
 flowchart LR
     Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._plan_reasons<br/>GLiNER + router judgement</span>"]
 
-    Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
+    Gateway -->|simple| SimpleRoute["<span style='color:#000'>registry route<br/>(modality, generation_type) → registered agent</span>"]
     Gateway -->|complex| Planned["<span style='color:#000'>search_plan_agent<br/>searched as typed, then planned</span>"]
 
     style Query fill:#90caf9,stroke:#1565c0,color:#000
@@ -305,6 +305,7 @@ flowchart LR
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
 - Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`
+- Route agents: `route_agents` (default `{}`); the agent the tenant uses for a route, keyed `<source>:<form>` (`"document:raw_results": "notes_agent"`), when several registered agents serve it ([routing.md](../modules/routing.md), **Simple routes**)
 - Search rewrite: `search_query_rewrite` (default `False`); True rewrites each dispatched search's query with the search agent's optimizer before searching it
 
 - Auto-optimization: `enable_auto_optimization`, `optimization_interval_seconds`, `min_samples_for_optimization`, `min_unique_queries`, `optimizer_floors`, `training_selection`, `optimization_gap_share`, `optimization_skip_above_score`

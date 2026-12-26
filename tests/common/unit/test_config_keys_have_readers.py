@@ -184,7 +184,7 @@ def test_shipped_configs_pass_system_tenant_startup_parse(path: Path):
     for modality, agent_name in EXPECTED_AGENT_MAPPINGS.items():
         agent = parsed.agents_config[agent_name]
         assert agent["enabled"] is True
-        assert modality in agent["modalities"]
+        assert modality.lower() in agent["modalities"]
 
 
 @pytest.mark.unit

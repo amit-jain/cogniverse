@@ -250,6 +250,7 @@ def report_runtime(provider, monkeypatch, conversation_ledger):
     registry.register_agent(
         AgentEndpoint(
             name="detailed_report_agent",
+            modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://unused",
             capabilities=["detailed_report"],
             streams_answer_tokens=True,
@@ -802,6 +803,7 @@ async def test_parse_failure_keeps_the_existing_dispatcher_error_envelope(provid
     registry.register_agent(
         AgentEndpoint(
             name="detailed_report_agent",
+            modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://unused",
             capabilities=["detailed_report"],
         )

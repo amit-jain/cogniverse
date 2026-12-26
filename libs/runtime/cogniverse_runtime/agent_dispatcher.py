@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
 import threading
 import time
@@ -53,6 +54,7 @@ from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES, route_key
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
     require_tenant_id,
@@ -71,7 +73,7 @@ from cogniverse_core.events import (
     create_error_event,
     create_status_event,
 )
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import AgentRegistry, serves_a_route
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.registered_agent_calls import (
@@ -116,6 +118,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
     collecting_degradations,
     degradations_reply,
     record_degradation,
+    record_degradation_once,
     record_gateway_request,
     take_reply_degradations,
 )
@@ -752,6 +755,9 @@ SEARCH_PLAN_UNAVAILABLE = "search_plan_unavailable"
 WRITTEN_ANSWER_UNAVAILABLE = "written_answer_unavailable"
 DETAILED_REPORT_UNAVAILABLE = "detailed_report_unavailable"
 PLANNED_STEP_UNAVAILABLE = "planned_step_unavailable"
+# The tenant's routing configuration names, for a route, an agent that does
+# not serve it; the route went to the agent the registry chose.
+ROUTE_AGENT_UNAVAILABLE = "route_agent_unavailable"
 # Deep synthesis asked for could not run, or ended without a submitted answer.
 DEEP_SYNTHESIS_UNAVAILABLE = "deep_synthesis_unavailable"
 DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
@@ -849,6 +855,47 @@ def evidence_lines(hits: List[Dict[str, Any]]) -> List[str]:
     return [f"[{item.source}] {item.title}: {item.text}" for item in found_items(hits)]
 
 
+@dataclasses.dataclass(frozen=True)
+class TenantRoutes:
+    """Which registered agent serves each route for one tenant: the one its
+    routing configuration names for the route (``route_agents``) when that
+    agent serves it, else the registry's choice
+    (``AgentRegistry.agent_serving``), among the agents the configuration
+    does not disable."""
+
+    tenant_id: str
+    registry: AgentRegistry
+    preferred: Mapping[str, str]
+    disabled: FrozenSet[str]
+
+    def agent(self, source: str, form: str = "raw_results") -> str:
+        """The agent ``form`` for ``source`` is routed to. A preferred agent
+        that does not serve the route is logged and recorded once on the
+        request as degraded (``ROUTE_AGENT_UNAVAILABLE``).
+
+        Raises:
+            NoAgentServesRouteError: no agent serves the route.
+        """
+        choice = self.registry.agent_serving(
+            source,
+            form,
+            preferred=self.preferred.get(route_key(source, form)),
+            disabled=self.disabled,
+        )
+        if choice.unavailable is not None:
+            detail = (
+                f"{choice.unavailable} does not serve {route_key(source, form)}; "
+                f"routed to {choice.agent}"
+            )
+            if record_degradation_once(ROUTE_AGENT_UNAVAILABLE, detail):
+                logger.warning(
+                    "Route preference of tenant %s not served: %s",
+                    self.tenant_id,
+                    detail,
+                )
+        return choice.agent
+
+
 @dataclasses.dataclass
 class PlannedRun:
     """What one planned request ran, for its workflow record
@@ -876,14 +923,17 @@ class PlannedRun:
         self.steps.append((agent, time.monotonic() - since, completed))
 
     def searched(
-        self, source: str, query: str, reply: Mapping[str, Any], since: float
+        self,
+        source: str,
+        query: str,
+        reply: Mapping[str, Any],
+        since: float,
+        agent: str,
     ) -> None:
-        """One search of ``source`` and what it found; a reply that names why
-        it ``degraded`` did not complete."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
-
+        """One search of ``source`` by ``agent`` and what it found; a reply
+        that names why it ``degraded`` did not complete."""
         degraded = "degraded" in reply
-        self.step(RETRIEVAL_AGENT_OF_SOURCE[source], since, not degraded)
+        self.step(agent, since, not degraded)
         self.searches.append(
             {
                 "query": query,
@@ -1529,6 +1579,7 @@ class AgentDispatcher:
         deps.gliner_device = routing_cfg.gliner_device
         deps.fast_path_confidence_threshold = routing_cfg.fast_path_confidence_threshold
         agent = GatewayAgent(deps=deps)
+        agent.set_routes(functools.partial(self._route_agent, tenant_id))
         agent.telemetry_manager = get_telemetry_manager()
         agent._artifact_tenant_id = tenant_id
         await asyncio.to_thread(agent._load_artifact)
@@ -2375,8 +2426,6 @@ class AgentDispatcher:
             if k in context
         }
 
-        from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
-
         result = await self._run_agent(
             agent,
             agent_name,
@@ -2387,7 +2436,7 @@ class AgentDispatcher:
             enrichment=enrichment or None,
             context=context,
             task_context=context,
-            modality=SOURCE_OF_AGENT.get(agent_name, "video"),
+            modality=agent.modalities[0] if agent.modalities else "video",
             image_b64=context.get("media_content_b64"),
             routed=False,
         )
@@ -4517,10 +4566,7 @@ class AgentDispatcher:
                     "message": f"Request blocked by {exc.rail_name}",
                 }
 
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            GatewayInput,
-        )
+        from cogniverse_agents.gateway_agent import GatewayInput
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
         self._read_served_sources_early(tenant_id)
@@ -4538,7 +4584,7 @@ class AgentDispatcher:
             source, final = await self._searched_as_typed(
                 result, query, context, tenant_id, top_k
             )
-            routed_to = RETRIEVAL_AGENT_OF_SOURCE[source]
+            routed_to = (await self._tenant_routes(tenant_id)).agent(source)
         elif wants_deep_synthesis(context):
             final = await self._execute_planned_search(
                 result, query, context, tenant_id, top_k, progress, deep=True
@@ -4560,7 +4606,7 @@ class AgentDispatcher:
             )
         elif (
             answer == "always" or result.wants_decision == "answer"
-        ) and result.routed_to == RETRIEVAL_AGENT_OF_SOURCE.get(result.modality):
+        ) and result.generation_type == "raw_results":
             final = await self._execute_planned_search(
                 result,
                 query,
@@ -4571,14 +4617,18 @@ class AgentDispatcher:
                 answer_first=True,
             )
         else:
+            routed_to, registered = await self._registered_route(
+                tenant_id, result.modality, result.generation_type, result.routed_to
+            )
             final = await self._routed_reply(
                 result,
-                result.routed_to,
+                routed_to,
                 result.generation_type,
                 query,
                 context,
                 tenant_id,
                 top_k,
+                agent=registered,
             )
 
         # Gateway triage is stamped under "gateway" on both paths so a caller can
@@ -4623,14 +4673,12 @@ class AgentDispatcher:
         """The sources the gateway read in a query: its one modality, or each
         one it detected when they are several, the wiki last, since it is
         searched beside every other source and never the other way round."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
-
         named = (
             result.detected_modalities
             if result.modality == "both"
             else [result.modality]
         )
-        searchable = [source for source in named if source in RETRIEVAL_AGENT_OF_SOURCE]
+        searchable = [source for source in named if source in ROUTER_SOURCES]
         return tuple(sorted(searchable, key=lambda source: source == "wiki"))
 
     async def _searched_as_typed(
@@ -4646,24 +4694,25 @@ class AgentDispatcher:
         the others are searched beside it. When that one's search fails the
         others still reply, with the failure in ``searched_with``; the last
         one's failure raises."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
-
+        routes = await self._tenant_routes(tenant_id)
         about = [
             source for source in self._sources_asked_about(result) if source != "wiki"
         ] or ["wiki"]
         failed: List[Dict[str, Any]] = []
         while True:
             source, *others = about
+            searcher = routes.agent(source)
             try:
                 reply = await self._routed_reply(
                     result.model_copy(update={"modality": source}),
-                    RETRIEVAL_AGENT_OF_SOURCE[source],
+                    searcher,
                     "raw_results",
                     query,
                     context,
                     tenant_id,
                     top_k,
                     also=tuple(others),
+                    agent=self._registry.get_agent(searcher),
                 )
             except TaskCancelled:
                 raise
@@ -4696,9 +4745,11 @@ class AgentDispatcher:
         tenant_id: str,
         top_k: int,
         also: Tuple[str, ...] = (),
+        agent: Optional[AgentEndpoint] = None,
     ) -> Dict[str, Any]:
         """The gateway's reply for a query run on ``routed_to``, the agent of
-        its routed source, with the sources searched beside it: those of
+        its routed source (``agent`` is its registration when the caller
+        holds it), with the sources searched beside it: those of
         ``also``, those the router was torn between, and the next-ranked one
         when too little in the query told the gateway its source."""
         from cogniverse_agents.gateway_agent import sources_searched_beside
@@ -4760,6 +4811,7 @@ class AgentDispatcher:
             image_b64=context.get("media_content_b64"),
             context=context,
             modality=result.modality,
+            agent=agent,
         )
         found: Dict[str, Dict[str, Any]] = {}
         if beside and generation_type == "raw_results":
@@ -4942,6 +4994,7 @@ class AgentDispatcher:
             SearchPlanInput,
         )
 
+        routes = await self._tenant_routes(tenant_id)
         agent = await self._get_or_build_generic_agent(
             SEARCH_PLAN_AGENT, tenant_id, SearchPlanAgent, SearchPlanDeps
         )
@@ -4984,7 +5037,7 @@ class AgentDispatcher:
             *((paired["source"], paired) for paired in final.get("searched_with", ())),
             *([("wiki", wiki)] if isinstance(wiki, dict) else []),
         ):
-            ran.searched(source, asked, reply, since)
+            ran.searched(source, asked, reply, since, routes.agent(source))
         if result.modality == "both":
             # Each named source was searched for itself, not beside another.
             first = list(typed)
@@ -5034,6 +5087,7 @@ class AgentDispatcher:
 
         async def searched_for(search: Any) -> Dict[str, Any]:
             since = time.monotonic()
+            searcher = routes.agent(search.source)
             reply = await self._search_beside(
                 search.source,
                 search.query,
@@ -5042,8 +5096,9 @@ class AgentDispatcher:
                 None,
                 context,
                 enrichment={"enhanced_query": search.query},
+                agent_name=searcher,
             )
-            ran.searched(search.source, search.query, reply, since)
+            ran.searched(search.source, search.query, reply, since, searcher)
             return reply
 
         async def run(searches: List[Any], written: bool) -> List[Dict[str, Any]]:
@@ -5118,9 +5173,14 @@ class AgentDispatcher:
                     composed["deep_synthesis"]["status"] == "success",
                 )
                 return composed
-            composed = await self._report_from(reply, asked, tenant_id, context)
-            if reply["results"]:
-                ran.step("detailed_report_agent", since, "written" not in composed)
+            reporter = (
+                routes.agent(routed, "detailed_report") if reply["results"] else None
+            )
+            composed = await self._report_from(
+                reply, asked, tenant_id, context, reporter
+            )
+            if reporter is not None:
+                ran.step(reporter, since, "written" not in composed)
             return composed
 
         async def rewritten_for_missing(
@@ -5297,6 +5357,49 @@ class AgentDispatcher:
             final["plan"] = {**final["plan"], "steps": steps}
         return final
 
+    def _read_tenant_routes(self, tenant_id: str) -> TenantRoutes:
+        """``tenant_id``'s routes (``TenantRoutes``): the agents its routing
+        configuration names (``route_agents``) and the agents the
+        configuration disables. Blocking: config-store reads; a store that
+        cannot answer raises."""
+        from cogniverse_foundation.config.utils import get_config
+
+        routing = self._config_manager.get_routing_config(tenant_id)
+        declared = get_config(
+            tenant_id=tenant_id, config_manager=self._config_manager
+        ).get("agents", {})
+        return TenantRoutes(
+            tenant_id,
+            self._registry,
+            dict(routing.route_agents),
+            frozenset(
+                name
+                for name, entry in declared.items()
+                if not entry.get("enabled", True)
+            ),
+        )
+
+    async def _tenant_routes(self, tenant_id: str) -> TenantRoutes:
+        """``tenant_id``'s routes as configured now (``_read_tenant_routes``)."""
+        return await asyncio.to_thread(self._read_tenant_routes, tenant_id)
+
+    async def _registered_route(
+        self, tenant_id: str, source: str, form: str, routed_to: str
+    ) -> Tuple[str, AgentEndpoint]:
+        """``routed_to`` with its registration; when it left the registry
+        after the route was resolved, the agent ``form`` for ``source`` goes
+        to now, with its registration."""
+        agent = self._registry.get_agent(routed_to)
+        if agent is None:
+            routed_to = (await self._tenant_routes(tenant_id)).agent(source, form)
+            agent = self._registry.get_agent(routed_to)
+        return routed_to, agent
+
+    async def _route_agent(self, tenant_id: str, source: str, form: str) -> str:
+        """The registered agent ``tenant_id``'s ``form`` for ``source`` is
+        routed to (``TenantRoutes.agent``)."""
+        return (await self._tenant_routes(tenant_id)).agent(source, form)
+
     def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
         """The agents the router may name to take a step on what a planned
         request of ``tenant_id`` finds, each with what the tenant's
@@ -5304,19 +5407,17 @@ class AgentDispatcher:
 
         A registered agent is one of them when the configuration, or else
         its registration, describes it, the configuration does not disable
-        it, the router does not route to it itself (``SIMPLE_ROUTE_MAP``: the
+        it, the gateway does not route to it itself (``serves_a_route``: the
         searches, the summary and the report), it does not route requests
         itself, and either a step can give it every input it requires
         (``step_can_fill``) or another process serves it
         (``served_elsewhere``), which is sent the step as it is. Blocking:
         config-store reads."""
-        from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
         from cogniverse_foundation.config.utils import get_config
 
         described = get_config(
             tenant_id=tenant_id, config_manager=self._config_manager
         ).get("agents", {})
-        routed = set(SIMPLE_ROUTE_MAP.values())
         runtime = self._runtime_addresses()
         agents: Dict[str, str] = {}
         for name in self._registry.list_agents():
@@ -5326,7 +5427,7 @@ class AgentDispatcher:
             if (
                 does
                 and entry.get("enabled", True)
-                and name not in routed
+                and not serves_a_route(endpoint)
                 and "gateway" not in endpoint.capabilities
                 and (step_can_fill(name) or served_elsewhere(endpoint, runtime))
             ):
@@ -5403,8 +5504,11 @@ class AgentDispatcher:
         query: str,
         tenant_id: str,
         context: Dict[str, Any],
+        agent_name: Optional[str],
     ) -> Dict[str, Any]:
-        """``reply`` with the detailed report written from its hits: the
+        """``reply`` with the detailed report ``agent_name`` writes from its
+        hits (the agent the tenant's reports of the routed source go to,
+        ``TenantRoutes.agent``): the
         report agent's own reply under ``downstream_result``, its report under
         ``result`` and its ``message``. With no hits there is no report and
         ``written`` is ``not_found``. When the report cannot be written
@@ -5415,11 +5519,11 @@ class AgentDispatcher:
             return {**reply, "written": {"status": "not_found"}}
         try:
             report = await self._execute_downstream_agent(
-                agent_name="detailed_report_agent",
+                agent_name=agent_name,
                 query=query,
                 tenant_id=tenant_id,
                 context=promoted_context(
-                    "detailed_report_agent",
+                    agent_name,
                     query,
                     {**context, "search_results": reply["results"]},
                 ),
@@ -5692,11 +5796,7 @@ class AgentDispatcher:
         then the wiki when the tenant serves one and ``modality`` is not it.
         Empty for a modality that is not a search source, and for the wiki
         with nothing paired, which reads no tenant source."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
-
-        if modality not in RETRIEVAL_AGENT_OF_SOURCE or (
-            modality == "wiki" and not paired
-        ):
+        if modality not in ROUTER_SOURCES or (modality == "wiki" and not paired):
             return ()
         sources = await asyncio.to_thread(self._served_sources, tenant_id)
         if modality not in sources:
@@ -5736,29 +5836,58 @@ class AgentDispatcher:
         conversation_history: Optional[List[Dict[str, str]]],
         context: Dict[str, Any],
         enrichment: Optional[Dict[str, Any]] = None,
+        agent_name: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """``source``'s search reply beside the routed search, searched within
-        the tenant's grounding search budget, or ``{"degraded": reason}`` when
+        """``source``'s search reply beside the routed search, by the agent
+        that serves the tenant's searches of it (``TenantRoutes.agent``;
+        ``agent_name`` when the caller resolved it), searched within the
+        tenant's grounding search budget, or ``{"degraded": reason}`` when
         that search failed or overran. A wiki search finds only the pages an
         answer may cite. ``enrichment`` reaches the search agent's search; a
-        query it carries as already rewritten is searched as it stands."""
-        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
-
+        query it carries as already rewritten is searched as it stands. An
+        agent served elsewhere is sent the query with the request context,
+        ``top_k`` and the source as ``modality``."""
         timeout = None
         try:
             budget_s = await self._grounding_search_budget_s(tenant_id)
             timeout = asyncio.timeout(budget_s)
             async with timeout:
+                name, agent = agent_name, None
+                if name is not None:
+                    agent = self._registry.get_agent(name)
+                if agent is None:
+                    name = (await self._tenant_routes(tenant_id)).agent(source)
+                    agent = self._registry.get_agent(name)
+                how = await self._how_run(agent, name)
+                if how == ELSEWHERE:
+                    reply = await self._registered_agents.call(
+                        agent,
+                        query,
+                        {
+                            **context,
+                            "tenant_id": tenant_id,
+                            "top_k": top_k,
+                            "modality": source,
+                        },
+                    )
+                    take_reply_degradations(reply, name)
+                    return reply
                 own_search = {
-                    "document": self._execute_document_search_task,
-                    "image": self._execute_image_search_task,
-                    "audio": self._execute_audio_search_task,
-                }.get(source)
+                    DOCUMENT_SEARCH: self._execute_document_search_task,
+                    IMAGE_SEARCH: self._execute_image_search_task,
+                    AUDIO_SEARCH: self._execute_audio_search_task,
+                }.get(how)
                 if own_search is not None:
                     return await own_search(
                         await self._resolve_history_query(query, conversation_history),
                         tenant_id,
                         top_k,
+                    )
+                if how != SEARCH:
+                    raise ValueError(
+                        f"Agent '{name}' serves {source} searches but has no "
+                        "search to run: no class here runs one and no other "
+                        "process serves it"
                     )
                 return await self._execute_search_task(
                     query,
@@ -5770,7 +5899,7 @@ class AgentDispatcher:
                     query_rewrite_timeout_s=dispatched_query_rewrite_budget_s(budget_s),
                     modality=source,
                     search_deadline=time.monotonic() + budget_s,
-                    agent_name=RETRIEVAL_AGENT_OF_SOURCE[source],
+                    agent_name=name,
                     filters=CITABLE_WIKI_FILTERS if source == "wiki" else None,
                 )
         except Exception as exc:
@@ -5848,9 +5977,11 @@ class AgentDispatcher:
         image_b64: Optional[str] = None,
         context: Optional[Dict[str, Any]] = None,
         modality: Optional[str] = None,
+        agent: Optional[AgentEndpoint] = None,
     ) -> Dict[str, Any]:
         """The reply of the agent the gateway routed a request to, run as
-        ``_run_agent`` runs it.
+        ``_run_agent`` runs it: ``agent`` when the caller holds its
+        registration, else the one registered as ``agent_name``.
 
         ``conversation_history`` is passed through for query rewrite, the
         router's ``enrichment`` to the search runner, a supplied query image
@@ -5858,7 +5989,7 @@ class AgentDispatcher:
         artefact overlay and threaded search results apply on gateway-routed
         traffic exactly as on direct dispatch.
         """
-        agent = self._registry.get_agent(agent_name)
+        agent = agent or self._registry.get_agent(agent_name)
         if not agent:
             raise ValueError(
                 f"Routing recommended '{agent_name}' but it is not in the registry. "

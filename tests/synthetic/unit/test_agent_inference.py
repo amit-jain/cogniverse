@@ -19,7 +19,7 @@ def _video_agents(agent_name: str = "video_search") -> dict:
     return {
         agent_name: {
             "enabled": True,
-            "modalities": ["VIDEO"],
+            "modalities": ["video"],
             "capabilities": ["video_search"],
         }
     }
@@ -31,37 +31,37 @@ def inferrer() -> AgentInferrer:
         agents_config={
             "text_analysis_agent": {
                 "enabled": True,
-                "modalities": ["DOCUMENT"],
+                "modalities": ["document"],
                 "capabilities": ["text_analysis"],
             },
             "video_search": {
                 "enabled": True,
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
                 "capabilities": ["video_search"],
             },
             "document_agent": {
                 "enabled": True,
-                "modalities": ["DOCUMENT"],
+                "modalities": ["document"],
                 "capabilities": ["document_analysis"],
             },
             "code_search": {
                 "enabled": True,
-                "modalities": ["CODE"],
+                "modalities": ["code"],
                 "capabilities": ["search", "retrieval"],
             },
             "wiki_search": {
                 "enabled": True,
-                "modalities": ["WIKI"],
+                "modalities": ["wiki"],
                 "capabilities": ["search", "retrieval"],
             },
             "image_search": {
                 "enabled": True,
-                "modalities": ["IMAGE"],
+                "modalities": ["image"],
                 "capabilities": ["image_search"],
             },
             "audio_analysis": {
                 "enabled": True,
-                "modalities": ["AUDIO"],
+                "modalities": ["audio"],
                 "capabilities": ["audio_analysis"],
             },
             "summarizer": {
@@ -185,7 +185,7 @@ def test_duplicate_and_conflicting_modality_mappings_are_rejected() -> None:
             {
                 "video_search": {
                     "enabled": False,
-                    "modalities": ["VIDEO"],
+                    "modalities": ["video"],
                     "capabilities": ["video_search"],
                 },
                 "summarizer": {
@@ -200,7 +200,7 @@ def test_duplicate_and_conflicting_modality_mappings_are_rejected() -> None:
             {
                 "video_search": {
                     "enabled": True,
-                    "modalities": ["DOCUMENT"],
+                    "modalities": ["document"],
                     "capabilities": ["video_search"],
                 }
             },
@@ -210,7 +210,7 @@ def test_duplicate_and_conflicting_modality_mappings_are_rejected() -> None:
             {
                 "video_search": {
                     "enabled": True,
-                    "modalities": ["VIDEO"],
+                    "modalities": ["video"],
                     "capabilities": ["search"],
                 }
             },
@@ -280,7 +280,7 @@ def test_code_and_wiki_characteristics_route_to_canonical_agents(
         (
             "CODE",
             "coding_agent",
-            ["CODE"],
+            ["code"],
             ["code_search"],
             "agent 'coding_agent' does not declare required capability "
             "'search' for modality 'CODE'",
@@ -288,7 +288,7 @@ def test_code_and_wiki_characteristics_route_to_canonical_agents(
         (
             "WIKI",
             "document_agent",
-            ["DOCUMENT"],
+            ["document"],
             ["document_analysis"],
             "agent 'document_agent' does not declare mapped modality 'WIKI'",
         ),
@@ -356,7 +356,7 @@ def test_unconfigured_modality_is_rejected_without_named_fallback() -> None:
         agents_config={
             "paper_finder": {
                 "enabled": True,
-                "modalities": ["DOCUMENT"],
+                "modalities": ["document"],
                 "capabilities": ["document_analysis"],
             }
         },
@@ -375,7 +375,7 @@ def test_roles_are_derived_from_capabilities_with_configured_names() -> None:
         agents_config={
             "moving_picture_finder": {
                 "enabled": True,
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
                 "capabilities": ["video_search"],
             },
             "shortener": {
@@ -478,16 +478,16 @@ def test_only_explicitly_enabled_agents_are_available() -> None:
         agents_config={
             "paper_finder": {
                 "enabled": True,
-                "modalities": ["DOCUMENT"],
+                "modalities": ["document"],
                 "capabilities": ["document_analysis"],
             },
             "disabled_video_finder": {
                 "enabled": False,
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
                 "capabilities": ["search"],
             },
             "implicitly_enabled_audio_finder": {
-                "modalities": ["AUDIO"],
+                "modalities": ["audio"],
                 "capabilities": ["search"],
             },
         },
@@ -496,7 +496,7 @@ def test_only_explicitly_enabled_agents_are_available() -> None:
 
     assert inferrer.AGENT_CAPABILITIES == {
         "paper_finder": {
-            "modalities": ["DOCUMENT"],
+            "modalities": ["document"],
             "capabilities": ["document_analysis"],
         }
     }

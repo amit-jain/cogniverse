@@ -598,6 +598,8 @@ httpx.post(
 
 The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An agent it holds no class for, registered at its own address, is sent the task, whatever capabilities it is registered with, as `POST {url}{process_endpoint}` with the JSON body `{"agent_name", "query", "context"}` and answers with a JSON object. Its host and port must be on the allow-list in `configs/agent_policies/registered_agents.yaml`, and its `description` is what lets the router name it for a step of a planned request ([Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
+To have the gateway route a source's queries to the agent, register it with the source in `modalities` and the capability of the form of reply it gives (`retrieval` for search hits, `summarization` for a summary, `detailed_report` for a report), then name it in the tenant's routing configuration (`route_agents`, e.g. `{"document:raw_results": "summary_agent"}`; [routing.md](../modules/routing.md), **Simple routes**). The task's `context` carries the request context with `tenant_id`; a search beside the routed source adds `top_k` and `modality`. The agent replies in the shape of the built-in agent of the route: a search with `results` and `results_count`, a report with `message`, `result` and `grounding`.
+
 ---
 
 ## Step 7: Write Tests

@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -545,6 +545,9 @@ class OrchestrationConfig:
     shared_adapter_id: Optional[str] = None  # __system__ adapter to start from
     # A tenant run's sources (served_sources): the labels its router scores.
     router_sources: Optional[List[str]] = None
+    # A tenant run: the source each searching agent serves
+    # (retrieval_agent_sources), which labels its reviewed routing decisions.
+    router_agent_sources: Dict[str, str] = field(default_factory=dict)
     open_corpus_manifest: Optional[str] = None  # __system__ runs; None = shipped
     open_corpus_cache_dir: str = "outputs/open_router_corpus"
     open_corpus_uri: Optional[str] = None  # __system__ runs: corpus mirror; None = Hub
@@ -1103,7 +1106,9 @@ class FinetuningOrchestrator:
             )
         else:
             opened = []
-            reviewed = await routed_examples(self.provider, config.project, serving)
+            reviewed = await routed_examples(
+                self.provider, config.project, serving, config.router_agent_sources
+            )
             generated = _generated_router_examples(
                 await self._load_approved_synthetic(config)
             )

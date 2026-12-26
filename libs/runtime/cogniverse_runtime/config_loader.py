@@ -249,6 +249,7 @@ class ConfigLoader:
                                 "timeout", DEFAULT_AGENT_CALL_TIMEOUT_SECONDS
                             ),
                             "description": agent_config.get("description", ""),
+                            "modalities": agent_config.get("modalities", []),
                         }
                     )
 

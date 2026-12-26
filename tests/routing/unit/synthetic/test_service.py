@@ -123,27 +123,27 @@ def create_test_agents_config():
         },
         "text_analysis_agent": {
             "enabled": True,
-            "modalities": ["DOCUMENT"],
+            "modalities": ["document"],
             "capabilities": ["text_analysis"],
         },
         "video_search": {
             "enabled": True,
-            "modalities": ["VIDEO"],
+            "modalities": ["video"],
             "capabilities": ["video_search"],
         },
         "document_agent": {
             "enabled": True,
-            "modalities": ["DOCUMENT"],
+            "modalities": ["document"],
             "capabilities": ["document_analysis"],
         },
         "image_search": {
             "enabled": True,
-            "modalities": ["IMAGE"],
+            "modalities": ["image"],
             "capabilities": ["image_search"],
         },
         "audio_analysis": {
             "enabled": True,
-            "modalities": ["AUDIO"],
+            "modalities": ["audio"],
             "capabilities": ["audio_analysis"],
         },
         "summarizer": {
@@ -735,7 +735,7 @@ class TestSyntheticDataService:
                 {
                     "video_search": {
                         "enabled": False,
-                        "modalities": ["VIDEO"],
+                        "modalities": ["video"],
                         "capabilities": ["video_search"],
                     },
                     "summarizer": {
@@ -756,7 +756,7 @@ class TestSyntheticDataService:
                 {
                     "video_search": {
                         "enabled": True,
-                        "modalities": ["DOCUMENT"],
+                        "modalities": ["document"],
                         "capabilities": ["video_search"],
                     }
                 },
@@ -767,7 +767,7 @@ class TestSyntheticDataService:
                 {
                     "video_search": {
                         "enabled": True,
-                        "modalities": ["VIDEO"],
+                        "modalities": ["video"],
                         "capabilities": ["search"],
                     }
                 },
@@ -860,7 +860,7 @@ class TestSyntheticDataService:
                 agents_config={
                     agent_name: {
                         "enabled": True,
-                        "modalities": ["VIDEO"],
+                        "modalities": ["video"],
                         "capabilities": ["video_search"],
                     }
                 },

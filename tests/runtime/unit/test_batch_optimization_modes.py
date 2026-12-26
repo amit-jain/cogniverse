@@ -588,13 +588,13 @@ def _synthetic_runtime_sections(*, marker: str = "fixture") -> dict[str, Any]:
                 "enabled": True,
                 "url": f"http://search-{marker}.test",
                 "capabilities": ["search", "video_search"],
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
             },
             "disabled_video_agent": {
                 "enabled": False,
                 "url": "http://disabled.test",
                 "capabilities": ["video_search"],
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
             },
         },
     }
@@ -1062,7 +1062,7 @@ class TestSyntheticRuntimeConfig:
             ),
             (
                 "search_agent",
-                {"modalities": ["DOCUMENT"]},
+                {"modalities": ["document"]},
                 "agent 'search_agent' does not declare mapped modality 'VIDEO'",
             ),
         ],

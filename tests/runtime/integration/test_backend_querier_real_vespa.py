@@ -671,12 +671,12 @@ async def test_routing_service_keeps_real_vespa_sources_and_agents_aligned(
             },
             "document_agent": {
                 "enabled": True,
-                "modalities": ["DOCUMENT"],
+                "modalities": ["document"],
                 "capabilities": ["document_analysis"],
             },
             "video_search_agent": {
                 "enabled": True,
-                "modalities": ["VIDEO"],
+                "modalities": ["video"],
                 "capabilities": ["video_search"],
             },
         },
@@ -1106,7 +1106,7 @@ async def test_default_field_mappings_read_real_non_video_content(
         agents_config={
             expected_agent: {
                 "enabled": True,
-                "modalities": [expected_modality],
+                "modalities": [expected_modality.lower()],
                 "capabilities": [required_capability],
             }
         },
