@@ -27,7 +27,7 @@ client via ``make_policy_enforcing_client(policy)`` instead of the bare
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -97,7 +97,7 @@ def _request_host_port(request: httpx.Request) -> tuple[str, int]:
 Address = Tuple[str, int]
 
 
-def _url_address(url: str) -> Address:
+def url_address(url: str) -> Address:
     """``(host, port)`` a base URL dials, with the scheme's default port."""
     parsed = urlparse(url if "://" in url else f"http://{url}")
     if parsed.port is not None:
@@ -116,7 +116,7 @@ def default_service_addresses() -> Dict[str, Address]:
 
     default = SystemConfig()
     return {
-        "vespa": _url_address(f"{default.backend_url}:{default.backend_port}"),
+        "vespa": url_address(f"{default.backend_url}:{default.backend_port}"),
         "llm": DEFAULT_LLM_ADDRESS,
     }
 
@@ -129,13 +129,27 @@ def deployed_endpoint_bindings(system_config: Any) -> Dict[Address, Address]:
 
     default = SystemConfig()
     return {
-        _url_address(default.agent_registry_url): _url_address(
+        url_address(default.agent_registry_url): url_address(
             system_config.agent_registry_url
         ),
-        _url_address(f"{default.backend_url}:{default.backend_port}"): _url_address(
+        url_address(f"{default.backend_url}:{default.backend_port}"): url_address(
             f"{system_config.backend_url}:{system_config.backend_port}"
         ),
     }
+
+
+def runtime_addresses(system_config: Any) -> FrozenSet[Address]:
+    """The addresses that reach this runtime's own A2A endpoint: the one
+    ``system_config`` configures and the ``SystemConfig`` default that
+    policy rules name it at."""
+    from cogniverse_foundation.config.unified_config import SystemConfig
+
+    return frozenset(
+        {
+            url_address(SystemConfig().agent_registry_url),
+            url_address(system_config.agent_registry_url),
+        }
+    )
 
 
 def _matches_egress(

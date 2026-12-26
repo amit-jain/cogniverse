@@ -23,6 +23,9 @@ class AgentEndpoint:
     health_endpoint: str = "/health"
     process_endpoint: str = "/process"
     timeout: int = DEFAULT_AGENT_CALL_TIMEOUT_SECONDS
+    # What the agent does, as the router reads it when it names an agent to
+    # take a step of a planned request.
+    description: str = ""
     last_health_check: Optional[datetime] = None
     health_status: str = "unknown"  # unknown, healthy, unhealthy, unreachable
     health_check_interval: int = 60  # seconds

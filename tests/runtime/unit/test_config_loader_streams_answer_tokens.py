@@ -69,6 +69,24 @@ def test_every_shipped_agent_resolves_its_declared_flag():
     }
 
 
+def test_every_shipped_agent_is_registered_with_its_configured_description():
+    shipped = _shipped_agents()
+    agents = {name: {**entry, "enabled": True} for name, entry in shipped.items()}
+
+    registry = _load(agents)
+
+    described = {
+        name: registry.get_agent(name).description for name in registry.list_agents()
+    }
+    assert described == {
+        name: shipped[name].get("description", "")
+        for name in agents
+        if name in ConfigLoader.AGENT_CLASSES
+    }
+    assert described["coding_agent"] == shipped["coding_agent"]["description"]
+    assert described["temporal_reasoning_agent"] == ""
+
+
 def test_declaration_is_not_inferred_from_capabilities():
     """Only the config key decides; an agent with the same capabilities but no
     declaration stays off."""

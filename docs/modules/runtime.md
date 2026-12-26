@@ -88,6 +88,7 @@ cogniverse_runtime/
 ├── quality_trigger_hold.py          # Holds on the quality monitor's triggered runs
 ├── acp/                             # ACP server and tools
 ├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
+├── registered_agent_calls.py        # RegisteredAgentCalls: tasks sent to agents registered at their own address
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
 ├── sandbox_pool.py                  # Capacity-bounded per-task sandbox leases
@@ -862,7 +863,7 @@ Codes by router: search `search_failed`, `search_degraded`,
 `query_encoder_unavailable`, `rerank_failed`; agents `search_degraded`,
 `search_timed_out`,
 `query_encoder_paused`, `inference_service_unavailable`, `no_execution_path`,
-`agent_registry_unavailable`, `annotation_queue_unavailable`,
+`registered_agent_unavailable`, `agent_registry_unavailable`, `annotation_queue_unavailable`,
 `session_state_unavailable`; admin
 `stats_unavailable`, `profile_create_failed`, `profile_list_failed`,
 `profile_read_failed`, `profile_update_failed`, `profile_delete_failed`,
@@ -1049,9 +1050,12 @@ curl -X POST http://localhost:8000/agents/register \
     "capabilities": ["video_search", "semantic_retrieval"],
     "health_endpoint": "/health",
     "process_endpoint": "/tasks/send",
-    "timeout": 30
+    "timeout": 30,
+    "description": "Finds moments in videos by what happens in them."
   }'
 ```
+
+`description` (default empty) says what the agent does; `GET /agents/{agent_name}` returns it with the other registered fields. An agent registered at an address other than the runtime's own (`agent_registry_url`), under a name the runtime holds no class for (`ConfigLoader.AGENT_CLASSES`), is served by its own process: the dispatcher sends it each task as `POST {url}{process_endpoint}` (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
 
 **GET /agents/** - List all registered agents
 ```bash
@@ -1118,7 +1122,7 @@ curl -X DELETE http://localhost:8000/agents/video-search-agent
 
 `context.max_output_tokens`, when set, caps the completion every LM call of the dispatch may produce; the endpoint's configured `max_tokens` still applies when smaller. A value that is not a positive integer returns 400 before any generation.
 
-Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `SearchTimedOut` returns 504 `search_timed_out` with `strategy`, `timeout_s`, `agent` and `request_id`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ServingPausedError` (an optimization run stopped the encoder) returns a 503 `query_encoder_paused` with `profile`, `service`, `run`, the pause message, `agent` and `request_id`, and no `Retry-After`: the encoder returns when the run ends. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
+Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `SearchTimedOut` returns 504 `search_timed_out` with `strategy`, `timeout_s`, `agent` and `request_id`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ServingPausedError` (an optimization run stopped the encoder) returns a 503 `query_encoder_paused` with `profile`, `service`, `run`, the pause message, `agent` and `request_id`, and no `Retry-After`: the encoder returns when the run ends. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. `RegisteredAgentCallError` (an agent registered at its own address gave no usable reply) returns 502 `registered_agent_unavailable` with `agent`, `address`, `kind` and `request_id`. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
 
 **POST /agents/{agent_name}/message** - Enqueue an inbound message for a running agent session (202 on success)
 ```bash
@@ -1151,6 +1155,26 @@ curl "http://localhost:8000/agents/routing_agent/sessions/sess-123?tenant_id=acm
 #### AgentDispatcher and egress enforcement
 
 `AgentDispatcher` (`agent_dispatcher.py`) is the class behind `/agents/{agent_name}/process` — it holds the per-capability dispatch logic described above. Before dispatching to `search_agent`, `routing_agent`, `summarizer_agent` or `coding_agent` it calls `consult_egress_policy(agent_name)` to look up that agent's OpenShell egress allow-list (from `configs/agent_policies/`), then `_verify_egress(agent_name, tenant_id)` to confirm every resolved endpoint (LLM, inference service, etc.) the agent is about to call is within that allow-list. Both run on a worker thread (`asyncio.to_thread`): `_verify_egress` reads the system and tenant config, from the store when the process holds no copy within its staleness bound. Which endpoint kinds an agent may reach is derived from the capabilities it is registered with: every agent reaches the LM, and a retrieval or coding capability adds Vespa (`egress_endpoint_kinds()` returns the map). The LLM endpoint checked is the semantic router's address when LM calls are routed, the configured `llm_config.primary.api_base` otherwise. Policy rules name each service at its default address (`sandbox_http.default_service_addresses()`: Vespa at the `SystemConfig` default, the LLM at `DEFAULT_LLM_ADDRESS`, `cogniverse-vllm-llm-student:8000`), and a rule for a default address admits the address the deployment serves that service at, as the policy-enforcing transport does. A resolved endpoint outside the allow-list logs an "egress policy DRIFT" warning rather than failing the request — the check is a drift detector for policy authors, not a hard block. An address with no explicit port resolves to its scheme's default (443 for `https`, 80 for `http`), and a bare host with no scheme or port is skipped with a warning naming the config key. An unreadable system config or an address that does not parse logs the skip and drops that endpoint from the check, so the pre-flight never turns a dispatch into an error. The runtime response's `gateway` block carries `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, and `router_decision` (the GLiClass router's decision, `RouterDecisionName`, or null when the tenant routes without the router); the orchestrated path's `gateway_context` carries `modality`, `generation_type`, `confidence` and `router_decision`.
+
+#### Agents registered at their own address
+
+A registered agent with none of the runtime's own capabilities, no class in `ConfigLoader.AGENT_CLASSES` and an address that is not the runtime's (`sandbox_http.runtime_addresses`: `agent_registry_url` as configured and as its `SystemConfig` default) is served by another process (`registered_agent_calls.served_elsewhere`). `AgentDispatcher` sends it the task through `RegisteredAgentCalls.call` (`registered_agent_calls.py`): one `POST {url}{process_endpoint}` with the JSON body `{"agent_name", "query", "context"}` (the dispatch context without its `_`-prefixed keys) and the active trace context as headers, bounded by the agent's registered `timeout` (10 s to connect). The JSON object it answers with is the agent's reply; the fallbacks it names under `degradations` are recorded for the request. An agent with no class registered at the runtime's own address is never called over HTTP: its dispatch raises `ValueError` (501 `no_execution_path`).
+
+The calls share one pooled `httpx.AsyncClient` per dispatcher, built on the first call: `SandboxManager.make_http_client("registered_agents", endpoint_bindings=deployed_endpoint_bindings(system_config))` when a sandbox manager is wired, a plain client otherwise. `make_http_client` also returns a plain client while the sandbox policy is `disabled` or `COGNIVERSE_OPENSHELL_HTTP_ENFORCEMENT=disabled`. Under the shipped `configs/agent_policies/registered_agents.yaml` only the runtime's own address is allowed, so each agent's host and port is added there. The client keeps the allow-list it was built with until the runtime restarts. Shutdown closes the client (`close_registered_agent_calls`): later calls are refused, calls in flight get `CLOSE_DRAIN_S` to end and are then cancelled.
+
+A call that gets no usable reply raises `RegisteredAgentCallError` with `agent`, `address`, `reason` and a `kind`:
+
+| `kind` | Cause |
+|---|---|
+| `egress_denied` | The address is not on the policy's allow-list; nothing was sent |
+| `unreachable` | The connection failed |
+| `timed_out` | No reply within the registered `timeout` |
+| `http_error` | A 4xx or 5xx status |
+| `reply_not_json` / `reply_not_object` | The body is not JSON, or not a JSON object |
+| `task_not_json` | The dispatch context cannot be sent as JSON; nothing was sent |
+| `closed` | The runtime is shutting down |
+
+`POST /agents/{agent_name}/process` answers it with 502 `registered_agent_unavailable` carrying `agent`, `address`, `kind` and `request_id`. As a step of a planned request it is `{agent, status: "unavailable", reason}` (`planned_step_unavailable`).
 
 Each dispatch binds the canonical request tenant through
 `cogniverse_foundation.telemetry.tenant_context.tenant_span_context`, so DSPy
@@ -2725,7 +2749,7 @@ Resolution order: `COGNIVERSE_SANDBOX_POLICY` env var → `config["sandbox"]["po
 
 ### Multi-agent policy wiring
 
-`SandboxManager` is used by `coding_agent.py` (code execution). Each agent's policy file lives at `configs/agent_policies/<agent_name>.yaml`.
+`SandboxManager` is used by `coding_agent.py` (code execution) and by `AgentDispatcher`, which builds the client for its calls to agents registered at their own address with `make_http_client("registered_agents")`. Each agent's policy file lives at `configs/agent_policies/<agent_name>.yaml`; `registered_agents.yaml` holds those calls.
 
 Policy rules name services at their `SystemConfig` default addresses (`localhost:8000` for the runtime, `localhost:8080` for Vespa). The dispatcher passes `sandbox_http.deployed_endpoint_bindings(system_config)`, which maps each default address to the deployed one (`agent_registry_url`, `backend_url:backend_port`), so a rule also admits its service's deployed address — `http://cogniverse-runtime:8000` in the chart — and nothing else.
 

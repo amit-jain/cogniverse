@@ -14,7 +14,11 @@ from cogniverse_core.common.agent_models import (
     DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
     AgentEndpoint,
 )
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    endpoint_data,
+    endpoint_from_data,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -92,10 +96,38 @@ def test_registered_endpoint_equals_the_whole_expected_dataclass():
         health_endpoint="/health",
         process_endpoint="/agents/summarizer_agent/process",
         timeout=DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
+        description="",
         last_health_check=None,
         health_status="unknown",
         health_check_interval=60,
     )
+
+
+def test_what_an_agent_does_travels_with_its_stored_registration():
+    stored = {
+        "name": "notes_agent",
+        "url": "http://notes.example:9000",
+        "capabilities": ["note_reading"],
+        "streams_answer_tokens": False,
+        "health_endpoint": "/health",
+        "process_endpoint": "/tasks/send",
+        "timeout": 30,
+        "description": "Reads the tenant's notes.",
+    }
+    endpoint = AgentEndpoint(
+        name="notes_agent",
+        url="http://notes.example:9000",
+        capabilities=["note_reading"],
+        process_endpoint="/tasks/send",
+        timeout=30,
+        description="Reads the tenant's notes.",
+    )
+
+    assert endpoint_data(endpoint) == stored
+    assert endpoint_from_data(stored) == endpoint
+    undescribed = {"name": "notes_agent", "url": "http://notes.example:9000"}
+    assert endpoint_from_data(undescribed).description == ""
+    assert endpoint_data(endpoint_from_data(undescribed))["description"] == ""
 
 
 def test_default_endpoint_does_not_claim_token_streaming():

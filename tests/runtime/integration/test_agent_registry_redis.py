@@ -9,6 +9,7 @@ process registers them from configuration at startup.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -29,6 +30,7 @@ from cogniverse_core.registries.agent_registry import (
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_runtime.agent_registry_store import RedisAgentRegistryStore
 from cogniverse_runtime.shared_state import connect_shared_state_redis
+from tests.utils.recorded_endpoints import registered_agent_service
 
 pytestmark = [
     pytest.mark.integration,
@@ -49,6 +51,7 @@ EXTERNAL = AgentEndpoint(
     capabilities=["summarization", "search"],
     process_endpoint="/tasks/send",
     timeout=30,
+    description="Summarises what a search found.",
 )
 
 
@@ -110,7 +113,16 @@ class TestSharedView:
         await second.refresh()
         assert _served(second) == {
             "search_agent": endpoint_data(CONFIGURED),
-            "external_agent": endpoint_data(EXTERNAL),
+            "external_agent": {
+                "name": "external_agent",
+                "url": "http://external:9000",
+                "capabilities": ["summarization", "search"],
+                "streams_answer_tokens": False,
+                "health_endpoint": "/health",
+                "process_endpoint": "/tasks/send",
+                "timeout": 30,
+                "description": "Summarises what a search found.",
+            },
         }
         assert second.capabilities == {
             "search": ["search_agent", "external_agent"],
@@ -399,6 +411,7 @@ class TestRoutes:
                 "health_endpoint": "/health",
                 "process_endpoint": "/tasks/send",
                 "timeout": 30,
+                "description": "Summarises what a search found.",
             },
         )
         info = await second.get("/agents/external_agent")
@@ -424,6 +437,7 @@ class TestRoutes:
                 "health_status": "unknown",
                 "health_endpoint": "/health",
                 "process_endpoint": "/tasks/send",
+                "description": "Summarises what a search found.",
             },
         )
         assert card.json()["endpoints"] == {
@@ -559,22 +573,46 @@ class TestRequestPathsReadTheSharedRegistry:
         )
         context = {"tenant_id": "acme:acme"}
 
+        answer = {
+            "status": "success",
+            "agent": "external_agent",
+            "result": {"result": "Two clips show the harbour crane."},
+        }
         with pytest.raises(ValueError) as before:
             await dispatcher.dispatch("external_agent", "find clips", dict(context))
-        await first.add_registration(
-            AgentEndpoint(
-                name="external_agent",
-                url="http://external:9000",
-                capabilities=["no_execution_path"],
+        with registered_agent_service((200, json.dumps(answer).encode())) as (
+            url,
+            requests,
+        ):
+            await first.add_registration(
+                AgentEndpoint(
+                    name="external_agent",
+                    url=url,
+                    capabilities=["clip_reading"],
+                    process_endpoint="/tasks/send",
+                    timeout=10,
+                    description="Reads the clips a search found.",
+                )
             )
-        )
-        with pytest.raises(ValueError) as after:
-            await dispatcher.dispatch("external_agent", "find clips", dict(context))
+            reply = await dispatcher.dispatch(
+                "external_agent", "find clips", dict(context)
+            )
+            await dispatcher.close_registered_agent_calls()
 
         assert str(before.value) == "Agent 'external_agent' not found in registry"
-        assert str(after.value) == (
-            "Agent 'external_agent' has no supported execution path "
-            "(not in AGENT_CLASSES)"
+        assert reply == {**answer, "answer": "Two clips show the harbour crane."}
+        assert [(request["path"], request["body"]) for request in requests] == [
+            (
+                "/tasks/send",
+                {
+                    "agent_name": "external_agent",
+                    "query": "find clips",
+                    "context": {"tenant_id": "acme:acme"},
+                },
+            )
+        ]
+        assert second.get_agent("external_agent").description == (
+            "Reads the clips a search found."
         )
 
     async def test_process_on_an_unreachable_store_is_503(

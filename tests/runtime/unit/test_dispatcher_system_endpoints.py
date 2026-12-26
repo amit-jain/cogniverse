@@ -16,9 +16,11 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.registered_agent_calls import REGISTERED_AGENTS_POLICY
 from cogniverse_runtime.sandbox_http import (
     DEFAULT_LLM_ADDRESS,
     default_service_addresses,
+    url_address,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -245,6 +247,7 @@ def test_shipped_policies_name_each_service_at_its_default_address():
 
     assert {name: _rule_addresses(p) for name, p in SHIPPED_POLICIES.items()} == {
         "coding_agent": {DEFAULT_LLM_ADDRESS},
+        REGISTERED_AGENTS_POLICY: {url_address(SystemConfig().agent_registry_url)},
         "routing_agent": {vespa, DEFAULT_LLM_ADDRESS},
         "search_agent": {vespa, DEFAULT_LLM_ADDRESS},
         "summarizer_agent": {DEFAULT_LLM_ADDRESS},
@@ -267,7 +270,9 @@ def test_the_llm_endpoint_is_the_router_when_calls_are_routed(monkeypatch):
 
 
 @pytest.mark.parametrize("router_enabled", [True, False])
-@pytest.mark.parametrize("agent_name", sorted(SHIPPED_POLICIES))
+@pytest.mark.parametrize(
+    "agent_name", sorted(set(SHIPPED_POLICIES) - {REGISTERED_AGENTS_POLICY})
+)
 def test_a_deployment_drifts_only_where_a_shipped_policy_omits_a_service(
     monkeypatch, caplog, agent_name, router_enabled
 ):

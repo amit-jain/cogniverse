@@ -88,6 +88,7 @@ def endpoint_data(agent: AgentEndpoint) -> Dict[str, Any]:
         "health_endpoint": agent.health_endpoint,
         "process_endpoint": agent.process_endpoint,
         "timeout": agent.timeout,
+        "description": agent.description,
     }
 
 
@@ -101,6 +102,7 @@ def endpoint_from_data(data: Dict[str, Any]) -> AgentEndpoint:
         health_endpoint=data.get("health_endpoint", "/health"),
         process_endpoint=data.get("process_endpoint", "/tasks/send"),
         timeout=data.get("timeout", DEFAULT_AGENT_CALL_TIMEOUT_SECONDS),
+        description=data.get("description", ""),
     )
 
 
@@ -533,6 +535,7 @@ class AgentRegistry:
             health_endpoint="/health",
             process_endpoint=card_data.get("process_endpoint", "/tasks/send"),
             timeout=DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
+            description=card_data.get("description", ""),
         )
 
         logger.info(f"Discovered agent: {agent_endpoint.name} at {agent_url}")

@@ -76,8 +76,13 @@ from cogniverse_runtime.agent_dispatcher import (
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_runtime.routers import ag_ui, openai_compat
 from cogniverse_runtime.routers import agents as agents_router
+from tests.utils.agent_policies import shipped_policies
 from tests.utils.memory_store import InMemoryConfigStore
-from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
+from tests.utils.recorded_endpoints import (
+    RECORDED_REFUSAL,
+    recorded_completion_lm,
+    registered_agent_service,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast, pytest.mark.asyncio]
 
@@ -222,7 +227,11 @@ def serving(monkeypatch):
         lambda config_manager, tenant_id, deployed_names: ("video", "document", "code"),
     )
 
-    def build(decision: dict | None = None, output_rails: list | None = None):
+    def build(
+        decision: dict | None = None,
+        output_rails: list | None = None,
+        sandbox_manager=None,
+    ):
         store = InMemoryConfigStore()
         store.initialize()
         config_manager = ConfigManager(store=store)
@@ -238,6 +247,7 @@ def serving(monkeypatch):
             agent_registry=registry,
             config_manager=config_manager,
             schema_loader=MagicMock(),
+            sandbox_manager=sandbox_manager,
         )
         dispatcher.searched = []
         dispatcher.reported = []
@@ -2667,6 +2677,243 @@ class TestTheRouterHasAnAgentTakeAStep:
             for task in asyncio.all_tasks()
             if task is not asyncio.current_task() and not task.done()
         ] == []
+
+
+READER = "notes_agent"
+READING = {
+    "status": "success",
+    "agent": READER,
+    "message": "Read 2 notes",
+    "result": {"result": "Two notes give port 8090.", "confidence": 0.9},
+}
+STEP_DOCUMENTS = [
+    {"label": "demo video", "content": "Someone starts the web server."},
+    {"label": "port document", "content": "The server listens on port 8090."},
+    {"label": "heap document", "content": "Vespa gets a two gigabyte heap."},
+]
+STEP_TEXT = (
+    "[video] demo video: Someone starts the web server.\n"
+    "[document] port document: The server listens on port 8090.\n"
+    "[document] heap document: Vespa gets a two gigabyte heap."
+)
+
+
+def _reading(dispatcher, url: str, timeout: int = 30):
+    """``dispatcher`` whose tenant also has the notes reader: an agent the
+    runtime holds no class for, registered at ``url``."""
+    dispatcher._registry.register_agent(
+        AgentEndpoint(
+            name=READER,
+            url=url,
+            capabilities=["note_reading"],
+            process_endpoint="/tasks/send",
+            timeout=timeout,
+            description="Reads the tenant's notes.",
+        )
+    )
+    return dispatcher
+
+
+def _read(reply: dict = READING, status: int = 200) -> tuple:
+    return status, json.dumps(reply).encode()
+
+
+def _nothing_listens() -> str:
+    """The URL of a port nothing listens on."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    listener.close()
+    return f"http://127.0.0.1:{port}"
+
+
+# How a step names a call that got no usable reply, before what went wrong.
+CALL_FAILED = f"RegisteredAgentCallError: {READER} at {{address}}"
+
+
+class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
+    """The step agent is a real HTTP service on a port of its own."""
+
+    async def test_the_agent_is_sent_the_hits_and_its_reply_is_under_the_plan(
+        self, served, kept
+    ):
+        with registered_agent_service(_read()) as (url, requests):
+            dispatcher = _reading(served(_asking_for(READER)), url)
+            with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+                with collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher, session_id="sess-7")
+            await dispatcher.close_registered_agent_calls()
+
+        hits = reply["results"]
+        assert [hit["document_id"] for hit in hits] == ["video-demo", *NOTES_IDS]
+        assert [(request["path"], request["body"]) for request in requests] == [
+            (
+                "/tasks/send",
+                {
+                    "agent_name": READER,
+                    "query": QUESTION,
+                    "context": {
+                        "tenant_id": TENANT,
+                        ORCHESTRATION_STEP_CONTEXT_KEY: True,
+                        "session_id": "sess-7",
+                        "task": QUESTION,
+                        "search_results": hits,
+                        "documents": STEP_DOCUMENTS,
+                        "text": STEP_TEXT,
+                    },
+                },
+            )
+        ]
+        assert reply["plan"]["steps"] == [
+            {
+                "agent": READER,
+                "status": "completed",
+                "reply": {**READING, "answer": "Two notes give port 8090."},
+            }
+        ]
+        assert collected == []
+        assert reply["answer"] == (
+            f"Found 3 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{READER}: Two notes give port 8090."
+        )
+        agents = ["search_agent", "document_agent", "search_plan_agent", READER]
+        assert kept.workflows() == [
+            _recorded(agents, [_found("video"), _found("document")])
+        ]
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            (None, f"{CALL_FAILED}: ConnectError: All connection attempts failed"),
+            ((500, b'{"detail": "boom"}'), f"{CALL_FAILED}: HTTP 500"),
+            ((200, b"<html>busy</html>"), f"{CALL_FAILED}: the reply is not JSON"),
+            (
+                (200, b'["two notes"]'),
+                f"{CALL_FAILED}: the reply is a JSON list, not an object",
+            ),
+            (
+                _read({"status": "error", "agent": READER, "error": "notes locked"}),
+                "RuntimeError: notes locked",
+            ),
+            ("hangs", "no answer within 1 s"),
+        ],
+        ids=[
+            "refuses the connection",
+            "answers 500",
+            "not JSON",
+            "a JSON list",
+            "answers with an error",
+            "does not answer in time",
+        ],
+    )
+    async def test_a_step_that_fails_leaves_the_hits_and_is_recorded_as_degraded(
+        self, served, kept, answer, reason
+    ):
+        release = threading.Event()
+
+        def hangs(request):
+            assert release.wait(30)
+            return _read()
+
+        answers = hangs if answer == "hangs" else answer or _read()
+        with registered_agent_service(answers) as (listening, requests):
+            url = listening if answer else _nothing_listens()
+            dispatcher = _reading(served(_asking_for(READER)), url, timeout=1)
+            try:
+                with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+                    with collecting_degradations() as collected:
+                        reply = await _dispatched(dispatcher)
+            finally:
+                release.set()
+            await dispatcher.close_registered_agent_calls()
+
+        reason = reason.format(address=url.removeprefix("http://"))
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["plan"]["steps"] == [
+            {"agent": READER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{READER}: {reason}")
+        ]
+        assert reply["answer"] == (
+            f"Found 3 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{READER}: unavailable ({reason})"
+        )
+        assert len(requests) == (1 if answer else 0)
+        agents = ["search_agent", "document_agent", "search_plan_agent", READER]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("video"), _found("document")],
+                completed=3,
+                steps=[*((agent, True) for agent in agents[:3]), (READER, False)],
+            )
+        ]
+
+    @pytest.mark.parametrize("allowed", [False, True], ids=["off the list", "added"])
+    async def test_the_egress_policy_decides_whether_the_agent_is_called(
+        self, served, tmp_path, allowed
+    ):
+        """The sandbox manager holds the shipped policies; the agent's
+        address is added to the registered agents' policy, or is not. The
+        written answer and the hits stand either way."""
+
+        def lanes(request):
+            return _answer(PORT) if _is_writer(request) else _plan("written")
+
+        with registered_agent_service(_read()) as (url, requests):
+            address = url.removeprefix("http://")
+            port = int(address.rsplit(":", 1)[1])
+            policies = shipped_policies(
+                tmp_path, *([("127.0.0.1", port)] if allowed else [])
+            )
+            dispatcher = _reading(
+                served(_asking_for(READER), sandbox_manager=policies), url
+            )
+            with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+                with collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        reason = (
+            f"RegisteredAgentCallError: {READER} at {address}: egress to "
+            f"{address} is not allowed by "
+            "configs/agent_policies/registered_agents.yaml"
+        )
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["written"]["text"] == f"{PORT['text']} [1]"
+        assert reply["plan"]["steps"] == (
+            [
+                {
+                    "agent": READER,
+                    "status": "completed",
+                    "reply": {**READING, "answer": "Two notes give port 8090."},
+                }
+            ]
+            if allowed
+            else [{"agent": READER, "status": "unavailable", "reason": reason}]
+        )
+        assert collected == (
+            []
+            if allowed
+            else [Degradation("planned_step_unavailable", f"{READER}: {reason}")]
+        )
+        assert [request["body"]["query"] for request in requests] == (
+            [QUESTION] if allowed else []
+        )
 
 
 RLM_PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}

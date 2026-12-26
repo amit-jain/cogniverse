@@ -45,6 +45,7 @@ from cogniverse_runtime.http_errors import (
     serving_paused_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
+from cogniverse_runtime.registered_agent_calls import RegisteredAgentCallError
 from cogniverse_runtime.reply_progress import ANSWER_CONTEXT_KEY, AnswerSetting
 from cogniverse_runtime.session_state import (
     ConversationLedger,
@@ -254,6 +255,13 @@ async def drain_conversation_saves() -> bool:
     return await _dispatcher.drain_conversation_saves()
 
 
+async def close_registered_agent_calls() -> None:
+    """Close the dispatcher's client for agents served at their own address.
+    Called from the runtime's shutdown."""
+    if _dispatcher is not None:
+        await _dispatcher.close_registered_agent_calls()
+
+
 class AgentTask(BaseModel):
     """Task request for agent processing.
 
@@ -299,6 +307,8 @@ class AgentRegistrationData(BaseModel):
     health_endpoint: str = "/health"
     process_endpoint: str = "/tasks/send"
     timeout: int = 30
+    # What the agent does; the router reads it to name the agent for a step.
+    description: str = ""
 
 
 @router.post("/register", status_code=201)
@@ -685,6 +695,7 @@ async def get_agent_info(agent_name: str) -> Dict[str, Any]:
         "health_status": agent.health_status,
         "health_endpoint": agent.health_endpoint,
         "process_endpoint": agent.process_endpoint,
+        "description": agent.description,
     }
 
 
@@ -866,6 +877,18 @@ async def process_agent_task(
             agent=agent_name,
             service=e.service,
             module=e.module,
+            request_id=dispatch_context["request_id"],
+        )
+    except RegisteredAgentCallError as e:
+        raise failure_response(
+            502,
+            "registered_agent_unavailable",
+            f"Agent '{agent_name}', served at {e.address}, gave no usable "
+            f"reply ({e.kind}).",
+            e,
+            agent=agent_name,
+            address=e.address,
+            kind=e.kind,
             request_id=dispatch_context["request_id"],
         )
     except ValueError as e:

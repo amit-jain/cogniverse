@@ -116,7 +116,7 @@ Initialize → Register (config-driven, or self-register when standalone) → St
 
 ### Agent Registration
 
-In the unified runtime, agents are registered **in-process at startup**, not via an HTTP self-registration call. `ConfigLoader.load_agents()` (`libs/runtime/cogniverse_runtime/config_loader.py`) runs during the FastAPI lifespan startup, before uvicorn starts serving: for every enabled entry under `agents.*` in `config.json` it resolves the agent class from `AGENT_CLASSES`, then calls `AgentRegistry.register_agent_from_data()` directly with `{name, url, capabilities, health_endpoint: "/health", process_endpoint: f"/agents/{agent_name}/process", timeout}`.
+In the unified runtime, agents are registered **in-process at startup**, not via an HTTP self-registration call. `ConfigLoader.load_agents()` (`libs/runtime/cogniverse_runtime/config_loader.py`) runs during the FastAPI lifespan startup, before uvicorn starts serving: for every enabled entry under `agents.*` in `config.json` it resolves the agent class from `AGENT_CLASSES`, then calls `AgentRegistry.register_agent_from_data()` directly with `{name, url, capabilities, health_endpoint: "/health", process_endpoint: f"/agents/{agent_name}/process", timeout, description}`.
 
 `A2AEndpointsMixin.register_with_registry(registry_url)` also exists as a reusable helper that POSTs the same shape of registration data to `{registry_url}/register` over HTTP, for agents deployed as independent standalone processes outside the unified runtime. It is defined but not currently called by any agent in this codebase.
 
@@ -448,7 +448,7 @@ flowchart TD
 
 ## Network Calls
 
-`AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. Only the Orchestrator's calls out to specialized agents (`httpx.post` to each `agent_endpoint.url + process_endpoint`) are real HTTP.
+`AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. An agent the runtime holds a class for runs in-process. Only an agent registered at its own address, with no class in the runtime, is called over HTTP: `RegisteredAgentCalls.call` POSTs the task to `agent_endpoint.url + process_endpoint` under the `registered_agents` egress policy (see [Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
 **Simple query** (Gateway routes directly via `SIMPLE_ROUTE_MAP`):
 

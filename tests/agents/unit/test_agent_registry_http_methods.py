@@ -44,6 +44,7 @@ def agent_server():
                             "name": "discovered_agent",
                             "capabilities": ["video_search", "summarization"],
                             "process_endpoint": "/agents/discovered_agent/process",
+                            "description": "Finds moments in videos.",
                         }
                     ).encode()
                 )
@@ -132,6 +133,7 @@ async def test_discover_agent_by_url_parses_the_real_card(registry, agent_server
     assert endpoint.capabilities == ["video_search", "summarization"]
     assert endpoint.process_endpoint == "/agents/discovered_agent/process"
     assert endpoint.health_endpoint == "/health"
+    assert endpoint.description == "Finds moments in videos."
 
 
 @pytest.mark.asyncio

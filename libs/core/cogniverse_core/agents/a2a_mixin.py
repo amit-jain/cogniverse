@@ -81,6 +81,7 @@ class A2AEndpointsMixin:
             "capabilities": card["capabilities"],
             "health_endpoint": "/health",
             "process_endpoint": getattr(self, "process_endpoint", "/tasks/send"),
+            "description": card["description"],
             "agent_card_url": f"{card['url']}/.well-known/agent-card.json",
         }
 

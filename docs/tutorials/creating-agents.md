@@ -591,11 +591,12 @@ httpx.post(
         "capabilities": ["text_summarization", "key_point_extraction"],
         "health_endpoint": "/health",
         "process_endpoint": "/tasks/send",
+        "description": "Summarises a text into its key points.",
     },
 )
 ```
 
-The runtime dispatches to agents via `POST /agents/{agent_name}/process`.
+The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An agent it holds no class for, registered at its own address with none of the runtime's own capabilities, is sent the task as `POST {url}{process_endpoint}` with the JSON body `{"agent_name", "query", "context"}` and answers with a JSON object. Its host and port must be on the allow-list in `configs/agent_policies/registered_agents.yaml`, and its `description` is what lets the router name it for a step of a planned request ([Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
 ---
 

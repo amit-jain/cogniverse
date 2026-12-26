@@ -31,6 +31,7 @@ from cogniverse_agents.routing.annotation_queue import (
     TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import HTTP_TIMEOUT_MARGIN_S
+from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.exceptions import RegistryStorageError
 from cogniverse_core.registries.schema_registry import SCHEMA_REGISTRY_SERVICE
@@ -497,10 +498,13 @@ class TestAgentDispatcherCapabilityRouting:
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
     async def test_dispatch_unregistered_agent_raises(self, dispatcher):
-        """Agent not in AGENT_CLASSES falls through to generic dispatch and raises."""
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["unknown_capability"]
-        dispatcher._registry.get_agent.return_value = agent_ep
+        """An agent not in AGENT_CLASSES, registered at the runtime's own
+        address, falls through to generic dispatch and raises."""
+        dispatcher._registry.get_agent.return_value = AgentEndpoint(
+            name="weird_agent",
+            url="http://localhost:8000",
+            capabilities=["unknown_capability"],
+        )
 
         with pytest.raises(ValueError, match="no supported execution path"):
             await dispatcher.dispatch(

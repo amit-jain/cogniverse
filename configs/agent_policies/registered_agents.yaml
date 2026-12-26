@@ -1,0 +1,19 @@
+network_policies:
+  egress:
+    - host: "localhost"
+      port: 8000
+      protocol: "tcp"
+      comment: "Runtime A2A agent dispatch"
+  deny_all_other: true
+
+filesystem:
+  read:
+    - "configs/"
+  write:
+    - "/tmp"
+  deny_all_other: true
+
+process:
+  max_memory_mb: 4096
+  max_cpu_seconds: 300
+  max_processes: 10

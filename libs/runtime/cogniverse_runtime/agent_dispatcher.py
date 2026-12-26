@@ -26,6 +26,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Mapping,
@@ -34,6 +35,8 @@ from typing import (
     Tuple,
     get_args,
 )
+
+import httpx
 
 from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
@@ -49,6 +52,7 @@ from cogniverse_agents.optimizer.artifact_manager import (
 from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
+from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
     require_tenant_id,
@@ -70,6 +74,12 @@ from cogniverse_core.events import (
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
+from cogniverse_runtime.registered_agent_calls import (
+    REGISTERED_AGENTS_POLICY,
+    RegisteredAgentCalls,
+    runtime_serves,
+    served_elsewhere,
+)
 from cogniverse_runtime.reply_progress import (
     NOTHING_SHOWN,
     ReplyProgress,
@@ -1306,6 +1316,34 @@ class AgentDispatcher:
         self._task_events = task_events
         # This process's saves still running, so shutdown can land them.
         self._conversation_saves: set["asyncio.Task[None]"] = set()
+        self._registered_agents = RegisteredAgentCalls(self._registered_agent_client)
+
+    def _registered_agent_client(self) -> httpx.AsyncClient:
+        """The HTTP client for agents served at their own address: held to
+        the ``registered_agents`` egress policy when a sandbox manager is
+        wired. Blocking: reads the system config."""
+        if self._sandbox_manager is None:
+            return httpx.AsyncClient()
+        from cogniverse_runtime.sandbox_http import deployed_endpoint_bindings
+
+        return self._sandbox_manager.make_http_client(
+            REGISTERED_AGENTS_POLICY,
+            endpoint_bindings=deployed_endpoint_bindings(
+                self._config_manager.get_system_config()
+            ),
+        )
+
+    async def close_registered_agent_calls(self) -> None:
+        """Close the client for agents served at their own address; a later
+        dispatch to one is refused."""
+        await self._registered_agents.aclose()
+
+    def _runtime_addresses(self) -> FrozenSet[Tuple[str, int]]:
+        """The addresses this runtime is served at (``runtime_addresses``).
+        Blocking: config-store read."""
+        from cogniverse_runtime.sandbox_http import runtime_addresses
+
+        return runtime_addresses(self._config_manager.get_system_config())
 
     def _resolve_gliner_url(self) -> Optional[str]:
         """Look up the deployed GLiNER sidecar URL from system config.
@@ -2365,6 +2403,9 @@ class AgentDispatcher:
             )
         elif "coding" in capabilities:
             result = await self._execute_coding_task(query, tenant_id, context)
+        elif await self._served_elsewhere(agent):
+            result = await self._registered_agents.call(agent, query, context)
+            take_reply_degradations(result, agent_name)
         else:
             result = await self._execute_generic_agent(
                 agent_name, query, context, tenant_id
@@ -2392,6 +2433,13 @@ class AgentDispatcher:
                 self._maybe_auto_file_wiki(query, result, agent_name, tenant_id)
             )
         return result
+
+    async def _served_elsewhere(self, agent: AgentEndpoint) -> bool:
+        """Whether ``agent`` is served by another process at its registered
+        address (``served_elsewhere``)."""
+        if runtime_serves(agent.name):
+            return False
+        return served_elsewhere(agent, await asyncio.to_thread(self._runtime_addresses))
 
     @staticmethod
     def _stamp_answer(result: Dict[str, Any]) -> None:
@@ -5158,11 +5206,13 @@ class AgentDispatcher:
         request of ``tenant_id`` finds, each with what the tenant's
         configuration says it does.
 
-        A registered agent is one of them when the configuration describes
-        it and does not disable it, the router does not route to it itself
-        (``SIMPLE_ROUTE_MAP``: the searches, the summary and the report), it
-        does not route requests itself, and a step can give it every input
-        it requires (``step_can_fill``). Blocking:
+        A registered agent is one of them when the configuration, or else
+        its registration, describes it, the configuration does not disable
+        it, the router does not route to it itself (``SIMPLE_ROUTE_MAP``: the
+        searches, the summary and the report), it does not route requests
+        itself, and either a step can give it every input it requires
+        (``step_can_fill``) or another process serves it
+        (``served_elsewhere``), which is sent the step as it is. Blocking:
         config-store reads."""
         from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
         from cogniverse_foundation.config.utils import get_config
@@ -5171,16 +5221,18 @@ class AgentDispatcher:
             tenant_id=tenant_id, config_manager=self._config_manager
         ).get("agents", {})
         routed = set(SIMPLE_ROUTE_MAP.values())
+        runtime = self._runtime_addresses()
         agents: Dict[str, str] = {}
         for name in self._registry.list_agents():
             entry = described.get(name) or {}
-            does = str(entry.get("description") or "").strip()
+            endpoint = self._registry.get_agent(name)
+            does = str(entry.get("description") or endpoint.description).strip()
             if (
                 does
                 and entry.get("enabled", True)
                 and name not in routed
-                and "gateway" not in self._registry.get_agent(name).capabilities
-                and step_can_fill(name)
+                and "gateway" not in endpoint.capabilities
+                and (step_can_fill(name) or served_elsewhere(endpoint, runtime))
             ):
                 agents[name] = does
         return agents
@@ -5200,11 +5252,12 @@ class AgentDispatcher:
         an error or does not answer within its registered timeout, recorded
         as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
 
-        The agent is dispatched in this process with the request as its
-        query and the hits as ``search_results``, as ``documents`` (each a
-        ``label`` and its ``content``) and as ``text``
-        (``evidence_lines``), with the request's ``rlm`` setting, or one set
-        for hits large enough (``promoted_context``)."""
+        The agent is dispatched with the request as its query and the hits
+        as ``search_results``, as ``documents`` (each a ``label`` and its
+        ``content``) and as ``text`` (``evidence_lines``), with the request's
+        ``rlm`` setting, or one set for hits large enough
+        (``promoted_context``): in this process, or at its registered address
+        when another process serves it (``served_elsewhere``)."""
         since = time.monotonic()
         budget = self._registry.get_agent(agent_name).timeout
         handed = {

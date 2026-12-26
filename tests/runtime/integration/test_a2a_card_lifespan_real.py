@@ -183,3 +183,96 @@ async def test_shutdown_lands_pending_memory_writes_after_the_a2a_drain(
         f"memory drain {background_memory_writes.MEMORY_WRITE_DRAIN_TIMEOUT_S}",
         "memory write landed",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.ci_fast
+@pytest.mark.parametrize("sandbox_policy", ["optional", "disabled"])
+async def test_an_agent_registered_at_its_own_address_is_called_under_the_runtimes_policy(
+    monkeypatch, workflow_state_redis_url, sandbox_policy
+):
+    """The runtime as its entrypoint wires it: an agent registered over HTTP
+    at an address the shipped policy does not allow is refused while the
+    sandbox policy is on and called while it is off, and shutdown closes the
+    client those calls share."""
+    import json
+    import uuid
+
+    import dspy
+
+    from cogniverse_runtime import main as runtime_main
+    from cogniverse_runtime.registered_agent_calls import RegisteredAgentCallError
+    from cogniverse_runtime.routers import agents as agents_router
+    from tests.utils.recorded_endpoints import registered_agent_service
+
+    monkeypatch.setenv("REDIS_URL", workflow_state_redis_url)
+    monkeypatch.setenv("COGNIVERSE_SANDBOX_POLICY", sandbox_policy)
+    monkeypatch.setenv("COGNIVERSE_MEMORY_LIFECYCLE_DISABLED", "1")
+    monkeypatch.setattr(dspy, "configure", lambda *a, **kw: None)
+    name = f"notes_agent_{uuid.uuid4().hex[:8]}"
+    answer = {
+        "status": "success",
+        "agent": name,
+        "result": {"result": "Two notes give port 8090."},
+    }
+    app = FastAPI()
+    app.include_router(agents_router.router, prefix="/agents")
+
+    with registered_agent_service((200, json.dumps(answer).encode())) as (
+        url,
+        requests,
+    ):
+        address = url.removeprefix("http://")
+        async with runtime_main.lifespan(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://runtime"
+            ) as client:
+                registered = await client.post(
+                    "/agents/register",
+                    json={
+                        "name": name,
+                        "url": url,
+                        "capabilities": ["note_reading"],
+                        "process_endpoint": "/tasks/send",
+                        "timeout": 10,
+                        "description": "Reads the tenant's notes.",
+                    },
+                )
+                processed = await client.post(
+                    f"/agents/{name}/process",
+                    json={
+                        "agent_name": name,
+                        "query": "what do the notes say about the port",
+                        "context": {"tenant_id": "acme:acme", "request_id": "req-7"},
+                    },
+                )
+                removed = await client.delete(f"/agents/{name}")
+            dispatcher = agents_router._dispatcher
+            endpoint = dispatcher._registry.get_agent("search_agent")
+        with pytest.raises(RegisteredAgentCallError) as after_shutdown:
+            await dispatcher._registered_agents.call(endpoint, "asked late", {})
+
+    assert registered.status_code == 201
+    assert removed.status_code == 200
+    assert (processed.status_code, processed.json(), len(requests)) == {
+        "optional": (
+            502,
+            {
+                "detail": {
+                    "error": "registered_agent_unavailable",
+                    "message": (
+                        f"Agent '{name}', served at {address}, gave no usable "
+                        "reply (egress_denied)."
+                    ),
+                    "failure": "RegisteredAgentCallError",
+                    "agent": name,
+                    "address": address,
+                    "kind": "egress_denied",
+                    "request_id": "req-7",
+                }
+            },
+            0,
+        ),
+        "disabled": (200, {**answer, "answer": "Two notes give port 8090."}, 1),
+    }[sandbox_policy]
+    assert after_shutdown.value.kind == "closed"
