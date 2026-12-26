@@ -21,8 +21,17 @@ from pathlib import Path
 import pytest
 
 from cogniverse_agents.adapter_loader import ActiveAdapterResolver
-from cogniverse_agents.gateway_agent import GatewayInput
-from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+from cogniverse_agents.gateway_agent import (
+    GatewayAgent,
+    GatewayDeps,
+    GatewayInput,
+    RouterBinding,
+)
+from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    ROUTER_QUERY_PREFIX,
+)
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.manager import ConfigManager
@@ -73,6 +82,24 @@ THRESHOLDS = {
     "top2_right": 6,
 }
 _REGISTERED: list[tuple[str, str]] = []
+ASKS_FOR_A_REPORT = [
+    "Find videos about machine learning and write a detailed report",
+    "write a detailed report about videos on machine learning",
+    "create a detailed report on renewable energy",
+]
+ASKS_FOR_A_SUMMARY = [
+    "summarize the research papers",
+    "give me a summary of the videos about cooking",
+    "what are the key points of the winter safety note",
+]
+# Requests the gateway served that ask for neither.
+ASKS_FOR_NEITHER = [
+    "why can't we say where the discus clip was filmed",
+    "what game is being played at night and what colour is the ball",
+    "evaluate how the two onboarding guides differ",
+    "download an adapter from object storage and check its files before loading",
+    "reranker score ensemble",
+]
 
 
 @pytest.fixture(scope="module")
@@ -200,8 +227,11 @@ def _adapter(registry, tenant_id: str, uri: str) -> str:
     return adapter_id
 
 
-async def _routing_spans(telemetry, tenant_id: str) -> dict[str, dict]:
-    """Per query, the output of the tenant's ``cogniverse.routing`` span."""
+async def _routing_spans(
+    telemetry, tenant_id: str, count: int = len(QUERIES)
+) -> dict[str, dict]:
+    """Per query, the output of the tenant's ``count`` ``cogniverse.routing``
+    spans."""
     provider = telemetry.get_provider(tenant_id=tenant_id)
     project = telemetry.config.get_project_name(tenant_id)
     deadline = time.monotonic() + 60
@@ -213,7 +243,7 @@ async def _routing_spans(telemetry, tenant_id: str) -> dict[str, dict]:
             end_time=end,
             filters={"name": "cogniverse.routing"},
         )
-        if len(spans) == len(QUERIES) or time.monotonic() > deadline:
+        if len(spans) == count or time.monotonic() > deadline:
             break
         await asyncio.sleep(2)
     outputs = {}
@@ -267,3 +297,61 @@ async def test_concurrent_tenants_route_each_with_its_own_served_adapter(
         assert {query: spans[query]["router_adapter_id"] for query in spans} == {
             query: adapter_ids[tenant] for query in QUERIES
         }, tenant
+
+
+async def test_the_served_base_model_decides_the_form_of_each_reply(
+    remote_inference, telemetry
+):
+    """The gateway asks the cluster's router and GLiNER; each decision's span
+    is read back from Phoenix."""
+    tenant = canonical_tenant_id(f"form_{uuid.uuid4().hex[:8]}")
+    agent = GatewayAgent(
+        deps=GatewayDeps(
+            gliner_inference_url=remote_inference.resolve("gliner").base_url
+        )
+    )
+    agent.set_telemetry_manager(telemetry)
+    agent.set_router(
+        RouterBinding(
+            RemoteGliclassClient(
+                remote_inference.resolve("gliclass").base_url, REFERENCE["model"]
+            ),
+            dict(ROUTER_CRITERIA),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    )
+    queries = ASKS_FOR_A_REPORT + ASKS_FOR_A_SUMMARY + ASKS_FOR_NEITHER
+
+    outs = [
+        await agent._process_impl(GatewayInput(query=query, tenant_id=tenant))
+        for query in queries
+    ]
+    telemetry.force_flush(timeout_millis=10000)
+
+    assert [(out.form_decision, out.generation_type) for out in outs] == (
+        [("report", "detailed_report")] * 3
+        + [("summary", "summary")] * 3
+        + [("neither", "raw_results")] * 5
+    )
+    spans = await _routing_spans(telemetry, tenant, len(queries))
+    assert {
+        query: (
+            span["form_decision"],
+            span["generation_type"],
+            span["form_report_probability"],
+            span["form_summary_probability"],
+        )
+        for query, span in spans.items()
+    } == {
+        out.query: (
+            out.form_decision,
+            out.generation_type,
+            out.form_report_probability,
+            out.form_summary_probability,
+        )
+        for out in outs
+    }

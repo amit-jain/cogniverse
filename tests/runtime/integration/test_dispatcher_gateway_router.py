@@ -21,6 +21,8 @@ from cogniverse_agents.adapter_loader import ActiveAdapterResolver, AdapterLooku
 from cogniverse_agents.gateway_agent import GatewayInput, RouterBinding
 from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 from cogniverse_core.common.router_vocabulary import (
+    FORM_CRITERIA,
+    FORM_INSTRUCTION,
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
@@ -270,6 +272,14 @@ def _wants_question(adapter=None) -> dict:
     }
 
 
+def _form_question() -> dict:
+    return {
+        "instruction": FORM_INSTRUCTION,
+        "labels": dict(FORM_CRITERIA),
+        "adapter": None,
+    }
+
+
 def _source_question(sources, adapter) -> dict:
     return {
         "instruction": ROUTER_INSTRUCTION,
@@ -320,6 +330,7 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
             _source_question(("video", "document"), (adapter_id, adapter.adapter_uri)),
             _steps_question(),
             _wants_question(),
+            _form_question(),
         )
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
@@ -381,7 +392,12 @@ async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
     ] == [
         (
             [f"{ROUTER_QUERY_PREFIX}man lifting"],
-            [ROUTER_INSTRUCTION, STEPS_INSTRUCTION, WANTS_INSTRUCTION],
+            [
+                ROUTER_INSTRUCTION,
+                STEPS_INSTRUCTION,
+                WANTS_INSTRUCTION,
+                FORM_INSTRUCTION,
+            ],
         )
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
@@ -412,6 +428,7 @@ async def test_code_and_wiki_queries_route_to_their_search_agents(
             {source: ROUTER_CRITERIA[source] for source in ("video", "code", "wiki")},
             dict(STEPS_CRITERIA),
             dict(WANTS_CRITERIA),
+            dict(FORM_CRITERIA),
         ]
     ] * 2
     assert (_routed(code), _routed(wiki)) == (
@@ -445,6 +462,7 @@ async def test_a_notes_only_tenant_searches_its_documents_without_the_router(
             "what memory limit does the router sidecar get",
             _steps_question(),
             _wants_question(),
+            _form_question(),
         )
     ]
     assert _routed(out) == ("single_source", "document", "simple", "document_agent")
@@ -477,9 +495,14 @@ async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
     assert services["sent"] == (
         [
             _request(
-                "the wiki page about the reel", _steps_question(), _wants_question()
+                "the wiki page about the reel",
+                _steps_question(),
+                _wants_question(),
+                _form_question(),
             ),
-            _request("a yellow t", _steps_question(), _wants_question()),
+            _request(
+                "a yellow t", _steps_question(), _wants_question(), _form_question()
+            ),
         ]
         if router
         else []
@@ -578,14 +601,24 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
         [
             (
                 f"{ROUTER_QUERY_PREFIX}man lifting",
-                [("video", "document"), ("one", "several"), ("answer", "items")],
+                [
+                    ("video", "document"),
+                    ("one", "several"),
+                    ("answer", "items"),
+                    ("report", "summary", "neither"),
+                ],
             )
         ]
         * 6
         + [
             (
                 f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}",
-                [("video", "code", "wiki"), ("one", "several"), ("answer", "items")],
+                [
+                    ("video", "code", "wiki"),
+                    ("one", "several"),
+                    ("answer", "items"),
+                    ("report", "summary", "neither"),
+                ],
             )
         ]
         * 6
@@ -665,8 +698,14 @@ async def test_every_tenant_is_asked_about_steps_and_wants_with_the_shared_adapt
             _source_question(("video", "document"), source),
             _steps_question(steps),
             _wants_question(wants),
+            _form_question(),
         ),
-        _request("man lifting", _steps_question(steps), _wants_question(wants)),
+        _request(
+            "man lifting",
+            _steps_question(steps),
+            _wants_question(wants),
+            _form_question(),
+        ),
     ]
     assert [(_routed(out), out.steps_decision) for out in outs] == [
         (("bound", "video", "simple", "search_agent"), "one"),

@@ -145,17 +145,7 @@ WANTS = {
     f"{ROUTER_QUERY_PREFIX}{TIDE_QUESTION}": 0.9,
 }
 ANSWERS.update({text: {"document": 0.95, "code": 0.05, "wiki": 0.0} for text in WANTS})
-GLINER_ANSWERS = {
-    SUMMARY_QUERY: [
-        {
-            "text": "gist",
-            "label": "summary_request",
-            "score": 0.82,
-            "start": 12,
-            "end": 16,
-        }
-    ]
-}
+FORM = {f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82}}
 
 BOTH_NOTES = (
     {
@@ -307,14 +297,12 @@ def _beside_warnings(caplog, source: str) -> list:
 @pytest.fixture(scope="module")
 def services():
     with (
-        recorded_gliclass_router(ANSWERS, several=SEVERAL, wants=WANTS) as (
+        recorded_gliclass_router(ANSWERS, several=SEVERAL, wants=WANTS, form=FORM) as (
             router,
             _,
         ),
         recorded_gliner_client(
-            [],
-            model_name=RoutingConfigUnified(tenant_id=BOTH).gliner_model,
-            answers=GLINER_ANSWERS,
+            [], model_name=RoutingConfigUnified(tenant_id=BOTH).gliner_model
         ) as gliner,
     ):
         yield {"router_url": router._url, "gliner_url": gliner._url}

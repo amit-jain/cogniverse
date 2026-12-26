@@ -79,8 +79,8 @@ libs/foundation/cogniverse_foundation/telemetry/
   | Reason | Recorded by | When |
   |---|---|---|
   | `entity_extraction_failed` | `GatewayAgent` | GLiNER could not predict; the source was chosen by keyword |
-  | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source |
-  | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source |
+  | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source and the generation type |
+  | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source and the generation type |
   | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
   | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |

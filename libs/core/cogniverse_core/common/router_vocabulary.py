@@ -60,6 +60,16 @@ WANTS_CRITERIA: dict[RouterWants, str] = {
     "page or file to find",
 }
 
+RouterForm = Literal["report", "summary", "neither"]
+
+# Asked beside the wants question, of the router's base model.
+FORM_INSTRUCTION = "Does this ask for a written report or a summary of what is found?"
+FORM_CRITERIA: dict[RouterForm, str] = {
+    "report": "A report: asks to write a detailed report, a write-up or a full analysis",
+    "summary": "A summary: asks to summarise, give an overview or list the key points",
+    "neither": "Neither: asks a question, or describes items to find",
+}
+
 AnswerSupport = Literal["supported", "unsupported"]
 
 # Asked of a sentence of a written answer with a source it cites, as

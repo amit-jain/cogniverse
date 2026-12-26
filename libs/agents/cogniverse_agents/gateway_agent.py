@@ -37,6 +37,8 @@ from cogniverse_core.common.models.model_loaders import (
     GliclassQuestion,
 )
 from cogniverse_core.common.router_vocabulary import (
+    FORM_CRITERIA,
+    FORM_INSTRUCTION,
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
     ROUTER_SOURCES,
@@ -59,8 +61,8 @@ logger = logging.getLogger(__name__)
 # The fallbacks a gateway decision records for its request
 # (``request_degradation``): GLiNER could not predict, so the source was
 # chosen by keyword; the router could not be asked, or its adapter could not
-# be loaded, so GLiNER chose the source and the query was taken as one search
-# for items.
+# be loaded, so GLiNER chose the source and the form of the reply and the
+# query was taken as one search for items.
 ENTITY_EXTRACTION_FAILED = "entity_extraction_failed"
 ROUTER_UNAVAILABLE = "router_unavailable"
 ROUTER_ADAPTER_UNAVAILABLE = "router_adapter_unavailable"
@@ -234,6 +236,40 @@ class WantsDecision:
     decision: WantsDecisionName
     answer: Optional[float]
     adapter_id: Optional[str] = None
+
+
+FormDecisionName = Literal[
+    "report",
+    "summary",
+    "neither",
+    "router_off",
+    "router_unavailable",
+    "adapter_unavailable",
+]
+
+# A form is taken only when more likely than not.
+FORM_FLOOR = 0.5
+
+
+@dataclass(frozen=True)
+class FormDecision:
+    """Whether a query asks for a written report, a summary or neither;
+    ``report`` and ``summary`` are those labels' probabilities, None when the
+    router did not answer."""
+
+    decision: FormDecisionName
+    report: Optional[float]
+    summary: Optional[float]
+
+
+def decide_form(probabilities: Mapping[str, float]) -> FormDecisionName:
+    """``report`` when its probability reaches ``FORM_FLOOR``, else
+    ``summary`` when its does, else ``neither``."""
+    if probabilities["report"] >= FORM_FLOOR:
+        return "report"
+    if probabilities["summary"] >= FORM_FLOOR:
+        return "summary"
+    return "neither"
 
 
 def decide_source(
@@ -471,6 +507,21 @@ class GatewayOutput(AgentOutput):
         None,
         description="The router's probability that the query asks a question",
     )
+    form_decision: Optional[FormDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router judged the query to ask for a written report, "
+            "a summary or neither; None when the tenant serves no source"
+        ),
+    )
+    form_report_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query asks for a report",
+    )
+    form_summary_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query asks for a summary",
+    )
 
 
 class GatewayDeps(AgentDeps):
@@ -538,16 +589,17 @@ def _validate_threshold(value: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 
-async def _no_router_decisions() -> Tuple[None, None, None]:
+async def _no_router_decisions() -> Tuple[None, None, None, None]:
     """The router's decisions for a gateway built without a router."""
-    return None, None, None
+    return None, None, None, None
 
 
 class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     """Classify and route queries without an LLM call.
 
-    Uses GLiNER zero-shot NER to detect modality and generation type,
-    then routes simple queries directly to the appropriate execution agent
+    Detects modality and generation type with the router, or with GLiNER
+    zero-shot NER when the router does not decide them, then routes simple
+    queries directly to the appropriate execution agent
     and complex ones to a search planned further from what it finds. Every
     query of a tenant whose fast path is off goes to the OrchestratorAgent.
     """
@@ -578,13 +630,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
 
     def _ask_router(
         self, binding: RouterBinding, query: str
-    ) -> Tuple[RouterDecision, StepsDecision, WantsDecision]:
-        """The router's source, steps and wants decisions for ``query``.
+    ) -> Tuple[RouterDecision, StepsDecision, WantsDecision, FormDecision]:
+        """The router's source, steps, wants and form decisions for ``query``.
         Blocking: one HTTP call carrying every question the router is asked
-        (the source question when it chooses the tenant's source, the steps
-        and wants questions whenever it is on). A call that fails leaves all
-        undecided: GLiNER chooses the source and the query is taken as one
-        search for items."""
+        (the source question when it chooses the tenant's source, the steps,
+        wants and form questions whenever it is on). A call that fails leaves
+        all undecided: GLiNER chooses the source and the form of the reply,
+        and the query is taken as one search for items."""
         source_adapter = binding.adapter[0] if binding.adapter else None
         steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
         wants_adapter = binding.wants_adapter[0] if binding.wants_adapter else None
@@ -601,11 +653,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 routed,
                 StepsDecision("router_off", None),
                 WantsDecision("router_off", None),
+                FormDecision("router_off", None, None),
             )
         ask_source = not single and binding.adapter is not None
         questions = [
             GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter),
             GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, binding.wants_adapter),
+            GliclassQuestion(FORM_INSTRUCTION, FORM_CRITERIA),
         ]
         if ask_source:
             questions.insert(
@@ -617,8 +671,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
         except GliclassAdapterUnavailable as exc:
             logger.error(
-                "Router adapter unavailable; GLiNER decides, query taken as "
-                "one search for items: %s",
+                "Router adapter unavailable; GLiNER decides the source and "
+                "the form, query taken as one search for items: %s",
                 exc,
             )
             record_degradation(
@@ -627,8 +681,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             failed = "adapter_unavailable"
         except Exception as exc:
             logger.error(
-                "Router unavailable; GLiNER decides, query taken as one "
-                "search for items: %s",
+                "Router unavailable; GLiNER decides the source and the form, "
+                "query taken as one search for items: %s",
                 exc,
             )
             record_degradation(ROUTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}")
@@ -642,6 +696,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 routed,
                 StepsDecision(failed, None, steps_adapter),
                 WantsDecision(failed, None, wants_adapter),
+                FormDecision(failed, None, None),
             )
         if ask_source:
             (probabilities,) = answers[0]
@@ -651,7 +706,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             routed = RouterDecision(
                 decision, modality, detected, confidence, probabilities, source_adapter
             )
-        (steps,), (wants,) = answers[-2:]
+        (steps,), (wants,), (form,) = answers[-3:]
         return (
             routed,
             StepsDecision(
@@ -664,6 +719,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 wants["answer"],
                 wants_adapter,
             ),
+            FormDecision(decide_form(form), form["report"], form["summary"]),
         )
 
     def _load_artifact(self) -> None:
@@ -913,6 +969,20 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         best_type = max(gen_scores, key=gen_scores.get)  # type: ignore[arg-type]
         return best_type, gen_scores[best_type]
 
+    def _generation_type(
+        self, form: Optional[FormDecision], entities: List[Dict[str, Any]]
+    ) -> Tuple[str, float]:
+        """``(generation_type, confidence)``: the form the router decided, a
+        report or a summary at its probability and neither as raw results at
+        1.0; GLiNER's generation labels when the router did not decide."""
+        if form is not None and form.decision == "report":
+            return "detailed_report", form.report
+        if form is not None and form.decision == "summary":
+            return "summary", form.summary
+        if form is not None and form.decision == "neither":
+            return "raw_results", 1.0
+        return self._classify_generation_type(entities)
+
     def _is_complex(
         self,
         modality: str,
@@ -1053,6 +1123,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         routed: Optional[RouterDecision] = None,
         steps: Optional[StepsDecision] = None,
         wants: Optional[WantsDecision] = None,
+        form: Optional[FormDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -1111,6 +1182,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "wants_decision": wants.decision if wants else None,
                         "wants_adapter_id": wants.adapter_id if wants else None,
                         "wants_answer_probability": (wants.answer if wants else None),
+                        "form_decision": form.decision if form else None,
+                        "form_report_probability": form.report if form else None,
+                        "form_summary_probability": form.summary if form else None,
                     },
                     operation=OP_ROUTING,
                 )
@@ -1139,7 +1213,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         router = self._router
         (
             (entities, entity_extraction_failed),
-            (routed, steps, wants),
+            (routed, steps, wants, form),
         ) = await asyncio.gather(
             asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
             asyncio.to_thread(self._ask_router, router, input.query)
@@ -1158,7 +1232,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             detected_modalities = self._detected_modalities(
                 entities, input.query, sources
             )
-        generation_type, gen_confidence = self._classify_generation_type(entities)
+        generation_type, gen_confidence = self._generation_type(form, entities)
 
         # A source the router did not bind is already searched with the
         # next-ranked one beside it, so its probability does not count.
@@ -1241,6 +1315,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             routed=routed,
             steps=steps,
             wants=wants,
+            form=form,
         )
 
         return GatewayOutput(
@@ -1262,6 +1337,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             steps_several_probability=steps.several if steps is not None else None,
             wants_decision=wants.decision if wants is not None else None,
             wants_answer_probability=wants.answer if wants is not None else None,
+            form_decision=form.decision if form is not None else None,
+            form_report_probability=form.report if form is not None else None,
+            form_summary_probability=form.summary if form is not None else None,
         )
 
     def _build_complex_reasoning(
