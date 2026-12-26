@@ -115,7 +115,7 @@ class _Envelope:
 
 async def _dispatch(dispatcher, query, context_id):
     result = await dispatcher.dispatch(
-        agent_name="summarizer_agent",
+        agent_name="search_agent",
         query=query,
         context={"tenant_id": TENANT, "context_id": context_id},
     )
@@ -324,7 +324,7 @@ async def test_concurrent_tenants_report_their_own_read_outcome(conversation_led
 
     async def _one(tenant_id):
         return await dispatcher.dispatch(
-            agent_name="summarizer_agent",
+            agent_name="search_agent",
             query=tenant_id,
             context={"tenant_id": tenant_id, "context_id": "shared-ctx"},
         )

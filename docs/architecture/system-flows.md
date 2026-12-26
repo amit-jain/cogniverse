@@ -388,7 +388,7 @@ sequenceDiagram
 
     activate Dispatcher
     Note over Dispatcher: Same AgentDispatcher.dispatch()<br/>used by POST /agents/{name}/process
-    Dispatcher->>Summarizer: SummarizerAgent._process_impl(...)<br/>(in-process, capability="summarization")
+    Dispatcher->>Summarizer: SummarizerAgent._process_impl(...)<br/>(in-process, the runner of its class)
     Summarizer-->>Dispatcher: SummarizerOutput
     deactivate Dispatcher
 

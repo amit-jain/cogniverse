@@ -2698,14 +2698,14 @@ STEP_TEXT = (
 )
 
 
-def _reading(dispatcher, url: str, timeout: int = 30):
+def _reading(dispatcher, url: str, timeout: int = 30, capabilities=("note_reading",)):
     """``dispatcher`` whose tenant also has the notes reader: an agent the
     runtime holds no class for, registered at ``url``."""
     dispatcher._registry.register_agent(
         AgentEndpoint(
             name=READER,
             url=url,
-            capabilities=["note_reading"],
+            capabilities=list(capabilities),
             process_endpoint="/tasks/send",
             timeout=timeout,
             description="Reads the tenant's notes.",
@@ -2734,11 +2734,18 @@ CALL_FAILED = f"RegisteredAgentCallError: {READER} at {{address}}"
 class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
     """The step agent is a real HTTP service on a port of its own."""
 
+    @pytest.mark.parametrize(
+        "capabilities",
+        [("note_reading",), ("search", "summarization", "coding")],
+        ids=["its own capability", "capabilities the runtime's agents have"],
+    )
     async def test_the_agent_is_sent_the_hits_and_its_reply_is_under_the_plan(
-        self, served, kept
+        self, served, kept, capabilities
     ):
         with registered_agent_service(_read()) as (url, requests):
-            dispatcher = _reading(served(_asking_for(READER)), url)
+            dispatcher = _reading(
+                served(_asking_for(READER)), url, capabilities=capabilities
+            )
             with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
                 with collecting_degradations() as collected:
                     reply = await _dispatched(dispatcher, session_id="sess-7")

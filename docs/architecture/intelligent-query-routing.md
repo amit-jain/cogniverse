@@ -144,22 +144,24 @@ Query complexity is determined at the entry point by `GatewayAgent`, which class
 
 ### Dispatch Execution Paths
 
-`AgentDispatcher.dispatch()` routes queries through `_execute_gateway_task` for any agent with `gateway`, `routing`, or `intelligent_routing` capabilities:
+`AgentDispatcher.dispatch()` runs an agent where its registration says it runs (`_run_agent`): the runner of the class `ConfigLoader.AGENT_CLASSES` holds for its name (`RUNNER_OF_CLASS`; `GatewayAgent` → `_execute_gateway_task`), or, for a name with no class registered at another address, the process serving it there. The capabilities an agent is registered with choose nothing.
 
 #### Simple Path (Single Agent)
 
 When `GatewayAgent` classifies a query as `complexity="simple"`:
 
 1. `GatewayAgent._process_impl()` returns a `GatewayOutput` with the target agent name, modality, and generation type
-2. `_execute_downstream_agent` looks up the target agent in the registry and dispatches based on its capabilities:
-   - `search`/`video_search`/`retrieval` → `_execute_search_task` (with `conversation_history` for query rewrite, and the gateway's modality: the search runs on the tenant's default profile for it; a modality the tenant has no profile for answers `No <modality> content indexed for tenant '<tenant>'` with no results)
-   - `image_search`/`visual_analysis` → `_execute_image_search_task`
-   - `audio_analysis`/`transcription` → `_execute_audio_search_task`
-   - `document_analysis`/`pdf_processing` → `_execute_document_search_task`
-   - `detailed_report` → `_execute_detailed_report_task`
-   - `summarization`/`text_generation` → `_execute_summarization_task`
-   - `text_analysis`/`sentiment`/`classification` → `_execute_text_analysis_task`
-   - `coding` → `_execute_coding_task` (`SIMPLE_ROUTE_MAP` routes the `code` source to `code_search_agent`, not to a `coding` agent)
+2. `_execute_downstream_agent` looks up the target agent in the registry and runs it the same way:
+   - `SearchAgent` (`search_agent`, `code_search_agent`, `wiki_search_agent`) → `_execute_search_task` (with `conversation_history` for query rewrite, and the gateway's modality: the search runs on the tenant's default profile for it; a modality the tenant has no profile for answers `No <modality> content indexed for tenant '<tenant>'` with no results)
+   - `ImageSearchAgent` → `_execute_image_search_task`
+   - `AudioAnalysisAgent` → `_execute_audio_search_task`
+   - `DocumentAgent` → `_execute_document_search_task`
+   - `DetailedReportAgent` → `_execute_detailed_report_task`
+   - `SummarizerAgent` → `_execute_summarization_task`
+   - `TextAnalysisAgent` → `_execute_text_analysis_task`
+   - `CodingAgent` → `_execute_coding_task` (`SIMPLE_ROUTE_MAP` routes the `code` source to `code_search_agent`, not to `coding_agent`)
+   - an agent served at another address → `POST {url}{process_endpoint}`
+   - the gateway's, the deep-research and the generic runner (`DISPATCH_ONLY_RUNNERS`) are not run for a routed request: `ValueError`
 3. The response surfaces the executed agent's answer as the top-level response — its user-facing `message` and any hits (`results`/`results_count`) — so the rendered reply and the persisted assistant turn are the answer, not a routing breadcrumb. Gateway triage (`complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`) is stamped under `gateway`, and the raw executed-agent payload is kept under `downstream_result`. A raw-results search also searches its paired sources at the same time, each within the grounding search budget: the router's next-ranked source when it did not bind the routed one, and the documents when the routed source is code, each when the tenant serves it. Their replies are the entries of `searched_with` (`{source, ...}`), and `results` merges every search's hits up to `top_k` (`fuse_hits`, `docs/modules/routing.md`), each hit tagged with its `source` and its search's `span_id`. A failed or late paired search adds no hits and its entry is `{source, degraded: "<reason>"}`; a failed routed search cancels them. A summary or report grounds on the same sources (`detected_modalities` is `[<routed>, <paired sources>]`, then `"wiki"` when the wiki is searched beside). A raw-results search routed to a source other than the wiki, for a tenant that serves a wiki, also carries `wiki`: `{agent: "wiki_search_agent", profile, results, results_count}` with up to three pages in the same hit shape as `results`, or `{degraded: "<reason>"}` when the wiki search failed or timed out. The harness answer text, Telegram and the web client render it after the hits as "From the wiki"; they show each merged hit's source (`[code]` / `[document]` in text, the card's source line on the web) and the degraded paired searches as "Partial results: <reason>; <reason>.".
 
 #### Complex Path (Search, Then Plan)

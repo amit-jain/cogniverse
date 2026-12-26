@@ -1133,12 +1133,11 @@ fails with a connection error or a 4xx.
 
 An agent registered through `POST /agents/register` that the runtime holds
 no class for, at an address other than the runtime's own
-(`agent_registry_url`), is served by its own process. A registration
-carrying one of the runtime's own capabilities (`search`, `summarization`,
-`coding`, …) is run by the runtime's code for that capability instead,
-whatever its address. The dispatcher sends
-it each task as `POST {url}{process_endpoint}`, for a direct request and
-for a step of a planned request. That address comes from the registry at
+(`agent_registry_url`), is served by its own process, whatever
+capabilities it is registered with. The dispatcher sends
+it each task as `POST {url}{process_endpoint}`: for a direct request, a
+request the gateway routes to it, a step of a planned request and a
+streamed request, whose stream ends on the whole reply. That address comes from the registry at
 request time, so every such call goes through `PolicyEnforcingTransport`
 under `configs/agent_policies/registered_agents.yaml`. The transport
 checks while the runtime's sandbox policy is `optional` or `required`; with

@@ -1270,13 +1270,17 @@ class TestA2AExecutorStreaming:
         assert typed_input.search_results == []
 
     @pytest.mark.asyncio
-    async def test_create_streaming_agent_unsupported(self):
-        """create_streaming_agent raises for agents with unrecognised capabilities."""
+    @pytest.mark.parametrize(
+        "capability", ["annotation", "summarization", "search", "gateway", "coding"]
+    )
+    async def test_create_streaming_agent_unsupported(self, capability):
+        """No capability gives an agent without a class here an agent to
+        stream with."""
         from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 
         mock_registry = Mock()
         mock_agent_entry = Mock()
-        mock_agent_entry.capabilities = ["annotation"]  # not handled by dispatcher
+        mock_agent_entry.capabilities = [capability]
         mock_registry.get_agent.return_value = mock_agent_entry
 
         dispatcher = AgentDispatcher(
@@ -1285,10 +1289,14 @@ class TestA2AExecutorStreaming:
             schema_loader=Mock(),
         )
 
-        with pytest.raises(ValueError, match="streaming not configured"):
+        with pytest.raises(ValueError) as unsupported:
             await dispatcher.create_streaming_agent(
                 "annotation_agent", "query", "default"
             )
+        assert str(unsupported.value) == (
+            "Agent 'annotation_agent' streaming not configured: this runtime "
+            "holds no class with Deps and Input to stream it with"
+        )
 
     @pytest.mark.asyncio
     async def test_executor_streaming_emits_a2a_events(self):
@@ -1320,9 +1328,9 @@ class TestA2AExecutorStreaming:
         # Streaming resolves the canary/variant overlay before iterating; provide
         # the async hook (no overlay here) so the path runs end to end.
         mock_dispatcher.resolve_artefact_for_request = AsyncMock(return_value=None)
-        # A summarizer is no gateway, and its run is not reported as a
-        # workflow task.
-        mock_dispatcher.is_gateway_agent.return_value = False
+        # A summarizer's stream is its own events, and its run is not
+        # reported as a workflow task.
+        mock_dispatcher.streams_its_dispatch = AsyncMock(return_value=False)
         mock_dispatcher.is_workflow_agent.return_value = False
 
         executor = CogniverseAgentExecutor(dispatcher=mock_dispatcher)

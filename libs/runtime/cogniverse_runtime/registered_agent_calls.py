@@ -44,12 +44,19 @@ class RegisteredAgentCallError(RuntimeError):
         self.reason = reason
 
 
-def runtime_serves(agent_name: str) -> bool:
-    """Whether this runtime holds a class to run ``agent_name`` with."""
+def registered_class(agent_name: str) -> Optional[str]:
+    """The ``module:Class`` this runtime runs ``agent_name`` with
+    (``ConfigLoader.AGENT_CLASSES``), a name without its ``_agent`` suffix
+    included; None when it holds none."""
     from cogniverse_runtime.config_loader import ConfigLoader
 
     classes = ConfigLoader.AGENT_CLASSES
-    return agent_name in classes or f"{agent_name}_agent" in classes
+    return classes.get(agent_name) or classes.get(f"{agent_name}_agent")
+
+
+def runtime_serves(agent_name: str) -> bool:
+    """Whether this runtime holds a class to run ``agent_name`` with."""
+    return registered_class(agent_name) is not None
 
 
 def served_elsewhere(agent: AgentEndpoint, runtime: FrozenSet[Address]) -> bool:

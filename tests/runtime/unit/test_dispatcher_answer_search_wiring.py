@@ -28,6 +28,7 @@ from cogniverse_agents.search_agent import (
     QUERY_REWRITE_TIMED_OUT,
 )
 from cogniverse_agents.search_agent import SearchAgent as RealSearchAgent
+from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
     SystemConfig,
@@ -1109,6 +1110,14 @@ class TestGatewayTopKForwarding:
         assert seen["modality"] == "video"
 
 
+def _shipped_endpoint(agent_name: str) -> AgentEndpoint:
+    """``agent_name`` as configs/config.json registers it."""
+    entry = json.loads(Path("configs/config.json").read_text())["agents"][agent_name]
+    return AgentEndpoint(
+        name=agent_name, url=entry["url"], capabilities=list(entry["capabilities"])
+    )
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 class TestHistoryRewriteOnModalityBranches:
@@ -1116,11 +1125,9 @@ class TestHistoryRewriteOnModalityBranches:
     anaphoric follow-up against conversation history — they dropped it before,
     so "more of those" searched for the literal words, not the prior entity."""
 
-    async def _run_branch(self, dispatcher, capability, exec_attr):
+    async def _run_branch(self, dispatcher, agent_name, exec_attr):
         d = dispatcher
-        agent = MagicMock()
-        agent.capabilities = {capability}
-        d._registry.get_agent.return_value = agent
+        d._registry.get_agent.return_value = _shipped_endpoint(agent_name)
         d._spawn_background = lambda coro: coro.close()
 
         async def _fake_rewrite(query, history):
@@ -1137,7 +1144,7 @@ class TestHistoryRewriteOnModalityBranches:
         setattr(d, exec_attr, _exec)
 
         await d.dispatch(
-            agent_name="x",
+            agent_name=agent_name,
             query="more of those",
             context={
                 "tenant_id": "acme:acme",
@@ -1148,27 +1155,25 @@ class TestHistoryRewriteOnModalityBranches:
 
     async def test_image_branch_rewrites_query_with_history(self, dispatcher):
         seen = await self._run_branch(
-            dispatcher, "image_search", "_execute_image_search_task"
+            dispatcher, "image_search_agent", "_execute_image_search_task"
         )
         assert seen["query"] == "resolved:more of those:from:cats"
 
     async def test_audio_branch_rewrites_query_with_history(self, dispatcher):
         seen = await self._run_branch(
-            dispatcher, "audio_analysis", "_execute_audio_search_task"
+            dispatcher, "audio_analysis_agent", "_execute_audio_search_task"
         )
         assert seen["query"] == "resolved:more of those:from:cats"
 
     async def test_document_branch_rewrites_query_with_history(self, dispatcher):
         seen = await self._run_branch(
-            dispatcher, "document_analysis", "_execute_document_search_task"
+            dispatcher, "document_agent", "_execute_document_search_task"
         )
         assert seen["query"] == "resolved:more of those:from:cats"
 
     async def test_no_history_leaves_query_unchanged(self, dispatcher):
         d = dispatcher
-        agent = MagicMock()
-        agent.capabilities = {"image_search"}
-        d._registry.get_agent.return_value = agent
+        d._registry.get_agent.return_value = _shipped_endpoint("image_search_agent")
         d._spawn_background = lambda coro: coro.close()
 
         async def _fail_rewrite(query, history):
@@ -1183,7 +1188,9 @@ class TestHistoryRewriteOnModalityBranches:
 
         d._execute_image_search_task = _img
         await d.dispatch(
-            agent_name="x", query="find cats", context={"tenant_id": "acme:acme"}
+            agent_name="image_search_agent",
+            query="find cats",
+            context={"tenant_id": "acme:acme"},
         )
         assert seen["query"] == "find cats"
 

@@ -62,17 +62,32 @@ REPLY = {
     "result": {"result": "Two notes give port 8090.", "confidence": 0.9},
 }
 NO_PATH = "Agent 'notes_agent' has no supported execution path (not in AGENT_CLASSES)"
+NOT_ROUTED = (
+    "Routed agent 'notes_agent' has no supported execution path (not in AGENT_CLASSES)"
+)
+# Every capability a shipped agent is registered with.
+SHIPPED_CAPABILITIES = sorted(
+    {
+        capability
+        for agent in json.loads(Path("configs/config.json").read_text())[
+            "agents"
+        ].values()
+        for capability in agent["capabilities"]
+    }
+)
 
 
 def _answers(reply=REPLY, status: int = 200):
     return status, json.dumps(reply).encode()
 
 
-def _notes(url: str, timeout: int = 5, **fields) -> AgentEndpoint:
+def _notes(
+    url: str, timeout: int = 5, capabilities=("note_reading",), **fields
+) -> AgentEndpoint:
     return AgentEndpoint(
         name=NOTES,
         url=url,
-        capabilities=["note_reading"],
+        capabilities=list(capabilities),
         process_endpoint="/tasks/send",
         timeout=timeout,
         **fields,
@@ -94,6 +109,27 @@ def _dispatcher(*agents: AgentEndpoint, sandbox_manager=None, runtime_url=None):
         schema_loader=MagicMock(),
         sandbox_manager=sandbox_manager,
     )
+
+
+def _runs_here(dispatcher: AgentDispatcher, generic: bool = True) -> list:
+    """Each of the runtime's own runners ``dispatcher`` runs from here on, by
+    name: a runner that is run fails the dispatch. ``generic`` holds the
+    runner of a class without one of its own to it as well."""
+    ran: list = []
+
+    def refusing(name: str):
+        async def run(*args, **kwargs):
+            ran.append(name)
+            raise AssertionError(f"{name} ran in the runtime")
+
+        return run
+
+    for name in vars(AgentDispatcher):
+        if name.startswith("_execute_") and name.endswith("_task"):
+            setattr(dispatcher, name, refusing(name))
+    if generic:
+        dispatcher._execute_generic_agent = refusing("_execute_generic_agent")
+    return ran
 
 
 def _dead_port() -> int:
@@ -212,6 +248,95 @@ class TestADispatchToAnAgentServedElsewhere:
         assert reply == {**REPLY, "answer": "Two notes give port 8090."}
         assert collected == [Degradation("notes_partial", "1 of 2 read")]
 
+    @pytest.mark.parametrize("capability", SHIPPED_CAPABILITIES)
+    async def test_what_the_agent_is_registered_as_able_to_do_runs_nothing_here(
+        self, closing, capability
+    ):
+        """Dispatched by name and as the agent a request is routed to."""
+        with registered_agent_service(_answers()) as (url, requests):
+            dispatcher = _dispatcher(_notes(url, capabilities=[capability]))
+            closing(dispatcher)
+            ran = _runs_here(dispatcher)
+            reply = await dispatcher.dispatch(NOTES, QUESTION, {"tenant_id": TENANT})
+            routed = await dispatcher._execute_downstream_agent(
+                NOTES, QUESTION, TENANT, context={"session_id": "sess-7"}
+            )
+
+        assert ran == []
+        assert reply == {**REPLY, "answer": "Two notes give port 8090."}
+        assert routed == REPLY
+        assert [request["body"] for request in requests] == [
+            {"agent_name": NOTES, "query": QUESTION, "context": {"tenant_id": TENANT}},
+            {
+                "agent_name": NOTES,
+                "query": QUESTION,
+                "context": {"session_id": "sess-7", "tenant_id": TENANT},
+            },
+        ]
+
+    async def test_a_request_routed_to_the_agent_records_the_fallbacks_it_names(
+        self, closing
+    ):
+        named = {
+            **REPLY,
+            "degradations": [{"reason": "notes_partial", "detail": "1 of 2 read"}],
+        }
+        with registered_agent_service(_answers(named)) as (url, _):
+            dispatcher = _dispatcher(_notes(url, capabilities=["search"]))
+            closing(dispatcher)
+            with collecting_degradations() as collected:
+                routed = await dispatcher._execute_downstream_agent(
+                    NOTES, QUESTION, TENANT
+                )
+
+        assert routed == REPLY
+        assert collected == [Degradation("notes_partial", "1 of 2 read")]
+
+    async def test_a_stream_of_the_agent_is_its_whole_reply(self, closing):
+        with registered_agent_service(_answers()) as (url, requests):
+            dispatcher = _dispatcher(_notes(url, capabilities=["summarization"]))
+            closing(dispatcher)
+            ran = _runs_here(dispatcher)
+            events = [
+                event
+                async for event in dispatcher.dispatch_stream(
+                    NOTES, QUESTION, {"tenant_id": TENANT}
+                )
+            ]
+
+        assert ran == []
+        assert events == [
+            {"type": "final", "data": {**REPLY, "answer": "Two notes give port 8090."}}
+        ]
+        assert [request["body"] for request in requests] == [
+            {"agent_name": NOTES, "query": QUESTION, "context": {"tenant_id": TENANT}}
+        ]
+        assert await dispatcher.streams_its_dispatch(NOTES) is True
+
+    @pytest.mark.parametrize("capability", SHIPPED_CAPABILITIES)
+    async def test_no_capability_runs_an_agent_without_a_class_at_the_runtimes_address(
+        self, closing, capability
+    ):
+        dispatcher = _dispatcher(
+            _notes("http://localhost:8000", capabilities=[capability])
+        )
+        closing(dispatcher)
+        ran = _runs_here(dispatcher, generic=False)
+
+        with pytest.raises(ValueError) as refused:
+            await dispatcher.dispatch(NOTES, QUESTION, {"tenant_id": TENANT})
+        with pytest.raises(ValueError) as not_routed:
+            await dispatcher._execute_downstream_agent(NOTES, QUESTION, TENANT)
+
+        assert (str(refused.value), str(not_routed.value)) == (NO_PATH, NOT_ROUTED)
+        assert ran == []
+        assert await dispatcher.streams_its_dispatch(NOTES) is False
+        assert (
+            dispatcher.is_gateway_agent(NOTES),
+            dispatcher.is_workflow_agent(NOTES),
+            dispatcher.egress_endpoint_kinds(),
+        ) == (False, False, {NOTES: frozenset({"llm"})})
+
     @pytest.mark.parametrize(
         "registered, runtime_url",
         [
@@ -290,6 +415,28 @@ class TestAnAgentThatGivesNoUsableReply:
         )
         assert type(failed.value.__cause__) is cause
         assert len(requests) == received
+
+    async def test_a_routed_request_raises_the_same_error_and_runs_nothing_here(
+        self, closing
+    ):
+        url = f"http://127.0.0.1:{_dead_port()}"
+        dispatcher = _dispatcher(_notes(url, capabilities=["search", "summarization"]))
+        closing(dispatcher)
+        ran = _runs_here(dispatcher)
+        with pytest.raises(RegisteredAgentCallError) as failed:
+            await dispatcher._execute_downstream_agent(NOTES, QUESTION, TENANT)
+
+        address = url.removeprefix("http://")
+        assert str(failed.value) == (
+            f"{NOTES} at {address}: ConnectError: All connection attempts failed"
+        )
+        assert (failed.value.agent, failed.value.address, failed.value.kind) == (
+            NOTES,
+            address,
+            "unreachable",
+        )
+        assert type(failed.value.__cause__) is httpx.ConnectError
+        assert ran == []
 
     async def test_an_agent_that_hangs_is_given_up_on_at_its_registered_timeout(
         self, closing

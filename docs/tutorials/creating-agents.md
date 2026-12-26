@@ -596,7 +596,7 @@ httpx.post(
 )
 ```
 
-The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An agent it holds no class for, registered at its own address with none of the runtime's own capabilities, is sent the task as `POST {url}{process_endpoint}` with the JSON body `{"agent_name", "query", "context"}` and answers with a JSON object. Its host and port must be on the allow-list in `configs/agent_policies/registered_agents.yaml`, and its `description` is what lets the router name it for a step of a planned request ([Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
+The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An agent it holds no class for, registered at its own address, is sent the task, whatever capabilities it is registered with, as `POST {url}{process_endpoint}` with the JSON body `{"agent_name", "query", "context"}` and answers with a JSON object. Its host and port must be on the allow-list in `configs/agent_policies/registered_agents.yaml`, and its `description` is what lets the router name it for a step of a planned request ([Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
 ---
 
