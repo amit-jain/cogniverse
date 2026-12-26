@@ -191,7 +191,7 @@ Routing is opt-in and disabled by default (`SemanticRouterConfig.enabled = False
 
 ### 1b. Agent Registry Configuration
 
-The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 24 agents in `ConfigLoader.AGENT_CLASSES`, matching the 24 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
+The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 26 agents in `ConfigLoader.AGENT_CLASSES`, matching the 26 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
 
 ```json
 {
@@ -212,7 +212,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 }
 ```
 
-**Full roster (all 24 agents, grouped by function):**
+**Full roster (all 26 agents, grouped by function):**
 
 | Group | Agent key | Port | Enabled | Capabilities |
 |---|---|---|---|---|
@@ -224,6 +224,8 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 | Search & Analysis | `audio_analysis_agent` | 8007 | true | audio_analysis, transcription |
 | Search & Analysis | `document_agent` | 8008 | true | document_analysis, pdf_processing |
 | Generation + Routing | `gateway_agent` | 8000 | true | gateway, classification |
+| Generation + Routing | `search_plan_agent` | 8000 | true | search_planning |
+| Generation + Routing | `cited_answer_agent` | 8000 | true | cited_answer |
 | Generation + Routing | `entity_extraction_agent` | 8000 | true | entity_extraction, ner |
 | Generation + Routing | `query_enhancement_agent` | 8000 | true | query_enhancement, expansion |
 | Generation + Routing | `profile_selection_agent` | 8000 | true | profile_selection |
@@ -247,8 +249,9 @@ Knowledge-graph, reasoning, and federation agents ship `"enabled": false` by def
 - Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `gateway_agent`, `search_agent`) — all 24 keys above have a matching entry
 - `ConfigLoader.load_agents()` validates each agent class is importable and registers metadata (capabilities, URL) in the `AgentRegistry`
 - Set `"enabled": false` to disable an agent without removing its config
+- `search_plan_agent` and `cited_answer_agent` are the planner and the answer writer of a planned request, found by their capabilities (`search_planning`, `cited_answer`). With either disabled and no other configured agent of its class declaring the capability, a planned request replies with the hits and names the missing part (`search_plan_unavailable`, `written_answer_unavailable`)
 - In unified runtime mode, all agents share the same runtime URL; per-request `tenant_id`, `profile`, and `session_id` arrive in the task payload
-- `gateway_agent`, `entity_extraction_agent`, `query_enhancement_agent`, and `profile_selection_agent` all default to port 8000 because they run in-process inside the unified gateway rather than as standalone services
+- `gateway_agent`, `search_plan_agent`, `cited_answer_agent`, `entity_extraction_agent`, `query_enhancement_agent`, and `profile_selection_agent` all default to port 8000 because they run in-process inside the unified gateway rather than as standalone services
 
 ### 2. Agent Configuration
 Per-agent DSPy module and optimizer settings (per tenant):

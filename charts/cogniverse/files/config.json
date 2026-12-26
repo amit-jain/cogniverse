@@ -183,6 +183,24 @@
       ],
       "timeout": 10
     },
+    "search_plan_agent": {
+      "url": "{{ include "cogniverse.runtimeUrl" . }}",
+      "enabled": true,
+      "description": "Plans the further searches a request needs from what its first search found; runs inside a planned request, never a plan step.",
+      "capabilities": [
+        "search_planning"
+      ],
+      "timeout": 30
+    },
+    "cited_answer_agent": {
+      "url": "{{ include "cogniverse.runtimeUrl" . }}",
+      "enabled": true,
+      "description": "Writes the answer to a request from the items found, each sentence citing the items it rests on; runs inside a planned request, never a plan step.",
+      "capabilities": [
+        "cited_answer"
+      ],
+      "timeout": 30
+    },
     "entity_extraction_agent": {
       "enabled": true,
       "description": "Preprocessing: extracts the people, places and things a query names, and how they relate.",

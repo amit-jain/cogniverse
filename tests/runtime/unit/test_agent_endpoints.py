@@ -512,6 +512,8 @@ RUNNER_OF_AGENT = {
     "text_analysis_agent": TEXT_ANALYSIS,
     "deep_research_agent": DEEP_RESEARCH,
     "coding_agent": CODING,
+    "search_plan_agent": GENERIC,
+    "cited_answer_agent": GENERIC,
     "entity_extraction_agent": GENERIC,
     "query_enhancement_agent": GENERIC,
     "profile_selection_agent": GENERIC,

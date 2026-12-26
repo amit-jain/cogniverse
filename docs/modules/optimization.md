@@ -634,8 +634,8 @@ feeds them through `OrchestrationEvaluator.evaluate_orchestration_spans` (backed
 
 1. Reads the live `agents` block from `configs/config.json` (not `AgentRegistry`, which starts empty
    in the optimization CLI's own pod) to build a set of currently-enabled agent names, and adds the
-   steps of a planned search that run in the runtime's own process
-   (`PLANNED_SEARCH_IN_PROCESS_STEPS`: `search_plan_agent`, `cited_answer_agent`, `deep_synthesis`).
+   step of a planned search that is in no `agents` block
+   (`PLANNED_SEARCH_IN_PROCESS_STEPS`: `deep_synthesis`).
 2. Drops any execution whose `agent_sequence` references an agent not in that live set (stale demos
    from renamed/removed agents can't be replayed).
 3. Replaces the surviving executions, agent performance profiles, query-type patterns, and derived templates via

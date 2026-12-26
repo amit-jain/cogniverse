@@ -86,7 +86,7 @@ flowchart LR
 
 ## Full Agent Roster
 
-`configs/config.json` declares 25 A2A agents under `agents.*` (url/port, capabilities, modalities, enabled), implemented in `libs/agents/cogniverse_agents/`; `search_plan_agent`, which `AgentDispatcher` runs in-process to plan a several-step query's further searches, is not among them. The scenarios below illustrate representative flows through a subset of these agents; this section is the complete roster.
+`configs/config.json` declares 26 A2A agents under `agents.*` (url/port, capabilities, modalities, enabled), implemented in `libs/agents/cogniverse_agents/`. The scenarios below illustrate representative flows through a subset of these agents; this section is the complete roster.
 
 ```mermaid
 flowchart TB
@@ -102,6 +102,8 @@ flowchart TB
 
     subgraph GenGroup["<span style='color:#000'>Generation & Routing Agents</span>"]
         gateway_agent["<span style='color:#000'>gateway_agent :8000</span>"]
+        search_plan_agent["<span style='color:#000'>search_plan_agent :8000*</span>"]
+        cited_answer_agent["<span style='color:#000'>cited_answer_agent :8000*</span>"]
         summarizer_agent["<span style='color:#000'>summarizer_agent :8004</span>"]
         detailed_report_agent["<span style='color:#000'>detailed_report_agent :8005</span>"]
         profile_selection_agent["<span style='color:#000'>profile_selection_agent :8000*</span>"]
@@ -140,6 +142,8 @@ flowchart TB
 
     style GenGroup fill:#ce93d8,stroke:#7b1fa2,color:#000
     style gateway_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
+    style search_plan_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
+    style cited_answer_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style summarizer_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style detailed_report_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
     style profile_selection_agent fill:#ba68c8,stroke:#7b1fa2,color:#000
@@ -181,6 +185,8 @@ flowchart TB
 | Agent | Port | Enabled | What it does |
 |---|---|---|---|
 | `gateway_agent` | 8000 | Yes | LLM-free front door: a router model (when bound) or GLiNER with a deterministic keyword fallback classifies modality/complexity, then routes simple queries directly and complex ones to the planned search. |
+| `search_plan_agent` | 8000* | Yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step. |
+| `cited_answer_agent` | 8000* | Yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step. |
 | `summarizer_agent` | 8004 | Yes | Produces structured summaries (brief/comprehensive/bullet points) via DSPy with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
 | `profile_selection_agent` | 8000* | Yes | DSPy-driven backend profile selection with a heuristic fallback and up to 3 alternative candidates. |

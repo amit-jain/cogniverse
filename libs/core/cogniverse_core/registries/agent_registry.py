@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Collection,
     Dict,
     FrozenSet,
@@ -451,6 +452,31 @@ class AgentRegistry:
             return RouteChoice(preferred)
         built_in = [name for name in names if name in self._configured]
         return RouteChoice((built_in or names)[0], preferred or None)
+
+    def agent_declaring(
+        self,
+        capability: str,
+        *,
+        disabled: Collection[str] = (),
+        eligible: Callable[[AgentEndpoint], bool] = lambda agent: True,
+    ) -> Optional[AgentEndpoint]:
+        """The agent that does what ``capability`` names: of the registered
+        agents that declare it, are not among ``disabled`` and are
+        ``eligible``, the first by name of those registered under a
+        configured agent's name, otherwise the first by name. None when
+        there is none."""
+        declaring = sorted(
+            (
+                agent
+                for agent in self.agents.values()
+                if capability in agent.capabilities
+                and agent.name not in disabled
+                and eligible(agent)
+            ),
+            key=lambda agent: agent.name,
+        )
+        built_in = [agent for agent in declaring if agent.name in self._configured]
+        return next(iter(built_in or declaring), None)
 
     def get_healthy_agents(self) -> List[AgentEndpoint]:
         """

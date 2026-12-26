@@ -38,6 +38,8 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 CITED_ANSWER_AGENT = "cited_answer_agent"
+# The capability a registered agent declares to write a cited answer.
+CITED_ANSWER_CAPABILITY = "cited_answer"
 
 # Characters of each passage of an item the writer reads: a document window
 # of 300 encoder tokens fits whole.

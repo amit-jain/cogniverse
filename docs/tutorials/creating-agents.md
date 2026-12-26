@@ -600,6 +600,8 @@ The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An age
 
 To have the gateway route a source's queries to the agent, register it with the source in `modalities` and the capability of the form of reply it gives (`retrieval` for search hits, `summarization` for a summary, `detailed_report` for a report), then name it in the tenant's routing configuration (`route_agents`, e.g. `{"document:raw_results": "summary_agent"}`; [routing.md](../modules/routing.md), **Simple routes**). The task's `context` carries the request context with `tenant_id`; a search beside the routed source adds `top_k` and `modality`. The agent replies in the shape of the built-in agent of the route: a search with `results` and `results_count`, a report with `message`, `result` and `grounding`.
 
+The capabilities `search_planning` and `cited_answer` name the planner and the answer writer of a planned request. Only an agent the runtime runs with `SearchPlanAgent` or `CitedAnswerAgent` is chosen for them; one registered at its own address with either capability is listed by `GET /agents/` and is never chosen or offered as a step agent.
+
 ---
 
 ## Step 7: Write Tests

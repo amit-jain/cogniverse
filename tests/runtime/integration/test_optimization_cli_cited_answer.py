@@ -46,6 +46,7 @@ from tests.runtime.integration.test_quality_monitor_cited_answer import (
 from tests.utils.llm_config import _load_config
 from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.shipped_agents import SHIPPED_WRITER
 
 pytestmark = pytest.mark.integration
 
@@ -395,7 +396,7 @@ async def _served_answer(real_telemetry, tenant_id: str, stub, request: str) -> 
     )
     with dspy.context(lm=lm):
         return await _dispatcher(real_telemetry, tenant_id)._cited_answer(
-            request, [_hit(marker)], tenant_id, None, uuid.uuid4().hex
+            request, [_hit(marker)], tenant_id, None, uuid.uuid4().hex, SHIPPED_WRITER
         )
 
 
@@ -670,10 +671,10 @@ async def test_only_rejected_answers_leave_nothing_to_learn_from(
 async def test_examples_are_cut_to_the_window_the_writer_is_served_on(
     real_telemetry, phoenix_container, writer_endpoint
 ):
-    # The longest recorded request counts 381 tokens on this endpoint with no
-    # example, 539 with the first three and 597 with four: a 400-token
-    # completion in a window of 950 leaves 550.
-    stub = writer_endpoint(_writer_reply(examples_help=True), context_window=950)
+    # The longest recorded request counts 404 tokens on this endpoint with no
+    # example, 562 with the first three and 620 with four: a 400-token
+    # completion in a window of 973 leaves 573.
+    stub = writer_endpoint(_writer_reply(examples_help=True), context_window=973)
     tenant_id = _tenant(real_telemetry, "window")
     dataset = _store_trigger(phoenix_container, _trigger_rows())
 
@@ -690,8 +691,8 @@ async def test_examples_are_cut_to_the_window_the_writer_is_served_on(
         for demo in _served_demos(await manager.load_prompts("cited_answer_agent"))
     ] == ["when was it repaired a2", "when and who p1", "who repaired r1"]
     counted = _tokenized(stub)
-    assert max(count for messages, count in counted if messages == 8) == 539
-    assert sorted({count for _, count in counted if count > 550}) == [597, 699]
+    assert max(count for messages, count in counted if messages == 8) == 562
+    assert sorted({count for _, count in counted if count > 573}) == [620, 722]
     # Every request the candidate was then scored with fit the window.
     assert {len(request["messages"]) for request in _chat_requests(stub)[-4:]} == {8}
 

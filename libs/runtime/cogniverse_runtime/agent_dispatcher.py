@@ -41,8 +41,8 @@ import httpx
 
 from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
-    CITED_ANSWER_AGENT,
     CITED_ANSWER_BUDGET_S,
+    CITED_ANSWER_CAPABILITY,
     past_budget_reason,
 )
 from cogniverse_agents.optimizer.artifact_manager import (
@@ -50,7 +50,10 @@ from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_LOADED,
     ARTIFACT_LOAD_STORE_UNAVAILABLE,
 )
-from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
+from cogniverse_agents.search_plan_agent import (
+    SEARCH_PLAN_AGENT,
+    SEARCH_PLAN_CAPABILITY,
+)
 from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.agent_models import AgentEndpoint
@@ -768,11 +771,36 @@ DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
 DEEP_SYNTHESIS_DEPTH = "deep"
 DEEP_SYNTHESIS_STEP = "deep_synthesis"
 DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE = "Deep synthesis ended without a submitted answer"
-# The steps of a planned request that run in this process and are no agent of
-# the configuration's ``agents`` block.
-PLANNED_SEARCH_IN_PROCESS_STEPS = frozenset(
-    {SEARCH_PLAN_AGENT, CITED_ANSWER_AGENT, DEEP_SYNTHESIS_STEP}
+# The steps of a planned request that are no agent of the configuration's
+# ``agents`` block.
+PLANNED_SEARCH_IN_PROCESS_STEPS = frozenset({DEEP_SYNTHESIS_STEP})
+# The capabilities of the agents a planned request runs itself: they take no
+# step of a plan.
+PLANNED_SEARCH_CAPABILITIES = frozenset(
+    {SEARCH_PLAN_CAPABILITY, CITED_ANSWER_CAPABILITY}
 )
+# Why a planned request has no plan, and no written answer, when no agent is
+# registered for it.
+NO_PLANNER_REASON = (
+    f"no agent this runtime runs is registered to plan searches "
+    f"(capability '{SEARCH_PLAN_CAPABILITY}')"
+)
+NO_WRITER_REASON = (
+    f"no agent this runtime runs is registered to write the answer "
+    f"(capability '{CITED_ANSWER_CAPABILITY}')"
+)
+
+
+class NoPlannerRegisteredError(LookupError):
+    """No registered agent plans a request's searches."""
+
+    def __init__(self) -> None:
+        super().__init__(NO_PLANNER_REASON)
+
+
+async def _nothing_remembered() -> str:
+    """The past outcomes a request with no planner recalls."""
+    return ""
 
 
 def wants_deep_synthesis(context: Mapping[str, Any]) -> bool:
@@ -895,6 +923,23 @@ class TenantRoutes:
                 )
         return choice.agent
 
+    def run_here(self, capability: str, agent_cls: type) -> Optional[str]:
+        """The registered agent that does what ``capability`` names and that
+        this runtime runs with ``agent_cls``
+        (``AgentRegistry.agent_declaring``), among the agents the
+        configuration does not disable; None when there is none.
+
+        A registration another process serves is never it: what the planner
+        and the answer writer exchange with a request (the typed plan, the
+        cited sentences as they are written) has no HTTP form."""
+        class_path = f"{agent_cls.__module__}:{agent_cls.__name__}"
+        agent = self.registry.agent_declaring(
+            capability,
+            disabled=self.disabled,
+            eligible=lambda agent: registered_class(agent.name) == class_path,
+        )
+        return None if agent is None else agent.name
+
 
 @dataclasses.dataclass
 class PlannedRun:
@@ -956,10 +1001,13 @@ def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
 
 def plan_failure_reason(exc: BaseException) -> str:
     """Why a request's further searches were not planned, as its reply names
-    it: the planner answered outside its schema, it did not answer within
+    it: no agent is registered to plan (``NO_PLANNER_REASON``), the planner
+    answered outside its schema, it did not answer within
     ``SEARCH_PLAN_BUDGET_S``, or the failure's own type and message."""
     from dspy.utils.exceptions import AdapterParseError
 
+    if isinstance(exc, NoPlannerRegisteredError):
+        return NO_PLANNER_REASON
     if isinstance(exc, AdapterParseError):
         return "the planner answered outside its schema"
     if isinstance(exc, TimeoutError):
@@ -4988,6 +5036,7 @@ class AgentDispatcher:
         taken: the hits fused so far, the answer written from them, the plan
         made, and the steps that ended. What the session asked for is handed
         to the next plan ahead of what its answer is missing."""
+        from cogniverse_agents.cited_answer_agent import CitedAnswerAgent
         from cogniverse_agents.search_plan_agent import (
             SearchPlanAgent,
             SearchPlanDeps,
@@ -4995,14 +5044,22 @@ class AgentDispatcher:
         )
 
         routes = await self._tenant_routes(tenant_id)
-        agent = await self._get_or_build_generic_agent(
-            SEARCH_PLAN_AGENT, tenant_id, SearchPlanAgent, SearchPlanDeps
-        )
-        remembered = (
+        planner = routes.run_here(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
+        writer = routes.run_here(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
+        agent = (
             None
-            if answer_first
-            else asyncio.create_task(agent.past_outcomes(query, tenant_id))
+            if planner is None
+            else await self._get_or_build_generic_agent(
+                planner, tenant_id, SearchPlanAgent, SearchPlanDeps
+            )
         )
+
+        def past_outcomes() -> Awaitable[str]:
+            if agent is None:
+                return _nothing_remembered()
+            return agent.past_outcomes(query, tenant_id)
+
+        remembered = None if answer_first else asyncio.create_task(past_outcomes())
         since = time.monotonic()
         try:
             routed, final = await self._searched_as_typed(
@@ -5049,6 +5106,8 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
+            if agent is None:
+                raise NoPlannerRegisteredError()
             ran.planned = True
             since, made = time.monotonic(), False
             asked_for = steering.constraints()
@@ -5056,9 +5115,7 @@ class AgentDispatcher:
             try:
                 sources = await asyncio.to_thread(self._served_sources, tenant_id)
                 agent.set_dispatched_artefact(
-                    await self._request_overlay(
-                        SEARCH_PLAN_AGENT, tenant_id, request_seed
-                    )
+                    await self._request_overlay(planner, tenant_id, request_seed)
                 )
                 with self._session_context(agent, tenant_id, session_id):
                     with self._scoped_session(agent, session_id):
@@ -5079,7 +5136,7 @@ class AgentDispatcher:
                 steering.mark_applied(asked_for)
                 return plan
             finally:
-                ran.step(SEARCH_PLAN_AGENT, since, made)
+                ran.step(planner, since, made)
 
         plans: List[Any] = []
         planned: List[Tuple[Any, Dict[str, Any]]] = []
@@ -5151,10 +5208,10 @@ class AgentDispatcher:
             progress.results(reply_with(hits))
             since = time.monotonic()
             written = await self._cited_answer(
-                asked, hits, tenant_id, session_id, request_seed, progress
+                asked, hits, tenant_id, session_id, request_seed, writer, progress
             )
-            if citable_hits(hits):
-                ran.step(CITED_ANSWER_AGENT, since, written["status"] != "unavailable")
+            if writer is not None and citable_hits(hits):
+                ran.step(writer, since, written["status"] != "unavailable")
             return written
 
         async def composed_from(reply: Dict[str, Any]) -> Dict[str, Any]:
@@ -5241,7 +5298,7 @@ class AgentDispatcher:
                 if written.get("missing") or written["status"] == "not_found":
                     await steering.check("search_plan")
                     hits, written, was_planned = await rewritten_for_missing(
-                        hits, written, agent.past_outcomes(query, tenant_id)
+                        hits, written, past_outcomes()
                     )
             else:
                 progress.results(final)
@@ -5409,7 +5466,9 @@ class AgentDispatcher:
         its registration, describes it, the configuration does not disable
         it, the gateway does not route to it itself (``serves_a_route``: the
         searches, the summary and the report), it does not route requests
-        itself, and either a step can give it every input it requires
+        itself, it is no planner or answer writer of a planned request
+        (``PLANNED_SEARCH_CAPABILITIES``), and either a step can give it
+        every input it requires
         (``step_can_fill``) or another process serves it
         (``served_elsewhere``), which is sent the step as it is. Blocking:
         config-store reads."""
@@ -5429,6 +5488,7 @@ class AgentDispatcher:
                 and entry.get("enabled", True)
                 and not serves_a_route(endpoint)
                 and "gateway" not in endpoint.capabilities
+                and not PLANNED_SEARCH_CAPABILITIES & set(endpoint.capabilities)
                 and (step_can_fill(name) or served_elsewhere(endpoint, runtime))
             ):
                 agents[name] = does
@@ -5680,17 +5740,21 @@ class AgentDispatcher:
         tenant_id: str,
         session_id: Optional[str],
         request_seed: str,
+        writer_name: Optional[str],
         progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """The ``written`` block of a reply whose request wants an answer
-        written from ``hits``.
+        written from ``hits`` by ``writer_name``, the registered answer
+        writer (``TenantRoutes.run_here``).
 
         ``written`` carries the answer's text, its sentences with the numbers
         they cite, each cited hit under ``sources`` by that number, and the
         part of the request left unanswered. ``unanswered`` with what is
         missing when the hits answer no part of the request. ``not_found``
         when there are no hits, without a call to the writer. ``unavailable``
-        with the reason when the writer failed; the hits stand.
+        with the reason when the writer failed or none is registered
+        (``NO_WRITER_REASON``), recorded as degraded
+        (``WRITTEN_ANSWER_UNAVAILABLE``); the hits stand.
 
         The writer reads the hits an answer may cite, so its numbers count
         those; hits of which none may be cited are ``unanswered`` with the
@@ -5724,12 +5788,23 @@ class AgentDispatcher:
         def show(sentence: CitedSentence) -> None:
             progress.sentence(sentence.model_dump(), sources_of(sentence.cites))
 
+        def unwritten(reason: str) -> Dict[str, Any]:
+            logger.warning(
+                "No written answer for tenant %s; replying with the hits: %s",
+                tenant_id,
+                reason,
+            )
+            record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
+            return {"status": "unavailable", "reason": reason}
+
+        if writer_name is None:
+            return unwritten(NO_WRITER_REASON)
         try:
             writer = await self._get_or_build_generic_agent(
-                CITED_ANSWER_AGENT, tenant_id, CitedAnswerAgent, CitedAnswerDeps
+                writer_name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
             )
             writer.set_dispatched_artefact(
-                await self._request_overlay(CITED_ANSWER_AGENT, tenant_id, request_seed)
+                await self._request_overlay(writer_name, tenant_id, request_seed)
             )
             with self._session_context(writer, tenant_id, session_id):
                 with self._scoped_session(writer, session_id):
@@ -5745,14 +5820,7 @@ class AgentDispatcher:
         except TaskCancelled:
             raise
         except Exception as exc:
-            reason = answer_failure_reason(exc)
-            logger.warning(
-                "No written answer for tenant %s; replying with the hits: %s",
-                tenant_id,
-                reason,
-            )
-            record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
-            return {"status": "unavailable", "reason": reason}
+            return unwritten(answer_failure_reason(exc))
         if not answer.sentences:
             return {"status": "unanswered", "missing": answer.missing}
         return {

@@ -59,7 +59,7 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 **Search and Orchestration Agents:**
 
 1. **GatewayAgent** - Query entry point: GLiNER and router-service triage classifying queries as simple or complex (no LLM)
-2. **SearchPlanAgent** - Plans a complex query's further searches from what its first search found
+2. **SearchPlanAgent** - Plans a complex query's further searches from what its first search found; the registered agent declaring `search_planning`
 3. **SearchAgent** - Multi-modal video search (EmbeddingGemma 2; ColPali when served)
 4. **ProfileSelectionAgent** - LLM-based intelligent backend profile selection and ensemble composition
 5. **EntityExtractionAgent** - Named entity extraction with DSPy primary path; GLiNER + SpaCy fallback (PERSON, ORGANIZATION, CONCEPT, PLACE, EVENT, TECHNOLOGY; verbatim query spans)
@@ -213,7 +213,7 @@ returns the saved pages it finds before the filed ones, and the index page last.
 
 - `gateway_agent.py`: A2A entry point with GLiNER and router classification
 - `search_plan_agent.py`: plans a several-step query's further searches from its first results
-- `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited
+- `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited; the registered agent declaring `cited_answer`
 - `answer_support.py`: whether each sentence of a written answer is stated by an item it cites
 
 
@@ -517,7 +517,7 @@ Simple queries go to the registered agent that serves `(modality, generation_typ
 
 `modalities` are router sources (`video`, `image`, `audio`, `document`, `code`, `wiki`; any other value is refused); `retrieval`, `summarization` and `detailed_report` are the capabilities of the three forms of reply.
 
-Complex queries route to `"search_plan_agent"`.
+Complex queries route to `"search_plan_agent"`, the gateway's name for a planned request; the planner and the answer writer that run in it are the registered agents declaring `search_planning` and `cited_answer` ([routing.md](routing.md), **The planner and the answer writer**).
 
 #### GLiNER Labels
 
@@ -2572,7 +2572,7 @@ optimizer (`OrchestrationEvaluator`) and the Workflow reviews read:
 | `input.value` | the query |
 | `workflow_id` | `planned_search_<uuid4 hex>` |
 | `pattern` | `PLANNED_SEARCH_PATTERN` (`planned_search`) |
-| `agent_sequence` | each agent once, in the order first used: the agent that searched each source (`TenantRoutes.agent`), `search_plan_agent`, then whichever of `cited_answer_agent`, `detailed_report_agent` and `deep_synthesis` ran |
+| `agent_sequence` | each agent once, in the order first used: the agent that searched each source (`TenantRoutes.agent`), the planner (`TenantRoutes.run_here`; `search_plan_agent` as shipped), then whichever of the answer writer (`cited_answer_agent` as shipped), `detailed_report_agent` and `deep_synthesis` ran |
 | `execution_order` | every step in the order run; a source searched twice appears twice |
 | `agent_observations` | one `{agent_name, execution_time, success}` per step. The sources searched as typed run together and each carries that search's seconds. A degraded search, a planner that gave no plan, a writer or report that is `unavailable` and a deep synthesis that submitted nothing are steps with `success: false` |
 | `tasks_completed` | the agents of `agent_sequence` with a completed step |
@@ -2582,16 +2582,16 @@ optimizer (`OrchestrationEvaluator`) and the Workflow reviews read:
 An answer-first request is recorded only when it plans further searches; a
 request one search serves, and a cancelled one, are not. The record is written
 after the reply is made; one that cannot be written is logged and the reply
-stands. The workflow optimizer keeps records that name `search_plan_agent`,
-`cited_answer_agent` and `deep_synthesis` (`PLANNED_SEARCH_IN_PROCESS_STEPS`)
-though none is in the configuration's `agents` block.
+stands. The workflow optimizer keeps records that name `deep_synthesis`
+(`PLANNED_SEARCH_IN_PROCESS_STEPS`) though it is in no `agents` block.
 
 ### Key orchestration-related components
 
 | Component | Role | Location |
 |---|---|---|
 | **GatewayAgent** | Entry point, classifies queries as simple/complex via GLiNER | `cogniverse_agents/gateway_agent.py` |
-| **SearchPlanAgent** | Plans a complex query's further searches from its first results | `cogniverse_agents/search_plan_agent.py` |
+| **SearchPlanAgent** | Plans a complex query's further searches from its first results; found by its `search_planning` capability | `cogniverse_agents/search_plan_agent.py` |
+| **CitedAnswerAgent** | Writes a planned request's answer, each sentence cited; found by its `cited_answer` capability | `cogniverse_agents/cited_answer_agent.py` |
 | **OrchestrationEvaluator** | Reads persisted executions in deterministic, lossless batches for workflow learning | `cogniverse_agents/routing/orchestration_evaluator.py` |
 | **AgentTask** | HTTP wire schema carrying enrichment fields to execution agents | `cogniverse_runtime/routers/agents.py` |
 

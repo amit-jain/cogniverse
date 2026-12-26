@@ -511,6 +511,8 @@ def stack(beside_vespa, services, text_embedder_url, served_semantic_embedder):
 
 SERVED_AGENTS = (
     "gateway_agent",
+    "search_plan_agent",
+    "cited_answer_agent",
     "document_agent",
     "wiki_search_agent",
     "summarizer_agent",

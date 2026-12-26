@@ -407,7 +407,7 @@ The routing system uses a DSPy-powered decision pipeline with an A2A agent archi
 
 ### Full Agent Roster
 
-The system ships 24 agents (`configs/config.json` `agents.*`); most run
+The system ships 26 agents (`configs/config.json` `agents.*`); most run
 in-process inside the unified Runtime and share port 8000 internally
 (`28000` on the host under `cogniverse up`). See
 [Agents Module](../modules/agents.md) for full architecture detail.
@@ -417,6 +417,8 @@ in-process inside the unified Runtime and share port 8000 internally
 | Agent | Port | Purpose |
 |-------|------|---------|
 | `gateway_agent` | 8000 | LLM-free entry point: GLiNER classification + deterministic routing |
+| `search_plan_agent` | 8000 | Plans a planned request's further searches from its first results |
+| `cited_answer_agent` | 8000 | Writes a planned request's answer, each sentence cited |
 | `profile_selection_agent` | 8000 | DSPy backend-profile selection |
 | `query_enhancement_agent` | 8000 | DSPy query expansion and RRF variant generation |
 | `entity_extraction_agent` | 8000 | Tiered GLiNER/SpaCy + DSPy fallback NER |

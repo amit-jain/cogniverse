@@ -5190,8 +5190,7 @@ async def run_workflow_optimization(
         for name, body in _agents_section.items()
         if isinstance(body, dict) and body.get("enabled", True)
     }
-    # A planned search's planner, writer and deep synthesis run in the
-    # runtime's own process and are in no ``agents`` block.
+    # A planned search's deep synthesis is in no ``agents`` block.
     _live_agents = _configured_agents | PLANNED_SEARCH_IN_PROCESS_STEPS
     if not _configured_agents:
         raise RuntimeError(

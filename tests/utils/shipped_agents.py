@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Iterable, Optional
 
+from cogniverse_agents.cited_answer_agent import CITED_ANSWER_CAPABILITY
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_CAPABILITY
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import REPLY_FORMS, ROUTER_SOURCES
 from cogniverse_core.registries.agent_registry import (
@@ -67,6 +69,7 @@ def serve_shipped_routes(registry):
     registry of the shipped agents does."""
     registry.agents_serving = _REGISTRY.agents_serving
     registry.agent_serving = _REGISTRY.agent_serving
+    registry.agent_declaring = _REGISTRY.agent_declaring
     return registry
 
 
@@ -82,3 +85,9 @@ SHIPPED_RETRIEVAL_AGENT: dict = {
 
 # The source each shipped searching agent serves.
 SHIPPED_SOURCE_OF_AGENT: dict = retrieval_agent_sources(SHIPPED_AGENTS)
+
+# The shipped agents a planned request runs itself: the one that plans its
+# searches and the one that writes its answer.
+SHIPPED_PLANNER: str = _REGISTRY.agent_declaring(SEARCH_PLAN_CAPABILITY).name
+SHIPPED_WRITER: str = _REGISTRY.agent_declaring(CITED_ANSWER_CAPABILITY).name
+SHIPPED_PLANNED_SEARCH_AGENTS: list = [SHIPPED_PLANNER, SHIPPED_WRITER]

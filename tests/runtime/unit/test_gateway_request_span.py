@@ -67,7 +67,9 @@ from cogniverse_runtime.agent_dispatcher import (
 from cogniverse_runtime.routers import agents as agents_router
 from tests.utils.memory_store import InMemoryConfigStore
 from tests.utils.shipped_agents import (
+    SHIPPED_PLANNED_SEARCH_AGENTS,
     SHIPPED_ROUTE_AGENTS,
+    SHIPPED_WRITER,
     register_shipped_agents,
     serve_shipped_routes,
     shipped_route_agent,
@@ -463,7 +465,7 @@ async def test_an_answer_the_writer_could_not_write_is_recorded():
 
     with collecting_degradations() as collected:
         written = await dispatcher._cited_answer(
-            "how much did revenue grow", [hit], TENANT, None, ""
+            "how much did revenue grow", [hit], TENANT, None, "", SHIPPED_WRITER
         )
 
     assert written == {
@@ -755,7 +757,11 @@ def _serving(dispatcher, *endpoints):
     registry = AgentRegistry(
         tenant_id=TENANT, config_manager=dispatcher._config_manager
     )
-    register_shipped_agents(registry, SHIPPED_ROUTE_AGENTS, url="http://runtime.test")
+    register_shipped_agents(
+        registry,
+        [*SHIPPED_ROUTE_AGENTS, *SHIPPED_PLANNED_SEARCH_AGENTS],
+        url="http://runtime.test",
+    )
     for endpoint in endpoints:
         assert registry.register_agent(endpoint) is True
     dispatcher._registry = registry

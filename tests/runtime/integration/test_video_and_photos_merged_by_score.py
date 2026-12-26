@@ -344,7 +344,13 @@ def _dispatcher(stack: Stack) -> AgentDispatcher:
     from cogniverse_agents.adapter_loader import ActiveAdapterResolver
 
     registry = AgentRegistry(tenant_id=TENANT, config_manager=stack.config_manager)
-    for name in ("gateway_agent", "search_agent", "image_search_agent"):
+    for name in (
+        "gateway_agent",
+        "search_plan_agent",
+        "cited_answer_agent",
+        "search_agent",
+        "image_search_agent",
+    ):
         entry = _SHIPPED["agents"][name]
         registry.register_agent(
             AgentEndpoint(

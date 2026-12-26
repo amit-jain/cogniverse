@@ -141,6 +141,22 @@
       ],
       "timeout": 10
     },
+    "search_plan_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "capabilities": [
+        "search_planning"
+      ],
+      "timeout": 30
+    },
+    "cited_answer_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "capabilities": [
+        "cited_answer"
+      ],
+      "timeout": 30
+    },
     "entity_extraction_agent": {
       "enabled": true,
       "url": "http://localhost:8000",

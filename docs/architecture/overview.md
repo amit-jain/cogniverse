@@ -574,12 +574,12 @@ flowchart TB
 
 ### Agent Catalog
 
-Cogniverse ships **24 agents** across five groups. Ports are the operational
+Cogniverse ships **26 agents** across five groups. Ports are the operational
 values from `configs/config.json` `agents.*.url`; several in-process helpers
 share port 8000 with the gateway. "Enabled" reflects `agents.*.enabled` in
 that same config.
 
-#### Search & Analysis Agents (5)
+#### Search & Analysis Agents (7)
 
 | Agent | Port | Enabled | Description |
 |-------|------|---------|-------------|
@@ -591,11 +591,13 @@ that same config.
 | `text_analysis_agent` | 8003 | Yes | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config |
 | `audio_analysis_agent` | 8007 | Yes | Whisper transcription + Vespa audio search (transcript BM25, acoustic CLAP nearest-neighbor, or hybrid) |
 
-#### Generation & Routing Agents (7)
+#### Generation & Routing Agents (8)
 
 | Agent | Port | Enabled | Description |
 |-------|------|---------|-------------|
 | `gateway_agent` | 8000 | Yes | LLM-free entry point; GLiNER classification + deterministic modality keywords route simple queries directly and send complex ones to the planned search |
+| `search_plan_agent` | 8000 | Yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step |
+| `cited_answer_agent` | 8000 | Yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step |
 | `summarizer_agent` | 8004 | Yes | Turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 | Yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 | Yes | DSPy-based selection of the optimal backend search profile, with a keyword/word-count heuristic fallback |

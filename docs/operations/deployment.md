@@ -98,13 +98,13 @@ flowchart TB
 ```
 
 The diagram above shows the core dispatch path with a representative
-subset of agents. All 25 registered agents are dispatched the
+subset of agents. All 26 registered agents are dispatched the
 same way, through the in-process `AgentRegistry` — none of them run as
 separate deployments.
 
 ### Complete Agent Roster
 
-`configs/config.json` `agents.*` registers 24 agents. 16 are enabled
+`configs/config.json` `agents.*` registers 26 agents. 18 are enabled
 by default; the 8 disabled ones are knowledge-graph and multi-tenant
 federation agents.
 
@@ -113,6 +113,8 @@ federation agents.
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
 | `gateway_agent` | yes | LLM-free A2A entry point that classifies queries via GLiNER and routes simple ones directly, complex ones to the planned search. |
+| `search_plan_agent` | yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step. |
+| `cited_answer_agent` | yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step. |
 | `summarizer_agent` | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis. |
 | `detailed_report_agent` | yes | A2A agent that generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis. |
 | `profile_selection_agent` | yes | Uses DSPy LLM reasoning to pick the optimal backend search profile for a query, with a heuristic fallback. |
@@ -157,7 +159,7 @@ federation agents.
 | `cross_tenant_comparison_agent` | no | Read-only A2A agent that compares per-tenant views of one subject across all tenants in an org via the federation read path. |
 | `federated_query_agent` | no | Read-only A2A agent that answers a free-text query by aggregating federated reads across multiple tenants in the same org, with an optional RLM summariser. |
 
-None of the 24 agents run on their own port in a deployed cluster —
+None of the 26 agents run on their own port in a deployed cluster —
 they are all dispatched in-process by the Runtime. See
 [Runtime and Agents](#runtime-and-agents) above for which ones also
 expose a standalone dev-mode FastAPI server.
@@ -212,7 +214,7 @@ serving `google/gemma-4-12B-it-qat-w4a16-ct`.
 | **vLLM student** | 8000 (k3d host: 29010) | HTTP | OpenAI-compatible chat completions |
 | **Runtime** | 8000 | HTTP | REST API + in-process A2A JSON-RPC entry point |
 
-None of the 24 agents registered under `configs/config.json`
+None of the 26 agents registered under `configs/config.json`
 `agents.*` (see [Complete Agent Roster](#complete-agent-roster) above)
 have their own port in a deployed cluster — all are dispatched
 in-process by the Runtime. Only `search_agent.py`, `summarizer_agent.py`,

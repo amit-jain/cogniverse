@@ -86,11 +86,11 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
   | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
-  | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned; the first search's reply stands |
+  | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned, or no agent is registered to plan them (`NO_PLANNER_REASON`); the first search's reply stands |
   | `planned_step_unavailable` | `AgentDispatcher._planned_step` | the agent the router named for a step failed, answered with an error or overran its timeout; the hits and the answer stand; the detail is the agent and why |
   | `route_agent_unavailable` | `TenantRoutes.agent` | the tenant's `route_agents` names, for a route, an agent that does not serve it (not registered, disabled, or without the route's modality and capability); the route went to the agent the registry chose; the detail is both agents and the route |
   | `steering_unavailable` | `RequestSteering` | the session's message queue could not be opened, read or closed (a session another tenant holds, a store that is down or does not answer in time); the request runs unsteered; the detail is the call, the session and the error |
-  | `written_answer_unavailable` | `AgentDispatcher._cited_answer` | the answer could not be written; the hits stand |
+  | `written_answer_unavailable` | `AgentDispatcher._cited_answer` | the answer could not be written, or no agent is registered to write it (`NO_WRITER_REASON`); the hits stand |
   | `deep_synthesis_unavailable`, `deep_synthesis_not_submitted` | `AgentDispatcher._deep_synthesis_from` | deep synthesis could not run, or ended without a submitted answer (capped, stalled or over the tenant's hourly limit); the hits stand |
   | `artefact_store_unavailable`, `artefact_error` | `AgentDispatcher.resolve_artefact_for_request` | the trained prompts could not be loaded; default prompts served |
   | `signature_variant_store_unavailable`, `signature_variant_error` | `AgentDispatcher.resolve_artefact_for_request` | the tenant's variant selection could not be read; the default variant served |

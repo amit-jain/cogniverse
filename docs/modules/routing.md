@@ -356,6 +356,35 @@ The shipped configuration declares one agent per route:
 | code | `code_search_agent` | `summarizer_agent` | `detailed_report_agent` |
 | wiki | `wiki_search_agent` | `summarizer_agent` | `detailed_report_agent` |
 
+**The planner and the answer writer.** `search_plan_agent` and `cited_answer_agent` are
+registered agents (`agents.search_plan_agent`, `agents.cited_answer_agent`; `GET /agents/` lists
+them). Each declares the one capability a planned request finds it by, `search_planning`
+(`SEARCH_PLAN_CAPABILITY`) and `cited_answer` (`CITED_ANSWER_CAPABILITY`), and no modality, so
+neither serves a route. Per request the dispatcher asks the registry for each
+(`TenantRoutes.run_here` → `AgentRegistry.agent_declaring`): of the registered agents that
+declare the capability, that the configuration does not disable (`agents.<name>.enabled`) and
+that this runtime runs with `SearchPlanAgent` or `CitedAnswerAgent`
+(`ConfigLoader.AGENT_CLASSES`), the first by name of those registered under a configured
+agent's name, otherwise the first by name. The agent is built once per tenant under that
+name, which is also its memory namespace, the name its artefact overlay is read for and its
+step in the workflow record. As shipped `AGENT_CLASSES` maps one name to each class,
+`search_plan_agent` and `cited_answer_agent`.
+
+A registration another process serves (`POST /agents/register` at its own address) is not
+chosen for either capability: the typed plan, the cited sentences and the sentences streamed as
+they are written have no HTTP form.
+
+| Missing | Reply | Recorded as |
+|---|---|---|
+| No planner (disabled, not registered, or only served elsewhere) | The hits of the first search; `plan` is `{status: "unavailable", reason: NO_PLANNER_REASON}`; an answer-first request keeps its first answer | `search_plan_unavailable` |
+| No answer writer | The hits; `written` is `{status: "unavailable", reason: NO_WRITER_REASON}` | `written_answer_unavailable` |
+
+Neither is offered to the router as a step agent (`PLANNED_SEARCH_CAPABILITIES`), wherever an
+agent declaring one of the two capabilities is served. Dispatched by name
+(`POST /agents/search_plan_agent/process`), each runs through its class with its typed input
+filled from the request `context`: `sources` for the planner, `items` for the writer. A
+context without it is refused with 400 and the input's validation error.
+
 **Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
 gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
 triage under `gateway`. A query routed to a search source is also searched in the

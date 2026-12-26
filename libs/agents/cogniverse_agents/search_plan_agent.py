@@ -30,6 +30,8 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 SEARCH_PLAN_AGENT = "search_plan_agent"
+# The capability a registered agent declares to plan a request's searches.
+SEARCH_PLAN_CAPABILITY = "search_planning"
 SEARCH_PLAN_SPAN = "cogniverse.search_plan"
 
 # Further searches one plan may run.

@@ -198,7 +198,7 @@ In the same request the gateway asks whether the query asks for a written report
 
 ## Agent Registry
 
-`libs/agents/cogniverse_agents/` implements 24 agents, declared in `configs/config.json` under `agents.*` (url, capabilities, modalities, `enabled`). Ports below are the `configs/config.json` URLs actually used at runtime; several in-process helper agents share port 8000 because they run in-runtime rather than as independently deployed services.
+`libs/agents/cogniverse_agents/` implements 26 agents, declared in `configs/config.json` under `agents.*` (url, capabilities, modalities, `enabled`). Ports below are the `configs/config.json` URLs actually used at runtime; several in-process helper agents share port 8000 because they run in-runtime rather than as independently deployed services.
 
 ### Search & Analysis Agents
 
@@ -217,6 +217,8 @@ In the same request the gateway asks whether the query asks for a written report
 | Agent | Port | Enabled | Role |
 |---|---|---|---|
 | `gateway_agent` | 8000 | yes | Entry point; router service, GLiNER and keywords classify each query (no LLM) and dispatch it directly or to the planned search (see [Multi-Agent Orchestration](#multi-agent-orchestration)) |
+| `search_plan_agent` | 8000 | yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step |
+| `cited_answer_agent` | 8000 | yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step |
 | `summarizer_agent` | 8004 | yes | Turns search results into structured summaries (brief/comprehensive/bullet_points) with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 | yes | Generates comprehensive reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 | yes | DSPy-driven selection of the optimal backend search profile from the available candidates, with a heuristic fallback |
@@ -249,7 +251,7 @@ In the same request the gateway asks whether the query asks for a written report
 | `cross_tenant_comparison_agent` | 8023 | no | Compares per-tenant views of one subject across all tenants in an org via the federation read path (role- and org-scoped ACL checks) |
 | `federated_query_agent` | 8024 | no | Answers a free-text query by aggregating federated reads across tenants in the same org, with an optional RLM summarizer |
 
-The 15 agents in Search & Analysis, Generation & Routing, and Research & Coding are reachable through the request-routing system described above — via the route the registry names for `GatewayAgent` (`AgentRegistry.agent_serving`), direct `AgentDispatcher.dispatch()` calls, or as a step the router names on a planned request. The remaining 9 (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) sit outside that dispatch path entirely: they're invoked directly via dedicated REST routes under `/admin/tenants/{tenant_id}/knowledge/*` (`libs/runtime/cogniverse_runtime/routers/knowledge.py`), and all but `audit_explanation_agent` are `enabled: false` in `configs/config.json`.
+The 17 agents in Search & Analysis, Generation & Routing, and Research & Coding are reachable through the request-routing system described above — via the route the registry names for `GatewayAgent` (`AgentRegistry.agent_serving`), direct `AgentDispatcher.dispatch()` calls, as a step the router names on a planned request, or, for `search_plan_agent` and `cited_answer_agent`, as the planner and the writer the registry names for a planned request (`AgentRegistry.agent_declaring`). The remaining 9 (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) sit outside that dispatch path entirely: they're invoked directly via dedicated REST routes under `/admin/tenants/{tenant_id}/knowledge/*` (`libs/runtime/cogniverse_runtime/routers/knowledge.py`), and all but `audit_explanation_agent` are `enabled: false` in `configs/config.json`.
 
 ---
 

@@ -18,6 +18,8 @@ from cogniverse_core.common.router_vocabulary import (
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     NoAgentServesRouteError,
+    RegistrySnapshot,
+    RegistryVersion,
     RouteChoice,
     configured_routes,
     endpoint_data,
@@ -364,3 +366,79 @@ class TestTheTenantsRouteAgents:
         }
         assert config_manager.get_routing_config("other:tenant").route_agents == {}
         assert RoutingConfigUnified(tenant_id=TENANT).to_dict()["route_agents"] == {}
+
+
+class TestWhichAgentDoesWhatACapabilityNames:
+    """``agent_declaring``: the planner and the answer writer of a planned
+    request are found by the capability each declares."""
+
+    def _planners(self) -> AgentRegistry:
+        registry = _registry(
+            _agent("search_plan_agent", ("search_planning",), ()),
+            _agent("house_planner", ("search_planning", "ledger"), ()),
+            _agent("document_agent"),
+        )
+        registry._apply(
+            RegistrySnapshot(
+                RegistryVersion("one", 1),
+                registered={
+                    "a_planner": endpoint_data(
+                        _agent("a_planner", ("search_planning",), ())
+                    )
+                },
+            )
+        )
+        return registry
+
+    def test_several_are_served_and_configured_ones_go_first_by_name(self):
+        registry = self._planners()
+
+        assert sorted(
+            agent.name
+            for agent in registry.find_agents_by_capability("search_planning")
+        ) == ["a_planner", "house_planner", "search_plan_agent"]
+        assert registry.agent_declaring("search_planning").name == "house_planner"
+
+    def test_a_disabled_one_is_passed_over(self):
+        registry = self._planners()
+
+        chosen = registry.agent_declaring("search_planning", disabled={"house_planner"})
+
+        assert chosen.name == "search_plan_agent"
+
+    def test_one_from_another_process_is_it_when_no_configured_one_is(self):
+        registry = self._planners()
+
+        chosen = registry.agent_declaring(
+            "search_planning", disabled={"house_planner", "search_plan_agent"}
+        )
+
+        assert chosen.name == "a_planner"
+
+    def test_only_an_eligible_one_is_it(self):
+        registry = self._planners()
+
+        chosen = registry.agent_declaring(
+            "search_planning", eligible=lambda agent: "ledger" not in agent.capabilities
+        )
+
+        assert chosen.name == "search_plan_agent"
+
+    def test_none_is_none(self):
+        registry = self._planners()
+
+        assert registry.agent_declaring("cited_answer") is None
+        assert (
+            registry.agent_declaring("search_planning", eligible=lambda agent: False)
+            is None
+        )
+
+    def test_the_shipped_planner_and_writer_serve_no_route(self):
+        registry = shipped_registry()
+
+        assert registry.agent_declaring("search_planning").name == "search_plan_agent"
+        assert registry.agent_declaring("cited_answer").name == "cited_answer_agent"
+        assert [
+            (name, serves_a_route(registry.get_agent(name)))
+            for name in ("search_plan_agent", "cited_answer_agent")
+        ] == [("search_plan_agent", False), ("cited_answer_agent", False)]
