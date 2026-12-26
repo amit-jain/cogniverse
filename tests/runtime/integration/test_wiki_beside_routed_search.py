@@ -48,6 +48,7 @@ from cogniverse_runtime.agent_dispatcher import (
     GROUNDING_SEARCH_TIMEOUT_KEY,
     AgentDispatcher,
     document_search_target,
+    fuse_hits,
 )
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -89,7 +90,9 @@ NO_WIKI = "wikibeside:nowiki"
 DOC_QUERY = "which snow footage did we pick for the safety reel"
 WIKI_QUERY = "what did the wiki record about the hive inspections"
 SUMMARY_QUERY = "give me the gist of the safety reel footage choice"
+TORN_QUERY = "what was written down about dredging the northern berth"
 ANSWERS = {
+    f"{ROUTER_QUERY_PREFIX}{TORN_QUERY}": {"document": 0.42, "wiki": 0.58},
     f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}": {"document": 0.95, "wiki": 0.05},
     f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {"document": 0.04, "wiki": 0.96},
     f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"document": 0.93, "wiki": 0.07},
@@ -732,6 +735,35 @@ async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
         sorted([decision, dredging]),
         [*stack.filed[ALPHA], "wiki_index_wikibeside_alpha"],
     )
+
+
+async def test_a_wiki_query_the_router_did_not_bind_also_reads_the_documents(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    wiki = await dispatcher._execute_search_task(
+        TORN_QUERY, ALPHA, 10, modality="wiki", agent_name="wiki_search_agent"
+    )
+    documents = await dispatcher._execute_document_search_task(TORN_QUERY, ALPHA, 10)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(TORN_QUERY, {}, ALPHA)
+
+    assert set(reply) == WIKI_REPLY_KEYS | {"searched_with"}
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "top2",
+        "wiki_search_agent",
+    )
+    assert sorted(dispatcher.searches) == [
+        (ALPHA, "document", "document_agent", 10),
+        (ALPHA, "wiki", "wiki_search_agent", 10),
+    ]
+    assert [
+        (paired["source"], _doc_ids(paired["results"]))
+        for paired in reply["searched_with"]
+    ] == [("document", ["alpha_dredging", "alpha_shot_list"])]
+    assert reply["results"] == _served(
+        fuse_hits([("wiki", wiki), ("document", documents)], 10)
+    )
+    assert reply["downstream_result"] == _served(wiki)
 
 
 async def test_a_tenant_without_a_wiki_gets_the_routed_reply_alone(stack):

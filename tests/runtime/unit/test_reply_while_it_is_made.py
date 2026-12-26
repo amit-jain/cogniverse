@@ -645,6 +645,147 @@ async def test_only_filed_replies_found_and_no_search_planned_is_nothing_found(
     assert reply["answer"] == f"No results found for '{QUESTION}'"
 
 
+ASKED_OF_THE_WIKI = {
+    "modality": "wiki",
+    "detected_modalities": ["wiki"],
+    "routed_to": "wiki_search_agent",
+    "router_probabilities": {"wiki": 0.9, "document": 0.1},
+}
+WITH_A_WIKI = ("video", "document", "code", "wiki")
+FOUND_NOTHING = "The first search found nothing."
+PORT_ANSWER = f"{PORT['text']} [1]\n\nSources:\n[1] [document] port document"
+
+
+async def test_a_question_that_finds_only_filed_replies_is_planned(served, monkeypatch):
+    """A question answered from one search, whose search finds nothing an
+    answer may cite, gets the plan of a first search that found nothing."""
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    planner_read: list = []
+
+    def lm_answer(request):
+        if _is_writer(request):
+            return _answer(PORT)
+        planner_read.append(_found_shown(request))
+        return _plan("written", (QUESTION, "document"))
+
+    with recorded_completion_lm(lm_answer) as lm, dspy.context(lm=lm):
+        events = await _streamed(served(ASKED_OF_THE_WIKI))
+    streamed_read, planner_read[:] = list(planner_read), []
+    dispatcher = served(ASKED_OF_THE_WIKI)
+    with recorded_completion_lm(lm_answer) as lm, dspy.context(lm=lm):
+        dispatched = await _dispatched(dispatcher)
+
+    assert (streamed_read, planner_read) == ([FOUND_NOTHING], [FOUND_NOTHING])
+    assert _outline(events) == [
+        ("results", 1, None, []),
+        ("searching_again", 2, QUESTION),
+        ("results", 2, 1, NOTES_IDS),
+        ("sentence", 2, 0, PORT["text"]),
+        ("final", "written"),
+    ]
+    assert events[-1]["data"] == dispatched
+    assert dispatcher.searched == [("wiki", QUESTION, 10), ("document", QUESTION, 10)]
+    assert [hit["document_id"] for hit in dispatched["results"]] == NOTES_IDS
+    assert dispatched["written"]["status"] == "written"
+    assert dispatched["answer"] == PORT_ANSWER
+    assert dispatched["plan"] == {
+        "status": "planned",
+        "wants": "written",
+        "searches": [{"query": QUESTION, "source": "document", "results_count": 2}],
+        "refused": [],
+    }
+
+
+async def test_a_question_that_finds_nothing_and_plans_no_search_is_nothing_found(
+    served, monkeypatch
+):
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    requests: list = []
+    with recorded_completion_lm(_plan("written"), requests) as lm:
+        with dspy.context(lm=lm):
+            reply = await _dispatched(served(ASKED_OF_THE_WIKI))
+
+    assert len(requests) == 1
+    assert (reply["results"], reply["written"]) == ([], {"status": "not_found"})
+    assert reply["answer"] == f"No results found for '{QUESTION}'"
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "written",
+        "searches": [],
+        "refused": [],
+    }
+
+
+async def test_a_question_that_finds_nothing_stands_when_no_plan_can_be_made(
+    served, monkeypatch
+):
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    with recorded_completion_lm("no plan here") as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await _dispatched(served(ASKED_OF_THE_WIKI))
+
+    assert (reply["results"], reply["written"]) == ([], {"status": "not_found"})
+    assert reply["answer"] == f"No results found for '{QUESTION}'"
+    assert "plan" not in reply
+    assert collected == [
+        Degradation(
+            "search_plan_unavailable", "the planner answered outside its schema"
+        )
+    ]
+
+
+async def test_a_wiki_question_the_router_did_not_bind_reads_its_next_source(
+    served, monkeypatch
+):
+    """Routed to the wiki without the router binding it, a question is also
+    searched in the next-ranked source, and answered from it with no plan."""
+    monkeypatch.setattr(
+        "cogniverse_agents.gateway_agent.served_sources",
+        lambda config_manager, tenant_id, deployed_names: WITH_A_WIKI,
+    )
+    monkeypatch.setitem(HITS, "wiki", FILED)
+    unsure = {
+        **ASKED_OF_THE_WIKI,
+        "router_decision": "unsure",
+        "router_probabilities": {"wiki": 0.5, "document": 0.4, "code": 0.1},
+    }
+    requests: list = []
+    dispatcher = served(unsure)
+    with recorded_completion_lm(_answer(PORT), requests) as lm:
+        with dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+    assert sorted(dispatcher.searched) == [
+        ("document", QUESTION, 10),
+        ("wiki", QUESTION, 10),
+    ]
+    assert len(requests) == 1
+    assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+    assert reply["answer"] == PORT_ANSWER
+    assert "plan" not in reply
+    assert [paired["source"] for paired in reply["searched_with"]] == ["document"]
+
+
+async def test_a_wiki_question_the_router_bound_is_searched_in_the_wiki_alone(
+    served, monkeypatch
+):
+    monkeypatch.setattr(
+        "cogniverse_agents.gateway_agent.served_sources",
+        lambda config_manager, tenant_id, deployed_names: WITH_A_WIKI,
+    )
+    saved = [{**FILED[0], "metadata": {"page_type": "topic", "origin": "saved"}}]
+    monkeypatch.setitem(HITS, "wiki", saved)
+    dispatcher = served(ASKED_OF_THE_WIKI)
+    cited = {"text": "An earlier reply said port 9999.", "cites": [1]}
+    with recorded_completion_lm(_answer(cited)) as lm, dspy.context(lm=lm):
+        reply = await _dispatched(dispatcher)
+
+    assert dispatcher.searched == [("wiki", QUESTION, 10)]
+    assert [hit["document_id"] for hit in reply["results"]] == ["wiki-earlier"]
+    assert "searched_with" not in reply
+    assert reply["written"]["status"] == "written"
+
+
 async def test_a_request_of_several_steps_shows_its_first_search_before_the_plan(
     served,
 ):

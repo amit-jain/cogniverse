@@ -4985,14 +4985,16 @@ class AgentDispatcher:
             outcomes: Awaitable[str],
         ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
             """``hits`` and ``written`` after one more round of searches for
-            what ``written`` reports missing, and whether a plan was made;
-            both unchanged when no further search is planned or the answer
-            written from them is no better."""
-            progress.searching_again(written["missing"])
+            what ``written`` reports missing, the whole request when nothing
+            was found, and whether a plan was made; both unchanged when no
+            further search is planned or the answer written from them is no
+            better."""
+            missing = written.get("missing", "")
+            progress.searching_again(missing or asked)
             try:
                 again = await plan_from(
                     found_items(citable_hits(hits)),
-                    written["missing"],
+                    missing,
                     await outcomes,
                 )
             except TaskCancelled:
@@ -5000,10 +5002,10 @@ class AgentDispatcher:
             except Exception as exc:
                 reason = plan_failure_reason(exc)
                 logger.warning(
-                    "No further search plan for tenant %s after an answer "
-                    "missing '%s': %s",
+                    "No further search plan for tenant %s, searching again "
+                    "for '%s': %s",
                     tenant_id,
-                    written["missing"],
+                    missing or asked,
                     reason,
                 )
                 record_degradation(SEARCH_PLAN_UNAVAILABLE, reason)
@@ -5013,7 +5015,8 @@ class AgentDispatcher:
                 more = await run(again.searches, True)
                 rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
-                    rewritten["status"] == written["status"] == "unanswered"
+                    rewritten["status"] == "unanswered"
+                    and written["status"] in ("unanswered", "not_found")
                 ):
                     return more, rewritten, True
                 progress.restore_earlier(
@@ -5031,7 +5034,7 @@ class AgentDispatcher:
                 hits = await run([], True)
                 written = await answered_from(hits)
                 progress.answered(written)
-                if written.get("missing"):
+                if written.get("missing") or written["status"] == "not_found":
                     await steering.check("search_plan")
                     hits, written, was_planned = await rewritten_for_missing(
                         hits, written, agent.past_outcomes(query, tenant_id)
@@ -5537,16 +5540,23 @@ class AgentDispatcher:
     ) -> Tuple[str, ...]:
         """The sources a query routed to ``modality`` is also searched in:
         each of ``paired`` the tenant serves, when it serves ``modality`` too,
-        then the wiki when the tenant serves one. Empty for the wiki itself
-        and for a modality that is not a search source."""
+        then the wiki when the tenant serves one and ``modality`` is not it.
+        Empty for a modality that is not a search source, and for the wiki
+        with nothing paired, which reads no tenant source."""
         from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
-        if modality == "wiki" or modality not in RETRIEVAL_AGENT_OF_SOURCE:
+        if modality not in RETRIEVAL_AGENT_OF_SOURCE or (
+            modality == "wiki" and not paired
+        ):
             return ()
         sources = await asyncio.to_thread(self._served_sources, tenant_id)
         if modality not in sources:
             paired = ()
-        return tuple(source for source in (*paired, "wiki") if source in sources)
+        return tuple(
+            source
+            for source in (*paired, "wiki")
+            if source in sources and source != modality
+        )
 
     async def _with_searches_beside(
         self,
