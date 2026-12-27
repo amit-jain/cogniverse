@@ -514,6 +514,7 @@ def phoenix_container():
     import requests
 
     from cogniverse_foundation.telemetry.manager import TelemetryManager
+    from tests.utils.docker_utils import ensure_docker_image
 
     original_endpoint = os.environ.get("TELEMETRY_OTLP_ENDPOINT")
 
@@ -551,6 +552,9 @@ def phoenix_container():
     # Reset TelemetryManager to pick up new env vars
     TelemetryManager.reset()
 
+    phoenix_image = "arizephoenix/phoenix:20.16.0@sha256:d55a4ffac8c670e2d0bf72e44e81e32a73e832b7ce449e6e4567487adfa9d8d6"
+    ensure_docker_image(phoenix_image)
+
     try:
         # Start Phoenix container
         subprocess.run(
@@ -570,7 +574,7 @@ def phoenix_container():
                 "PHOENIX_WORKING_DIR=/phoenix",
                 "-e",
                 "PHOENIX_ALLOW_EXTERNAL_RESOURCES=false",
-                "arizephoenix/phoenix:20.16.0@sha256:d55a4ffac8c670e2d0bf72e44e81e32a73e832b7ce449e6e4567487adfa9d8d6",
+                phoenix_image,
             ],
             check=True,
             capture_output=True,

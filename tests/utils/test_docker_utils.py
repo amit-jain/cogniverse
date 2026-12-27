@@ -1,4 +1,4 @@
-"""Tests for the Vespa test-port allocator and container starters.
+"""Tests for the Vespa test-port allocator, container starters and image pulls.
 
 ``generate_unique_ports`` must hand back a pair that is actually bindable so a
 leftover container from a crashed prior run (or a concurrent session) can't
@@ -265,6 +265,196 @@ def test_container_start_removes_the_container_its_failed_start_created():
         check=True,
     )
     assert leftovers.stdout.split() == []
+
+
+# No fixture or other test names this tag, so these tests may drop and pull it.
+_OWNED_IMAGE = "busybox:1.35.0-uclibc"
+
+
+def _image_held(image: str) -> bool:
+    return (
+        subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).returncode
+        == 0
+    )
+
+
+def _drop_image(image: str) -> None:
+    subprocess.run(
+        ["docker", "image", "rm", "--force", image],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.fixture
+def absent_image():
+    _drop_image(_OWNED_IMAGE)
+    assert _image_held(_OWNED_IMAGE) is False
+    yield _OWNED_IMAGE
+    _drop_image(_OWNED_IMAGE)
+
+
+def _record_docker_calls(monkeypatch, *, image: str) -> list[tuple[str, bool]]:
+    """Record each docker subcommand the helpers issue for ``image``, with
+    whether the host held the image when the command was issued."""
+    real_run = subprocess.run
+    calls: list[tuple[str, bool]] = []
+
+    def recording_run(command, *args, **kwargs):
+        if command[0] == "docker" and image in command:
+            held = (
+                real_run(
+                    ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).returncode
+                == 0
+            )
+            subcommand = " ".join(
+                word
+                for word in command[1:3]
+                if word in {"image", "inspect", "pull", "run"}
+            )
+            calls.append((subcommand, held))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(docker_utils.subprocess, "run", recording_run)
+    return calls
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_a_held_image_is_not_pulled_again(monkeypatch):
+    held = subprocess.run(
+        ["docker", "pull", "--quiet", "busybox:latest"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert held.returncode == 0, held.stderr
+    calls = _record_docker_calls(monkeypatch, image="busybox:latest")
+
+    docker_utils.ensure_docker_image("busybox:latest")
+
+    assert calls == [("image inspect", True)]
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_an_absent_image_is_pulled_once(monkeypatch, absent_image):
+    calls = _record_docker_calls(monkeypatch, image=absent_image)
+
+    docker_utils.ensure_docker_image(absent_image)
+
+    assert calls == [("image inspect", False), ("pull", False)]
+    assert _image_held(absent_image) is True
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_container_start_pulls_an_absent_image_before_the_start(
+    monkeypatch, absent_image
+):
+    """The start's own timeout covers a start, never a download: the image is
+    on the host by the time ``docker run`` is issued."""
+    run_id = uuid.uuid4().hex[:10]
+    calls = _record_docker_calls(monkeypatch, image=absent_image)
+
+    started_name = None
+    try:
+        started_name, _, _ = docker_utils.start_docker_container_with_port_retry(
+            "tests.docker.pull_first",
+            name_prefix=f"pull-first-{run_id}",
+            image=absent_image,
+            container_ports=(8080, 19071),
+            container_command=["sleep", "60"],
+            max_attempts=1,
+        )
+        assert calls == [("image inspect", False), ("pull", False), ("run", True)]
+    finally:
+        if started_name:
+            _remove_container(started_name)
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_a_registry_that_refuses_raises_with_every_attempt():
+    image = f"localhost:1/cogniverse-absent:{uuid.uuid4().hex[:10]}"
+    refused = (
+        r"exited 1: Error response from daemon: [^;]*"
+        r"dial tcp (127\.0\.0\.1|\[::1\]):1: connect: connection refused"
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        docker_utils.ensure_docker_image(image, attempts=2, attempt_timeout_s=60)
+
+    assert re.fullmatch(
+        rf"docker pull {re.escape(image)} failed 2 times: {refused}; {refused}",
+        str(excinfo.value),
+    )
+    assert _image_held(image) is False
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_a_registry_that_never_answers_raises_after_the_attempt_budget():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    held_connections = []
+
+    def accept_and_stay_silent():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            held_connections.append(connection)
+
+    threading.Thread(target=accept_and_stay_silent, daemon=True).start()
+    image = (
+        f"localhost:{listener.getsockname()[1]}/cogniverse-hung:{uuid.uuid4().hex[:10]}"
+    )
+    try:
+        with pytest.raises(RuntimeError) as excinfo:
+            docker_utils.ensure_docker_image(image, attempts=2, attempt_timeout_s=2)
+    finally:
+        listener.close()
+        for connection in held_connections:
+            connection.close()
+
+    assert str(excinfo.value) == (
+        f"docker pull {image} failed 2 times: timed out after 2s; timed out after 2s"
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_concurrent_pulls_of_one_absent_image_all_find_it_held(absent_image):
+    callers = 4
+    barrier = threading.Barrier(callers)
+
+    def ensure_and_check() -> bool:
+        barrier.wait(timeout=30)
+        docker_utils.ensure_docker_image(absent_image)
+        return _image_held(absent_image)
+
+    with ThreadPoolExecutor(max_workers=callers) as pool:
+        held = list(pool.map(lambda _: ensure_and_check(), range(callers)))
+
+    assert held == [True, True, True, True]
+
+
+def test_pull_attempts_below_one_are_refused():
+    with pytest.raises(ValueError, match=r"^attempts must be at least 1$"):
+        docker_utils.ensure_docker_image("busybox:latest", attempts=0)
 
 
 def _running_containers(field: str = "{{.Names}}") -> set[str]:

@@ -1,9 +1,10 @@
 """
-Docker test utilities for Vespa container management.
+Docker test utilities for container management.
 
 Provides utilities for:
 1. Generating unique ports per test module to avoid conflicts
 2. Waiting for Docker containers to be fully removed before proceeding
+3. Pulling an image ahead of the container start that needs it
 """
 
 import hashlib
@@ -70,6 +71,57 @@ def generate_unique_ports(
     return http_port, http_port + 10991
 
 
+IMAGE_PULL_ATTEMPTS = 3
+IMAGE_PULL_ATTEMPT_TIMEOUT_S = 300
+
+
+def ensure_docker_image(
+    image: str,
+    *,
+    attempts: int = IMAGE_PULL_ATTEMPTS,
+    attempt_timeout_s: float = IMAGE_PULL_ATTEMPT_TIMEOUT_S,
+) -> None:
+    """Pull ``image`` unless the host already holds it.
+
+    A ``docker run`` of an absent image pulls it inside the start's own
+    timeout, so a slow registry fails a start sized for a local image. Callers
+    pull here first, under a budget sized for a download, and raise with every
+    attempt's outcome when the registry never delivers.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+
+    held = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if held.returncode == 0:
+        return
+
+    outcomes = []
+    for _ in range(attempts):
+        try:
+            pulled = subprocess.run(
+                ["docker", "pull", "--quiet", image],
+                capture_output=True,
+                text=True,
+                timeout=attempt_timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            outcomes.append(f"timed out after {attempt_timeout_s:g}s")
+            continue
+        if pulled.returncode == 0:
+            return
+        outcomes.append(
+            f"exited {pulled.returncode}: {' '.join(pulled.stderr.split())}"
+        )
+    raise RuntimeError(
+        f"docker pull {image} failed {len(outcomes)} times: " + "; ".join(outcomes)
+    )
+
+
 def start_docker_container_with_port_retry(
     module_name: str,
     *,
@@ -85,8 +137,9 @@ def start_docker_container_with_port_retry(
     Port probing and ``docker run`` cannot be atomic: another process may bind
     a candidate after :func:`generate_unique_ports` releases its probe socket.
     A failed start removes the container it created. Only Docker's
-    allocation-conflict errors are retried; invalid options, missing images,
-    and daemon failures raise immediately with their stderr.
+    allocation-conflict errors are retried; invalid options and daemon failures
+    raise immediately with their stderr. The image is pulled before the first
+    start, outside the start's own timeout.
     """
     import os
     import threading
@@ -101,6 +154,7 @@ def start_docker_container_with_port_retry(
         "bind for 0.0.0.0",
     )
     last_error = ""
+    ensure_docker_image(image)
 
     for attempt in range(1, max_attempts + 1):
         http_port, config_port = generate_unique_ports(module_name)
