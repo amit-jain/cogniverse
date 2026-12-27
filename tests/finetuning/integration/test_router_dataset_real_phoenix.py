@@ -11,7 +11,13 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from cogniverse_finetuning.dataset.router_dataset import RouterExample, routed_examples
+from cogniverse_agents.gateway_agent import fixed_source_decision
+from cogniverse_agents.routing.annotation_storage import review_annotation_name
+from cogniverse_finetuning.dataset.router_dataset import (
+    ROUTING_AGENT_TYPE,
+    RouterExample,
+    routed_examples,
+)
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ROUTING,
@@ -19,15 +25,21 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
     record_span_io,
 )
+from tests.utils.shipped_agents import SHIPPED_SOURCE_OF_AGENT
 
 pytestmark = pytest.mark.integration
 
 LABELS = ("video", "image", "audio", "document")
+# The caption of a photo sent to a chat: the upload fixed its source.
+CAPTION = "the discus thrower at sports day"
+# Each routed query, the agent and source it went to, and how the source was
+# decided.
 DECISIONS = [
-    ("man lifting", "search_agent", "video"),
-    ("a yellow t", "image_search_agent", "image"),
-    ("jazz piano solo", "audio_analysis_agent", "audio"),
-    ("invoice from acme corp dated march 2024", "document_agent", "document"),
+    ("man lifting", "search_agent", "video", "bound"),
+    ("a yellow t", "image_search_agent", "image", "bound"),
+    ("jazz piano solo", "audio_analysis_agent", "audio", "bound"),
+    ("invoice from acme corp dated march 2024", "document_agent", "document", "bound"),
+    (CAPTION, "image_search_agent", "image", fixed_source_decision("image").decision),
 ]
 
 
@@ -76,14 +88,18 @@ async def _seed(telemetry_manager, phoenix_container, reviews):
         http_endpoint=phoenix_container["http_endpoint"],
         use_sync_export=True,
     )
-    for query, agent, modality in DECISIONS:
+    for query, agent, modality, decided in DECISIONS:
         with telemetry_manager.span(
             name=SPAN_NAME_ROUTING, tenant_id=tenant_id, project_name=project_name
         ) as span:
             record_span_io(
                 span,
                 input_value=query,
-                output={"chosen_agent": agent, "modality": modality},
+                output={
+                    "chosen_agent": agent,
+                    "modality": modality,
+                    "router_decision": decided,
+                },
                 operation=OP_ROUTING,
             )
         await asyncio.sleep(0.05)
@@ -119,7 +135,9 @@ def _example(ids, query, label):
 async def _settled(provider, project, n):
     deadline = time.monotonic() + 60
     while True:
-        examples = await routed_examples(provider, project, LABELS)
+        examples = await routed_examples(
+            provider, project, LABELS, SHIPPED_SOURCE_OF_AGENT
+        )
         if len(examples) == n or time.monotonic() > deadline:
             return examples
         await asyncio.sleep(2)
@@ -149,6 +167,46 @@ async def test_routed_examples_from_annotated_spans(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "review",
+    [("correct", 0.9, {}), ("wrong", 0.9, {"suggested_agent": "search_agent"})],
+    ids=["approved", "another_agent_suggested"],
+)
+async def test_a_decision_whose_source_the_request_fixed_gives_no_example(
+    phoenix_container, telemetry_manager, review
+):
+    """The same reviews on a routed query each give an example; on the
+    caption of an upload, whose source the upload fixed, neither does."""
+    provider, project, ids = await _seed(
+        telemetry_manager,
+        phoenix_container,
+        [(CAPTION, *review), ("a yellow t", *review)],
+    )
+
+    examples = await _settled(provider, project, 1)
+
+    end = datetime.now(timezone.utc)
+    spans = await provider.traces.get_all_spans(
+        project=project,
+        start_time=end - timedelta(hours=1),
+        end_time=end,
+        filters={"name": SPAN_NAME_ROUTING},
+    )
+    reviews = await provider.annotations.get_annotations(
+        spans_df=spans,
+        project=project,
+        annotation_names=[review_annotation_name(ROUTING_AGENT_TYPE)],
+    )
+    if "span_id" not in reviews.columns:
+        reviews = reviews.reset_index()
+    assert sorted(reviews["span_id"].astype(str)) == sorted(
+        [ids[CAPTION], ids["a yellow t"]]
+    )
+    label = "video" if review[2] else "image"
+    assert examples == [_example(ids, "a yellow t", label)]
+
+
+@pytest.mark.asyncio
 async def test_concurrent_reads_of_two_tenants_return_each_tenants_own_examples(
     phoenix_container, telemetry_manager
 ):
@@ -169,7 +227,7 @@ async def test_concurrent_reads_of_two_tenants_return_each_tenants_own_examples(
     await _settled(second[0], second[1], 1)
 
     calls = [
-        routed_examples(provider, project, LABELS)
+        routed_examples(provider, project, LABELS, SHIPPED_SOURCE_OF_AGENT)
         for provider, project, _ in (first, second, first, second)
     ]
     results = await asyncio.gather(*calls)
@@ -197,7 +255,9 @@ async def test_routed_examples_raise_when_phoenix_is_down():
     )
 
     with pytest.raises(RuntimeError) as raised:
-        await routed_examples(provider, "cogniverse-router_down", LABELS)
+        await routed_examples(
+            provider, "cogniverse-router_down", LABELS, SHIPPED_SOURCE_OF_AGENT
+        )
 
     assert str(raised.value) == (
         "Failed to query every span from Phoenix project cogniverse-router_down"

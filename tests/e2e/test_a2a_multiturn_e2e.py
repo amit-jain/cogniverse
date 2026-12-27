@@ -19,7 +19,6 @@ import uuid
 import httpx
 import pytest
 
-from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_core.conversation import CONVERSATION_AGENT_NAME
 from cogniverse_runtime.agent_dispatcher import (
     CONVERSATION_HISTORY_LOADED,
@@ -36,6 +35,7 @@ from tests.e2e.conftest import (
 )
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import DOCUMENT_PROFILE, _deploy_profile_for_tenant
+from tests.utils.shipped_agents import SHIPPED_RETRIEVAL_AGENT
 
 RUNTIME = "http://localhost:33000"
 TENANT_ID = "flywheel_org:production"
@@ -134,7 +134,7 @@ class TestRESTMultiTurn:
         assert data["agent"] == "gateway_agent", data
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert data["downstream_result"]["agent"] == (
-            RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]]
+            SHIPPED_RETRIEVAL_AGENT[gw["modality"]]
             if gw["complexity"] == "complex"
             else gw["routed_to"]
         ), data

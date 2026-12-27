@@ -6,7 +6,7 @@ This document describes how agents communicate with each other in the Cogniverse
 
 ## Agent Inventory
 
-Cogniverse has 24 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
+Cogniverse has 26 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
 
 ### Search & Analysis Agents
 
@@ -25,6 +25,8 @@ Cogniverse has 24 agents, declared under `agents.*` in `configs/config.json` and
 | Agent | Port | Enabled | Description |
 |---|---|---|---|
 | `gateway_agent` | 8000 (code default 8014 standalone) | yes | A2A entry point that classifies each query (router service, GLiNER and modality keywords, no LLM call) and dispatches it: one search directly, a complex query to the planned search |
+| `search_plan_agent` | 8000 | yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step |
+| `cited_answer_agent` | 8000 | yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step |
 | `summarizer_agent` | 8004 (code default 8003 standalone) | yes | A2A summarizer that turns search results into structured summaries with a thinking phase and VLM visual analysis |
 | `detailed_report_agent` | 8005 (code default 8004 standalone) | yes | Generates comprehensive detailed reports (executive summary, findings, technical + visual analysis, recommendations) with optional RLM synthesis |
 | `profile_selection_agent` | 8000 (code default 8011 standalone) | yes | Uses DSPy LLM reasoning to pick the optimal backend search profile for a query, with a heuristic fallback |
@@ -93,12 +95,12 @@ All agents communicate using standardized A2A Task messages:
 
 There are two ways agents are reached, and each exposes a different endpoint surface.
 
-**Standalone agent process**: only 4 of the 24 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 21 have no standalone app in this codebase and are only reachable through the unified runtime.
+**Standalone agent process**: only 4 of the 26 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 22 have no standalone app in this codebase and are only reachable through the unified runtime.
 
 - `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py` each expose: `GET /health`, `GET /agent.json`, `POST /process`
 - `text_analysis_agent.py` exposes: `GET /health`, `GET /agent.json`, `POST /analyze` (not `/process`) — it mixes in `A2AEndpointsMixin` but does not call `setup_a2a_endpoints()`
 
-**Unified runtime** (the common deployment: all 24 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
+**Unified runtime** (the common deployment: all 26 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
 
 1. **`POST /agents/{agent_name}/process`** - Main task processing endpoint
 2. **`GET /agents/{agent_name}/card`** - Agent card with capabilities
@@ -116,7 +118,7 @@ Initialize → Register (config-driven, or self-register when standalone) → St
 
 ### Agent Registration
 
-In the unified runtime, agents are registered **in-process at startup**, not via an HTTP self-registration call. `ConfigLoader.load_agents()` (`libs/runtime/cogniverse_runtime/config_loader.py`) runs during the FastAPI lifespan startup, before uvicorn starts serving: for every enabled entry under `agents.*` in `config.json` it resolves the agent class from `AGENT_CLASSES`, then calls `AgentRegistry.register_agent_from_data()` directly with `{name, url, capabilities, health_endpoint: "/health", process_endpoint: f"/agents/{agent_name}/process", timeout}`.
+In the unified runtime, agents are registered **in-process at startup**, not via an HTTP self-registration call. `ConfigLoader.load_agents()` (`libs/runtime/cogniverse_runtime/config_loader.py`) runs during the FastAPI lifespan startup, before uvicorn starts serving: for every enabled entry under `agents.*` in `config.json` it resolves the agent class from `AGENT_CLASSES`, then calls `AgentRegistry.register_agent_from_data()` directly with `{name, url, capabilities, health_endpoint: "/health", process_endpoint: f"/agents/{agent_name}/process", timeout, description}`.
 
 `A2AEndpointsMixin.register_with_registry(registry_url)` also exists as a reusable helper that POSTs the same shape of registration data to `{registry_url}/register` over HTTP, for agents deployed as independent standalone processes outside the unified runtime. It is defined but not currently called by any agent in this codebase.
 
@@ -398,8 +400,8 @@ has:
 
 | Part that failed | Recorded as | Reply |
 |---|---|---|
-| The planner (`SearchPlanAgent`) | `search_plan_unavailable` | The hits it has, `plan` is `{status: "unavailable", reason}` |
-| The answer writer (`CitedAnswerAgent`) | `written_answer_unavailable` | The hits, `written` is `{status: "unavailable", reason}` |
+| The planner (`SearchPlanAgent`), or no agent registered to plan (`NO_PLANNER_REASON`) | `search_plan_unavailable` | The hits it has, `plan` is `{status: "unavailable", reason}` |
+| The answer writer (`CitedAnswerAgent`), or no agent registered to write the answer (`NO_WRITER_REASON`) | `written_answer_unavailable` | The hits, `written` is `{status: "unavailable", reason}` |
 | The report (`DetailedReportAgent`) | `detailed_report_unavailable` | The hits, `written` is `{status: "unavailable", reason}` |
 | A step agent the router named | `planned_step_unavailable` | `plan.steps` holds `{agent, status: "unavailable", reason}` |
 
@@ -448,9 +450,9 @@ flowchart TD
 
 ## Network Calls
 
-`AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. Only the Orchestrator's calls out to specialized agents (`httpx.post` to each `agent_endpoint.url + process_endpoint`) are real HTTP.
+`AgentRegistry` is held in-process by `AgentDispatcher` (a Python object, not queried over HTTP), so registry lookups (`find_agents_by_capability`, `get_agent`) never count as network calls in the unified runtime. An agent the runtime holds a class for runs in-process. Only an agent registered at its own address, with no class in the runtime, is called over HTTP: `RegisteredAgentCalls.call` POSTs the task to `agent_endpoint.url + process_endpoint` under the `registered_agents` egress policy (see [Agents registered at their own address](../modules/runtime.md#agents-registered-at-their-own-address)).
 
-**Simple query** (Gateway routes directly via `SIMPLE_ROUTE_MAP`):
+**Simple query** (Gateway routes directly to the registered agent of the route):
 
 - **Total**: 0 HTTP calls — Gateway → execution agent is an in-process dispatch within the same runtime process
 

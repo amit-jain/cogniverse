@@ -31,16 +31,36 @@ from cogniverse_agents.routing.annotation_queue import (
     TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import HTTP_TIMEOUT_MARGIN_S
+from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.exceptions import RegistryStorageError
 from cogniverse_core.registries.schema_registry import SCHEMA_REGISTRY_SERVICE
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
-from cogniverse_runtime.agent_dispatcher import AgentDispatcher, _GatewayAgentEntry
+from cogniverse_runtime.agent_dispatcher import (
+    AUDIO_SEARCH,
+    CODING,
+    DEEP_RESEARCH,
+    DETAILED_REPORT,
+    DISPATCH_ONLY_RUNNERS,
+    DOCUMENT_SEARCH,
+    GATEWAY,
+    GENERIC,
+    IMAGE_SEARCH,
+    RUNNER_OF_CLASS,
+    SEARCH,
+    SUMMARY,
+    TEXT_ANALYSIS,
+    AgentDispatcher,
+    _GatewayAgentEntry,
+    agent_runner,
+)
+from cogniverse_runtime.config_loader import ConfigLoader
 from cogniverse_runtime.routers import agents as agents_router
 from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
 from tests.utils.memory_store import register_deployed_schema
+from tests.utils.shipped_agents import serve_shipped_routes, shipped_endpoint
 from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 
@@ -59,7 +79,7 @@ def mock_telemetry_manager():
 
 def _dispatcher_over(schema_loader) -> AgentDispatcher:
     """An AgentDispatcher reading its schemas through ``schema_loader``."""
-    registry = MagicMock()
+    registry = serve_shipped_routes(MagicMock())
     registry.refresh = AsyncMock()
     from cogniverse_foundation.config.unified_config import SystemConfig
     from tests.utils.stub_search import memory_config_manager
@@ -451,39 +471,362 @@ class TestGatewayOrchestrationHandoff:
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
-    async def test_routing_capability_triggers_gateway(self, dispatcher):
-        """Agent with 'routing' capability also routes through gateway (backward compat)."""
-        routing_ep = MagicMock()
-        routing_ep.capabilities = ["routing"]
-        dispatcher._registry.get_agent.return_value = routing_ep
-
-        mock_gateway_result = {
-            "status": "success",
-            "agent": "gateway_agent",
-            "message": "Routed 'test' to search_agent (simple)",
-            "gateway": {"complexity": "simple"},
-            "downstream_result": {},
-        }
+    async def test_a_routing_capability_runs_no_gateway(self, dispatcher):
+        """Registered as able to route, with no class in this runtime, at the
+        runtime's own address."""
+        dispatcher._registry.get_agent.return_value = AgentEndpoint(
+            name="front_agent",
+            url="http://localhost:8000",
+            capabilities=["gateway", "routing", "intelligent_routing"],
+        )
 
         with patch.object(
-            dispatcher,
-            "_execute_gateway_task",
-            new_callable=AsyncMock,
-            return_value=mock_gateway_result,
+            dispatcher, "_execute_gateway_task", new_callable=AsyncMock
         ) as mock_gw:
-            result = await dispatcher.dispatch(
-                agent_name="legacy_routing_capability_agent",
-                query="test",
-                context={"tenant_id": "t1"},
-            )
+            with pytest.raises(ValueError) as refused:
+                await dispatcher.dispatch(
+                    agent_name="front_agent",
+                    query="test",
+                    context={"tenant_id": "t1"},
+                )
 
-        mock_gw.assert_called_once()
-        assert result["status"] == "success"
+        assert str(refused.value) == (
+            "Agent 'front_agent' has no supported execution path (not in AGENT_CLASSES)"
+        )
+        assert mock_gw.await_count == 0
+        assert dispatcher.is_gateway_agent("front_agent") is False
+
+
+SHIPPED_AGENTS = json.loads(Path("configs/config.json").read_text())["agents"]
+# The runner of each agent name the runtime holds a class for.
+RUNNER_OF_AGENT = {
+    "gateway_agent": GATEWAY,
+    "search_agent": SEARCH,
+    "code_search_agent": SEARCH,
+    "wiki_search_agent": SEARCH,
+    "image_search_agent": IMAGE_SEARCH,
+    "audio_analysis_agent": AUDIO_SEARCH,
+    "document_agent": DOCUMENT_SEARCH,
+    "detailed_report_agent": DETAILED_REPORT,
+    "summarizer_agent": SUMMARY,
+    "text_analysis_agent": TEXT_ANALYSIS,
+    "deep_research_agent": DEEP_RESEARCH,
+    "coding_agent": CODING,
+    "search_plan_agent": GENERIC,
+    "cited_answer_agent": GENERIC,
+    "entity_extraction_agent": GENERIC,
+    "query_enhancement_agent": GENERIC,
+    "profile_selection_agent": GENERIC,
+    "citation_tracing_agent": GENERIC,
+    "contradiction_reconciliation_agent": GENERIC,
+    "multi_document_synthesis_agent": GENERIC,
+    "kg_traversal_agent": GENERIC,
+    "cross_tenant_comparison_agent": GENERIC,
+    "federated_query_agent": GENERIC,
+    "temporal_reasoning_agent": GENERIC,
+    "knowledge_summarization_agent": GENERIC,
+    "audit_explanation_agent": GENERIC,
+}
+RUN_TENANT = "acme:prod"
+RUN_QUERY = "which port does the web server listen on"
+RUN_ENRICHMENT = {"entities": [{"text": "port", "label": "TOPIC"}]}
+SOURCE_SEARCHED = {
+    "search_agent": "video",
+    "code_search_agent": "code",
+    "wiki_search_agent": "wiki",
+}
+
+
+def _serving_the_shipped_agents() -> tuple[AgentDispatcher, list]:
+    """A dispatcher over the production registry holding every shipped agent
+    as it is shipped, and each call of one of the dispatcher's runners from
+    here on as ``(runner, args, kwargs)``."""
+    from tests.utils.stub_search import memory_config_manager
+
+    config_manager = memory_config_manager()
+    registry = AgentRegistry(tenant_id=RUN_TENANT, config_manager=config_manager)
+    for name, entry in SHIPPED_AGENTS.items():
+        registry.register_agent(shipped_endpoint(name))
+    dispatcher = AgentDispatcher(
+        agent_registry=registry,
+        config_manager=config_manager,
+        schema_loader=MagicMock(),
+    )
+    ran: list = []
+
+    def recording(runner: str):
+        async def run(*args, **kwargs):
+            ran.append((runner, args, kwargs))
+            return {"status": "success", "agent": runner, "message": "ran"}
+
+        return run
+
+    for runner in vars(AgentDispatcher):
+        if runner == "_execute_generic_agent" or (
+            runner.startswith("_execute_") and runner.endswith("_task")
+        ):
+            setattr(dispatcher, runner, recording(runner))
+    return dispatcher, ran
 
 
 @pytest.mark.unit
-class TestAgentDispatcherCapabilityRouting:
-    """Test that dispatch routes to the correct _execute_* method by capability."""
+@pytest.mark.ci_fast
+class TestAnAgentIsRunByTheRunnerOfItsClass:
+    def test_every_class_the_runtime_holds_has_its_runner_decided(self):
+        assert {
+            name: agent_runner(name) for name in ConfigLoader.AGENT_CLASSES
+        } == RUNNER_OF_AGENT
+        assert set(SHIPPED_AGENTS) == set(RUNNER_OF_AGENT)
+        assert set(RUNNER_OF_CLASS) == {
+            ConfigLoader.AGENT_CLASSES[name]
+            for name, runner in RUNNER_OF_AGENT.items()
+            if runner != GENERIC
+        }
+        assert (agent_runner("summarizer"), agent_runner("notes_agent")) == (
+            SUMMARY,
+            None,
+        )
+        assert DISPATCH_ONLY_RUNNERS == {GATEWAY, DEEP_RESEARCH, GENERIC}
+
+    def test_the_gateway_the_workflows_and_the_vespa_readers_are_named_by_class(self):
+        dispatcher, _ = _serving_the_shipped_agents()
+
+        assert {
+            name for name in SHIPPED_AGENTS if dispatcher.is_gateway_agent(name)
+        } == {"gateway_agent"}
+        assert {
+            name for name in SHIPPED_AGENTS if dispatcher.is_workflow_agent(name)
+        } == {"deep_research_agent"}
+        kinds = dispatcher.egress_endpoint_kinds()
+        assert set(kinds) == set(SHIPPED_AGENTS)
+        assert {
+            name for name, reached in kinds.items() if reached == {"llm", "vespa"}
+        } == {
+            "search_agent",
+            "code_search_agent",
+            "wiki_search_agent",
+            "image_search_agent",
+            "audio_analysis_agent",
+            "document_agent",
+            "deep_research_agent",
+            "coding_agent",
+        }
+        assert {name for name, reached in kinds.items() if reached == {"llm"}} == set(
+            SHIPPED_AGENTS
+        ) - {name for name, reached in kinds.items() if reached == {"llm", "vespa"}}
+
+    @pytest.mark.asyncio
+    async def test_a_dispatch_runs_each_shipped_agent_with_its_runners_arguments(self):
+        dispatcher, ran = _serving_the_shipped_agents()
+        context = {
+            "tenant_id": RUN_TENANT,
+            "session_id": "sess-7",
+            "media_content_b64": "aW1n",
+            **RUN_ENRICHMENT,
+        }
+        calls: dict = {}
+        for name in SHIPPED_AGENTS:
+            ran.clear()
+            await dispatcher.dispatch(name, RUN_QUERY, dict(context), top_k=7)
+            calls[name] = list(ran)
+
+        searched = (RUN_QUERY, RUN_TENANT, 7)
+        assert calls == {
+            "gateway_agent": [
+                ("_execute_gateway_task", (RUN_QUERY, context, RUN_TENANT, 7), {})
+            ],
+            **{
+                name: [
+                    (
+                        "_execute_search_task",
+                        searched,
+                        {
+                            "conversation_history": [],
+                            "enrichment": RUN_ENRICHMENT,
+                            "context": context,
+                            "modality": source,
+                            "agent_name": name,
+                        },
+                    )
+                ]
+                for name, source in SOURCE_SEARCHED.items()
+            },
+            "image_search_agent": [
+                ("_execute_image_search_task", searched, {"image_b64": "aW1n"})
+            ],
+            "audio_analysis_agent": [("_execute_audio_search_task", searched, {})],
+            "document_agent": [("_execute_document_search_task", searched, {})],
+            "detailed_report_agent": [
+                (
+                    "_execute_detailed_report_task",
+                    (RUN_QUERY, RUN_TENANT),
+                    {"context": context},
+                )
+            ],
+            "summarizer_agent": [
+                (
+                    "_execute_summarization_task",
+                    (RUN_QUERY, RUN_TENANT),
+                    {"context": context},
+                )
+            ],
+            "text_analysis_agent": [
+                ("_execute_text_analysis_task", (RUN_QUERY, context, RUN_TENANT), {})
+            ],
+            "deep_research_agent": [
+                (
+                    "_execute_deep_research_task",
+                    (RUN_QUERY, RUN_TENANT),
+                    {"context": context},
+                )
+            ],
+            "coding_agent": [
+                ("_execute_coding_task", (RUN_QUERY, RUN_TENANT, context), {})
+            ],
+            **{
+                name: [
+                    (
+                        "_execute_generic_agent",
+                        (name, RUN_QUERY, context, RUN_TENANT),
+                        {},
+                    )
+                ]
+                for name, runner in RUNNER_OF_AGENT.items()
+                if runner == GENERIC
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_dispatch_without_enrichment_passes_the_search_none(self):
+        dispatcher, ran = _serving_the_shipped_agents()
+
+        await dispatcher.dispatch("search_agent", RUN_QUERY, {"tenant_id": RUN_TENANT})
+
+        assert ran == [
+            (
+                "_execute_search_task",
+                (RUN_QUERY, RUN_TENANT, 10),
+                {
+                    "conversation_history": [],
+                    "enrichment": None,
+                    "context": {"tenant_id": RUN_TENANT},
+                    "modality": "video",
+                    "agent_name": "search_agent",
+                },
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_routed_request_runs_each_shipped_agent_with_its_runners_arguments(
+        self,
+    ):
+        dispatcher, ran = _serving_the_shipped_agents()
+        context = {"session_id": "sess-7"}
+        task = {"session_id": "sess-7", "tenant_id": RUN_TENANT}
+        calls: dict = {}
+        refused: dict = {}
+        for name in SHIPPED_AGENTS:
+            ran.clear()
+            try:
+                await dispatcher._execute_downstream_agent(
+                    name,
+                    RUN_QUERY,
+                    RUN_TENANT,
+                    top_k=7,
+                    conversation_history=[],
+                    enrichment=RUN_ENRICHMENT,
+                    image_b64="aW1n",
+                    context=dict(context),
+                    modality="code",
+                )
+            except ValueError as not_routed:
+                refused[name] = str(not_routed)
+            calls[name] = list(ran)
+
+        searched = (RUN_QUERY, RUN_TENANT, 7)
+        dispatch_only = {
+            name: runner
+            for name, runner in RUNNER_OF_AGENT.items()
+            if runner in (GATEWAY, DEEP_RESEARCH, GENERIC)
+        }
+        assert refused == {
+            name: (
+                f"Routed agent '{name}' has no supported execution path "
+                f"(a routed request does not run the {runner} runner)"
+            )
+            for name, runner in dispatch_only.items()
+        }
+        assert calls == {
+            **{name: [] for name in dispatch_only},
+            **{
+                name: [
+                    (
+                        "_execute_search_task",
+                        searched,
+                        {
+                            "conversation_history": [],
+                            "enrichment": RUN_ENRICHMENT,
+                            "context": context,
+                            "modality": "code",
+                            "agent_name": name,
+                        },
+                    )
+                ]
+                for name in SOURCE_SEARCHED
+            },
+            "image_search_agent": [
+                ("_execute_image_search_task", searched, {"image_b64": "aW1n"})
+            ],
+            "audio_analysis_agent": [("_execute_audio_search_task", searched, {})],
+            "document_agent": [("_execute_document_search_task", searched, {})],
+            "detailed_report_agent": [
+                (
+                    "_execute_detailed_report_task",
+                    (RUN_QUERY, RUN_TENANT),
+                    {"context": context},
+                )
+            ],
+            "summarizer_agent": [
+                (
+                    "_execute_summarization_task",
+                    (RUN_QUERY, RUN_TENANT),
+                    {"context": context},
+                )
+            ],
+            "text_analysis_agent": [
+                ("_execute_text_analysis_task", (RUN_QUERY, task, RUN_TENANT), {})
+            ],
+            "coding_agent": [
+                ("_execute_coding_task", (RUN_QUERY, RUN_TENANT, task), {})
+            ],
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_routed_request_that_names_no_source_searches_video(self):
+        dispatcher, ran = _serving_the_shipped_agents()
+
+        await dispatcher._execute_downstream_agent(
+            "code_search_agent", RUN_QUERY, RUN_TENANT
+        )
+
+        assert ran == [
+            (
+                "_execute_search_task",
+                (RUN_QUERY, RUN_TENANT, 10),
+                {
+                    "conversation_history": None,
+                    "enrichment": None,
+                    "context": None,
+                    "modality": "video",
+                    "agent_name": "code_search_agent",
+                },
+            )
+        ]
+
+
+@pytest.mark.unit
+class TestAgentDispatcherRunsOneAgent:
+    """Dispatch of one agent through a registry stand-in."""
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -497,10 +840,13 @@ class TestAgentDispatcherCapabilityRouting:
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
     async def test_dispatch_unregistered_agent_raises(self, dispatcher):
-        """Agent not in AGENT_CLASSES falls through to generic dispatch and raises."""
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["unknown_capability"]
-        dispatcher._registry.get_agent.return_value = agent_ep
+        """An agent not in AGENT_CLASSES, registered at the runtime's own
+        address, falls through to generic dispatch and raises."""
+        dispatcher._registry.get_agent.return_value = AgentEndpoint(
+            name="weird_agent",
+            url="http://localhost:8000",
+            capabilities=["unknown_capability"],
+        )
 
         with pytest.raises(ValueError, match="no supported execution path"):
             await dispatcher.dispatch(
@@ -511,10 +857,9 @@ class TestAgentDispatcherCapabilityRouting:
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
-    async def test_dispatch_search_capability(self, dispatcher):
-        """Agent with 'search' capability routes to search handler."""
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["search"]
+    async def test_dispatch_search_agent(self, dispatcher):
+        """The search agent is run by the search runner."""
+        agent_ep = shipped_endpoint("search_agent", url="http://runtime.test")
         dispatcher._registry.get_agent.return_value = agent_ep
 
         with patch.object(
@@ -551,8 +896,7 @@ class TestAgentDispatcherCapabilityRouting:
     async def test_a_source_search_agent_searches_its_source(
         self, dispatcher, agent_name, source
     ):
-        agent_ep = MagicMock()
-        agent_ep.capabilities = ["search", "retrieval"]
+        agent_ep = shipped_endpoint(agent_name, url="http://runtime.test")
         dispatcher._registry.get_agent.return_value = agent_ep
 
         with patch.object(

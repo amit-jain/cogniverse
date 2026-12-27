@@ -46,6 +46,7 @@ from cogniverse_runtime.routers import routing_decisions
 from tests.utils.approval_review import run_in_own_loop
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 from tests.utils.telemetry_metric_spans import record_routing
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
@@ -688,6 +689,7 @@ async def test_a_gateway_decision_lasts_as_long_as_its_classification(telemetry,
     store = InMemoryConfigStore()
     store.initialize()
     gateway = GatewayAgent(deps=GatewayDeps())
+    gateway.set_routes(shipped_route_agent, shipped_planner_agent)
     gateway.bind_config_manager(ConfigManager(store=store))
     gateway._gliner_model = _SlowEntityModel(0.3)
     gateway.telemetry_manager = telemetry

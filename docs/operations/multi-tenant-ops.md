@@ -1041,7 +1041,7 @@ Cogniverse defends agent egress at three layers. The right layer for
 each agent depends on whether it executes code, makes direct HTTP
 calls, or only goes through hookable libraries.
 
-Of the 24 agents in `configs/config.json` `agents.*`, only 4 have a
+Of the 26 agents in `configs/config.json` `agents.*`, only 4 have a
 dedicated `configs/agent_policies/<name>.yaml`: `coding_agent`,
 `search_agent`, `summarizer_agent`, and
 `routing_agent` — the last is `GatewayAgent`'s policy file (the
@@ -1049,11 +1049,16 @@ dispatcher's egress-check calls it by the pre-rename name
 `"routing_agent"`; there is no `gateway_agent.yaml`). Every other agent
 falls through with no dedicated policy and no dispatch-time check.
 
+A fifth file, `registered_agents.yaml`, is named for no configured agent:
+it holds the calls the dispatcher makes to agents registered at their own
+address (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
+
 | Agent | Container isolation | App-layer egress check | CNI NetworkPolicy | Dispatch-time validation |
 |---|---|---|---|---|
 | **CodingAgent** | ✅ ``task_session`` | n/a | ✅ | ✅ |
 | **SearchAgent / SummarizerAgent / GatewayAgent** (policy file: `routing_agent.yaml`) | n/a | ◯ deliberately not wired (see "Why no app-layer enforcement on Vespa egress" below) | ✅ | ✅ |
-| **All other 20 agents** — `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ no policy to check against |
+| **Agents registered at their own address** (`POST /agents/register`, no class in the runtime; policy file: `registered_agents.yaml`; a tenant routes a source's searches, summaries or reports to one by naming it in its routing configuration's `route_agents`, and has one plan its searches or write its answers by naming it in `capability_agents`, both saved per tenant with `PUT /admin/config/sections/routing`) | n/a (served by their own process) | ✅ `PolicyEnforcingTransport` on every call the dispatcher makes to them | ✅ | n/a |
+| **All other 22 agents** — `search_plan_agent`, `cited_answer_agent`, `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ no policy to check against |
 
 **What "wired" means**:
 
@@ -1064,8 +1069,9 @@ falls through with no dedicated policy and no dispatch-time check.
   - `PolicyEnforcingTransport`: an httpx transport that intercepts
     every outbound request and raises `EgressDeniedError` (sub-ms,
     structured) when `(host, port)` is not on the agent's policy
-    allowlist. Wired through `SandboxManager.make_http_client(agent_type)`
-    and consumed by the dispatcher when constructing the agent.
+    allowlist. The dispatcher builds the one client it calls registered
+    agents at their own address with through
+    `SandboxManager.make_http_client("registered_agents")`.
   - **CNI NetworkPolicy**: kernel-level packet drop by Cilium / Calico
     based on pod labels. Generated from the agent policy YAMLs by
     `uv run python -m cogniverse_runtime.optimization_cli --mode egress-netpol`
@@ -1122,6 +1128,42 @@ input or a dynamic registry. They have no policy YAML, so they get only
 the CNI coverage from the shared runtime pod's unified egress union, and
 a wrong `BackendConfig.url:port` is not reported at dispatch time; it
 fails with a connection error or a 4xx.
+
+### Agents registered at their own address
+
+An agent registered through `POST /agents/register` that the runtime holds
+no class for, at an address other than the runtime's own
+(`agent_registry_url`), is served by its own process, whatever
+capabilities it is registered with. The dispatcher sends
+it each task as `POST {url}{process_endpoint}`: for a direct request, a
+request the gateway routes to it, a step of a planned request and a
+streamed request, whose stream ends on the whole reply. That address comes from the registry at
+request time, so every such call goes through `PolicyEnforcingTransport`
+under `configs/agent_policies/registered_agents.yaml`. The transport
+checks while the runtime's sandbox policy is `optional` or `required`; with
+the policy `disabled` only the NetworkPolicy holds these calls.
+
+The shipped allow-list holds only the runtime's own address, so a call to
+any other address is refused before a connection is opened. To serve an
+agent at its own address:
+
+1. Add its host and port to `network_policies.egress` in
+   `configs/agent_policies/registered_agents.yaml`.
+2. Where `networkPolicy.agentEgress.enabled` is set, regenerate the
+   NetworkPolicy (`uv run python -m cogniverse_runtime.optimization_cli --mode egress-netpol`)
+   with a `--service-map <name>=<namespace>/<service>:<port>` entry for the
+   agent's service; a policy file with a rule outside the map is left out
+   of the generated policy. Roll the runtime: the client for these calls
+   keeps the allow-list it was built with, and a SIGUSR1 policy reload does
+   not change it.
+3. Register it with a `description` of what it does. The router names a
+   described agent for a step of a planned request; an agent with no
+   description is reached only by a direct request.
+
+A refused, unreachable, failing or late agent answers a direct request with
+502 `registered_agent_unavailable` (`agent`, `address`, `kind`) and a planned
+step with `{status: "unavailable", reason}`, recorded as
+`planned_step_unavailable`. The hits and the written answer stand.
 
 **For dev / test environments** (where NetworkPolicy doesn't apply —
 local k3d, pytest CI), the same reasoning holds: the agent code

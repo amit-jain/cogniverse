@@ -366,7 +366,7 @@ cogniverse_synthetic/
 ```text
 cogniverse_agents/
 ├── __init__.py
-├── *_agent*.py         # 25 agent entries; code_search_agent and wiki_search_agent are SearchAgent instances at package root (see Agent Catalog below)
+├── *_agent*.py         # 26 agent entries; code_search_agent and wiki_search_agent are SearchAgent instances at package root (see Agent Catalog below)
 ├── memory_aware_mixin.py, graph_bindable.py, adapter_loader.py, workflow_types.py, deep_synthesis_workflow.py
 ├── approval/           # Human-in-the-loop approval workflow (human_approval_agent, gateway)
 ├── graph/              # Knowledge-graph extraction (claim/entity/face/code extractors, GraphManager)
@@ -385,7 +385,7 @@ cogniverse_agents/
 
 > See `libs/agents/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
-#### Agent Catalog (24 agents)
+#### Agent Catalog (26 agents)
 
 All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_agent`. Ports below are the effective `agents.<name>.url` values in `configs/config.json`; several code-level `__init__` defaults differ from the deployed port and are overridden by config at startup.
 
@@ -399,6 +399,8 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_
 | Search & Analysis | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search (transcript/acoustic/hybrid modes) |
 | Search & Analysis | `document_agent` | 8008 | yes | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
 | Generation & Routing | `gateway_agent` | 8000 | yes | LLM-free A2A entry point; GLiNER-based query classification, routed directly or to the planned search |
+| Generation & Routing | `search_plan_agent` | 8000 | yes | Plans the further searches a planned request needs from what its first search found; found by its `search_planning` capability, never a route or a plan step |
+| Generation & Routing | `cited_answer_agent` | 8000 | yes | Writes a planned request's answer from the hits, each sentence citing the hits it rests on; found by its `cited_answer` capability, never a route or a plan step |
 | Generation & Routing | `entity_extraction_agent` | 8000 | yes | Tiered NER: fast GLiNER + SpaCy path with a DSPy fallback |
 | Generation & Routing | `query_enhancement_agent` | 8000 | yes | DSPy query expansion, synonyms, and RRF query variants |
 | Generation & Routing | `profile_selection_agent` | 8000 | yes | DSPy-driven backend search profile selection with heuristic fallback |
@@ -420,7 +422,7 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.a2a_
 
 #### Key Responsibilities
 
-- **Agent Implementations**: 25 A2A agents across Search & Analysis, Generation & Routing, Research & Coding, Knowledge-Graph & Reasoning, and Multi-Tenant & Federation groups (see Agent Catalog above)
+- **Agent Implementations**: 26 A2A agents across Search & Analysis, Generation & Routing, Research & Coding, Knowledge-Graph & Reasoning, and Multi-Tenant & Federation groups (see Agent Catalog above)
 - **Query Processing**: Modality detection, entity extraction with GLiNER, query enhancement
 - **Search Enhancement**: Multi-modal, hybrid, and learned reranking with relevance scoring
 - **Optimization**: DSPy agent optimization, training examples and ground truth

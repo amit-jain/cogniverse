@@ -33,11 +33,6 @@ import pytest
 from cogniverse_cli.images import DEPLOY_INPUT_PATHS
 from cogniverse_cli.secrets import read_secret
 
-from cogniverse_agents.gateway_agent import (
-    RETRIEVAL_AGENT_OF_SOURCE,
-    SIMPLE_ROUTE_MAP,
-)
-from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_foundation.config.bootstrap import INFERENCE_API_KEY_ENV
 from cogniverse_foundation.config.inference_auth import (
     endpoint_root,
@@ -90,6 +85,11 @@ from tests.e2e.sample_corpus import (
     profile_selection_corpus_videos,
 )
 from tests.utils.profile_payload import profile_create_payload
+from tests.utils.shipped_agents import (
+    SHIPPED_PLANNER,
+    SHIPPED_RETRIEVAL_AGENT,
+    shipped_route,
+)
 
 # Deployment-lifecycle tests bring up their own port-forward-based cluster
 # and are exercised via a dedicated ``pytest tests/e2e/deployment/`` run —
@@ -124,15 +124,15 @@ def expected_gateway_routing(gw: dict) -> tuple[str, str]:
         or gw["steps_decision"] == "several"
         or unsure_summary
     ):
-        return "complex", SEARCH_PLAN_AGENT
-    return "simple", SIMPLE_ROUTE_MAP[(gw["modality"], gw["generation_type"])]
+        return "complex", SHIPPED_PLANNER
+    return "simple", shipped_route(gw["modality"], gw["generation_type"])
 
 
 def assert_complex_reply(data: dict, query: str, gw: dict) -> None:
     """The payload the dispatcher builds for a query the gateway judged
     complex: it was searched first and planned from what that found, and a
     detailed report asked for was written from the hits."""
-    assert gw["routed_to"] == SEARCH_PLAN_AGENT, gw
+    assert gw["complexity"] == "complex", gw
     assert_planned_search(data, query, gw)
 
 
@@ -170,13 +170,13 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     assert len(plan["searches"]) <= 4, plan
     for search in plan["searches"]:
         assert set(search) == {"query", "source", "results_count"}, search
-        assert search["source"] in RETRIEVAL_AGENT_OF_SOURCE, search
+        assert search["source"] in SHIPPED_RETRIEVAL_AGENT, search
         assert search["query"] == " ".join(search["query"].split()), search
     planned = [(s["source"], s["query"].lower()) for s in plan["searches"]]
     assert len(set(planned)) == len(planned), plan
     # The first search merges the routed source with those searched beside
     # it; each planned search adds its own.
-    assert gw["modality"] in RETRIEVAL_AGENT_OF_SOURCE, gw
+    assert gw["modality"] in SHIPPED_RETRIEVAL_AGENT, gw
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
     sources.update(paired["source"] for paired in data.get("searched_with", ()))
     # The wiki searched beside the routed source joins the first search.
@@ -193,10 +193,10 @@ def assert_searched_beside(data: dict, gw: dict, sources: set[str]) -> dict:
     assert gw["complexity"] == "simple", gw
     (beside,) = data["searched_with"]
     assert {gw["modality"], beside["source"]} == sources, (gw, beside["source"])
-    assert gw["routed_to"] == RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]], gw
+    assert gw["routed_to"] == SHIPPED_RETRIEVAL_AGENT[gw["modality"]], gw
     assert (beside["status"], beside["agent"]) == (
         "success",
-        RETRIEVAL_AGENT_OF_SOURCE[beside["source"]],
+        SHIPPED_RETRIEVAL_AGENT[beside["source"]],
     ), beside
     assert beside["results_count"] == len(beside["results"]), beside
     routed = data["downstream_result"]

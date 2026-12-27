@@ -286,3 +286,193 @@ async def test_malformed_traceparent_does_not_crash_route(monkeypatch):
     assert {span.name for span in spans} == {"EntityExtractionAgent.process"}
     agent_span = spans[0]
     assert agent_span.parent is None
+
+
+ROUTED = {"status": "success", "agent": "gateway_agent", "message": "Found 0 results"}
+
+
+async def _dispatch_fixed(app, **fixed):
+    client = RuntimeClient("http://runtime")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://runtime"
+    ) as http_client:
+        client._client = http_client
+        return await client.dispatch_agent(
+            agent_name="gateway_agent",
+            query="red kite on a beach",
+            tenant_id="acme:acme",
+            context_id="99",
+            context={"media_type": "video"},
+            **fixed,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fixed, carried",
+    [
+        ({}, {}),
+        ({"route": None, "answer": None}, {}),
+        (
+            {"route": {"form": "raw_results"}, "answer": "never"},
+            {"route": {"form": "raw_results"}, "answer": "never"},
+        ),
+        ({"route": {"form": "summary"}}, {"route": {"form": "summary"}}),
+        (
+            {"route": {"source": "image", "form": "raw_results"}, "answer": "never"},
+            {"route": {"source": "image", "form": "raw_results"}, "answer": "never"},
+        ),
+        ({"route": {"source": "video"}}, {"route": {"source": "video"}}),
+    ],
+    ids=["unset", "none", "form-hits-only", "form", "source-and-form", "source"],
+)
+async def test_what_a_request_fixes_of_its_route_reaches_the_dispatch(
+    monkeypatch, fixed, carried
+):
+    app, stub = _build_app(ROUTED, monkeypatch)
+
+    reply = await _dispatch_fixed(app, **fixed)
+
+    assert reply == ROUTED
+    assert stub.received == {
+        "agent_name": "gateway_agent",
+        "query": "red kite on a beach",
+        "context": {
+            "media_type": "video",
+            "tenant_id": "acme:acme",
+            "context_id": "99",
+            "request_id": "99",
+            **carried,
+        },
+        "top_k": 10,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route, refused",
+    [
+        (
+            {"source": "photos"},
+            [
+                (
+                    ["body", "route", "source"],
+                    "Input should be 'video', 'image', 'audio', 'document', "
+                    "'code' or 'wiki'",
+                )
+            ],
+        ),
+        (
+            {"form": "answer", "source": "video"},
+            [
+                (
+                    ["body", "route", "form"],
+                    "Input should be 'raw_results', 'summary' or 'detailed_report'",
+                )
+            ],
+        ),
+        (
+            {"form": "summary", "agent": "summarizer_agent"},
+            [(["body", "route", "agent"], "Extra inputs are not permitted")],
+        ),
+        (
+            "image:raw_results",
+            [
+                (
+                    ["body", "route"],
+                    "Input should be a valid dictionary or object to extract "
+                    "fields from",
+                )
+            ],
+        ),
+    ],
+    ids=["source", "form", "names-an-agent", "route-key"],
+)
+async def test_a_fixed_route_outside_the_vocabulary_is_refused_before_dispatch(
+    monkeypatch, route, refused
+):
+    from cogniverse_messaging.telegram_handler import format_agent_response
+
+    app, stub = _build_app(ROUTED, monkeypatch)
+
+    resp = await _post(
+        app,
+        "gateway_agent",
+        {
+            "agent_name": "gateway_agent",
+            "query": "red kite on a beach",
+            "context": {"tenant_id": "acme:acme"},
+            "route": route,
+        },
+    )
+    reply = await _dispatch_fixed(app, route=route)
+
+    assert resp.status_code == 422
+    assert [(error["loc"], error["msg"]) for error in resp.json()["detail"]] == refused
+    assert stub.received is None
+    assert reply == {"status": "error", "message": "Agent returned 422"}
+    assert format_agent_response(reply) == ["Error: Agent returned 422"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route, refusal",
+    [
+        (
+            {"form": "answer"},
+            "context['route']['form'] must be one of raw_results, summary, "
+            "detailed_report, got 'answer'",
+        ),
+        (
+            {"source": "both"},
+            "context['route']['source'] must be one of video, image, audio, "
+            "document, code, wiki, got 'both'",
+        ),
+        (
+            ["image", "raw_results"],
+            "context['route'] must be a mapping of 'source' and 'form', got "
+            "['image', 'raw_results']",
+        ),
+    ],
+    ids=["form", "source", "list"],
+)
+async def test_the_dispatcher_refuses_a_context_route_outside_the_vocabulary(
+    monkeypatch, route, refusal
+):
+    from unittest.mock import MagicMock
+
+    from cogniverse_core.registries.agent_registry import AgentRegistry
+    from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    from tests.utils.memory_store import InMemoryConfigStore
+    from tests.utils.shipped_agents import shipped_endpoint
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    config_manager = ConfigManager(store=store)
+    registry = AgentRegistry(tenant_id="acme:acme", config_manager=config_manager)
+    registry.register_agent(shipped_endpoint("gateway_agent"))
+    registry.register_agent(shipped_endpoint("search_agent"))
+    dispatcher = AgentDispatcher(
+        agent_registry=registry,
+        config_manager=config_manager,
+        schema_loader=MagicMock(),
+    )
+    app = _build_tracing_app(dispatcher, monkeypatch)
+
+    replies = [
+        await _post(
+            app,
+            agent,
+            {
+                "agent_name": agent,
+                "query": "red kite on a beach",
+                "context": {"tenant_id": "acme:acme", "route": route},
+            },
+        )
+        for agent in ("gateway_agent", "search_agent")
+    ]
+
+    assert [(resp.status_code, resp.json()) for resp in replies] == [
+        (400, {"detail": refusal})
+    ] * 2

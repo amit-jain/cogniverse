@@ -42,6 +42,7 @@ from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
 from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.recorded_endpoints import recorded_completion_lm
+from tests.utils.shipped_agents import SHIPPED_PLANNERS, SHIPPED_SOURCE_OF_AGENT
 from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID, MEMORY_TENANT_ID
 
 pytestmark = [pytest.mark.integration]
@@ -265,7 +266,10 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
         f"LEARNED PLAN - Requests like '{query}' searched video, document, code: "
         f"100% completed, {template.expected_execution_time:.1f} s on average."
     )
-    assert learned_plan_statement(template) == learned
+    assert (
+        learned_plan_statement(template, SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS)
+        == learned
+    )
 
     planner = _started_planner(shared_memory_vespa, text_embedder_url, config_manager)
     similar = f"compare the crane notes against the crane clips {token}"
@@ -325,7 +329,16 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         "was: document for 'pier notes' found 2"
     )
 
-    assert remember_learned_plans(memory, TENANT, [older, clips, unplanned]) == 2
+    assert (
+        remember_learned_plans(
+            memory,
+            TENANT,
+            [older, clips, unplanned],
+            SHIPPED_SOURCE_OF_AGENT,
+            SHIPPED_PLANNERS,
+        )
+        == 2
+    )
     first = {
         row["memory"]: row["id"]
         for row in memory.get_all_memories(
@@ -342,7 +355,12 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         ]
     )
 
-    assert remember_learned_plans(memory, TENANT, [clips, notes]) == 2
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [clips, notes], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 2
+    )
     second = {
         row["memory"]: row["id"]
         for row in memory.get_all_memories(
@@ -363,8 +381,41 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
     )
     assert (second[kept], second[outcome]) == (first[kept], first[outcome])
 
-    assert remember_learned_plans(memory, TENANT, []) == 0
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 0
+    )
     assert _held(memory) == [outcome]
+
+
+def test_a_plan_is_learned_from_whichever_registered_agent_planned_it(memory):
+    """A planned search another planner's step is in is learned once that
+    agent is among those that plan, and is no plan before."""
+    token = uuid.uuid4().hex[:8]
+    steps = ["document_agent", "notes_planner", "cited_answer_agent"]
+    planned = _template("workflow-notes", steps, f"what do the pier notes say {token}")
+    planners = SHIPPED_PLANNERS | {"notes_planner"}
+
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [planned], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 0
+    )
+    assert _held(memory) == []
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [planned], SHIPPED_SOURCE_OF_AGENT, planners
+        )
+        == 1
+    )
+    assert _held(memory) == [
+        f"LEARNED PLAN - Requests like 'what do the pier notes say {token}' "
+        "searched document and ran cited_answer_agent: 100% completed, 2.0 s on "
+        "average."
+    ]
 
 
 def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(
@@ -377,7 +428,12 @@ def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(
     steps = ["search_agent", "search_plan_agent"]
     earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
     newer = _template("workflow-newer", steps, f"list the crane clips {token}")
-    assert remember_learned_plans(memory, TENANT, [earlier]) == 1
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
 
     runs = 3
     all_read = threading.Barrier(runs, timeout=60)
@@ -393,7 +449,9 @@ def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(
     threads = [
         threading.Thread(
             target=lambda: results.append(
-                remember_learned_plans(memory, TENANT, [newer])
+                remember_learned_plans(
+                    memory, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+                )
             )
         )
         for _ in range(runs)
@@ -413,7 +471,12 @@ def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(
     assert results == [1, 1, 1]
     assert _held(memory) == [statement] * runs
 
-    assert remember_learned_plans(memory, TENANT, [newer]) == 1
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
     assert _held(memory) == [statement]
 
 
@@ -421,7 +484,12 @@ def test_a_write_that_fails_raises_and_leaves_what_was_learned_before(memory):
     token = uuid.uuid4().hex[:8]
     steps = ["search_agent", "search_plan_agent"]
     earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
-    assert remember_learned_plans(memory, TENANT, [earlier]) == 1
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
     add = memory.add_memory
     added: list = []
 
@@ -441,6 +509,8 @@ def test_a_write_that_fails_raises_and_leaves_what_was_learned_before(memory):
                     _template("workflow-a", steps, f"list the crane clips {token}"),
                     _template("workflow-b", steps, f"list the pier clips {token}"),
                 ],
+                SHIPPED_SOURCE_OF_AGENT,
+                SHIPPED_PLANNERS,
             )
     finally:
         del memory.add_memory

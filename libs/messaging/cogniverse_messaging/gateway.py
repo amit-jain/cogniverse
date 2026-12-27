@@ -251,6 +251,8 @@ class MessagingGateway:
             tenant_id=tenant_id,
             context_id=chat_id,
             context=agent_context,
+            route=parsed.route,
+            answer=parsed.answer,
         )
 
         messages = format_agent_response(response)

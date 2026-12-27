@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cogniverse_agents.routing.annotation_queue import (
     AnnotationCompletionInProgressError,
@@ -19,6 +19,12 @@ from cogniverse_agents.routing.annotation_queue import (
     TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+from cogniverse_core.common.router_vocabulary import (
+    ROUTE_CONTEXT_KEY,
+    ReplyForm,
+    RouterSource,
+)
+from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.messaging import InboundMessage, QueueClosedError
 from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
 from cogniverse_core.query.encoders import (
@@ -29,6 +35,8 @@ from cogniverse_core.query.serving_pause import ServingPausedError
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     AgentRegistryUnavailableError,
+    NoAgentServesFormError,
+    NoAgentServesRouteError,
     endpoint_from_data,
 )
 from cogniverse_foundation.config.inference_service import (
@@ -45,6 +53,7 @@ from cogniverse_runtime.http_errors import (
     serving_paused_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
+from cogniverse_runtime.registered_agent_calls import RegisteredAgentCallError
 from cogniverse_runtime.reply_progress import ANSWER_CONTEXT_KEY, AnswerSetting
 from cogniverse_runtime.session_state import (
     ConversationLedger,
@@ -55,6 +64,7 @@ from cogniverse_runtime.task_events import (
     TaskEventStore,
     TaskEventsUnavailable,
 )
+from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 from cogniverse_vespa.search_timeout import SearchTimedOut
 
@@ -254,6 +264,22 @@ async def drain_conversation_saves() -> bool:
     return await _dispatcher.drain_conversation_saves()
 
 
+async def close_registered_agent_calls() -> None:
+    """Close the dispatcher's client for agents served at their own address.
+    Called from the runtime's shutdown."""
+    if _dispatcher is not None:
+        await _dispatcher.close_registered_agent_calls()
+
+
+class FixedRoute(BaseModel):
+    """The source, the form of reply, or both, a gateway request fixes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Optional[RouterSource] = None
+    form: Optional[ReplyForm] = None
+
+
 class AgentTask(BaseModel):
     """Task request for agent processing.
 
@@ -288,6 +314,9 @@ class AgentTask(BaseModel):
     rlm: Optional[Dict[str, Any]] = None
     # Whether a gateway request gets a written answer; None: ``auto``.
     answer: Optional[AnswerSetting] = None
+    # What a gateway request fixes of its own route; the gateway decides
+    # whatever is left out.
+    route: Optional[FixedRoute] = None
 
 
 class AgentRegistrationData(BaseModel):
@@ -299,6 +328,11 @@ class AgentRegistrationData(BaseModel):
     health_endpoint: str = "/health"
     process_endpoint: str = "/tasks/send"
     timeout: int = 30
+    # What the agent does; the router reads it to name the agent for a step.
+    description: str = ""
+    # The sources it serves (``ROUTER_SOURCES``); with the capability of a
+    # reply form, the gateway can route that form for those sources to it.
+    modalities: List[str] = []
 
 
 @router.post("/register", status_code=201)
@@ -313,10 +347,10 @@ async def register_agent(data: AgentRegistrationData) -> Dict[str, Any]:
 
     try:
         await registry.add_registration(endpoint_from_data(data.model_dump()))
-    except ValueError:
+    except ValueError as exc:
         raise HTTPException(
-            status_code=400, detail=f"Failed to register agent '{data.name}'"
-        )
+            status_code=400, detail=f"Failed to register agent '{data.name}': {exc}"
+        ) from exc
     except AgentRegistryUnavailableError as exc:
         raise _registry_unavailable(exc, agent=data.name) from exc
 
@@ -669,6 +703,45 @@ async def find_agents_by_capability(capability: str) -> Dict[str, Any]:
     }
 
 
+@router.get("/route")
+async def route_agent(
+    tenant_id: str = Query(..., min_length=1),
+    form: ReplyForm = Query(...),
+    source: Optional[RouterSource] = Query(None),
+) -> Dict[str, Any]:
+    """The registered agent a tenant's ``form`` of reply goes to
+    (``AgentDispatcher.route_agent``), for a caller that already holds what
+    the reply is made from and asks that agent for it by name.
+
+    ``source`` is the source those results were searched in: the agent is the
+    one the tenant's routes name for it. Without it, when the results are of
+    no one source, the agent is the registry's for the form. The reply is
+    ``form``, ``source`` and ``agent``.
+
+    404 when no agent serves it; 503 when the configuration store or the
+    shared registry does not answer.
+    """
+    try:
+        tenant = require_tenant_id(tenant_id, source="GET /agents/route")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        agent = await _ensure_dispatcher().route_agent(tenant, form, source)
+    except (NoAgentServesRouteError, NoAgentServesFormError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except AgentRegistryUnavailableError as exc:
+        raise _registry_unavailable(exc, tenant_id=tenant) from exc
+    except ConfigStoreUnavailableError as exc:
+        raise failure_response(
+            503,
+            "config_store_unavailable",
+            "The configuration store did not answer; retry.",
+            exc,
+            tenant_id=tenant,
+        ) from exc
+    return {"form": form, "source": source, "agent": agent}
+
+
 @router.get("/{agent_name}")
 async def get_agent_info(agent_name: str) -> Dict[str, Any]:
     """Get information about a specific agent."""
@@ -685,6 +758,8 @@ async def get_agent_info(agent_name: str) -> Dict[str, Any]:
         "health_status": agent.health_status,
         "health_endpoint": agent.health_endpoint,
         "process_endpoint": agent.process_endpoint,
+        "description": agent.description,
+        "modalities": agent.modalities,
     }
 
 
@@ -765,6 +840,8 @@ async def process_agent_task(
         dispatch_context["rlm"] = task.rlm
     if task.answer is not None:
         dispatch_context[ANSWER_CONTEXT_KEY] = task.answer
+    if task.route is not None:
+        dispatch_context[ROUTE_CONTEXT_KEY] = task.route.model_dump(exclude_none=True)
 
     # Stable per-request seed for canary/variant bucketing — session-sticky
     # when a session/context id is present, else a fresh id so one-shot calls
@@ -866,6 +943,18 @@ async def process_agent_task(
             agent=agent_name,
             service=e.service,
             module=e.module,
+            request_id=dispatch_context["request_id"],
+        )
+    except RegisteredAgentCallError as e:
+        raise failure_response(
+            502,
+            "registered_agent_unavailable",
+            f"Agent '{agent_name}', served at {e.address}, gave no usable "
+            f"reply ({e.kind}).",
+            e,
+            agent=agent_name,
+            address=e.address,
+            kind=e.kind,
             request_id=dispatch_context["request_id"],
         )
     except ValueError as e:

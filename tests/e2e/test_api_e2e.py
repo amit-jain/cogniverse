@@ -84,6 +84,7 @@ from tests.e2e.tenants import (
     unique_id,
 )
 from tests.utils.profile_payload import profile_create_payload
+from tests.utils.shipped_agents import SHIPPED_PLANNER
 
 CAPTION_CORPUS_DIR = (
     Path(__file__).resolve().parents[2]
@@ -433,7 +434,7 @@ class TestOrchestration:
         gw = data["gateway"]
         assert (gw["generation_type"], gw["routed_to"]) == (
             "detailed_report",
-            "search_plan_agent",
+            SHIPPED_PLANNER,
         ), gw
         assert_complex_reply(data, query, gw)
 

@@ -22,7 +22,6 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_core.adapters import AdapterRegistry
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
@@ -91,6 +90,10 @@ from tests.e2e.test_cronworkflow_execution_e2e import (
     _workflow_pod_logs,
 )
 from tests.finetuning.integration.router_real import seed_routing_reviews
+from tests.utils.shipped_agents import (
+    SHIPPED_RETRIEVAL_AGENT,
+    SHIPPED_SOURCE_OF_AGENT,
+)
 from tests.utils.teacher_lease import (
     RUNNER_TEMPLATE,
     Kubectl,
@@ -140,7 +143,7 @@ CONFIG = json.loads(query_path_corpus.CONFIG_PATH.read_text())
 def _decisions() -> list[tuple[str, str, str]]:
     """``(query, chosen_agent, modality)``: the first ``PER_INDEX`` open-corpus
     queries of each tenant source, routed to that source's agent."""
-    agent_of = RETRIEVAL_AGENT_OF_SOURCE
+    agent_of = SHIPPED_RETRIEVAL_AGENT
     decisions = []
     for source in TENANT_SOURCES:
         queries = [row["query"] for row in _OPEN_ROWS if row["label"] == source]
@@ -752,7 +755,9 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             model_type="classifier",
             agent_type="gateway_router",
         )
-        reviewed = asyncio.run(routed_examples(provider, project, TENANT_SOURCES))
+        reviewed = asyncio.run(
+            routed_examples(provider, project, TENANT_SOURCES, SHIPPED_SOURCE_OF_AGENT)
+        )
         _, _, holdout = router_training_split(
             reviewed,
             [],

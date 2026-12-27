@@ -407,7 +407,7 @@ The routing system uses a DSPy-powered decision pipeline with an A2A agent archi
 
 ### Full Agent Roster
 
-The system ships 24 agents (`configs/config.json` `agents.*`); most run
+The system ships 26 agents (`configs/config.json` `agents.*`); most run
 in-process inside the unified Runtime and share port 8000 internally
 (`28000` on the host under `cogniverse up`). See
 [Agents Module](../modules/agents.md) for full architecture detail.
@@ -417,6 +417,8 @@ in-process inside the unified Runtime and share port 8000 internally
 | Agent | Port | Purpose |
 |-------|------|---------|
 | `gateway_agent` | 8000 | LLM-free entry point: GLiNER classification + deterministic routing |
+| `search_plan_agent` | 8000 | Plans a planned request's further searches from its first results |
+| `cited_answer_agent` | 8000 | Writes a planned request's answer, each sentence cited |
 | `profile_selection_agent` | 8000 | DSPy backend-profile selection |
 | `query_enhancement_agent` | 8000 | DSPy query expansion and RRF variant generation |
 | `entity_extraction_agent` | 8000 | Tiered GLiNER/SpaCy + DSPy fallback NER |
@@ -792,9 +794,9 @@ The user sends `/start abc123def456...` to the bot to link their Telegram accoun
 
 | Command | Agent | Example |
 |---------|-------|---------|
-| `/search <query>` | search_agent | `/search machine learning tutorial` |
-| `/summarize <query>` | summarizer_agent | `/summarize the Python basics video` |
-| `/report <query>` | detailed_report_agent | `/report Q4 content performance` |
+| `/search <query>` | the search agent of the source the query is about | `/search machine learning tutorial` |
+| `/summarize <query>` | the summary agent of that source | `/summarize the Python basics video` |
+| `/report <query>` | the report agent of that source | `/report Q4 content performance` |
 | `/research <query>` | deep_research_agent | `/research best practices for async Python` |
 | `/code <query>` | coding_agent | `/code write a FastAPI health endpoint` |
 | `/wiki search <query>` | — | Search the wiki knowledge base |
@@ -806,7 +808,7 @@ The user sends `/start abc123def456...` to the bot to link their Telegram accoun
 | `/jobs create ...` | — | Create background processing jobs |
 | `/jobs list` | — | List job status |
 | Plain text | gateway_agent | `what videos do you have on transformers?` |
-| Photo/video | search_agent | Send media to search for similar content |
+| Photo/video | the tenant's photo or video search agent | Send media to search for similar content |
 | `/help` | — | Show all available commands |
 
 Conversation history is maintained via Mem0 across sessions. The gateway runs in **polling** mode for development and **webhook** mode for production (`GATEWAY_MODE=webhook` with `TELEGRAM_WEBHOOK_URL` set).

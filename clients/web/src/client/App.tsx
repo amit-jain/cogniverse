@@ -173,7 +173,6 @@ export function App() {
           tenant={tenant}
           agentName={agentName}
           threadId={threadId!}
-          agents={agents}
           settings={settings}
           onSettings={(next) => {
             setSettings(next);

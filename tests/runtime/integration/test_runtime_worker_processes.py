@@ -1263,6 +1263,7 @@ class TestSharedStateAcrossWorkers:
                 "health_status": "unknown",
                 "health_endpoint": "/health",
                 "process_endpoint": "/tasks/send",
+                "description": "",
             },
         )
         assert listed[0] == 200

@@ -81,9 +81,9 @@ EXPECTED_RATCHET_KEYS = {
 }
 
 EXPECTED_KEY_COUNTS = {
-    CONFIG_PATHS[0]: 262,
-    CONFIG_PATHS[1]: 244,
-    CONFIG_PATHS[2]: 211,
+    CONFIG_PATHS[0]: 264,
+    CONFIG_PATHS[1]: 246,
+    CONFIG_PATHS[2]: 213,
 }
 
 EXPECTED_AGENT_MAPPINGS = {
@@ -184,7 +184,7 @@ def test_shipped_configs_pass_system_tenant_startup_parse(path: Path):
     for modality, agent_name in EXPECTED_AGENT_MAPPINGS.items():
         agent = parsed.agents_config[agent_name]
         assert agent["enabled"] is True
-        assert modality in agent["modalities"]
+        assert modality.lower() in agent["modalities"]
 
 
 @pytest.mark.unit

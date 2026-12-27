@@ -11,7 +11,7 @@ The tests construct a real ``MessagingGateway`` with a mocked
 ``parse_message``, and assert the right runtime_client method was called.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from cogniverse_messaging.command_router import parse_message
@@ -427,21 +427,63 @@ class TestHandleMessage:
             tenant_id="acme:acme",
             context_id="99",
             context={},
+            route=None,
+            answer=None,
         )
         update.message.chat.send_action.assert_awaited_once_with("typing")
         update.message.reply_text.assert_awaited_once_with("the answer")
 
     @pytest.mark.asyncio
-    async def test_search_command_routes_to_search_agent(self):
+    @pytest.mark.parametrize(
+        "command, route, answer",
+        [
+            ("/search", {"form": "raw_results"}, "never"),
+            ("/summarize", {"form": "summary"}, None),
+            ("/report", {"form": "detailed_report"}, None),
+        ],
+    )
+    async def test_a_form_command_is_the_gateways_with_its_form_fixed(
+        self, command, route, answer
+    ):
         g = self._gateway()
-        update = _message_update(text="/search red kite on a beach")
+        update = _message_update(text=f"{command} red kite on a beach")
 
         await g._handle_message(update, context=None)
 
-        kwargs = g.runtime_client.dispatch_agent.await_args.kwargs
-        assert kwargs["agent_name"] == "search_agent"
-        assert kwargs["query"] == "red kite on a beach"
-        assert kwargs["tenant_id"] == "acme:acme"
+        assert g.runtime_client.dispatch_agent.await_args_list == [
+            call(
+                agent_name="gateway_agent",
+                query="red kite on a beach",
+                tenant_id="acme:acme",
+                context_id="99",
+                context={},
+                route=route,
+                answer=answer,
+            )
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "command, agent",
+        [("/research", "deep_research_agent"), ("/code", "coding_agent")],
+    )
+    async def test_a_command_that_asks_for_an_agent_names_it(self, command, agent):
+        g = self._gateway()
+        update = _message_update(text=f"{command} red kite on a beach")
+
+        await g._handle_message(update, context=None)
+
+        assert g.runtime_client.dispatch_agent.await_args_list == [
+            call(
+                agent_name=agent,
+                query="red kite on a beach",
+                tenant_id="acme:acme",
+                context_id="99",
+                context={},
+                route=None,
+                answer=None,
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_help_replies_without_dispatching(self):
@@ -458,8 +500,8 @@ class TestHandleMessage:
     @pytest.mark.asyncio
     async def test_photo_with_caption_threads_media_context(self):
         """A photo is downloaded here (the bot token lives only in the gateway)
-        and its bytes travel to the runtime base64-encoded, routed at the image
-        agent so the image itself is the query."""
+        and its bytes travel to the runtime base64-encoded, its source fixed
+        as the tenant's images so the image itself is the query."""
         import base64
 
         g = self._gateway()
@@ -473,7 +515,11 @@ class TestHandleMessage:
 
         ctx.bot.get_file.assert_awaited_once_with("photo-file-123")
         kwargs = g.runtime_client.dispatch_agent.await_args.kwargs
-        assert kwargs["agent_name"] == "image_search_agent"
+        assert (kwargs["agent_name"], kwargs["route"], kwargs["answer"]) == (
+            "gateway_agent",
+            {"source": "image", "form": "raw_results"},
+            "never",
+        )
         assert kwargs["query"] == "what is in this image"
         assert kwargs["context"]["media_type"] == "photo"
         assert kwargs["context"]["media_file_id"] == "photo-file-123"
@@ -494,7 +540,17 @@ class TestHandleMessage:
         await g._handle_message(update, context=ctx)
 
         kwargs = g.runtime_client.dispatch_agent.await_args.kwargs
-        assert kwargs["agent_name"] == "image_search_agent"
+        assert (
+            kwargs["agent_name"],
+            kwargs["query"],
+            kwargs["route"],
+            kwargs["answer"],
+        ) == (
+            "gateway_agent",
+            "Find visually similar images",
+            {"source": "image", "form": "raw_results"},
+            "never",
+        )
         assert base64.b64decode(kwargs["context"]["media_content_b64"]) == payload
 
     @pytest.mark.asyncio
@@ -561,6 +617,11 @@ class TestHandleMessage:
             "media_file_id": "video-file-456",
         }
         assert kwargs["query"] == "what happens in this clip"
+        assert (kwargs["agent_name"], kwargs["route"], kwargs["answer"]) == (
+            "gateway_agent",
+            {"source": "video", "form": "raw_results"},
+            "never",
+        )
 
     @pytest.mark.asyncio
     async def test_empty_query_prompts_for_usage(self):

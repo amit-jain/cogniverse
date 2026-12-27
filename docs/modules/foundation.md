@@ -383,7 +383,7 @@ other profile key (`inference_services`, `model_config`, `result_granularity`,
 `semantic_model`, ...); `to_dict()` writes it beside the named fields and
 `from_dict()` collects any unnamed key into it.
 
-**Config sections** (`config/sections.py`) - the configs an operator edits as forms:
+**Config sections** (`config/sections.py`) - the configs an operator edits as forms (a tenant's `route_agents` and `capability_agents` are fields of the `routing` section):
 
 ```python
 from cogniverse_foundation.config.sections import CONFIG_SECTIONS, ConfigValueError

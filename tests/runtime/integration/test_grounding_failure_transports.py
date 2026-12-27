@@ -173,6 +173,7 @@ def dispatcher(monkeypatch):
     registry.register_agent(
         AgentEndpoint(
             name="summarizer_agent",
+            modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://unused",
             capabilities=["summarization"],
         )

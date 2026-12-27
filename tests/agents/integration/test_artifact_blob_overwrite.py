@@ -18,6 +18,7 @@ from cogniverse_agents.optimizer.artifact_manager import (
 )
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 pytestmark = pytest.mark.integration
 
@@ -98,6 +99,7 @@ async def test_gateway_reload_serves_rewritten_thresholds(manager):
     )
 
     agent = GatewayAgent(deps=GatewayDeps())
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.telemetry_manager = SimpleNamespace(
         get_provider=lambda tenant_id: manager._provider
     )

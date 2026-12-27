@@ -23,6 +23,7 @@ import pytest
 from a2a.server.agent_execution import RequestContext
 from a2a.types import Message, MessageSendParams, TaskState, TextPart
 from fastapi import FastAPI
+from pydantic import ValidationError
 
 from cogniverse_agents import _rlm_promotion, deep_synthesis_workflow
 from cogniverse_agents._rlm_promotion import promoted_context
@@ -47,9 +48,17 @@ from cogniverse_core.messaging_redis import (
     reset_redis_inbound_queue_registry_for_testing,
 )
 from cogniverse_core.redis_client import close_redis
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    RegistrySnapshot,
+    RegistryVersion,
+    endpoint_data,
+)
 from cogniverse_foundation.config.manager import ConfigManager
-from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_foundation.config.unified_config import (
+    RoutingConfigUnified,
+    SystemConfig,
+)
 from cogniverse_foundation.config.utils import ConfigUtils, get_config
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
 from cogniverse_foundation.telemetry.config import (
@@ -68,16 +77,31 @@ from cogniverse_foundation.telemetry.span_contract import (
 from cogniverse_runtime import agent_dispatcher, request_steering
 from cogniverse_runtime.a2a_executor import CogniverseAgentExecutor
 from cogniverse_runtime.agent_dispatcher import (
+    NO_PLANNER_REASON,
+    NO_WRITER_REASON,
     ORCHESTRATION_STEP_CONTEXT_KEY,
     AgentDispatcher,
     step_context,
     typed_input_from_context,
 )
+from cogniverse_runtime.config_loader import ConfigLoader
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_runtime.routers import ag_ui, openai_compat
 from cogniverse_runtime.routers import agents as agents_router
+from tests.utils.agent_policies import shipped_policies
 from tests.utils.memory_store import InMemoryConfigStore
-from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
+from tests.utils.recorded_endpoints import (
+    RECORDED_REFUSAL,
+    recorded_completion_lm,
+    registered_agent_service,
+)
+from tests.utils.shipped_agents import (
+    SHIPPED_AGENTS,
+    SHIPPED_PLANNED_SEARCH_AGENTS,
+    SHIPPED_ROUTE_AGENTS,
+    register_shipped_agents,
+    shipped_endpoint,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast, pytest.mark.asyncio]
 
@@ -222,25 +246,41 @@ def serving(monkeypatch):
         lambda config_manager, tenant_id, deployed_names: ("video", "document", "code"),
     )
 
-    def build(decision: dict | None = None, output_rails: list | None = None):
+    def build(
+        decision: dict | None = None,
+        output_rails: list | None = None,
+        sandbox_manager=None,
+        without: tuple = (),
+    ):
         store = InMemoryConfigStore()
         store.initialize()
         config_manager = ConfigManager(store=store)
+        config_manager.set_system_config(
+            SystemConfig(agent_registry_url="http://runtime.test")
+        )
         registry = AgentRegistry(tenant_id=TENANT, config_manager=config_manager)
-        registry.register_agent(
-            AgentEndpoint(
-                name=GATEWAY,
-                url="http://runtime.test",
-                capabilities=["gateway", "classification"],
-            )
+        register_shipped_agents(
+            registry,
+            [
+                name
+                for name in (
+                    GATEWAY,
+                    *SHIPPED_ROUTE_AGENTS,
+                    *SHIPPED_PLANNED_SEARCH_AGENTS,
+                )
+                if name not in without
+            ],
+            url="http://runtime.test",
         )
         dispatcher = AgentDispatcher(
             agent_registry=registry,
             config_manager=config_manager,
             schema_loader=MagicMock(),
+            sandbox_manager=sandbox_manager,
         )
         dispatcher.searched = []
         dispatcher.reported = []
+        dispatcher.built = []
         writer = CitedAnswerAgent(deps=CitedAnswerDeps())
         planner = SearchPlanAgent(deps=SearchPlanDeps())
         for agent in (writer, planner):
@@ -251,6 +291,7 @@ def serving(monkeypatch):
             return _Gateway(decision or {})
 
         async def generic_agent(name, tenant_id, agent_cls, deps_cls):
+            dispatcher.built.append((name, agent_cls.__name__))
             return {CitedAnswerAgent: writer, SearchPlanAgent: planner}[agent_cls]
 
         async def found(source, query, top_k):
@@ -1919,8 +1960,10 @@ class TestAPlannedRequestIsRecordedAsAWorkflow:
 def test_a_step_carries_the_seconds_it_took():
     ran = agent_dispatcher.PlannedRun(planned=True)
     since = time.monotonic() - 2.0
-    ran.searched("code", "serve port", {"results": CODE}, since)
-    ran.searched("video", QUESTION, {"degraded": "video index gone"}, since)
+    ran.searched("code", "serve port", {"results": CODE}, since, "code_search_agent")
+    ran.searched(
+        "video", QUESTION, {"degraded": "video index gone"}, since, "search_agent"
+    )
 
     assert [(agent, done) for agent, _, done in ran.steps] == [
         ("code_search_agent", True),
@@ -2086,11 +2129,7 @@ class TestDeepSynthesisThroughTheGateway:
         ]
         dispatcher = served()
         dispatcher._registry.register_agent(
-            AgentEndpoint(
-                name="document_agent",
-                url="http://runtime.test",
-                capabilities=["document_analysis"],
-            )
+            shipped_endpoint("document_agent", url="http://runtime.test")
         )
         stepped: list = []
         dispatch = dispatcher.dispatch
@@ -2137,11 +2176,7 @@ class TestDeepSynthesisThroughTheGateway:
         rlm.script = ["ASK(document_agent: heap size)", f"Unknown. {SUBMIT_TOKEN}"]
         dispatcher = served()
         dispatcher._registry.register_agent(
-            AgentEndpoint(
-                name="document_agent",
-                url="http://runtime.test",
-                capabilities=["document_analysis"],
-            )
+            shipped_endpoint("document_agent", url="http://runtime.test")
         )
         find = dispatcher._execute_document_search_task
 
@@ -2363,11 +2398,14 @@ ANALYSIS = {
 
 
 def _endpoint(name: str, *capabilities: str, timeout: int = 30) -> AgentEndpoint:
+    """``name`` registered with ``capabilities`` and the sources the shipped
+    configuration declares for it."""
     return AgentEndpoint(
         name=name,
         url="http://runtime.test",
         capabilities=list(capabilities),
         timeout=timeout,
+        modalities=list(SHIPPED_AGENTS.get(name, {}).get("modalities", [])),
     )
 
 
@@ -2667,6 +2705,250 @@ class TestTheRouterHasAnAgentTakeAStep:
             for task in asyncio.all_tasks()
             if task is not asyncio.current_task() and not task.done()
         ] == []
+
+
+READER = "notes_agent"
+READING = {
+    "status": "success",
+    "agent": READER,
+    "message": "Read 2 notes",
+    "result": {"result": "Two notes give port 8090.", "confidence": 0.9},
+}
+STEP_DOCUMENTS = [
+    {"label": "demo video", "content": "Someone starts the web server."},
+    {"label": "port document", "content": "The server listens on port 8090."},
+    {"label": "heap document", "content": "Vespa gets a two gigabyte heap."},
+]
+STEP_TEXT = (
+    "[video] demo video: Someone starts the web server.\n"
+    "[document] port document: The server listens on port 8090.\n"
+    "[document] heap document: Vespa gets a two gigabyte heap."
+)
+
+
+def _reading(dispatcher, url: str, timeout: int = 30, capabilities=("note_reading",)):
+    """``dispatcher`` whose tenant also has the notes reader: an agent the
+    runtime holds no class for, registered at ``url``."""
+    dispatcher._registry.register_agent(
+        AgentEndpoint(
+            name=READER,
+            url=url,
+            capabilities=list(capabilities),
+            process_endpoint="/tasks/send",
+            timeout=timeout,
+            description="Reads the tenant's notes.",
+        )
+    )
+    return dispatcher
+
+
+def _read(reply: dict = READING, status: int = 200) -> tuple:
+    return status, json.dumps(reply).encode()
+
+
+def _nothing_listens() -> str:
+    """The URL of a port nothing listens on."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    listener.close()
+    return f"http://127.0.0.1:{port}"
+
+
+# How a step names a call that got no usable reply, before what went wrong.
+CALL_FAILED = f"RegisteredAgentCallError: {READER} at {{address}}"
+
+
+class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
+    """The step agent is a real HTTP service on a port of its own."""
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [("note_reading",), ("search", "summarization", "coding")],
+        ids=["its own capability", "capabilities the runtime's agents have"],
+    )
+    async def test_the_agent_is_sent_the_hits_and_its_reply_is_under_the_plan(
+        self, served, kept, capabilities
+    ):
+        with registered_agent_service(_read()) as (url, requests):
+            dispatcher = _reading(
+                served(_asking_for(READER)), url, capabilities=capabilities
+            )
+            with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+                with collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher, session_id="sess-7")
+            await dispatcher.close_registered_agent_calls()
+
+        hits = reply["results"]
+        assert [hit["document_id"] for hit in hits] == ["video-demo", *NOTES_IDS]
+        assert [(request["path"], request["body"]) for request in requests] == [
+            (
+                "/tasks/send",
+                {
+                    "agent_name": READER,
+                    "query": QUESTION,
+                    "context": {
+                        "tenant_id": TENANT,
+                        ORCHESTRATION_STEP_CONTEXT_KEY: True,
+                        "session_id": "sess-7",
+                        "task": QUESTION,
+                        "search_results": hits,
+                        "documents": STEP_DOCUMENTS,
+                        "text": STEP_TEXT,
+                    },
+                },
+            )
+        ]
+        assert reply["plan"]["steps"] == [
+            {
+                "agent": READER,
+                "status": "completed",
+                "reply": {**READING, "answer": "Two notes give port 8090."},
+            }
+        ]
+        assert collected == []
+        assert reply["answer"] == (
+            f"Found 3 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{READER}: Two notes give port 8090."
+        )
+        agents = ["search_agent", "document_agent", "search_plan_agent", READER]
+        assert kept.workflows() == [
+            _recorded(agents, [_found("video"), _found("document")])
+        ]
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            (None, f"{CALL_FAILED}: ConnectError: All connection attempts failed"),
+            ((500, b'{"detail": "boom"}'), f"{CALL_FAILED}: HTTP 500"),
+            ((200, b"<html>busy</html>"), f"{CALL_FAILED}: the reply is not JSON"),
+            (
+                (200, b'["two notes"]'),
+                f"{CALL_FAILED}: the reply is a JSON list, not an object",
+            ),
+            (
+                _read({"status": "error", "agent": READER, "error": "notes locked"}),
+                "RuntimeError: notes locked",
+            ),
+            ("hangs", "no answer within 1 s"),
+        ],
+        ids=[
+            "refuses the connection",
+            "answers 500",
+            "not JSON",
+            "a JSON list",
+            "answers with an error",
+            "does not answer in time",
+        ],
+    )
+    async def test_a_step_that_fails_leaves_the_hits_and_is_recorded_as_degraded(
+        self, served, kept, answer, reason
+    ):
+        release = threading.Event()
+
+        def hangs(request):
+            assert release.wait(30)
+            return _read()
+
+        answers = hangs if answer == "hangs" else answer or _read()
+        with registered_agent_service(answers) as (listening, requests):
+            url = listening if answer else _nothing_listens()
+            dispatcher = _reading(served(_asking_for(READER)), url, timeout=1)
+            try:
+                with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+                    with collecting_degradations() as collected:
+                        reply = await _dispatched(dispatcher)
+            finally:
+                release.set()
+            await dispatcher.close_registered_agent_calls()
+
+        reason = reason.format(address=url.removeprefix("http://"))
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["plan"]["steps"] == [
+            {"agent": READER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{READER}: {reason}")
+        ]
+        assert reply["answer"] == (
+            f"Found 3 results for '{QUESTION}'\n"
+            "- [video] demo video: Someone starts the web server.\n"
+            "- [document] port document: The server listens on port 8090.\n"
+            "- [document] heap document: Vespa gets a two gigabyte heap.\n\n"
+            f"{READER}: unavailable ({reason})"
+        )
+        assert len(requests) == (1 if answer else 0)
+        agents = ["search_agent", "document_agent", "search_plan_agent", READER]
+        assert kept.workflows() == [
+            _recorded(
+                agents,
+                [_found("video"), _found("document")],
+                completed=3,
+                steps=[*((agent, True) for agent in agents[:3]), (READER, False)],
+            )
+        ]
+
+    @pytest.mark.parametrize("allowed", [False, True], ids=["off the list", "added"])
+    async def test_the_egress_policy_decides_whether_the_agent_is_called(
+        self, served, tmp_path, allowed
+    ):
+        """The sandbox manager holds the shipped policies; the agent's
+        address is added to the registered agents' policy, or is not. The
+        written answer and the hits stand either way."""
+
+        def lanes(request):
+            return _answer(PORT) if _is_writer(request) else _plan("written")
+
+        with registered_agent_service(_read()) as (url, requests):
+            address = url.removeprefix("http://")
+            port = int(address.rsplit(":", 1)[1])
+            policies = shipped_policies(
+                tmp_path, *([("127.0.0.1", port)] if allowed else [])
+            )
+            dispatcher = _reading(
+                served(_asking_for(READER), sandbox_manager=policies), url
+            )
+            with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+                with collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        reason = (
+            f"RegisteredAgentCallError: {READER} at {address}: egress to "
+            f"{address} is not allowed by "
+            "configs/agent_policies/registered_agents.yaml"
+        )
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["written"]["text"] == f"{PORT['text']} [1]"
+        assert reply["plan"]["steps"] == (
+            [
+                {
+                    "agent": READER,
+                    "status": "completed",
+                    "reply": {**READING, "answer": "Two notes give port 8090."},
+                }
+            ]
+            if allowed
+            else [{"agent": READER, "status": "unavailable", "reason": reason}]
+        )
+        assert collected == (
+            []
+            if allowed
+            else [Degradation("planned_step_unavailable", f"{READER}: {reason}")]
+        )
+        assert [request["body"]["query"] for request in requests] == (
+            [QUESTION] if allowed else []
+        )
 
 
 RLM_PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
@@ -3193,3 +3475,1049 @@ class TestARunningRequestIsSteered:
         assert reply["steering"] == {**STOPPED, "stopped_before": "deep_synthesis"}
         assert collected == []
         assert reply["answer"].endswith("Stopped as asked, before the deep synthesis.")
+
+
+PLANNER, WRITER = SHIPPED_PLANNED_SEARCH_AGENTS
+HOUSE_PLANNER, HOUSE_WRITER = "house_planner", "house_writer"
+
+
+def _deployed_without(monkeypatch, tmp_path, *disabled: str) -> None:
+    """Deploy the shipped configuration with each of ``disabled`` turned off."""
+    shipped = json.loads(Path("configs/config.json").read_text())
+    for name in disabled:
+        assert shipped["agents"][name]["enabled"] is True
+        shipped["agents"][name]["enabled"] = False
+    deployed = tmp_path / "config.json"
+    deployed.write_text(json.dumps(shipped))
+    monkeypatch.setattr(
+        ConfigUtils, "_discover_config_file", staticmethod(lambda: deployed)
+    )
+
+
+def _house_agents(monkeypatch, dispatcher) -> None:
+    """Register a second planner and a second writer this runtime runs with
+    the planner's and the writer's classes."""
+    for name, capability in (
+        (HOUSE_PLANNER, "search_planning"),
+        (HOUSE_WRITER, "cited_answer"),
+    ):
+        shipped = PLANNER if name == HOUSE_PLANNER else WRITER
+        monkeypatch.setitem(
+            ConfigLoader.AGENT_CLASSES, name, ConfigLoader.AGENT_CLASSES[shipped]
+        )
+        dispatcher._registry.register_agent(_endpoint(name, capability))
+
+
+class TestThePlannerAndTheWriterAreRegisteredAgents:
+    def _several(self):
+        return _lanes([_plan("written", ("serve port", "code"))], [_answer(PORT)])
+
+    async def test_the_shipped_planner_and_writer_run_a_planned_request(self, served):
+        dispatcher = served(SEVERAL)
+        with recorded_completion_lm(self._several()) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert dispatcher.built == [
+            ("search_plan_agent", "SearchPlanAgent"),
+            ("cited_answer_agent", "CitedAnswerAgent"),
+        ]
+        assert reply["written"]["status"] == "written"
+
+    async def test_of_two_configured_the_first_by_name_runs(self, served, monkeypatch):
+        dispatcher = served(SEVERAL)
+        _house_agents(monkeypatch, dispatcher)
+        with recorded_completion_lm(self._several()) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher)
+
+        # The tenant's learned plans are held under the shipped planner's
+        # name, whichever agent plans.
+        assert [name for name, _ in dispatcher.built] == [
+            PLANNER,
+            HOUSE_PLANNER,
+            WRITER,
+        ]
+
+    async def test_a_disabled_planner_and_writer_leave_it_to_the_other_registered(
+        self, served, monkeypatch, tmp_path
+    ):
+        """Each is built, overlaid and recorded under the name it is
+        registered as."""
+        _deployed_without(monkeypatch, tmp_path, PLANNER, WRITER)
+        dispatcher = served(SEVERAL)
+        _house_agents(monkeypatch, dispatcher)
+        overlaid: list = []
+        recorded: list = []
+
+        async def overlay(agent_name, tenant_id, request_seed):
+            overlaid.append((agent_name, tenant_id))
+
+        dispatcher._request_overlay = overlay
+        dispatcher.record_planned_run = lambda ran, *args, **kwargs: recorded.append(
+            [(agent, done) for agent, _, done in ran.steps]
+        )
+        with recorded_completion_lm(self._several()) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert dispatcher.built == [
+            (PLANNER, "SearchPlanAgent"),
+            (HOUSE_PLANNER, "SearchPlanAgent"),
+            (HOUSE_WRITER, "CitedAnswerAgent"),
+        ]
+        assert overlaid == [(HOUSE_PLANNER, TENANT), (HOUSE_WRITER, TENANT)]
+        assert recorded == [
+            [
+                ("document_agent", True),
+                (HOUSE_PLANNER, True),
+                ("code_search_agent", True),
+                (HOUSE_WRITER, True),
+            ]
+        ]
+        assert reply["written"]["sentences"] == [PORT]
+
+    @pytest.mark.parametrize("how", ["not registered", "disabled"])
+    async def test_with_no_planner_the_request_is_the_first_search(
+        self, served, monkeypatch, tmp_path, how
+    ):
+        """No registered planner: the reply a failed plan gives, with the
+        reason that none is registered, and no call to any model."""
+        with recorded_completion_lm("no plan here") as lm, dspy.context(lm=lm):
+            failed = await _dispatched(served(SEVERAL))
+        without = (PLANNER,) if how != "disabled" else ()
+        if how == "disabled":
+            _deployed_without(monkeypatch, tmp_path, PLANNER)
+        dispatcher = served(SEVERAL, without=without)
+        requests: list = []
+        with recorded_completion_lm(_plan("list"), requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        assert NO_PLANNER_REASON == (
+            "no registered agent plans searches (capability 'search_planning')"
+        )
+        assert reply["plan"] == {"status": "unavailable", "reason": NO_PLANNER_REASON}
+        assert collected == [Degradation("search_plan_unavailable", NO_PLANNER_REASON)]
+        assert failed["plan"] == {
+            "status": "unavailable",
+            "reason": "the planner answered outside its schema",
+        }
+        assert {**reply, "plan": None} == {**failed, "plan": None}
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert (requests, dispatcher.built) == ([], [])
+
+    async def test_with_no_planner_a_question_that_finds_nothing_stands(
+        self, served, monkeypatch
+    ):
+        monkeypatch.setitem(HITS, "wiki", FILED)
+        requests: list = []
+        dispatcher = served(ASKED_OF_THE_WIKI, without=(PLANNER,))
+        with recorded_completion_lm(_plan("written"), requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        assert (reply["results"], reply["written"]) == ([], {"status": "not_found"})
+        assert "plan" not in reply
+        assert collected == [Degradation("search_plan_unavailable", NO_PLANNER_REASON)]
+        assert requests == []
+
+    async def test_a_config_store_down_as_the_plan_starts_fails_the_request(
+        self, served
+    ):
+        """The one read of which agents may plan and write for the tenant
+        raises; it is not taken as no planner."""
+        from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+
+        dispatcher = served(SEVERAL)
+        store = dispatcher._config_manager.store
+        read = store.get_config
+        planned = dispatcher._execute_planned_search
+        requests: list = []
+
+        def down(*args, **kwargs):
+            store.get_config = read
+            raise ConfigStoreUnavailableError("config store at vespa.test:8080 is down")
+
+        async def planned_with_the_store_down(*args, **kwargs):
+            store.get_config = down
+            return await planned(*args, **kwargs)
+
+        dispatcher._execute_planned_search = planned_with_the_store_down
+        with recorded_completion_lm(self._several(), requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                with pytest.raises(ConfigStoreUnavailableError) as raised:
+                    await _dispatched(dispatcher)
+
+        assert str(raised.value) == "config store at vespa.test:8080 is down"
+        assert (dispatcher.built, dispatcher.searched, requests) == ([], [], [])
+        assert collected == []
+
+    @pytest.mark.parametrize("how", ["not registered", "disabled"])
+    async def test_with_no_writer_the_reply_is_the_hits_and_says_why(
+        self, served, monkeypatch, tmp_path, how
+    ):
+        without = (WRITER,) if how != "disabled" else ()
+        if how == "disabled":
+            _deployed_without(monkeypatch, tmp_path, WRITER)
+        dispatcher = served(without=without)
+        requests: list = []
+        with recorded_completion_lm(_answer(PORT), requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                events = await _streamed(dispatcher)
+                reply = await _dispatched(dispatcher)
+
+        assert NO_WRITER_REASON == (
+            "no registered agent writes the answer (capability 'cited_answer')"
+        )
+        unwritten = Degradation("written_answer_unavailable", NO_WRITER_REASON)
+        assert reply["written"] == {"status": "unavailable", "reason": NO_WRITER_REASON}
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert reply["message"] == f"Found 2 results for '{QUESTION}'"
+        assert "plan" not in reply
+        assert collected == [unwritten, unwritten]
+        assert events[-1] == {"type": "final", "data": reply}
+        assert requests == []
+        assert dispatcher.built == [(PLANNER, "SearchPlanAgent")] * 2
+
+    async def test_neither_takes_a_step_of_a_plan_wherever_it_is_served(self, served):
+        """The shipped planner and writer are described and registered; so is
+        one of each another process serves, which a step could be sent to as
+        it is."""
+        dispatcher = served(SEVERAL)
+        for name, capability in (
+            ("outside_planner", "search_planning"),
+            ("outside_writer", "cited_answer"),
+            ("outside_helper", "translation"),
+        ):
+            dispatcher._registry.register_agent(
+                AgentEndpoint(
+                    name=name,
+                    url="http://elsewhere.test:9100",
+                    capabilities=[capability],
+                    description=f"{name} does its work.",
+                )
+            )
+        assert DESCRIBED[PLANNER]["description"].startswith("Plans the further")
+        assert DESCRIBED[WRITER]["description"].startswith("Writes the answer")
+
+        assert dispatcher._plan_step_agents(TENANT) == {
+            "outside_helper": "outside_helper does its work."
+        }
+
+    async def test_the_planner_dispatched_by_name_plans_from_what_it_is_given(
+        self, served
+    ):
+        dispatcher = served()
+        context = {"tenant_id": TENANT, "sources": ["document", "code"]}
+        with recorded_completion_lm(_plan("list", ("serve port", "code"))) as lm:
+            with dspy.context(lm=lm):
+                reply = await dispatcher.dispatch(PLANNER, QUESTION, context)
+
+        assert reply["status"] == "success"
+        assert (reply["agent"], reply["wants"]) == (PLANNER, "list")
+        assert reply["searches"] == [{"query": "serve port", "source": "code"}]
+        assert dispatcher.built == [(PLANNER, "SearchPlanAgent")]
+
+    @pytest.mark.parametrize(
+        "name, field", [(PLANNER, "sources"), (WRITER, "items")], ids=["plan", "answer"]
+    )
+    async def test_either_dispatched_by_name_without_its_input_is_refused(
+        self, served, name, field
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await served().dispatch(name, QUESTION, {"tenant_id": TENANT})
+
+        assert [(error["loc"], error["type"]) for error in refused.value.errors()] == [
+            ((field,), "missing")
+        ]
+
+    @pytest.mark.parametrize(
+        "name, model, field",
+        [
+            (PLANNER, "SearchPlanInput", "sources"),
+            (WRITER, "CitedAnswerInput", "items"),
+        ],
+        ids=["plan", "answer"],
+    )
+    async def test_the_process_route_answers_400_naming_the_input_it_was_not_given(
+        self, served, name, model, field
+    ):
+        from cogniverse_runtime.routers import agents as agents_router
+
+        dispatcher = served()
+        app = FastAPI()
+        app.include_router(agents_router.router, prefix="/agents")
+        saved = (agents_router._agent_registry, agents_router._dispatcher)
+        agents_router._agent_registry = dispatcher._registry
+        agents_router._dispatcher = dispatcher
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://runtime"
+            ) as client:
+                listed = await client.get("/agents/")
+                answer = await client.post(
+                    f"/agents/{name}/process",
+                    json={
+                        "agent_name": name,
+                        "query": QUESTION,
+                        "context": {"tenant_id": TENANT},
+                    },
+                )
+        finally:
+            agents_router._agent_registry, agents_router._dispatcher = saved
+
+        registered = [GATEWAY, *SHIPPED_ROUTE_AGENTS, PLANNER, WRITER]
+        assert (listed.json()["count"], sorted(listed.json()["agents"])) == (
+            len(registered),
+            sorted(registered),
+        )
+        assert answer.status_code == 400
+        assert answer.json()["detail"].startswith(
+            f"1 validation error for {model}\n{field}\n  Field required "
+            "[type=missing, input_value={"
+        ), answer.json()["detail"]
+        assert dispatcher.built == [(name, model.removesuffix("Input") + "Agent")]
+
+    async def test_concurrent_first_requests_build_each_once_per_tenant(
+        self, served, monkeypatch
+    ):
+        """Eight first requests of two tenants at once: one planner and one
+        writer built for each tenant, and every request answered by its own
+        tenant's."""
+        dispatcher = served(SEVERAL)
+        del dispatcher._get_or_build_generic_agent
+        builds: list = []
+
+        async def build(name, tenant_id, agent_cls, deps_cls):
+            builds.append((tenant_id, name))
+            await asyncio.sleep(0.05)
+            agent = agent_cls(deps=deps_cls())
+            agent.telemetry_manager = None
+            agent.built_for = tenant_id
+            return agent
+
+        answered: list = []
+        process = CitedAnswerAgent.process
+
+        async def answering(self, input, **kwargs):
+            answered.append((input.tenant_id, self.built_for))
+            return await process(self, input, **kwargs)
+
+        monkeypatch.setattr(dispatcher, "_build_generic_agent", build)
+        monkeypatch.setattr(CitedAnswerAgent, "process", answering)
+        monkeypatch.setattr(
+            SearchPlanAgent, "past_outcomes", lambda self, query, tenant: _none()
+        )
+        monkeypatch.setattr(SearchPlanAgent, "remember_plan", lambda *a, **k: None)
+        tenants = [TENANT, "other:prod"]
+
+        def lm_answer(request):
+            if _is_writer(request):
+                return _answer(PORT)
+            return _plan("written", ("serve port", "code"))
+
+        with recorded_completion_lm(lm_answer) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(
+                    dispatcher.dispatch(GATEWAY, QUESTION, {"tenant_id": tenant})
+                    for tenant in tenants * 4
+                )
+            )
+
+        assert sorted(builds) == sorted(
+            (tenant, name) for tenant in tenants for name in (PLANNER, WRITER)
+        )
+        assert sorted(answered) == sorted((tenant, tenant) for tenant in tenants * 4)
+        assert [reply["written"]["status"] for reply in replies] == ["written"] * 8
+
+
+async def _none() -> str:
+    return ""
+
+
+OUTSIDE_PLANNER, OUTSIDE_WRITER = "outside_planner", "outside_writer"
+NOTES_FOUND = [
+    {
+        "source": "document",
+        "title": "port document",
+        "text": "The server listens on port 8090.",
+        "passages": [],
+    },
+    {
+        "source": "document",
+        "title": "heap document",
+        "text": "Vespa gets a two gigabyte heap.",
+        "passages": [],
+    },
+]
+OUTSIDE_PLAN = {
+    "wants": "written",
+    "searches": [{"query": "serve port", "source": "code"}],
+}
+CODE_FOUND = {
+    "source": "code",
+    "title": "serve code",
+    "text": "def serve(port=8090): ...",
+    "passages": [],
+}
+
+
+def _json(body: dict):
+    return 200, json.dumps(body).encode()
+
+
+def _outside(dispatcher, name: str, capability: str, url: str, timeout: int = 30):
+    """Register ``name``, as the shared store holds a registration, as an
+    agent another process serves at ``url`` that declares ``capability``."""
+    registry = dispatcher._registry
+    registered = {
+        known: endpoint_data(agent) for known, agent in registry._registered.items()
+    }
+    registered[name] = endpoint_data(
+        AgentEndpoint(
+            name=name,
+            url=url,
+            capabilities=[capability],
+            process_endpoint="/tasks/send",
+            timeout=timeout,
+            description=f"{name} does its work somewhere else.",
+        )
+    )
+    registry._apply(
+        RegistrySnapshot(
+            RegistryVersion("unit", len(registered)), registered=registered
+        )
+    )
+    return dispatcher
+
+
+def _names(dispatcher, tenant_id: str = TENANT, **capability_agents) -> None:
+    """``tenant_id``'s routing configuration names ``capability_agents``."""
+    dispatcher._config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=tenant_id, capability_agents=capability_agents)
+    )
+
+
+class TestAPlannerAnotherProcessServes:
+    """The planner is a real HTTP service on a port of its own."""
+
+    async def test_it_is_sent_what_the_planner_reads_and_its_plan_is_run(self, served):
+        requests: list = []
+        with registered_agent_service(_json(OUTSIDE_PLAN)) as (url, received):
+            dispatcher = _outside(
+                served(SEVERAL, without=(PLANNER,)),
+                OUTSIDE_PLANNER,
+                "search_planning",
+                url,
+            )
+            with recorded_completion_lm(_answer(PORT), requests) as lm:
+                with dspy.context(lm=lm), collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert [(request["path"], request["body"]) for request in received] == [
+            (
+                "/tasks/send",
+                {
+                    "agent_name": OUTSIDE_PLANNER,
+                    "query": QUESTION,
+                    "context": {
+                        "tenant_id": TENANT,
+                        "found": NOTES_FOUND,
+                        "sources": ["video", "document", "code"],
+                        "searched": [["document", QUESTION]],
+                        "past_outcomes": "",
+                        "missing": "",
+                        "budget_s": 30.0,
+                    },
+                },
+            )
+        ]
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "document-port",
+            "code-serve",
+            "document-heap",
+        ]
+        assert reply["written"]["sentences"] == [PORT]
+        assert collected == []
+        # The answer is the one call to a model; the plan memory is built
+        # under the shipped planner's name.
+        assert len(requests) == 1
+        assert dispatcher.built == [
+            ("search_plan_agent", "SearchPlanAgent"),
+            ("cited_answer_agent", "CitedAnswerAgent"),
+        ]
+
+    async def test_its_plan_is_held_to_the_sources_the_tenant_serves(self, served):
+        """A search in a source the tenant does not serve is refused and one
+        already run is left out, as the runtime's own planner's are."""
+        plan = {
+            "wants": "list",
+            "searches": [
+                {"query": "port", "source": "wiki"},
+                {"query": QUESTION, "source": "document"},
+                {"query": " serve   port ", "source": "code"},
+            ],
+        }
+        with registered_agent_service(_json(plan)) as (url, _):
+            dispatcher = _outside(
+                served(SEVERAL, without=(PLANNER,)),
+                OUTSIDE_PLANNER,
+                "search_planning",
+                url,
+            )
+            reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "list",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [{"query": "port", "source": "wiki"}],
+        }
+        assert dispatcher.searched == [
+            ("document", QUESTION, 10),
+            ("code", "serve port", 10),
+        ]
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            (None, "{agent}: ConnectError: All connection attempts failed"),
+            ((500, b"planner down"), "{agent}: HTTP 500"),
+            ((200, b"not json"), "{agent}: the reply is not JSON"),
+            (
+                _json(
+                    {"wants": "written", "searches": [{"query": "x", "source": "mail"}]}
+                ),
+                "{agent}: the plan is outside its schema: searches.0.source: "
+                "Input should be 'video', 'image', 'audio', 'document', 'code' "
+                "or 'wiki'",
+            ),
+            (
+                _json({"searches": []}),
+                "{agent}: the plan is outside its schema: wants: Field required",
+            ),
+            ("hangs", "{agent}: no reply within 1 s"),
+        ],
+        ids=[
+            "refuses the connection",
+            "answers 500",
+            "not JSON",
+            "names a source that is none",
+            "says nothing of what is wanted",
+            "does not answer in time",
+        ],
+    )
+    async def test_a_plan_it_does_not_give_degrades_as_a_failed_plan_does(
+        self, served, answer, reason
+    ):
+        """The reply is the one a plan the runtime's own planner fails to make
+        gives; only the reason differs, and it names the agent and its
+        address."""
+        with recorded_completion_lm("no plan here") as lm, dspy.context(lm=lm):
+            failed = await _dispatched(served(SEVERAL))
+        release = threading.Event()
+
+        def hangs(request):
+            assert release.wait(30)
+            return _json(OUTSIDE_PLAN)
+
+        answers = hangs if answer == "hangs" else answer or _json(OUTSIDE_PLAN)
+        with registered_agent_service(answers) as (listening, received):
+            url = listening if answer else _nothing_listens()
+            dispatcher = _outside(
+                served(SEVERAL, without=(PLANNER,)),
+                OUTSIDE_PLANNER,
+                "search_planning",
+                url,
+                timeout=1,
+            )
+            try:
+                with collecting_degradations() as collected:
+                    reply = await _dispatched(dispatcher)
+            finally:
+                release.set()
+            await dispatcher.close_registered_agent_calls()
+
+        address = url.removeprefix("http://")
+        reason = reason.format(agent=f"{OUTSIDE_PLANNER} at {address}")
+        assert reply["plan"] == {"status": "unavailable", "reason": reason}
+        assert collected == [Degradation("search_plan_unavailable", reason)]
+        assert {**reply, "plan": None} == {**failed, "plan": None}
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert len(received) == (1 if answer else 0)
+
+    @pytest.mark.parametrize("allowed", [False, True], ids=["off the list", "added"])
+    async def test_the_egress_policy_decides_whether_it_is_asked(
+        self, served, tmp_path, allowed
+    ):
+        with registered_agent_service(_json({"wants": "list", "searches": []})) as (
+            url,
+            received,
+        ):
+            address = url.removeprefix("http://")
+            port = int(address.rsplit(":", 1)[1])
+            policies = shipped_policies(
+                tmp_path, *([("127.0.0.1", port)] if allowed else [])
+            )
+            dispatcher = _outside(
+                served(SEVERAL, without=(PLANNER,), sandbox_manager=policies),
+                OUTSIDE_PLANNER,
+                "search_planning",
+                url,
+            )
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        reason = (
+            f"{OUTSIDE_PLANNER} at {address}: egress to {address} is not allowed "
+            "by configs/agent_policies/registered_agents.yaml"
+        )
+        assert reply["plan"] == (
+            {"status": "planned", "wants": "list", "searches": [], "refused": []}
+            if allowed
+            else {"status": "unavailable", "reason": reason}
+        )
+        assert collected == (
+            [] if allowed else [Degradation("search_plan_unavailable", reason)]
+        )
+        assert len(received) == (1 if allowed else 0)
+
+    async def test_the_tenants_learned_plans_go_to_it_and_its_run_is_remembered(
+        self, served
+    ):
+        """What the tenant's memory holds is read and written under the
+        shipped planner's name, whichever agent plans."""
+        remembered: list = []
+        with registered_agent_service(_json(OUTSIDE_PLAN)) as (url, received):
+            dispatcher = _outside(
+                served(SEVERAL, without=(PLANNER,)),
+                OUTSIDE_PLANNER,
+                "search_planning",
+                url,
+            )
+            build = dispatcher._get_or_build_generic_agent
+
+            async def memory_of(name, tenant_id, agent_cls, deps_cls):
+                agent = await build(name, tenant_id, agent_cls, deps_cls)
+                if agent_cls is SearchPlanAgent:
+
+                    async def past_outcomes(query, tenant):
+                        return f"{name} remembers {tenant}: code holds the port."
+
+                    agent.past_outcomes = past_outcomes
+                    agent.remember_plan = lambda query, tenant, searched: (
+                        remembered.append((name, query, tenant, searched))
+                    )
+                return agent
+
+            dispatcher._get_or_build_generic_agent = memory_of
+            with recorded_completion_lm(_answer(PORT)) as lm, dspy.context(lm=lm):
+                await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert [
+            request["body"]["context"]["past_outcomes"] for request in received
+        ] == [f"search_plan_agent remembers {TENANT}: code holds the port."]
+        assert remembered == [
+            (
+                "search_plan_agent",
+                QUESTION,
+                TENANT,
+                [("document", QUESTION, 2), ("code", "serve port", 1)],
+            )
+        ]
+
+
+class TestAWriterAnotherProcessServes:
+    """The answer writer is a real HTTP service on a port of its own."""
+
+    async def test_it_is_sent_the_numbered_items_and_its_answer_is_the_reply(
+        self, served
+    ):
+        answer = {"sentences": [PORT, HEAP], "missing": ""}
+        requests: list = []
+        with registered_agent_service(_json(answer)) as (url, received):
+            dispatcher = _outside(
+                served(without=(WRITER,)), OUTSIDE_WRITER, "cited_answer", url
+            )
+            with recorded_completion_lm("no model is asked", requests) as lm:
+                with dspy.context(lm=lm), collecting_degradations() as collected:
+                    events = await _streamed(dispatcher)
+                    reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        task = (
+            "/tasks/send",
+            {
+                "agent_name": OUTSIDE_WRITER,
+                "query": QUESTION,
+                "context": {
+                    "tenant_id": TENANT,
+                    "items": NOTES_FOUND,
+                    "budget_s": 30.0,
+                },
+            },
+        )
+        assert [(request["path"], request["body"]) for request in received] == [
+            task
+        ] * 2
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1] {HEAP['text']} [2]",
+            "sentences": [PORT, HEAP],
+            "sources": [PORT_SOURCE, HEAP_SOURCE],
+            "missing": "",
+        }
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("sentence", 1, 1, HEAP["text"]),
+            ("final", "written"),
+        ]
+        assert events[-1] == {"type": "final", "data": reply}
+        assert (requests, collected) == ([], [])
+
+    async def test_the_runtimes_own_writer_shows_the_same_events(self, served):
+        with recorded_completion_lm(_answer(PORT, HEAP)) as lm, dspy.context(lm=lm):
+            events = await _streamed(served())
+
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("sentence", 1, 1, HEAP["text"]),
+            ("final", "written"),
+        ]
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            (None, "{agent}: ConnectError: All connection attempts failed"),
+            ((500, b"writer down"), "{agent}: HTTP 500"),
+            (
+                (200, b'["a sentence"]'),
+                "{agent}: the reply is a JSON list, not an object",
+            ),
+            (
+                _json({"sentences": [{"text": "It rains."}]}),
+                "{agent}: the answer is outside its schema: sentences.0.cites: "
+                "Field required",
+            ),
+            (
+                _json({"sentences": [{"text": "It rains.", "cites": [7]}]}),
+                "the answer was not cited: a sentence cites [7] outside the 2 "
+                "items given: 'It rains.'",
+            ),
+            (
+                _json({"sentences": [{"text": "Nobody knows.", "cites": []}]}),
+                "the answer was not cited: a sentence cites no item: 'Nobody knows.'",
+            ),
+            ("hangs", "{agent}: no reply within 1 s"),
+        ],
+        ids=[
+            "refuses the connection",
+            "answers 500",
+            "a JSON list",
+            "a sentence without citations",
+            "cites an item it was not given",
+            "cites nothing",
+            "does not answer in time",
+        ],
+    )
+    async def test_an_answer_it_does_not_give_leaves_the_hits_and_says_why(
+        self, served, answer, reason
+    ):
+        release = threading.Event()
+
+        def hangs(request):
+            assert release.wait(30)
+            return _json({"sentences": [PORT]})
+
+        answers = hangs if answer == "hangs" else answer or _json({"sentences": [PORT]})
+        with registered_agent_service(answers) as (listening, received):
+            url = listening if answer else _nothing_listens()
+            dispatcher = _outside(
+                served(without=(WRITER,)),
+                OUTSIDE_WRITER,
+                "cited_answer",
+                url,
+                timeout=1,
+            )
+            try:
+                with collecting_degradations() as collected:
+                    events = await _streamed(dispatcher)
+            finally:
+                release.set()
+            await dispatcher.close_registered_agent_calls()
+
+        address = url.removeprefix("http://")
+        reason = reason.format(agent=f"{OUTSIDE_WRITER} at {address}")
+        reply = events[-1]["data"]
+        assert reply["written"] == {"status": "unavailable", "reason": reason}
+        assert collected == [Degradation("written_answer_unavailable", reason)]
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("final", "unavailable"),
+        ]
+        assert len(received) == (1 if answer else 0)
+
+    async def test_the_egress_policy_refuses_an_address_off_its_list(
+        self, served, tmp_path
+    ):
+        with registered_agent_service(_json({"sentences": [PORT]})) as (url, received):
+            address = url.removeprefix("http://")
+            dispatcher = _outside(
+                served(without=(WRITER,), sandbox_manager=shipped_policies(tmp_path)),
+                OUTSIDE_WRITER,
+                "cited_answer",
+                url,
+            )
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        reason = (
+            f"{OUTSIDE_WRITER} at {address}: egress to {address} is not allowed "
+            "by configs/agent_policies/registered_agents.yaml"
+        )
+        assert reply["written"] == {"status": "unavailable", "reason": reason}
+        assert collected == [Degradation("written_answer_unavailable", reason)]
+        assert received == []
+
+
+class TestWhichAgentPlansAndWrites:
+    """A tenant's routing configuration names the agent; otherwise the
+    configured one; otherwise the first by name of those registered."""
+
+    def _lanes(self):
+        return _lanes([_plan("written", ("serve port", "code"))], [_answer(PORT)] * 2)
+
+    async def _ran(self, dispatcher, tenant_id: str = TENANT):
+        """``(the reply, who planned, who wrote, what was recorded degraded)``
+        of one planned request."""
+        recorded: list = []
+        dispatcher.record_planned_run = lambda ran, *args, **kwargs: recorded.append(
+            [agent for agent, _, _ in ran.steps]
+        )
+        with recorded_completion_lm(self._lanes()) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await dispatcher.dispatch(
+                    GATEWAY, QUESTION, {"tenant_id": tenant_id}
+                )
+        steps = recorded[0]
+        return reply, steps[1], steps[-1], collected
+
+    async def test_the_configured_agents_plan_and_write_beside_registered_ones(
+        self, served
+    ):
+        plan, answer = _json(OUTSIDE_PLAN), _json({"sentences": [PORT]})
+        with registered_agent_service(plan) as (planner_url, planned):
+            with registered_agent_service(answer) as (writer_url, wrote):
+                dispatcher = served(SEVERAL)
+                _outside(dispatcher, OUTSIDE_PLANNER, "search_planning", planner_url)
+                _outside(dispatcher, OUTSIDE_WRITER, "cited_answer", writer_url)
+                _, planner, writer, collected = await self._ran(dispatcher)
+                await dispatcher.close_registered_agent_calls()
+
+        assert (planner, writer) == (PLANNER, WRITER)
+        assert (planned, wrote, collected) == ([], [], [])
+
+    async def test_the_agents_a_tenant_names_plan_and_write_for_it_alone(self, served):
+        other = "other:tenant"
+        plan, answer = _json(OUTSIDE_PLAN), _json({"sentences": [PORT]})
+        with registered_agent_service(plan) as (planner_url, planned):
+            with registered_agent_service(answer) as (writer_url, wrote):
+                dispatcher = served(SEVERAL)
+                _outside(dispatcher, OUTSIDE_PLANNER, "search_planning", planner_url)
+                _outside(dispatcher, OUTSIDE_WRITER, "cited_answer", writer_url)
+                _names(
+                    dispatcher,
+                    search_planning=OUTSIDE_PLANNER,
+                    cited_answer=OUTSIDE_WRITER,
+                )
+                reply, planner, writer, collected = await self._ran(dispatcher)
+                _, others_planner, others_writer, _ = await self._ran(dispatcher, other)
+                await dispatcher.close_registered_agent_calls()
+
+        assert (planner, writer) == (OUTSIDE_PLANNER, OUTSIDE_WRITER)
+        assert (others_planner, others_writer) == (PLANNER, WRITER)
+        assert [request["body"]["context"]["tenant_id"] for request in planned] == [
+            TENANT
+        ]
+        assert [request["body"]["context"]["tenant_id"] for request in wrote] == [
+            TENANT
+        ]
+        assert reply["written"]["sentences"] == [PORT]
+        assert collected == []
+
+    async def test_a_named_agent_that_is_not_there_leaves_it_to_the_configured_one(
+        self, served
+    ):
+        dispatcher = served(SEVERAL)
+        _names(dispatcher, search_planning="ghost_planner", cited_answer="ghost_writer")
+        reply, planner, writer, collected = await self._ran(dispatcher)
+
+        assert (planner, writer) == (PLANNER, WRITER)
+        assert reply["written"]["sentences"] == [PORT]
+        assert collected == [
+            Degradation(
+                "capability_agent_unavailable",
+                "ghost_planner does not do search_planning; search_plan_agent does it",
+            ),
+            Degradation(
+                "capability_agent_unavailable",
+                "ghost_writer does not do cited_answer; cited_answer_agent does it",
+            ),
+        ]
+
+    async def test_of_several_registered_and_none_configured_the_first_by_name(
+        self, served, monkeypatch, tmp_path
+    ):
+        _deployed_without(monkeypatch, tmp_path, PLANNER, WRITER)
+        plan, answer = _json(OUTSIDE_PLAN), _json({"sentences": [PORT]})
+        with registered_agent_service(plan) as (first_url, first):
+            with registered_agent_service(plan) as (second_url, second):
+                with registered_agent_service(answer) as (writer_url, wrote):
+                    dispatcher = served(SEVERAL)
+                    _outside(dispatcher, "b_planner", "search_planning", second_url)
+                    _outside(dispatcher, "a_planner", "search_planning", first_url)
+                    _outside(dispatcher, OUTSIDE_WRITER, "cited_answer", writer_url)
+                    _, planner, writer, collected = await self._ran(dispatcher)
+                    await dispatcher.close_registered_agent_calls()
+
+        assert (planner, writer) == ("a_planner", OUTSIDE_WRITER)
+        assert (len(first), len(second), len(wrote)) == (1, 0, 1)
+        assert collected == []
+
+    async def test_an_agent_at_the_runtimes_address_without_the_class_is_passed_over(
+        self, served
+    ):
+        """Registered at this runtime's own address under a name it has no
+        class for, an agent can neither run here nor be called."""
+        dispatcher = _outside(
+            served(SEVERAL, without=(PLANNER,)),
+            "classless_planner",
+            "search_planning",
+            "http://runtime.test",
+        )
+        with recorded_completion_lm(_answer(PORT)) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["plan"] == {"status": "unavailable", "reason": NO_PLANNER_REASON}
+
+    async def test_concurrent_requests_share_one_client_and_keep_to_their_tenant(
+        self, served
+    ):
+        """Eight planned requests at once, half for a tenant that names the
+        agents another process serves: one pooled client is built, and each
+        tenant's requests are planned and written by its own agents."""
+        other = "other:tenant"
+        release = threading.Barrier(4)
+
+        def plans(request):
+            release.wait(30)
+            return _json(OUTSIDE_PLAN)
+
+        answer = _json({"sentences": [PORT]})
+        with registered_agent_service(plans) as (planner_url, planned):
+            with registered_agent_service(answer) as (writer_url, wrote):
+                dispatcher = served(SEVERAL)
+                _outside(dispatcher, OUTSIDE_PLANNER, "search_planning", planner_url)
+                _outside(dispatcher, OUTSIDE_WRITER, "cited_answer", writer_url)
+                _names(
+                    dispatcher,
+                    search_planning=OUTSIDE_PLANNER,
+                    cited_answer=OUTSIDE_WRITER,
+                )
+                clients: list = []
+                build = dispatcher._registered_agent_client
+
+                def counted():
+                    clients.append(build())
+                    return clients[-1]
+
+                dispatcher._registered_agents._build_client = counted
+                with recorded_completion_lm(self._lanes()) as lm, dspy.context(lm=lm):
+                    replies = await asyncio.gather(
+                        *(
+                            dispatcher.dispatch(
+                                GATEWAY, QUESTION, {"tenant_id": tenant}
+                            )
+                            for tenant in [TENANT, other] * 4
+                        )
+                    )
+                await dispatcher.close_registered_agent_calls()
+
+        assert len(clients) == 1
+        assert [request["body"]["context"]["tenant_id"] for request in planned] == [
+            TENANT
+        ] * 4
+        assert [request["body"]["context"]["tenant_id"] for request in wrote] == [
+            TENANT
+        ] * 4
+        assert [reply["written"]["sentences"] for reply in replies] == [[PORT]] * 8
+        assert [reply["plan"]["status"] for reply in replies] == ["planned"] * 8
+
+
+class TestAPlannedRequestIsLabelledWithWhoPlannedIt:
+    """A request is planned because the gateway decided it is complex,
+    whatever the agent it is routed to is called."""
+
+    async def test_a_complex_request_is_planned_under_any_planners_name(self, served):
+        lanes = _lanes([_plan("written", ("serve port", "code"))], [_answer(PORT)])
+        dispatcher = served({**SEVERAL, "routed_to": "notes_planner"})
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert (reply["gateway"]["complexity"], reply["gateway"]["routed_to"]) == (
+            "complex",
+            "notes_planner",
+        )
+        assert reply["written"]["sentences"] == [PORT]
+
+    @pytest.mark.parametrize(
+        "planner, named, routed_to, degraded",
+        [
+            ("shipped", False, PLANNER, []),
+            ("outside", True, OUTSIDE_PLANNER, []),
+            (
+                "none",
+                False,
+                "document_agent",
+                [Degradation("search_plan_unavailable", NO_PLANNER_REASON)],
+            ),
+        ],
+        ids=["the configured planner", "the planner the tenant names", "no planner"],
+    )
+    async def test_deep_synthesis_is_labelled_with_the_tenants_planner(
+        self, served, rlm, planner, named, routed_to, degraded
+    ):
+        rlm.script = [SUBMITTED]
+        plan = _json({"wants": "written", "searches": []})
+        with registered_agent_service(plan) as (url, received):
+            dispatcher = served(without=(PLANNER,) if planner == "none" else ())
+            if planner == "outside":
+                _outside(dispatcher, OUTSIDE_PLANNER, "search_planning", url)
+            if named:
+                _names(dispatcher, search_planning=OUTSIDE_PLANNER)
+            with collecting_degradations() as collected:
+                reply = await _deep(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert reply["gateway"]["routed_to"] == routed_to
+        assert reply["answer"] == "The server listens on port 8090."
+        assert collected == degraded
+        assert len(received) == (1 if planner == "outside" else 0)

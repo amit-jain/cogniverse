@@ -90,7 +90,7 @@ cogniverse_agents/
 
 ### Gateway Agent (`cogniverse_agents.gateway_agent`)
 
-A2A entry point that classifies queries without an LM call (GLiNER, plus the router service when the tenant has it on) and routes a simple query to its execution agent, and a complex one to `search_plan_agent`:
+A2A entry point that classifies queries without an LM call (GLiNER, plus the router service when the tenant has it on) and routes a simple query to its execution agent, and a complex one to the tenant's planner, `search_plan_agent` as shipped (a planned request, whose planner and answer writer are the registered agents declaring `search_planning` and `cited_answer`):
 
 **Key Classes:**
 - `GatewayAgent`: query classification and route choice

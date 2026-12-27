@@ -39,7 +39,6 @@ from cogniverse_agents.entity_extraction_agent import (
     EntityExtractionModule,
     EntityExtractionOutput,
 )
-from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_agents.optimizer.artifact_manager import (
     BLOB_VERSION_DECISIONS,
     ArtifactManager,
@@ -131,6 +130,7 @@ from tests.e2e.span_capture import (
 )
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import _deploy_profile_for_tenant
+from tests.utils.shipped_agents import SHIPPED_RETRIEVAL_AGENT
 
 pytestmark = pytest.mark.slow
 
@@ -3137,7 +3137,7 @@ class TestWorkflowOptimization:
         # the runtime's per-source retrieval agents plus deep_research.
         retrieval_performers = _retrieval_performing_agents_in_shipped_config()
         assert retrieval_performers == (
-            set(RETRIEVAL_AGENT_OF_SOURCE.values()) | {"deep_research_agent"}
+            set(SHIPPED_RETRIEVAL_AGENT.values()) | {"deep_research_agent"}
         ), retrieval_performers
         assert executed & retrieval_performers, compare_demo
         # ... and synthesize (the query's explicit "then summarize / write a

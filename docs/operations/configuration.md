@@ -191,7 +191,7 @@ Routing is opt-in and disabled by default (`SemanticRouterConfig.enabled = False
 
 ### 1b. Agent Registry Configuration
 
-The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 24 agents in `ConfigLoader.AGENT_CLASSES`, matching the 24 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
+The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 26 agents in `ConfigLoader.AGENT_CLASSES`, matching the 26 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
 
 ```json
 {
@@ -200,7 +200,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
       "url": "http://localhost:8002",
       "enabled": true,
       "capabilities": ["search", "video_search", "retrieval"],
-      "modalities": ["VIDEO"]
+      "modalities": ["video"]
     },
     "gateway_agent": {
       "url": "http://localhost:8000",
@@ -212,7 +212,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 }
 ```
 
-**Full roster (all 24 agents, grouped by function):**
+**Full roster (all 26 agents, grouped by function):**
 
 | Group | Agent key | Port | Enabled | Capabilities |
 |---|---|---|---|---|
@@ -224,6 +224,8 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 | Search & Analysis | `audio_analysis_agent` | 8007 | true | audio_analysis, transcription |
 | Search & Analysis | `document_agent` | 8008 | true | document_analysis, pdf_processing |
 | Generation + Routing | `gateway_agent` | 8000 | true | gateway, classification |
+| Generation + Routing | `search_plan_agent` | 8000 | true | search_planning |
+| Generation + Routing | `cited_answer_agent` | 8000 | true | cited_answer |
 | Generation + Routing | `entity_extraction_agent` | 8000 | true | entity_extraction, ner |
 | Generation + Routing | `query_enhancement_agent` | 8000 | true | query_enhancement, expansion |
 | Generation + Routing | `profile_selection_agent` | 8000 | true | profile_selection |
@@ -247,8 +249,9 @@ Knowledge-graph, reasoning, and federation agents ship `"enabled": false` by def
 - Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `gateway_agent`, `search_agent`) — all 24 keys above have a matching entry
 - `ConfigLoader.load_agents()` validates each agent class is importable and registers metadata (capabilities, URL) in the `AgentRegistry`
 - Set `"enabled": false` to disable an agent without removing its config
+- `search_plan_agent` and `cited_answer_agent` are the planner and the answer writer of a planned request, found by their capabilities (`search_planning`, `cited_answer`). A tenant names another registered agent for either in `capability_agents`. With either disabled and no other registered agent declaring the capability, a planned request replies with the hits and names the missing part (`search_plan_unavailable`, `written_answer_unavailable`)
 - In unified runtime mode, all agents share the same runtime URL; per-request `tenant_id`, `profile`, and `session_id` arrive in the task payload
-- `gateway_agent`, `entity_extraction_agent`, `query_enhancement_agent`, and `profile_selection_agent` all default to port 8000 because they run in-process inside the unified gateway rather than as standalone services
+- `gateway_agent`, `search_plan_agent`, `cited_answer_agent`, `entity_extraction_agent`, `query_enhancement_agent`, and `profile_selection_agent` all default to port 8000 because they run in-process inside the unified gateway rather than as standalone services
 
 ### 2. Agent Configuration
 Per-agent DSPy module and optimizer settings (per tenant):
@@ -290,7 +293,7 @@ for the full routing architecture.
 flowchart LR
     Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._plan_reasons<br/>GLiNER + router judgement</span>"]
 
-    Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
+    Gateway -->|simple| SimpleRoute["<span style='color:#000'>registry route<br/>(modality, generation_type) → registered agent</span>"]
     Gateway -->|complex| Planned["<span style='color:#000'>search_plan_agent<br/>searched as typed, then planned</span>"]
 
     style Query fill:#90caf9,stroke:#1565c0,color:#000
@@ -305,6 +308,8 @@ flowchart LR
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
 - Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`
+- Route agents: `route_agents` (default `{}`); the agent the tenant uses for a route, keyed `<source>:<form>` (`"document:raw_results": "notes_agent"`), when several registered agents serve it. Read and saved with `GET` and `PUT /admin/config/sections/routing`; a key that is no route or a route given no agent name is refused with 422 ([routing.md](../modules/routing.md), **Simple routes**)
+- Capability agents: `capability_agents` (default `{}`); the registered agent the tenant uses to plan a request's further searches (`"search_planning": "notes_planner"`) and to write its cited answer (`"cited_answer": "notes_writer"`), run by the runtime or served at its own address. Read and saved with `GET` and `PUT /admin/config/sections/routing`; a key that is neither capability or a capability given no agent name is refused with 422 ([routing.md](../modules/routing.md), **The planner and the answer writer**)
 - Search rewrite: `search_query_rewrite` (default `False`); True rewrites each dispatched search's query with the search agent's optimizer before searching it
 
 - Auto-optimization: `enable_auto_optimization`, `optimization_interval_seconds`, `min_samples_for_optimization`, `min_unique_queries`, `optimizer_floors`, `training_selection`, `optimization_gap_share`, `optimization_skip_above_score`

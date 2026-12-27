@@ -22,6 +22,7 @@ import pytest
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingEvaluator
 from cogniverse_foundation.telemetry.span_contract import read_span_io
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 pytestmark = pytest.mark.integration
 
@@ -57,6 +58,7 @@ async def test_real_gateway_and_routing_spans_read_by_consumers(real_telemetry):
 
     tenant_id = "gw-route-real"
     agent = GatewayAgent(deps=GatewayDeps(), port=19114)
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent._gliner_model = MagicMock()
     agent._gliner_model.predict_entities.return_value = [
         {"text": "videos", "label": "video_content", "score": 0.92},

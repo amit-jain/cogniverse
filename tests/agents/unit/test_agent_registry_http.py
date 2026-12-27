@@ -16,6 +16,7 @@ from redis.asyncio import Redis
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_runtime.agent_registry_store import RedisAgentRegistryStore
+from tests.utils.stub_search import memory_config_manager
 
 
 @pytest.fixture(autouse=True)
@@ -214,6 +215,42 @@ class TestAgentRegistryHTTPEndpoints:
         assert data["capabilities"] == ["search"]
         assert data["health_endpoint"] == "/health"
 
+    def test_an_agent_registers_itself_with_what_its_card_says_it_does(
+        self, test_client
+    ):
+        from cogniverse_core.agents.a2a_mixin import A2AEndpointsMixin
+
+        notes = A2AEndpointsMixin()
+        notes.agent_name = "notes_agent"
+        notes.agent_description = "Reads the operator's notes"
+        notes.agent_url = "http://notes.internal:8090"
+        notes.agent_capabilities = ["note_reading"]
+        sent = notes.get_registry_registration_data()
+        assert sent == {
+            "name": "notes_agent",
+            "url": "http://notes.internal:8090",
+            "capabilities": ["note_reading"],
+            "health_endpoint": "/health",
+            "process_endpoint": "/tasks/send",
+            "description": "Reads the operator's notes",
+            "modalities": [],
+            "agent_card_url": (
+                "http://notes.internal:8090/.well-known/agent-card.json"
+            ),
+        }
+
+        assert test_client.post("/agents/register", json=sent).status_code == 201
+        assert test_client.get("/agents/notes_agent").json() == {
+            "name": "notes_agent",
+            "url": "http://notes.internal:8090",
+            "capabilities": ["note_reading"],
+            "health_status": "unknown",
+            "health_endpoint": "/health",
+            "process_endpoint": "/tasks/send",
+            "description": "Reads the operator's notes",
+            "modalities": [],
+        }
+
     def test_get_agent_info_not_found(self, test_client):
         """Test GET /agents/{agent_name} with non-existent agent"""
         response = test_client.get("/agents/nonexistent")
@@ -381,7 +418,7 @@ class TestProcessAgentTaskDispatch:
             agents_router._schema_loader,
             agents_router._dispatcher,
         )
-        config_manager = Mock()
+        config_manager = memory_config_manager()
         schema_loader = Mock()
         registry = AgentRegistry(tenant_id="test:unit", config_manager=config_manager)
         set_agent_registry(registry)
@@ -533,13 +570,14 @@ class TestProcessAgentTaskDispatch:
             mock_dispatch.assert_called_once()
 
     def test_unsupported_capability_returns_501(self, app_and_client):
-        """Agent with no supported capabilities returns 501."""
+        """An agent the runtime has no class for, registered at the runtime's
+        own address, has nothing to run it."""
         _, client, registry = app_and_client
 
         registry.register_agent(
             AgentEndpoint(
                 name="unknown_agent",
-                url="http://localhost:8004",
+                url="http://localhost:8000",
                 capabilities=["unknown_capability"],
             )
         )

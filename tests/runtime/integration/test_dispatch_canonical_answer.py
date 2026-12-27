@@ -29,6 +29,7 @@ from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.text_embedding import DEFAULT_TEXT_EMBEDDING_MODEL
 from cogniverse_foundation.config.utils import create_default_config_manager, get_config
 from cogniverse_runtime.agent_dispatcher import _SCHEME_PORTS, AgentDispatcher
+from cogniverse_runtime.config_loader import ConfigLoader
 from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
 from tests.core.unit.test_model_loaders import (
     GLICLASS_MODEL,
@@ -747,15 +748,25 @@ class TestARunIsFiledOnce:
 
 
 class TestEgressMapIsDerivedFromTheRegistry:
-    def test_map_covers_a_newly_registered_agent(self):
+    def test_map_covers_a_newly_registered_agent(self, monkeypatch):
+        """A newly registered agent reaches what the runner of the class
+        registered for its name reaches, whatever it is registered as able
+        to do."""
         dispatcher = _dispatcher()
-        _register(dispatcher, "synthetic_probe_agent", ["retrieval", "summarization"])
-        _register(dispatcher, "synthetic_talker_agent", ["text_generation"])
+        _register(dispatcher, "synthetic_probe_agent", ["text_generation"])
+        _register(dispatcher, "synthetic_talker_agent", ["retrieval", "search"])
+        _register(dispatcher, "synthetic_classless_agent", ["retrieval", "coding"])
+        classes = ConfigLoader.AGENT_CLASSES
+        monkeypatch.setitem(classes, "synthetic_probe_agent", classes["search_agent"])
+        monkeypatch.setitem(
+            classes, "synthetic_talker_agent", classes["summarizer_agent"]
+        )
 
         kinds = dispatcher.egress_endpoint_kinds()
 
         assert kinds["synthetic_probe_agent"] == frozenset({"vespa", "llm"})
         assert kinds["synthetic_talker_agent"] == frozenset({"llm"})
+        assert kinds["synthetic_classless_agent"] == frozenset({"llm"})
 
     def test_shipped_agents_keep_their_endpoint_kinds(self):
         dispatcher = _dispatcher()

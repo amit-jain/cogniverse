@@ -50,6 +50,7 @@ def dispatcher(config_manager, schema_loader):
     registry.register_agent(
         AgentEndpoint(
             name="summarizer_agent",
+            modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://localhost:8004",
             capabilities=["summarization"],
             health_endpoint="/health",

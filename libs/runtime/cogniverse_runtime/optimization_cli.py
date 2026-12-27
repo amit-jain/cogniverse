@@ -5190,8 +5190,7 @@ async def run_workflow_optimization(
         for name, body in _agents_section.items()
         if isinstance(body, dict) and body.get("enabled", True)
     }
-    # A planned search's planner, writer and deep synthesis run in the
-    # runtime's own process and are in no ``agents`` block.
+    # A planned search's deep synthesis is in no ``agents`` block.
     _live_agents = _configured_agents | PLANNED_SEARCH_IN_PROCESS_STEPS
     if not _configured_agents:
         raise RuntimeError(
@@ -5258,12 +5257,19 @@ async def remember_workflow_plans(
     reached."""
     from cogniverse_agents.search_plan_agent import remember_learned_plans
     from cogniverse_core.registries import WorkflowStoreRegistry
+    from cogniverse_core.registries.agent_registry import (
+        planning_agents,
+        retrieval_agent_sources,
+    )
     from cogniverse_foundation.config.utils import get_config
 
     if config_manager is None:
         config_manager = _cli_config_manager()
     templates = await WorkflowStoreRegistry.get(name="telemetry").load_templates(
         tenant_id
+    )
+    declared = get_config(tenant_id=tenant_id, config_manager=config_manager).get(
+        "agents", {}
     )
     memory = _tenant_memory(
         tenant_id=tenant_id,
@@ -5275,7 +5281,16 @@ async def remember_workflow_plans(
         schemas_dir=schemas_dir,
         purpose="the search planner's learned plans",
     )
-    return await asyncio.to_thread(remember_learned_plans, memory, tenant_id, templates)
+    return await asyncio.to_thread(
+        remember_learned_plans,
+        memory,
+        tenant_id,
+        templates,
+        retrieval_agent_sources(declared),
+        planning_agents(
+            declared, config_manager.get_routing_config(tenant_id).capability_agents
+        ),
+    )
 
 
 async def run_workflow_learning(
@@ -5480,6 +5495,7 @@ async def run_router_adapter_training(
         raise RuntimeError(
             "router adapter training needs cogniverse-runtime[finetuning]"
         ) from exc
+    from cogniverse_core.registries.agent_registry import retrieval_agent_sources
     from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
     from cogniverse_foundation.config.llm_factory import create_dspy_lm
     from cogniverse_foundation.config.unified_config import ApprovalConfig
@@ -5545,6 +5561,7 @@ async def run_router_adapter_training(
         device=device,
         shared_adapter_id=shared.adapter_id if shared is not None else None,
         router_sources=router_sources,
+        router_agent_sources=retrieval_agent_sources(config.get("agents", {})),
         **options.model_dump(exclude_none=True, exclude={"question"}),
     )
     try:
@@ -7074,8 +7091,24 @@ async def _build_cli_routing_decider(
         )
 
     def build_agent():
+        from cogniverse_core.registries.agent_registry import configured_routes
+        from cogniverse_foundation.config.utils import get_config
+
+        agent = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        routing = config_manager.get_routing_config(tenant_id)
+        agent.set_routes(
+            *configured_routes(
+                tenant_id,
+                config_manager,
+                get_config(tenant_id=tenant_id, config_manager=config_manager).get(
+                    "agents", {}
+                ),
+                routing.route_agents,
+                routing.capability_agents,
+            )
+        )
         return _prepare_cli_agent(
-            GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url)),
+            agent,
             config_manager=config_manager,
             telemetry_manager=telemetry_manager,
             tenant_id=tenant_id,

@@ -28,7 +28,7 @@
         "retrieval"
       ],
       "modalities": [
-        "VIDEO"
+        "video"
       ]
     },
     "code_search_agent": {
@@ -40,7 +40,7 @@
         "retrieval"
       ],
       "modalities": [
-        "CODE"
+        "code"
       ]
     },
     "wiki_search_agent": {
@@ -52,7 +52,7 @@
         "retrieval"
       ],
       "modalities": [
-        "WIKI"
+        "wiki"
       ]
     },
     "text_analysis_agent": {
@@ -65,7 +65,7 @@
         "classification"
       ],
       "modalities": [
-        "DOCUMENT"
+        "document"
       ]
     },
     "summarizer_agent": {
@@ -77,11 +77,7 @@
         "summarization",
         "text_generation"
       ],
-      "modalities": [
-        "VIDEO",
-        "DOCUMENT",
-        "AUDIO"
-      ]
+      "modalities": ["video", "image", "audio", "document", "code", "wiki"]
     },
     "detailed_report_agent": {
       "url": "http://localhost:8005",
@@ -93,10 +89,7 @@
         "analysis",
         "text_generation"
       ],
-      "modalities": [
-        "VIDEO",
-        "DOCUMENT"
-      ]
+      "modalities": ["video", "image", "audio", "document", "code", "wiki"]
     },
     "image_search_agent": {
       "url": "http://localhost:8006",
@@ -104,10 +97,11 @@
       "description": "Searches the tenant's still images (photos and pictures) for what the query describes.",
       "capabilities": [
         "image_search",
-        "visual_analysis"
+        "visual_analysis",
+        "retrieval"
       ],
       "modalities": [
-        "IMAGE"
+        "image"
       ]
     },
     "audio_analysis_agent": {
@@ -116,10 +110,11 @@
       "description": "Searches the tenant's audio recordings (speech, music and sounds) by what is said and by how it sounds.",
       "capabilities": [
         "audio_analysis",
-        "transcription"
+        "transcription",
+        "retrieval"
       ],
       "modalities": [
-        "AUDIO"
+        "audio"
       ]
     },
     "document_agent": {
@@ -128,10 +123,11 @@
       "description": "Searches the tenant's documents (PDFs, scanned pages, notes and text) for the passages that answer the query.",
       "capabilities": [
         "document_analysis",
-        "pdf_processing"
+        "pdf_processing",
+        "retrieval"
       ],
       "modalities": [
-        "DOCUMENT"
+        "document"
       ]
     },
     "deep_research_agent": {
@@ -144,8 +140,8 @@
         "analysis"
       ],
       "modalities": [
-        "VIDEO",
-        "DOCUMENT"
+        "video",
+        "document"
       ]
     },
     "coding_agent": {
@@ -158,7 +154,7 @@
         "code_search"
       ],
       "modalities": [
-        "CODE"
+        "code"
       ]
     },
     "gateway_agent": {
@@ -170,6 +166,24 @@
         "classification"
       ],
       "timeout": 10
+    },
+    "search_plan_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "description": "Plans the further searches a request needs from what its first search found; runs inside a planned request, never a plan step.",
+      "capabilities": [
+        "search_planning"
+      ],
+      "timeout": 30
+    },
+    "cited_answer_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "description": "Writes the answer to a request from the items found, each sentence citing the items it rests on; runs inside a planned request, never a plan step.",
+      "capabilities": [
+        "cited_answer"
+      ],
+      "timeout": 30
     },
     "entity_extraction_agent": {
       "enabled": true,
@@ -227,7 +241,7 @@
         "citation_preservation"
       ],
       "modalities": [
-        "DOCUMENT"
+        "document"
       ]
     },
     "kg_traversal_agent": {

@@ -6,7 +6,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { CopilotRuntime, createCopilotHonoHandler } from '@copilotkit/runtime/v2';
 import { Hono } from 'hono';
 import type { ServerConfig } from './config.js';
-import { forwardToRuntime } from './proxy.js';
+import { forwardToRuntime, summarizeOnRuntime } from './proxy.js';
 import { RuntimeUnavailableError, agentsStatus, cogniverseAgents, listAgents } from './runtime.js';
 import { TenantKeys, requestTenant } from './tenants.js';
 import { CogniverseThreadRunner } from './threads.js';
@@ -57,6 +57,7 @@ export function createApp(
   });
   app.all('/ui-api/copilotkit/*', (c) => copilotkit.fetch(c.req.raw));
   app.all('/ui-api/runtime/*', (c) => forwardToRuntime(config, c.req.raw, '/ui-api/runtime', keys, fetchFn));
+  app.post('/ui-api/summary', (c) => summarizeOnRuntime(config, c.req.raw, keys, fetchFn));
 
   if (existsSync(path.join(config.clientDir, 'index.html'))) {
     app.use('/*', serveStatic({ root: path.relative(process.cwd(), config.clientDir) }));

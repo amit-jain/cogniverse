@@ -66,6 +66,16 @@ from cogniverse_runtime.agent_dispatcher import (
 )
 from cogniverse_runtime.routers import agents as agents_router
 from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.shipped_agents import (
+    SHIPPED_PLANNED_SEARCH_AGENTS,
+    SHIPPED_ROUTE_AGENTS,
+    SHIPPED_WRITER,
+    register_shipped_agents,
+    serve_shipped_routes,
+    shipped_endpoint,
+    shipped_planner_agent,
+    shipped_route_agent,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast, pytest.mark.asyncio]
 
@@ -124,6 +134,7 @@ def _gateway(manager, config_manager, entities=None, failure=None) -> GatewayAge
     """The real gateway with an in-process GLiNER model: it answers
     ``entities`` or raises ``failure``."""
     agent = GatewayAgent(deps=GatewayDeps())
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.bind_config_manager(config_manager)
     model = MagicMock()
     if failure is not None:
@@ -138,7 +149,7 @@ def _gateway(manager, config_manager, entities=None, failure=None) -> GatewayAge
 def _dispatcher(manager, gateways=None, entities=None, failure=None):
     config_manager = _config_manager()
     dispatcher = AgentDispatcher(
-        agent_registry=MagicMock(),
+        agent_registry=serve_shipped_routes(MagicMock()),
         config_manager=config_manager,
         schema_loader=MagicMock(),
     )
@@ -292,7 +303,7 @@ async def test_a_failed_wiki_search_beside_the_routed_one_degrades_the_request(
 
 async def test_a_search_beside_past_its_budget_is_recorded_as_timed_out():
     dispatcher = AgentDispatcher(
-        agent_registry=MagicMock(),
+        agent_registry=serve_shipped_routes(MagicMock()),
         config_manager=_config_manager(),
         schema_loader=MagicMock(),
     )
@@ -329,7 +340,7 @@ def _code_paired_with_audio(monkeypatch, audio):
         lambda config_manager, tenant_id, deployed_names: ("audio", "document", "code"),
     )
     dispatcher = AgentDispatcher(
-        agent_registry=MagicMock(),
+        agent_registry=serve_shipped_routes(MagicMock()),
         config_manager=_config_manager(),
         schema_loader=MagicMock(),
     )
@@ -437,7 +448,7 @@ async def test_one_failed_search_beside_code_keeps_the_other(monkeypatch):
 
 async def test_an_answer_the_writer_could_not_write_is_recorded():
     dispatcher = AgentDispatcher(
-        agent_registry=MagicMock(),
+        agent_registry=serve_shipped_routes(MagicMock()),
         config_manager=_config_manager(),
         schema_loader=MagicMock(),
     )
@@ -456,7 +467,12 @@ async def test_an_answer_the_writer_could_not_write_is_recorded():
 
     with collecting_degradations() as collected:
         written = await dispatcher._cited_answer(
-            "how much did revenue grow", [hit], TENANT, None, ""
+            "how much did revenue grow",
+            [hit],
+            TENANT,
+            None,
+            "",
+            shipped_endpoint(SHIPPED_WRITER),
         )
 
     assert written == {
@@ -743,9 +759,15 @@ UNDEGRADED_VIDEO_REQUEST = {
 
 
 def _serving(dispatcher, *endpoints):
-    """``dispatcher`` reading a real registry that serves ``endpoints``."""
+    """``dispatcher`` reading a real registry that serves the shipped agents of
+    every route and ``endpoints``."""
     registry = AgentRegistry(
         tenant_id=TENANT, config_manager=dispatcher._config_manager
+    )
+    register_shipped_agents(
+        registry,
+        [*SHIPPED_ROUTE_AGENTS, *SHIPPED_PLANNED_SEARCH_AGENTS],
+        url="http://runtime.test",
     )
     for endpoint in endpoints:
         assert registry.register_agent(endpoint) is True

@@ -3170,9 +3170,8 @@ directly. Registered by the module-level `_register_backend_provider()` (in
 ### Why through the Backend interface
 
 Routing through `Backend` inherits the SDK's typed `Document`, the per-tenant
-schema scoping, the egress policy that the dispatcher's
-`make_http_client(agent_type)` enforces, and the telemetry spans backends emit
-on every call — all for free.
+schema scoping, and the telemetry spans backends emit on every call — all for
+free.
 
 ### Capabilities
 

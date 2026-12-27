@@ -57,16 +57,17 @@ async def stream_agent_events(
 
     A workflow's final or error event is delivered after its task ended, and
     a workflow that stopped at a cancellation ends with a final event carrying
-    the cancelled-workflow result. The gateway's stream is its whole request
-    (``_gateway_request_events``); ``top_k`` is how many hits that returns.
+    the cancelled-workflow result. The stream of the gateway, and of an agent
+    another process serves, is its dispatch (``_dispatched_request_events``);
+    ``top_k`` is how many hits that returns.
 
     ``context["learn"]`` binds the stream as it does ``AgentDispatcher.dispatch``.
     """
     from cogniverse_agents.memory_aware_mixin import learning_from, request_learning
 
     with request_learning(learning_from(context or {})):
-        if dispatcher.is_gateway_agent(agent_name):
-            events = _gateway_request_events(
+        if await dispatcher.streams_its_dispatch(agent_name):
+            events = _dispatched_request_events(
                 dispatcher, agent_name, query, tenant_id, context, request_seed, top_k
             )
         else:
@@ -108,7 +109,7 @@ async def stream_agent_events(
             yield terminal
 
 
-async def _gateway_request_events(
+async def _dispatched_request_events(
     dispatcher: AgentDispatcher,
     agent_name: str,
     query: str,
@@ -117,11 +118,11 @@ async def _gateway_request_events(
     request_seed: str,
     top_k: int,
 ):
-    """A gateway request, dispatched as a non-streamed one is, as events: the
-    progress it reports, among it its hits and answer as they are ready
-    (``reply_progress``), then a ``final`` event with the reply ``dispatch``
-    returned, or an ``error`` event when it failed. Closing the stream cancels
-    the dispatch."""
+    """A request dispatched as a non-streamed one is, as events: the progress
+    it reports, among it a gateway request's hits and answer as they are
+    ready (``reply_progress``), then a ``final`` event with the reply
+    ``dispatch`` returned, or an ``error`` event when it failed. Closing the
+    stream cancels the dispatch."""
     context = {**(context or {}), "tenant_id": tenant_id}
     if request_seed:
         context.setdefault("request_id", request_seed)
@@ -130,7 +131,7 @@ async def _gateway_request_events(
             lambda: dispatcher.dispatch(
                 agent_name=agent_name, query=query, context=context, top_k=top_k
             ),
-            f"Streamed gateway request for tenant {tenant_id}",
+            f"Streamed {agent_name} request for tenant {tenant_id}",
         )
     ) as events:
         try:

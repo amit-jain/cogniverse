@@ -22,6 +22,7 @@ from cogniverse_agents.routing.relationship_extraction_tools import (
 )
 from tests.agents.integration.conftest import skip_if_no_lm
 from tests.fixtures.llm import make_dspy_lm
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 pytestmark = pytest.mark.integration
 
@@ -281,6 +282,7 @@ class TestGatewayAgentArtifactRoundTrip:
         # Create a GatewayAgent with defaults
         deps = GatewayDeps(gliner_inference_url=gliner_url)
         agent = GatewayAgent(deps=deps)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         assert agent.deps.fast_path_confidence_threshold == 0.4  # default
         assert agent.deps.gliner_threshold == 0.3  # default
 
@@ -312,6 +314,7 @@ class TestGatewayAgentArtifactRoundTrip:
 
         deps = GatewayDeps(gliner_inference_url=gliner_url)
         agent = GatewayAgent(deps=deps)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
 
         tm = get_telemetry_manager()
         agent.telemetry_manager = tm
@@ -360,6 +363,7 @@ class TestGatewayAgentArtifactRoundTrip:
 
         # --- Agent with DEFAULT thresholds (0.4) ---
         agent_default = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        agent_default.set_routes(shipped_route_agent, shipped_planner_agent)
         # Real GLiNER model loads on first use (lazy)
         tm = get_telemetry_manager()
         agent_default.telemetry_manager = tm
@@ -389,6 +393,7 @@ class TestGatewayAgentArtifactRoundTrip:
         )
         # Share the already-loaded GLiNER model (avoid re-download)
         agent_optimized._gliner_model = agent_default._gliner_model
+        agent_optimized.set_routes(shipped_route_agent, shipped_planner_agent)
 
         tm = get_telemetry_manager()
         agent_optimized.telemetry_manager = tm
@@ -1379,6 +1384,7 @@ class TestDispatcherArtifactWiring:
                     name=name,
                     url="http://artifact-runtime.test",
                     capabilities=agents_config[name]["capabilities"],
+                    modalities=agents_config[name].get("modalities", []),
                     process_endpoint=f"/agents/{name}/process",
                 )
             )

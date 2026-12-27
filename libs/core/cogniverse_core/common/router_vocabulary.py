@@ -7,10 +7,116 @@ types of the profiles it can serve, in ``ROUTER_SOURCES`` order."""
 from __future__ import annotations
 
 import re
-from typing import Literal, get_args
+from typing import Any, Literal, Mapping, Optional, Tuple, get_args
 
 RouterSource = Literal["video", "image", "audio", "document", "code", "wiki"]
 ROUTER_SOURCES: tuple[RouterSource, ...] = get_args(RouterSource)
+
+ReplyForm = Literal["raw_results", "summary", "detailed_report"]
+REPLY_FORMS: tuple[ReplyForm, ...] = get_args(ReplyForm)
+# The capability a registered agent declares to serve each form of reply for
+# the sources it declares (its ``modalities``).
+CAPABILITY_OF_FORM: dict[ReplyForm, str] = {
+    "raw_results": "retrieval",
+    "summary": "summarization",
+    "detailed_report": "detailed_report",
+}
+
+
+def route_key(source: str, form: str) -> str:
+    """The name of one route, ``<source>:<form>``, as a tenant's routing
+    configuration keys the agent it uses for it (``route_agents``)."""
+    return f"{source}:{form}"
+
+
+ROUTE_KEYS: frozenset[str] = frozenset(
+    route_key(source, form) for source in ROUTER_SOURCES for form in REPLY_FORMS
+)
+
+
+def route_agents_problems(route_agents: Mapping[str, str]) -> list[str]:
+    """What a tenant's ``route_agents`` gets wrong, a line per key that names
+    no route and per route given no agent name, in key order. Whether a named
+    agent is registered is not checked: a request for a route whose named
+    agent does not serve it goes to the configured one."""
+    problems = []
+    for key, agent in sorted(route_agents.items()):
+        if key not in ROUTE_KEYS:
+            problems.append(
+                f"route_agents.{key}: not a route; a route is <source>:<form> "
+                f"with a source of {', '.join(ROUTER_SOURCES)} and a form of "
+                f"{', '.join(REPLY_FORMS)}"
+            )
+        elif not agent.strip():
+            problems.append(f"route_agents.{key}: names no agent")
+    return problems
+
+
+# The capabilities a registered agent declares to plan a request's further
+# searches and to write its cited answer.
+SEARCH_PLAN_CAPABILITY = "search_planning"
+CITED_ANSWER_CAPABILITY = "cited_answer"
+PLANNED_SEARCH_CAPABILITIES: tuple[str, ...] = (
+    SEARCH_PLAN_CAPABILITY,
+    CITED_ANSWER_CAPABILITY,
+)
+
+
+def capability_agents_problems(capability_agents: Mapping[str, str]) -> list[str]:
+    """What a tenant's ``capability_agents`` gets wrong, a line per key that
+    is no capability a tenant can name an agent for and per capability given
+    no agent name, in key order. Whether a named agent is registered is not
+    checked: a request whose named agent is not there goes to the configured
+    one."""
+    problems = []
+    for key, agent in sorted(capability_agents.items()):
+        if key not in PLANNED_SEARCH_CAPABILITIES:
+            problems.append(
+                f"capability_agents.{key}: not a capability an agent is named "
+                f"for; those are {', '.join(PLANNED_SEARCH_CAPABILITIES)}"
+            )
+        elif not agent.strip():
+            problems.append(f"capability_agents.{key}: names no agent")
+    return problems
+
+
+# What a request fixes of its own route: ``{"source": ..., "form": ...}``,
+# either or both. The gateway takes each given value as decided and asks its
+# router only for the other.
+ROUTE_CONTEXT_KEY = "route"
+# The gateway's source or form decision for a value the request fixed.
+FIXED_DECISION = "fixed"
+
+
+def fixed_route(context: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """``(source, form)`` a request fixes under ``context["route"]``, each
+    None when the request leaves it to the router.
+
+    Raises:
+        ValueError: ``context["route"]`` is not a mapping of ``source`` and
+            ``form``, or one of them is outside its vocabulary.
+    """
+    route = context.get(ROUTE_CONTEXT_KEY)
+    if route is None:
+        return None, None
+    if not isinstance(route, Mapping) or set(route) - {"source", "form"}:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}'] must be a mapping of 'source' "
+            f"and 'form', got {route!r}"
+        )
+    source, form = route.get("source"), route.get("form")
+    if source is not None and source not in ROUTER_SOURCES:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}']['source'] must be one of "
+            f"{', '.join(ROUTER_SOURCES)}, got {source!r}"
+        )
+    if form is not None and form not in REPLY_FORMS:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}']['form'] must be one of "
+            f"{', '.join(REPLY_FORMS)}, got {form!r}"
+        )
+    return source, form
+
 
 QueryStyle = Literal["phrase", "question", "description"]
 QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)

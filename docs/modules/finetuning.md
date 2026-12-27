@@ -383,10 +383,12 @@ read_wants_gate(path=None) -> list[WantsGateQuestion]
 
 `routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
 reviews: a review naming a `suggested_agent` labels the query with that agent's
-source (`SOURCE_OF_AGENT` in `gateway_agent.py`, one retrieval agent per
-source); an approved review without one, with the source of the agent the
+source (`OrchestrationConfig.router_agent_sources`, the configuration's
+searching agents by `retrieval_agent_sources`: each declares `retrieval` and
+one modality); an approved review without one, with the source of the agent the
 decision chose.
-Unreviewed and undecided decisions, rejected ones without a suggestion, and
+Unreviewed and undecided decisions, rejected ones without a suggestion,
+decisions whose source the request fixed (`router_decision` `fixed`) and
 labels outside `labels` give no example; store failures raise. `group_split`
 holds out whole groups per label until each label's holdout reaches the
 fraction; a label with one group stays in training. `router_training_split`

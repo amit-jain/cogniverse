@@ -62,6 +62,7 @@ from cogniverse_foundation.telemetry.span_contract import (
 )
 from cogniverse_foundation.telemetry.span_metrics import profile_selection_metrics
 from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT, AgentType
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 
 def _memory_config_manager():
@@ -313,7 +314,7 @@ class TestAgentTelemetrySpansRealPhoenix:
         name must be the literal, or the declared span-name constant, each
         agent passes to telemetry_manager.span(), so a rename on either side
         fails here."""
-        from cogniverse_agents.cited_answer_agent import CitedAnswerAgent
+        from cogniverse_agents.cited_answer_agent import record_answer
         from cogniverse_agents.entity_extraction_agent import EntityExtractionAgent
         from cogniverse_agents.gateway_agent import GatewayAgent as A2AGatewayAgent
         from cogniverse_agents.profile_selection_agent import ProfileSelectionAgent
@@ -330,7 +331,7 @@ class TestAgentTelemetrySpansRealPhoenix:
             AgentType.QUERY_ENHANCEMENT: QueryEnhancementAgent._emit_enhancement_span,
             AgentType.ENTITY_EXTRACTION: EntityExtractionAgent._emit_extraction_span,
             AgentType.PROFILE_SELECTION: ProfileSelectionAgent._emit_profile_span,
-            AgentType.CITED_ANSWER: CitedAnswerAgent._record_answer,
+            AgentType.CITED_ANSWER: record_answer,
         }
         assert set(agent_classes).isdisjoint(domain_span_emitters)
         assert set(agent_classes) | set(domain_span_emitters) == set(
@@ -461,6 +462,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
 
         tenant_id = _tenant_id("gateway-custom-span")
         agent = GatewayAgent(deps=GatewayDeps(), port=19014)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.set_telemetry_manager(real_telemetry)
         query = "show me videos about cats"
         with (
@@ -556,6 +558,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
 
         tenant_id = _tenant_id("routing-failed")
         agent = GatewayAgent(deps=GatewayDeps(), port=19015)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         # GLiNER present but FAILING mid-predict -> entity_extraction_failed=True.
         agent._gliner_model = MagicMock()
         agent._gliner_model.predict_entities.side_effect = RuntimeError("gliner down")

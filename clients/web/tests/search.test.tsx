@@ -430,7 +430,7 @@ describe('summarize', () => {
     );
     vi.stubGlobal('fetch', fetchFn);
     const updates: object[] = [];
-    await summarize('acme:prod', 'tower', [HIT_A, HIT_B], (update) => updates.push(update));
+    await summarize('acme:prod', 'document', 'tower', [HIT_A, HIT_B], (update) => updates.push(update));
 
     expect(updates).toEqual([
       { status: 'Generating summary...' },
@@ -439,7 +439,7 @@ describe('summarize', () => {
       { keyPoints: ['Night', 'Day'] },
     ]);
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('/ui-api/runtime/ag-ui/summarizer_agent');
+    expect(url).toBe('/ui-api/summary?source=document');
     expect(init.headers).toEqual({
       'content-type': 'application/json',
       accept: 'text/event-stream',
@@ -456,7 +456,7 @@ describe('summarize', () => {
     vi.stubGlobal('fetch', async () =>
       sse([{ type: 'RUN_ERROR', message: "Agent 'summarizer_agent' failed with ValueError.", code: 'internal_error' }]),
     );
-    await expect(summarize('acme:prod', 'tower', [HIT_A], () => undefined)).rejects.toThrow(
+    await expect(summarize('acme:prod', undefined, 'tower', [HIT_A], () => undefined)).rejects.toThrow(
       "Agent 'summarizer_agent' failed with ValueError.",
     );
     vi.stubGlobal(
@@ -466,7 +466,7 @@ describe('summarize', () => {
           status: 404,
         }),
     );
-    await expect(summarize('acme:prod', 'tower', [HIT_A], () => undefined)).rejects.toThrow(
+    await expect(summarize('acme:prod', undefined, 'tower', [HIT_A], () => undefined)).rejects.toThrow(
       "Agent 'summarizer_agent' is not registered.",
     );
   });

@@ -86,6 +86,8 @@ class ConfigLoader:
         "deep_research_agent": "cogniverse_agents.deep_research_agent:DeepResearchAgent",
         "coding_agent": "cogniverse_agents.coding_agent:CodingAgent",
         "gateway_agent": "cogniverse_agents.gateway_agent:GatewayAgent",
+        "search_plan_agent": "cogniverse_agents.search_plan_agent:SearchPlanAgent",
+        "cited_answer_agent": "cogniverse_agents.cited_answer_agent:CitedAnswerAgent",
         "entity_extraction_agent": "cogniverse_agents.entity_extraction_agent:EntityExtractionAgent",
         "query_enhancement_agent": "cogniverse_agents.query_enhancement_agent:QueryEnhancementAgent",
         "profile_selection_agent": "cogniverse_agents.profile_selection_agent:ProfileSelectionAgent",
@@ -248,6 +250,8 @@ class ConfigLoader:
                             "timeout": agent_config.get(
                                 "timeout", DEFAULT_AGENT_CALL_TIMEOUT_SECONDS
                             ),
+                            "description": agent_config.get("description", ""),
+                            "modalities": agent_config.get("modalities", []),
                         }
                     )
 

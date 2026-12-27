@@ -123,8 +123,14 @@ async def test_real_telegram_photo_reaches_runtime_unchanged():
         "tenant_id",
         "context_id",
         "context",
+        "route",
+        "answer",
     }
-    assert dispatched["agent_name"] == "image_search_agent"
+    assert (dispatched["agent_name"], dispatched["route"], dispatched["answer"]) == (
+        "gateway_agent",
+        {"source": "image", "form": "raw_results"},
+        "never",
+    )
     assert dispatched["query"] == CAPTION
     assert dispatched["tenant_id"] == TENANT_ID
     assert dispatched["context_id"] == str(chat_id)

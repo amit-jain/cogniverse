@@ -40,16 +40,9 @@ _SHIPPED_CONFIG = _REPO / "configs" / "config.json"
 _LIBS = _REPO / "libs"
 
 # Call sites that are not registered agents: a shared LM seam reached from
-# many agents, so it has no agent name of its own, and the search planner and
-# answer writer the dispatcher runs in-process for a gateway query.
+# many agents, so it has no agent name of its own.
 _NON_AGENT_CALL_SITES = frozenset(
-    {
-        "cited_answer_agent",
-        "dynamic_dspy_module",
-        "rlm_inference",
-        "search_plan_agent",
-        "vlm_interface",
-    }
+    {"dynamic_dspy_module", "rlm_inference", "vlm_interface"}
 )
 
 
@@ -83,9 +76,14 @@ def _literal_call_sites() -> dict[str, list[str]]:
 
 class TestTheCatalogCoversTheShippedAgents:
     def test_every_shipped_agent_is_classified_exactly_once(self):
-        classified = CLASSIFICATION_CALL_SITES | FREE_FORM_CALL_SITES
-        assert _shipped_agents() - classified == set()
-        assert CLASSIFICATION_CALL_SITES & FREE_FORM_CALL_SITES == frozenset()
+        entries = (CLASSIFICATION_CALL_SITES, FREE_FORM_CALL_SITES, ANSWER_CALL_SITES)
+        assert _shipped_agents() - frozenset().union(*entries) == set()
+        assert [
+            sorted(one & other)
+            for index, one in enumerate(entries)
+            for other in entries[index + 1 :]
+        ] == [[], [], []]
+        assert ANSWER_CALL_SITES == frozenset({"cited_answer_agent"})
 
     def test_the_catalog_names_nothing_the_deployment_does_not_run(self):
         """A name in neither configs/config.json nor the non-agent seam list is

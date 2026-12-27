@@ -65,6 +65,7 @@ from tests.utils.recorded_endpoints import (
     recorded_gliclass_router,
     recorded_gliner_client,
 )
+from tests.utils.shipped_agents import SHIPPED_WRITER, shipped_endpoint
 from tests.utils.vespa_docker import VespaDockerManager
 from tests.utils.vespa_test_helpers import feed_text_documents
 
@@ -542,6 +543,8 @@ def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher
     registry = AgentRegistry(tenant_id=BOTH, config_manager=stack.config_manager)
     for name in (
         "gateway_agent",
+        "search_plan_agent",
+        "cited_answer_agent",
         "document_agent",
         "code_search_agent",
         "wiki_search_agent",
@@ -553,6 +556,7 @@ def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher
                 name=name,
                 url=entry["url"],
                 capabilities=list(entry["capabilities"]),
+                modalities=list(entry.get("modalities", [])),
                 streams_answer_tokens=entry.get("streams_answer_tokens", False),
             )
         )
@@ -2161,7 +2165,12 @@ async def test_a_writer_that_is_down_leaves_the_hits_and_names_the_failure(stack
 
     with dspy.context(lm=dead):
         written = await dispatcher._cited_answer(
-            PORT_COMPARISON, planned["results"], BOTH, None, ""
+            PORT_COMPARISON,
+            planned["results"],
+            BOTH,
+            None,
+            "",
+            shipped_endpoint(SHIPPED_WRITER),
         )
 
     assert written == {
@@ -2217,7 +2226,7 @@ async def test_nothing_found_is_answered_without_calling_the_writer(stack):
     with recorded_completion_lm(_port_answer(""), requests) as lm:
         with dspy.context(lm=lm):
             written = await dispatcher._cited_answer(
-                PORT_COMPARISON, [], BOTH, None, ""
+                PORT_COMPARISON, [], BOTH, None, "", shipped_endpoint(SHIPPED_WRITER)
             )
 
     assert written == {"status": "not_found"}
@@ -2431,7 +2440,12 @@ async def test_only_filed_and_index_pages_are_unanswered_without_the_writer(stac
     with recorded_completion_lm(_port_answer(""), requests) as lm:
         with dspy.context(lm=lm):
             written = await dispatcher._cited_answer(
-                TIDE_COMPARISON, wiki["results"], ALL, None, ""
+                TIDE_COMPARISON,
+                wiki["results"],
+                ALL,
+                None,
+                "",
+                shipped_endpoint(SHIPPED_WRITER),
             )
 
     assert written == {"status": "unanswered", "missing": TIDE_COMPARISON}

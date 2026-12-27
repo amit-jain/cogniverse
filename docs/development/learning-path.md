@@ -169,10 +169,12 @@ flowchart TD
 - `libs/agents/cogniverse_agents/gateway_agent.py` — GatewayAgent (GLiNER-based triage, LLM-free)
 - `libs/agents/cogniverse_agents/search_agent.py` — SearchAgent
 
-**Full roster (24 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
+**Full roster (26 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 17 group as follows:
 
 *Generation + Routing*:
 - `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to a direct execution agent or the planned search
+- `search_plan_agent.py` — plans a planned request's further searches from what its first search found
+- `cited_answer_agent.py` — writes a planned request's answer from the hits, each sentence cited
 - `summarizer_agent.py` — structured summaries with a thinking phase and VLM visual analysis
 - `detailed_report_agent.py` — comprehensive multi-section reports with optional RLM synthesis
 - `profile_selection_agent.py` — DSPy-driven backend search profile selection with a heuristic fallback

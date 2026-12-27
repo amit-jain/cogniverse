@@ -209,7 +209,7 @@ def test_every_mapped_agent_declares_the_modality_it_is_mapped_for(path: Path):
     undeclared = [
         (modality, agent_name)
         for modality, agent_name in _mappings(config)
-        if modality not in (agents.get(agent_name, {}).get("modalities") or [])
+        if modality.lower() not in (agents.get(agent_name, {}).get("modalities") or [])
     ]
 
     assert undeclared == []

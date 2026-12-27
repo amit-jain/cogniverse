@@ -1984,12 +1984,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if startup_deploy is not None:
             startup_deploy.cancel()
             await asyncio.gather(startup_deploy, return_exceptions=True)
-    from cogniverse_runtime.routers.agents import drain_conversation_saves
+    from cogniverse_runtime.routers.agents import (
+        close_registered_agent_calls,
+        drain_conversation_saves,
+    )
 
     # Conversation turns persist off the reply path; land the in-flight ones
     # so the last answered turn is still in history after a restart.
     await drain_conversation_saves()
     await a2a_protocol.close()
+    await close_registered_agent_calls()
     tenant_manager.set_cluster_events(None)
     tenant_manager.set_task_event_store(None)
     tenant_manager.set_annotation_queue(None)

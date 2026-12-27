@@ -31,6 +31,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
 )
 from tests.fixtures.llm import make_dspy_lm
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 from .conftest import skip_if_no_lm
 
@@ -89,6 +90,7 @@ class TestGatewayWithRealGLiNER:
         from cogniverse_agents.gateway_agent import GatewayAgent, GatewayDeps
 
         agent = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.set_telemetry_manager(real_telemetry)
         return agent
 
@@ -437,6 +439,7 @@ class TestTelemetrySpansInPhoenix:
         )
 
         agent = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.set_telemetry_manager(real_telemetry)
 
         test_query = "test telemetry span for video search"
@@ -479,6 +482,7 @@ class TestTelemetrySpansInPhoenix:
         )
 
         agent = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.set_telemetry_manager(real_telemetry)
 
         test_query = "find robotics engineering videos"

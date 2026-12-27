@@ -244,10 +244,11 @@ the rest of the agent's processing trace.
 
 In addition to kernel-layer NetworkPolicy enforcement (in-cluster mode), the
 runtime enforces each agent's `network_policies.egress` allow-list at the
-httpx transport layer. Agents whose dispatcher path stamps a policy obtain
-their httpx client via `SandboxManager.make_http_client(agent_type)` — the
-returned client wraps every outbound request in a `PolicyEnforcingTransport`
-that raises `EgressDeniedError` for non-allow-listed `(host, port)`. A rule
+httpx transport layer. The dispatcher calls an agent registered at its own
+address (`POST /agents/register`, no class in the runtime) over a client
+from `SandboxManager.make_http_client("registered_agents")` — the returned
+client wraps every outbound request in a `PolicyEnforcingTransport` that
+raises `EgressDeniedError` for non-allow-listed `(host, port)`. A rule
 naming a service's `SystemConfig` default address (`localhost:8000` for the
 runtime, `localhost:8080` for Vespa) also admits the address the deployment
 configures for that service, passed as `endpoint_bindings`.
@@ -262,17 +263,18 @@ endpoint and the operator-actionable allow-list.
 
 Today wired:
 
-| Agent | Status |
+| Policy file | Status |
 |---|---|
+| `registered_agents` | Every call the dispatcher makes to an agent registered at its own address goes through the transport. The shipped allow-list holds only the runtime's own address; each agent's host and port is added to it. |
 | `coding_agent` | Code execution sandboxed via the existing OpenShell SDK exec path. |
-| `search_agent` | Policy file in place; outbound httpx client to be migrated through the dispatcher's `make_http_client`. |
+| `search_agent` | Policy file in place: checked at dispatch time and part of the NetworkPolicy. Its endpoints are fixed configuration, so its client is not wrapped. |
 | `summarizer_agent` | Policy file in place; its LLM egress rule admits the deployment's chat-model endpoint. |
 | `routing_agent` | Policy file in place; same pattern as summarizer. |
 
-The remaining agents (search/summarizer/routing) keep the existing httpx
-clients today; `make_http_client(<agent>)` is the migration path. Adding
-the wrapper to a new agent is a one-line change at the agent's
-construction site in `agent_dispatcher.py`.
+A denied call to a registered agent answers 502
+`registered_agent_unavailable` with `kind: "egress_denied"`; as a step of a
+planned request it is `{status: "unavailable", reason}` naming the host and
+port.
 
 ### Gateway health probe
 

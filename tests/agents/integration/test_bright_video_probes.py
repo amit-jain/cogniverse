@@ -747,6 +747,7 @@ def probe_dispatcher(
                         name=name,
                         url=entry["url"],
                         capabilities=list(entry["capabilities"]),
+                        modalities=list(entry.get("modalities", [])),
                         streams_answer_tokens=entry.get("streams_answer_tokens", False),
                     )
                 )

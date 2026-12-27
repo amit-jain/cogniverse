@@ -28,7 +28,7 @@ Pydantic model that all agent outputs must extend. Provides validation and seria
 Central registry for discovering and accessing agents. Agents register themselves with capabilities for routing; registrations made over HTTP are shared through Redis, so every runtime process serves the same agents.
 
 ### AudioAnalysisAgent
-A2A agent (`cogniverse_agents/audio_analysis_agent.py`) that transcribes audio with Whisper and searches it in Vespa via transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid modes. One of the 25 agents registered in `configs/config.json` under `agents.audio_analysis_agent` (enabled by default).
+A2A agent (`cogniverse_agents/audio_analysis_agent.py`) that transcribes audio with Whisper and searches it in Vespa via transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid modes. One of the 26 agents registered in `configs/config.json` under `agents.audio_analysis_agent` (enabled by default).
 
 ### AuditExplanationAgent
 A2A agent (`cogniverse_agents/audit_explanation_agent.py`) that explains why a given answer memory was produced — its derivation chain, per-source trust, and any active contradictions. Registered under `agents.audit_explanation_agent` and enabled by default, unlike the 8 knowledge-layer agents that ship disabled in `configs/config.json`.
@@ -154,7 +154,7 @@ Video processing strategy that extracts individual frames. Used with ColPali for
 ## G
 
 ### GatewayAgent
-LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to the planned search (`search_plan_agent`). Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
+LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to the planned search, labelled with the registered agent that plans the tenant's searches (`search_plan_agent` as shipped). Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
 
 ### GEPA (Genetic-Pareto)
 DSPy optimizer that evolves prompts by reflecting on feedback. Used for routing optimization.

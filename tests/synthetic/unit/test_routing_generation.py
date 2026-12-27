@@ -37,6 +37,7 @@ from cogniverse_synthetic.generators.routing import (
     RoutingGenerator,
 )
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 pytestmark = pytest.mark.unit
 
@@ -1212,6 +1213,7 @@ async def test_generation_preserves_actual_gateway_routing_decision() -> None:
             return [{"text": "video", "label": "video_content", "score": 0.91}]
 
     gateway = GatewayAgent(deps=GatewayDeps())
+    gateway.set_routes(shipped_route_agent, shipped_planner_agent)
     gateway.telemetry_manager = RecordingTelemetryManager()
     gateway._gliner_model = _VideoEntityModel()
     gateway_calls = []

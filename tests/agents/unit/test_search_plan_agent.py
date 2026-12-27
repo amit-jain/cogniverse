@@ -35,6 +35,7 @@ from tests.agents.unit._recording_telemetry import (
     RecordingTelemetryManager,
 )
 from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
+from tests.utils.shipped_agents import SHIPPED_PLANNERS, SHIPPED_SOURCE_OF_AGENT
 
 QUERY = "compare the snow clips and write up how they differ"
 FOUND = [
@@ -415,7 +416,9 @@ class TestTheLearnedPlanStatement:
             ],
         )
 
-        assert learned_plan_statement(template) == (
+        assert learned_plan_statement(
+            template, SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        ) == (
             "LEARNED PLAN - Requests like 'compare the crane notes with the crane "
             "code'; 'compare the pier notes with the pier clips'; 'compare the "
             + ("tide " * 60)[:188]
@@ -436,10 +439,38 @@ class TestTheLearnedPlanStatement:
     )
     def test_it_names_only_the_steps_that_ran(self, agents, steps):
         assert learned_plan_statement(
-            _template(agents, ["list the snow clips"], success_rate=1.0, seconds=0.0)
+            _template(agents, ["list the snow clips"], success_rate=1.0, seconds=0.0),
+            SHIPPED_SOURCE_OF_AGENT,
+            SHIPPED_PLANNERS,
         ) == (
             f"LEARNED PLAN - Requests like 'list the snow clips' {steps}: "
             "100% completed, 0.0 s on average."
+        )
+
+    @pytest.mark.parametrize(
+        "planners, steps",
+        [
+            ({"notes_planner"}, "searched document and ran cited_answer_agent"),
+            (
+                SHIPPED_PLANNERS,
+                "searched document and ran notes_planner, cited_answer_agent",
+            ),
+        ],
+        ids=["an agent that plans", "an agent that does not"],
+    )
+    def test_the_plan_itself_is_the_step_of_an_agent_that_plans(self, planners, steps):
+        assert learned_plan_statement(
+            _template(
+                ["document_agent", "notes_planner", "cited_answer_agent"],
+                ["list the snow notes"],
+                success_rate=1.0,
+                seconds=2.0,
+            ),
+            SHIPPED_SOURCE_OF_AGENT,
+            planners,
+        ) == (
+            f"LEARNED PLAN - Requests like 'list the snow notes' {steps}: "
+            "100% completed, 2.0 s on average."
         )
 
     @pytest.mark.parametrize(
@@ -454,7 +485,9 @@ class TestTheLearnedPlanStatement:
                 ["list the snow clips"],
                 success_rate=success_rate,
                 seconds=seconds,
-            )
+            ),
+            SHIPPED_SOURCE_OF_AGENT,
+            SHIPPED_PLANNERS,
         ) == (
             f"LEARNED PLAN - Requests like 'list the snow clips' searched video: "
             f"{outcome}."

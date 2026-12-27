@@ -106,6 +106,55 @@ def _bound_server(handler) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", 0), handler)
 
 
+def _agent_handler(answer, requests):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            sent = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            request = {
+                "path": self.path,
+                "headers": {
+                    name.lower(): value for name, value in self.headers.items()
+                },
+                "body": json.loads(sent),
+            }
+            requests.append(request)
+            status, body = answer(request) if callable(answer) else answer
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            return
+
+    return Handler
+
+
+@contextmanager
+def registered_agent_service(answer):
+    """Yield ``(url, requests)``: an agent served at its own address, and
+    each POST it received as its ``path``, its ``headers`` (names lower-cased)
+    and its JSON ``body``. Every request is answered with ``answer``, a
+    ``(status, body bytes)``, or with ``answer(request)`` when it is callable;
+    the call runs in the request's own thread, so it may wait."""
+    requests: list = []
+    server = _bound_server(_agent_handler(answer, requests))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
 # One recorded completion no signature's adapter can parse: a refusal, which
 # is what a served model returns when it declines. A module given it takes its
 # named ``schema_refused`` fallback.

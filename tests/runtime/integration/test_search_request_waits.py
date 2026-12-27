@@ -367,13 +367,20 @@ class _SearchesReplaced(AgentDispatcher):
 
 def _dispatcher(stack: Stack, cls=AgentDispatcher) -> AgentDispatcher:
     registry = AgentRegistry(tenant_id=ALPHA, config_manager=stack.config_manager)
-    for name in ("gateway_agent", "document_agent", "wiki_search_agent"):
+    for name in (
+        "gateway_agent",
+        "search_plan_agent",
+        "cited_answer_agent",
+        "document_agent",
+        "wiki_search_agent",
+    ):
         entry = _SHIPPED["agents"][name]
         registry.register_agent(
             AgentEndpoint(
                 name=name,
                 url=entry["url"],
                 capabilities=list(entry["capabilities"]),
+                modalities=list(entry.get("modalities", [])),
             )
         )
     return cls(

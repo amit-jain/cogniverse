@@ -191,7 +191,7 @@ gateway_result = await gateway_agent._process_impl(
 # gateway_result.complexity = "simple", gateway_result.routed_to = "search_agent"
 
 # 3. Simple path: execute the routed-to agent directly
-# _execute_downstream_agent dispatches based on capabilities
+# _execute_downstream_agent runs the agent by the class registered for its name
 downstream_result = await self._execute_downstream_agent(
     agent_name=gateway_result.routed_to,
     query="show me longer ones",

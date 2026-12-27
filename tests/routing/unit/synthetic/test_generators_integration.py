@@ -110,32 +110,32 @@ OBSERVED_WORKFLOW_SEMANTICS = {
 CONFIGURED_AGENTS = {
     "search_agent": {
         "enabled": True,
-        "modalities": ["VIDEO"],
+        "modalities": ["video"],
         "capabilities": ["video_search"],
     },
     "document_agent": {
         "enabled": True,
-        "modalities": ["DOCUMENT"],
+        "modalities": ["document"],
         "capabilities": ["document_analysis"],
     },
     "image_search_agent": {
         "enabled": True,
-        "modalities": ["IMAGE"],
+        "modalities": ["image"],
         "capabilities": ["image_search"],
     },
     "audio_analysis_agent": {
         "enabled": True,
-        "modalities": ["AUDIO"],
+        "modalities": ["audio"],
         "capabilities": ["audio_analysis"],
     },
     "code_search_agent": {
         "enabled": True,
-        "modalities": ["CODE"],
+        "modalities": ["code"],
         "capabilities": ["search", "retrieval"],
     },
     "wiki_search_agent": {
         "enabled": True,
-        "modalities": ["WIKI"],
+        "modalities": ["wiki"],
         "capabilities": ["search", "retrieval"],
     },
     "summarizer_agent": {

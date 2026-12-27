@@ -9,11 +9,14 @@ This module is the entrypoint that Argo CronWorkflows invoke. It:
 
 Post_action examples:
   - "save to wiki" → save main result to wiki
-  - "send me a summary on Telegram" → summarizer_agent summarizes the result
-    → send to Telegram
-  - "create a detailed report" → detailed_report_agent writes a report from
-    the result (no delivery)
+  - "send me a summary on Telegram" → the tenant's summary agent summarizes
+    the result → send to Telegram
+  - "create a detailed report" → the tenant's report agent writes a report
+    from the result (no delivery)
   - "find related documents" → gateway_agent searches (no delivery)
+
+The summary and the report are written by the agent the tenant's routes name
+for the source the job's search was routed to (``GET /agents/route``).
 
 CLI usage:
     python -m cogniverse_runtime.job_executor \
@@ -24,6 +27,7 @@ CLI usage:
 
 import argparse
 import asyncio
+import dataclasses
 import logging
 import math
 import re
@@ -34,6 +38,7 @@ from typing import Optional
 import httpx
 
 from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_foundation.config.text_embedding import TextEmbedder, text_embedder
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
@@ -43,6 +48,10 @@ logger = logging.getLogger(__name__)
 
 # The longest one agent request of a job may take.
 AGENT_CALL_TIMEOUT_S = 480.0
+
+# The longest the runtime may take to name the agent of a route: reads of the
+# tenant's configuration and of the shared registry.
+ROUTE_LOOKUP_TIMEOUT_S = 30.0
 
 # A tenant's first wiki save deploys its wiki schema before it writes: one
 # deploy request and one convergence wait.
@@ -178,25 +187,34 @@ def _is_pure_delivery(action: str) -> bool:
 
 
 GATEWAY_AGENT = "gateway_agent"
-SUMMARIZER_AGENT = "summarizer_agent"
-DETAILED_REPORT_AGENT = "detailed_report_agent"
 
 # Words of a post-action that ask for a search, and those that ask for a
-# report (``_agent_for_action``).
+# report (``_form_for_action``).
 _SEARCH_WORDS = frozenset({"search", "find", "research"})
 _REPORT_WORDS = frozenset({"report", "analyze", "analysis"})
 
 
-def _agent_for_action(action: str) -> str:
-    """The agent a post-action that is more than a delivery is sent to: the
-    gateway when it asks for a search, the report agent when it asks for a
-    report or an analysis, the summarizer for every other."""
+def _form_for_action(action: str) -> Optional[str]:
+    """The form of reply a post-action that is more than a delivery asks an
+    answer agent for: a detailed report when it asks for a report or an
+    analysis, a summary for every other. None when it asks for a search,
+    which is a gateway request."""
     words = _action_words(action)
     if words & _SEARCH_WORDS:
-        return GATEWAY_AGENT
+        return None
     if words & _REPORT_WORDS:
-        return DETAILED_REPORT_AGENT
-    return SUMMARIZER_AGENT
+        return "detailed_report"
+    return "summary"
+
+
+@dataclasses.dataclass(frozen=True)
+class Step:
+    """What one step of a job produced: its ``text``, and the ``source`` the
+    search it came from was routed to. None when no search named one source:
+    a request a rail blocked, or one about several sources."""
+
+    text: str
+    source: Optional[str] = None
 
 
 def _previous_step_item(title: str, text: str) -> dict:
@@ -205,15 +223,38 @@ def _previous_step_item(title: str, text: str) -> dict:
     return {"title": title, "content_type": "text", "description": text, "score": 1.0}
 
 
-async def _call_agent(
+def _reply_text(data: dict) -> str:
+    """The human-facing text of an agent's reply.
+
+    ``answer`` is the reply's text; ``message`` only says what was done. A
+    reply with no answer (a blocked request) says why in its message; some
+    agents nest the text one level deep, unwrapped so delivery never persists
+    str(dict)."""
+    value = data.get("answer") or data.get("message") or data.get("result")
+    if isinstance(value, dict):
+        value = value.get("response") or value.get("answer") or value.get("message")
+    if isinstance(value, str) and value:
+        return value
+    return str(data)
+
+
+def _routed_source(data: dict) -> Optional[str]:
+    """The one source a gateway reply's search was routed to (its ``gateway``
+    block's ``modality``); None when the reply names none."""
+    gateway = data.get("gateway")
+    source = gateway.get("modality") if isinstance(gateway, dict) else None
+    return source if source in ROUTER_SOURCES else None
+
+
+async def _agent_reply(
     client: httpx.AsyncClient,
     runtime_url: str,
     tenant_id: str,
     query: str,
     agent_name: str = GATEWAY_AGENT,
     items: Optional[list] = None,
-) -> str:
-    """POST ``query`` to ``agent_name`` and return its answer.
+) -> dict:
+    """POST ``query`` to ``agent_name`` and return its reply.
 
     A job's query goes to gateway_agent, as a person's would. ``items`` are
     what an answer agent works on in place of a search of its own
@@ -238,17 +279,7 @@ async def _call_agent(
             timeout=AGENT_CALL_TIMEOUT_S,
         )
         response.raise_for_status()
-        data = response.json()
-        # ``answer`` is the reply's human-facing text; ``message`` only says
-        # what was done. A reply with no answer (a blocked request) says why
-        # in its message; some agents nest the text one level deep — unwrap
-        # so delivery never persists str(dict).
-        value = data.get("answer") or data.get("message") or data.get("result")
-        if isinstance(value, dict):
-            value = value.get("response") or value.get("answer") or value.get("message")
-        if isinstance(value, str) and value:
-            return value
-        return str(data)
+        return response.json()
     except httpx.HTTPStatusError as exc:
         logger.error(
             "Agent call failed (%s): %s",
@@ -258,6 +289,69 @@ async def _call_agent(
         raise
     except Exception as exc:
         logger.error("Agent call to %s failed: %r", url, exc)
+        raise
+
+
+async def _call_agent(
+    client: httpx.AsyncClient,
+    runtime_url: str,
+    tenant_id: str,
+    query: str,
+    agent_name: str = GATEWAY_AGENT,
+    items: Optional[list] = None,
+) -> str:
+    """The text of ``agent_name``'s reply to ``query`` (``_agent_reply``,
+    ``_reply_text``)."""
+    return _reply_text(
+        await _agent_reply(client, runtime_url, tenant_id, query, agent_name, items)
+    )
+
+
+async def _search(
+    client: httpx.AsyncClient, runtime_url: str, tenant_id: str, query: str
+) -> Step:
+    """``query`` asked of the gateway: its reply's text and the source its
+    search was routed to."""
+    data = await _agent_reply(client, runtime_url, tenant_id, query)
+    return Step(_reply_text(data), _routed_source(data))
+
+
+async def _route_agent(
+    client: httpx.AsyncClient,
+    runtime_url: str,
+    tenant_id: str,
+    form: str,
+    source: Optional[str],
+) -> str:
+    """The agent the runtime names for ``tenant_id``'s ``form`` of reply
+    (``GET /agents/route``): for ``source``, the one the tenant's routes
+    name; with no source, the registry's for the form.
+
+    Raises when the runtime names none: the action is not then sent to an
+    agent the tenant did not choose.
+    """
+    params = {"tenant_id": tenant_id, "form": form}
+    if source is not None:
+        params["source"] = source
+    url = f"{runtime_url}/agents/route"
+    try:
+        response = await client.get(
+            url,
+            params=params,
+            headers=trace_headers(),
+            timeout=ROUTE_LOOKUP_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        return response.json()["agent"]
+    except httpx.HTTPStatusError as exc:
+        logger.error(
+            "Route lookup failed (%s): %s",
+            exc.response.status_code,
+            exc.response.text[:500],
+        )
+        raise
+    except Exception as exc:
+        logger.error("Route lookup at %s for %s failed: %r", url, params, exc)
         raise
 
 
@@ -314,46 +408,74 @@ async def _execute_action(
     tenant_id: str,
     action: str,
     query: str,
-    context: str,
+    previous: Step,
     embedder: TextEmbedder,
-) -> str:
+) -> Step:
     """Execute a post_action: process through agent if needed, then deliver.
 
     Pure delivery actions (e.g. "save to wiki") skip the agent call and
-    deliver the existing context directly. Any other action is answered by
-    the agent its words ask for (``_agent_for_action``) and that answer is
-    what is delivered: the summarizer or the report agent works on
-    ``context``, the previous step's text, as its one item; a search goes to
-    the gateway as the action followed by that text.
+    deliver the previous step's text directly. A search goes to the gateway
+    as the action followed by that text. Any other action is answered by the
+    agent the tenant's routes name for its form (``_form_for_action``) and
+    the previous step's source (``_route_agent``), which works on that text
+    as its one item; its answer is what is delivered.
     """
     deliveries = _detect_deliveries(action, embedder)
 
     if _is_pure_delivery(action) and deliveries:
-        result = context
-    elif (agent_name := _agent_for_action(action)) == GATEWAY_AGENT:
-        result = await _call_agent(
+        step = previous
+    elif (form := _form_for_action(action)) is None:
+        step = await _search(
             client,
             runtime_url,
             tenant_id,
-            f"{action}\n\nContext from the previous step:\n{context}",
+            f"{action}\n\nContext from the previous step:\n{previous.text}",
         )
     else:
-        result = await _call_agent(
-            client,
-            runtime_url,
-            tenant_id,
-            action,
-            agent_name=agent_name,
-            items=[_previous_step_item(query, context)],
+        agent_name = await _route_agent(
+            client, runtime_url, tenant_id, form, previous.source
+        )
+        step = Step(
+            await _call_agent(
+                client,
+                runtime_url,
+                tenant_id,
+                action,
+                agent_name=agent_name,
+                items=[_previous_step_item(query, previous.text)],
+            ),
+            previous.source,
         )
 
     for dest in deliveries:
         if dest == "wiki":
-            await _deliver_to_wiki(client, runtime_url, tenant_id, query, result)
+            await _deliver_to_wiki(client, runtime_url, tenant_id, query, step.text)
         elif dest == "telegram":
-            await _deliver_to_telegram(client, runtime_url, tenant_id, result)
+            await _deliver_to_telegram(client, runtime_url, tenant_id, step.text)
 
-    return result
+    return step
+
+
+async def _run_steps(
+    client: httpx.AsyncClient,
+    runtime_url: str,
+    tenant_id: str,
+    job_id: str,
+    query: str,
+    post_actions: list,
+    embedder: TextEmbedder,
+) -> Step:
+    """The job's query, then each post-action on the step before it."""
+    step = await _search(client, runtime_url, tenant_id, query)
+    logger.info("Job %s main query result: %s", job_id, step.text[:200])
+
+    for action in post_actions:
+        logger.info("Job %s executing post_action: %r", job_id, action)
+        step = await _execute_action(
+            client, runtime_url, tenant_id, action, query, step, embedder
+        )
+        logger.info("Job %s post_action %r result: %s", job_id, action, step.text[:200])
+    return step
 
 
 async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
@@ -384,23 +506,9 @@ async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
     logger.info("Starting job %s for tenant %s — query=%r", job_id, tenant_id, query)
 
     async with httpx.AsyncClient() as client:
-        result = await _call_agent(client, runtime_url, tenant_id, query)
-        logger.info("Job %s main query result: %s", job_id, result[:200])
-
-        for action in post_actions:
-            logger.info("Job %s executing post_action: %r", job_id, action)
-            result = await _execute_action(
-                client,
-                runtime_url,
-                tenant_id,
-                action,
-                query,
-                result,
-                embedder,
-            )
-            logger.info(
-                "Job %s post_action %r result: %s", job_id, action, result[:200]
-            )
+        await _run_steps(
+            client, runtime_url, tenant_id, job_id, query, post_actions, embedder
+        )
 
     logger.info("Job %s completed", job_id)
 

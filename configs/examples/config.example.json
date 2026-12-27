@@ -14,7 +14,7 @@
         "retrieval"
       ],
       "modalities": [
-        "VIDEO"
+        "video"
       ]
     },
     "code_search_agent": {
@@ -26,7 +26,7 @@
         "retrieval"
       ],
       "modalities": [
-        "CODE"
+        "code"
       ]
     },
     "wiki_search_agent": {
@@ -38,7 +38,7 @@
         "retrieval"
       ],
       "modalities": [
-        "WIKI"
+        "wiki"
       ]
     },
     "text_analysis_agent": {
@@ -50,7 +50,7 @@
         "classification"
       ],
       "modalities": [
-        "DOCUMENT"
+        "document"
       ]
     },
     "summarizer_agent": {
@@ -60,11 +60,7 @@
         "summarization",
         "text_generation"
       ],
-      "modalities": [
-        "VIDEO",
-        "DOCUMENT",
-        "AUDIO"
-      ]
+      "modalities": ["video", "image", "audio", "document", "code", "wiki"]
     },
     "detailed_report_agent": {
       "url": "http://localhost:8005",
@@ -74,20 +70,18 @@
         "analysis",
         "text_generation"
       ],
-      "modalities": [
-        "VIDEO",
-        "DOCUMENT"
-      ]
+      "modalities": ["video", "image", "audio", "document", "code", "wiki"]
     },
     "image_search_agent": {
       "url": "http://localhost:8006",
       "enabled": true,
       "capabilities": [
         "image_search",
-        "visual_analysis"
+        "visual_analysis",
+        "retrieval"
       ],
       "modalities": [
-        "IMAGE"
+        "image"
       ]
     },
     "audio_analysis_agent": {
@@ -95,10 +89,11 @@
       "enabled": true,
       "capabilities": [
         "audio_analysis",
-        "transcription"
+        "transcription",
+        "retrieval"
       ],
       "modalities": [
-        "AUDIO"
+        "audio"
       ]
     },
     "document_agent": {
@@ -106,10 +101,11 @@
       "enabled": true,
       "capabilities": [
         "document_analysis",
-        "pdf_processing"
+        "pdf_processing",
+        "retrieval"
       ],
       "modalities": [
-        "DOCUMENT"
+        "document"
       ]
     },
     "deep_research_agent": {
@@ -120,8 +116,8 @@
         "analysis"
       ],
       "modalities": [
-        "VIDEO",
-        "DOCUMENT"
+        "video",
+        "document"
       ]
     },
     "coding_agent": {
@@ -133,7 +129,7 @@
         "code_search"
       ],
       "modalities": [
-        "CODE"
+        "code"
       ]
     },
     "gateway_agent": {
@@ -144,6 +140,22 @@
         "classification"
       ],
       "timeout": 10
+    },
+    "search_plan_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "capabilities": [
+        "search_planning"
+      ],
+      "timeout": 30
+    },
+    "cited_answer_agent": {
+      "url": "http://localhost:8000",
+      "enabled": true,
+      "capabilities": [
+        "cited_answer"
+      ],
+      "timeout": 30
     },
     "entity_extraction_agent": {
       "enabled": true,

@@ -141,6 +141,7 @@ def runtime_url(telemetry, workflow_state_redis_url):
     registry.register_agent(
         AgentEndpoint(
             name="search_agent",
+            modalities=["video"],
             url="http://localhost:8000",
             capabilities=["search"],
         )

@@ -59,7 +59,7 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 **Search and Orchestration Agents:**
 
 1. **GatewayAgent** - Query entry point: GLiNER and router-service triage classifying queries as simple or complex (no LLM)
-2. **SearchPlanAgent** - Plans a complex query's further searches from what its first search found
+2. **SearchPlanAgent** - Plans a complex query's further searches from what its first search found; the registered agent declaring `search_planning`
 3. **SearchAgent** - Multi-modal video search (EmbeddingGemma 2; ColPali when served)
 4. **ProfileSelectionAgent** - LLM-based intelligent backend profile selection and ensemble composition
 5. **EntityExtractionAgent** - Named entity extraction with DSPy primary path; GLiNER + SpaCy fallback (PERSON, ORGANIZATION, CONCEPT, PLACE, EVENT, TECHNOLOGY; verbatim query spans)
@@ -213,7 +213,7 @@ returns the saved pages it finds before the filed ones, and the index page last.
 
 - `gateway_agent.py`: A2A entry point with GLiNER and router classification
 - `search_plan_agent.py`: plans a several-step query's further searches from its first results
-- `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited
+- `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited; the registered agent declaring `cited_answer`
 - `answer_support.py`: whether each sentence of a written answer is stated by an item it cites
 
 
@@ -458,7 +458,7 @@ class GatewayOutput(AgentOutput):
     modality: Literal["video", "image", "audio", "document", "code", "wiki", "both"]
     detected_modalities: List[str]  # every detected source
     generation_type: Literal["raw_results", "summary", "detailed_report"]
-    routed_to: str      # Target agent, or "search_plan_agent"
+    routed_to: str      # Target agent; for a complex query the tenant's planner
                         # for a complex query
     next_source: Optional[str]  # searched beside the routed source when that
                                 # source's confidence is below the threshold
@@ -496,9 +496,9 @@ class GatewayOutput(AgentOutput):
 | 4 | The router judges several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
 | 5 | The router names a step agent | `step_agent` is set: asked `STEP_AGENT_INSTRUCTION` about the query as typed, the router's base model gives one of the tenant's step agents a probability of at least `STEP_AGENT_FLOOR` and above `none`'s |
 
-A complex query is routed to `search_plan_agent`: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), or in every source it names when it names several, then `SearchPlanAgent` reads the hits of it an answer may cite (`citable_hits`; `NOTHING_FOUND` when there are none), the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory, where the workflow optimizer also writes what it learned from the tenant's planned requests ([Workflow Orchestration Optimization](./optimization.md#6-workflow-orchestration-optimization)); the request as a whole is recorded as a workflow ([Workflow record of a planned request](#workflow-record-of-a-planned-request)). When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. The schema the engine writes under requires at least one number in each sentence's `cites`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers. A detailed report asked for is then written by `detailed_report_agent` from those hits: its report is under `result`, its reply under `downstream_result`, the hits under `results`. With no hits there is no report and `written` is `{status: not_found}`; when the report fails, `written` is `{status: unavailable, reason}`, the hits stand and the request is recorded as degraded (`detailed_report_unavailable`). A summary asked for without the router judging several steps always gets a written answer unless the request's `answer` is `never`.
+A complex query (`complexity == "complex"`) is routed to the tenant's planner, `search_plan_agent` as shipped: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), or in every source it names when it names several, then `SearchPlanAgent` reads the hits of it an answer may cite (`citable_hits`; `NOTHING_FOUND` when there are none), the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search and the source paired with it (`fuse_hits`) under `results`: by similarity to the query where their hits carry one on the same scale (one embedding model, measured by one rank feature), by reciprocal rank otherwise. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory, where the workflow optimizer also writes what it learned from the tenant's planned requests ([Workflow Orchestration Optimization](./optimization.md#6-workflow-orchestration-optimization)); the request as a whole is recorded as a workflow ([Workflow record of a planned request](#workflow-record-of-a-planned-request)). When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. The schema the engine writes under requires at least one number in each sentence's `cites`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers. A detailed report asked for is then written by `detailed_report_agent` from those hits: its report is under `result`, its reply under `downstream_result`, the hits under `results`. With no hits there is no report and `written` is `{status: not_found}`; when the report fails, `written` is `{status: unavailable, reason}`, the hits stand and the request is recorded as degraded (`detailed_report_unavailable`). A summary asked for without the router judging several steps always gets a written answer unless the request's `answer` is `never`.
 
-A planned request can have one agent take a step on the found items. `AgentDispatcher._plan_step_agents` derives the agents the router may name for a tenant: each registered agent the configuration's `agents` block describes and does not disable, that the router does not route to itself (`SIMPLE_ROUTE_MAP`), that does not route requests itself, and whose declared input a step can fill (`step_can_fill`: every required field is one of `PLANNED_STEP_INPUT_KEYS`). They ride the tenant's `RouterBinding.step_agents`. Beside its other router call the gateway asks the router's base model `STEP_AGENT_INSTRUCTION` about the query as typed (`GatewayAgent._ask_step_agent`), with one label per step agent carrying its configured description and a `none` label (`STEP_AGENT_NONE_CRITERION`). `decide_step_agent` names the likeliest agent when its probability is at least `STEP_AGENT_FLOOR` (0.8) and above `none`'s; `GatewayOutput.step_decision` is `agent`, `none`, `router_off` or `router_unavailable`, with `step_agent` and `step_agent_probability`, and the routing span records the three. A named agent is a reason to plan (`_plan_reasons`). A router that cannot be asked names no agent and the request is recorded as degraded (`step_decision_unavailable`). The planner is not told about step agents. The dispatcher starts the step when the plan's searches are fused (`_planned_step`), beside the answer, the report or the deep synthesis: the agent is dispatched in the same process with the request as its `query` and `task` and the fused hits as `search_results`, as `documents` (`{label, content}` each) and as `text` (`evidence_lines`), bounded by the agent's registered `timeout`, once per request. The reply's `plan.steps` holds `{agent, status: completed, reply}` or `{agent, status: unavailable, reason}` per step; a step that raises, answers with an error or overruns leaves the hits and the answer standing and is recorded as degraded (`planned_step_unavailable`). Each step is a step of the request's workflow record, and the reply's `answer` gains `<agent>: <its answer>` or `<agent>: unavailable (<reason>)`.
+A planned request can have one agent take a step on the found items. `AgentDispatcher._plan_step_agents` derives the agents the router may name for a tenant: each registered agent that the configuration's `agents` block, or else its registration (`AgentEndpoint.description`), describes, that the configuration does not disable, that the gateway does not route to itself (`serves_a_route`: it declares a source with the capability of a form of reply), that does not route requests itself, and that either has a declared input a step can fill (`step_can_fill`: every required field is one of `PLANNED_STEP_INPUT_KEYS`) or is served by another process at its registered address (`served_elsewhere`). They ride the tenant's `RouterBinding.step_agents`. Beside its other router call the gateway asks the router's base model `STEP_AGENT_INSTRUCTION` about the query as typed (`GatewayAgent._ask_step_agent`), with one label per step agent carrying its configured description and a `none` label (`STEP_AGENT_NONE_CRITERION`). `decide_step_agent` names the likeliest agent when its probability is at least `STEP_AGENT_FLOOR` (0.8) and above `none`'s; `GatewayOutput.step_decision` is `agent`, `none`, `router_off` or `router_unavailable`, with `step_agent` and `step_agent_probability`, and the routing span records the three. A named agent is a reason to plan (`_plan_reasons`). A router that cannot be asked names no agent and the request is recorded as degraded (`step_decision_unavailable`). The planner is not told about step agents. The dispatcher starts the step when the plan's searches are fused (`_planned_step`), beside the answer, the report or the deep synthesis: the agent is dispatched with the request as its `query` and `task` and the fused hits as `search_results`, as `documents` (`{label, content}` each) and as `text` (`evidence_lines`), bounded by the agent's registered `timeout`, once per request: in the same process, or as one `POST` to its registered address when another process serves it ([Agents registered at their own address](./runtime.md#agents-registered-at-their-own-address)). The reply's `plan.steps` holds `{agent, status: completed, reply}` or `{agent, status: unavailable, reason}` per step; a step that raises, answers with an error or overruns leaves the hits and the answer standing and is recorded as degraded (`planned_step_unavailable`). Each step is a step of the request's workflow record, and the reply's `answer` gains `<agent>: <its answer>` or `<agent>: unavailable (<reason>)`.
 
 A one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing`, or for the whole request when the search found nothing an answer may cite (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing. The request's `answer` setting (`auto`, `always`, `never`) overrides whether an answer is written, and a streamed request shows the hits, then each checked sentence, while it is made ([Reply progress](./runtime.md#reply-progress-and-the-answer-setting)). `CitedAnswerInput.on_sentence`, when set, streams the LM call and is handed each sentence as soon as it is complete and passes the citation check (`SentenceReader`); the first sentence that fails ends the handing over, and the whole reply is checked as it is without it.
 
@@ -506,23 +506,18 @@ In the same request the gateway asks whether the query asks for a written report
 
 #### Routing Logic
 
-Simple queries are resolved via `SIMPLE_ROUTE_MAP` — a lookup on `(modality, generation_type)`:
+Simple queries go to the registered agent that serves `(modality, generation_type)` for the tenant (`AgentRegistry.agent_serving`; [routing.md](routing.md), **Simple routes**). An agent declares what it serves in its registration:
 
-```python
-SIMPLE_ROUTE_MAP = {
-    ("video", "raw_results"):     "search_agent",
-    ("document", "raw_results"):  "document_agent",
-    ("audio", "raw_results"):     "audio_analysis_agent",
-    ("image", "raw_results"):     "image_search_agent",
-    ("code", "raw_results"):      "code_search_agent",
-    ("wiki", "raw_results"):      "wiki_search_agent",
-    ("video", "summary"):         "summarizer_agent",
-    ("video", "detailed_report"): "detailed_report_agent",
-    # ... all (modality, generation_type) combinations
+```json
+"document_agent": {
+  "capabilities": ["document_analysis", "retrieval"],
+  "modalities": ["document"]
 }
 ```
 
-Complex queries route to `"search_plan_agent"`.
+`modalities` are router sources (`video`, `image`, `audio`, `document`, `code`, `wiki`; any other value is refused); `retrieval`, `summarization` and `detailed_report` are the capabilities of the three forms of reply.
+
+A complex query's `routed_to` is the registered agent that plans the tenant's searches (`search_plan_agent` as shipped; the agent of the first search when none is registered), and `complexity` is what marks the request as planned; the planner and the answer writer that run in it are the registered agents declaring `search_planning` and `cited_answer`, the runtime's own or ones another process serves, the tenant's `capability_agents` naming its choice ([routing.md](routing.md), **The planner and the answer writer**).
 
 #### GLiNER Labels
 
@@ -594,7 +589,7 @@ result = await gateway._process_impl(
 )
 # result.complexity == "complex"
 # result.modality == "both"
-# result.routed_to == "search_plan_agent"
+# result.complexity == "complex"; result.routed_to == "search_plan_agent" (the tenant's planner)
 ```
 
 ---
@@ -2563,7 +2558,7 @@ through the manager; a failed load logs a warning and leaves `config` as `None`.
 A `simple` query goes to the retrieval agent of its source; the reply carries that
 agent's payload under `downstream_result` and the triage under `gateway`.
 `conversation_history` is passed to the downstream agent, so a follow-up is
-resolved against it. A `complex` query goes to `search_plan_agent`: it is
+resolved against it. A `complex` query goes to the tenant's planner (`search_plan_agent` as shipped): it is
 searched as typed and the further searches are planned from what that found.
 
 ### Workflow record of a planned request
@@ -2577,7 +2572,7 @@ optimizer (`OrchestrationEvaluator`) and the Workflow reviews read:
 | `input.value` | the query |
 | `workflow_id` | `planned_search_<uuid4 hex>` |
 | `pattern` | `PLANNED_SEARCH_PATTERN` (`planned_search`) |
-| `agent_sequence` | each agent once, in the order first used: the retrieval agent of each source searched (`RETRIEVAL_AGENT_OF_SOURCE`), `search_plan_agent`, then whichever of `cited_answer_agent`, `detailed_report_agent` and `deep_synthesis` ran |
+| `agent_sequence` | each agent once, in the order first used: the agent that searched each source (`TenantRoutes.agent`), the planner (`TenantRoutes.declaring`; `search_plan_agent` as shipped), then whichever of the answer writer (`cited_answer_agent` as shipped), `detailed_report_agent` and `deep_synthesis` ran |
 | `execution_order` | every step in the order run; a source searched twice appears twice |
 | `agent_observations` | one `{agent_name, execution_time, success}` per step. The sources searched as typed run together and each carries that search's seconds. A degraded search, a planner that gave no plan, a writer or report that is `unavailable` and a deep synthesis that submitted nothing are steps with `success: false` |
 | `tasks_completed` | the agents of `agent_sequence` with a completed step |
@@ -2587,16 +2582,16 @@ optimizer (`OrchestrationEvaluator`) and the Workflow reviews read:
 An answer-first request is recorded only when it plans further searches; a
 request one search serves, and a cancelled one, are not. The record is written
 after the reply is made; one that cannot be written is logged and the reply
-stands. The workflow optimizer keeps records that name `search_plan_agent`,
-`cited_answer_agent` and `deep_synthesis` (`PLANNED_SEARCH_IN_PROCESS_STEPS`)
-though none is in the configuration's `agents` block.
+stands. The workflow optimizer keeps records that name `deep_synthesis`
+(`PLANNED_SEARCH_IN_PROCESS_STEPS`) though it is in no `agents` block.
 
 ### Key orchestration-related components
 
 | Component | Role | Location |
 |---|---|---|
 | **GatewayAgent** | Entry point, classifies queries as simple/complex via GLiNER | `cogniverse_agents/gateway_agent.py` |
-| **SearchPlanAgent** | Plans a complex query's further searches from its first results | `cogniverse_agents/search_plan_agent.py` |
+| **SearchPlanAgent** | Plans a complex query's further searches from its first results; found by its `search_planning` capability | `cogniverse_agents/search_plan_agent.py` |
+| **CitedAnswerAgent** | Writes a planned request's answer, each sentence cited; found by its `cited_answer` capability | `cogniverse_agents/cited_answer_agent.py` |
 | **OrchestrationEvaluator** | Reads persisted executions in deterministic, lossless batches for workflow learning | `cogniverse_agents/routing/orchestration_evaluator.py` |
 | **AgentTask** | HTTP wire schema carrying enrichment fields to execution agents | `cogniverse_runtime/routers/agents.py` |
 

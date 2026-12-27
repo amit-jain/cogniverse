@@ -28,7 +28,7 @@ The Messaging module runs a standalone gateway service that bridges Telegram to 
 Key responsibilities:
 
 - **Telegram integration** — polling (dev) or webhook (production) mode via `python-telegram-bot`
-- **Command routing** — maps `/search`, `/summarize`, `/report`, `/research`, `/code`, `/wiki`, `/instructions`, `/memories`, `/jobs` to runtime agent names and endpoints
+- **Command routing** — maps `/search`, `/summarize`, `/report` and uploads to gateway requests that fix their reply form or source, `/research` and `/code` to their agents, and `/wiki`, `/instructions`, `/memories`, `/jobs` to runtime endpoints
 - **User registration** — invite-token based onboarding, mapping a Telegram user ID to a tenant ID
 - **Conversation history** — sends the chat id as `context_id`; the runtime stores and loads the turns
 - **Runtime protocol adapter** — a thin async HTTP client (`RuntimeClient`) wrapping the runtime's `/agents/*/process`, `/wiki/*`, and `/admin/tenant/*` endpoints
@@ -113,24 +113,31 @@ Alongside inbound handling, the gateway runs a background `_outbound_drain_loop`
 
 **Location:** `libs/messaging/cogniverse_messaging/command_router.py`
 
-`parse_message(text=None, has_photo=False, has_video=False, photo_file_id=None, video_file_id=None) -> ParsedCommand` classifies an incoming Telegram message. Agent slash commands map directly to runtime agent names:
+`parse_message(text=None, has_photo=False, has_video=False, photo_file_id=None, video_file_id=None) -> ParsedCommand` classifies an incoming Telegram message.
+
+`/search`, `/summarize` and `/report` go to `gateway_agent` with the form of the reply fixed (`FORM_COMMANDS`, sent as the request's `route`). The gateway's router decides the source, and the registry names the agent for that source and form, so a tenant's `route_agents` applies ([Runtime → fixed route](runtime.md#reply-progress-and-the-answer-setting)):
+
+| Command | `route` | `answer` | Reply |
+|---|---|---|---|
+| `/search <query>` | `{"form": "raw_results"}` | `never` | The hits of the routed source and the sources searched beside it |
+| `/summarize <query>` | `{"form": "summary"}` | — | A summary of what a search finds |
+| `/report <query>` | `{"form": "detailed_report"}` | — | A report, written from a planned search |
+
+`/research` and `/code` name their agent (`AGENT_COMMANDS`):
 
 | Command | Agent |
 |---|---|
-| `/search <query>` | `search_agent` |
-| `/summarize <query>` | `summarizer_agent` |
-| `/report <query>` | `detailed_report_agent` |
 | `/research <query>` | `deep_research_agent` |
 | `/code <query>` | `coding_agent` |
 
 `/wiki`, `/instructions`, `/memories`, and `/jobs` are parsed into their own `ParsedCommand` fields (`is_wiki`/`wiki_subcommand`, etc.) and dispatched by `MessagingGateway._handle_*_command` to the matching `RuntimeClient` method. A message with no recognized command and no media falls through to `gateway_agent`.
 
-Media messages set `has_media=True` and route by type:
+Media messages set `has_media=True` and go to `gateway_agent` with the source fixed by the upload's type (`UPLOAD_SOURCES`), the form fixed to `raw_results` and `answer` `never`. The fixed source is searched alone, by the agent the registry names for it:
 
-| Media | Agent | Query | Why |
+| Media | `route` | Query | Why |
 |---|---|---|---|
-| Photo | `image_search_agent` | caption, else `"Find visually similar images"` | The photo itself is the query — its bytes are embedded and matched against stored image embeddings |
-| Video | `search_agent` | caption, else `"Find similar video content"` | A video file has no single query embedding, so it stays caption-text search over the video index |
+| Photo | `{"source": "image", "form": "raw_results"}` | caption, else `"Find visually similar images"` | The photo itself is the query — its bytes are embedded and matched against stored image embeddings |
+| Video | `{"source": "video", "form": "raw_results"}` | caption, else `"Find similar video content"` | A video file has no single query embedding, so it stays caption-text search over the video index |
 
 For a photo, `MessagingGateway._handle_message` downloads the file through the bot API (`context.bot.get_file(file_id)` → `download_as_bytearray()`) and base64-encodes it into the dispatch context as `media_content_b64` (with `media_mime`), alongside `media_type` / `media_file_id`. The bot token lives only in the gateway, so the runtime cannot fetch from Telegram itself — the bytes have to travel with the request. `MessagingGateway._download_photo_b64` refuses anything over `MAX_PHOTO_BYTES` (5 MB), checking both the size Telegram advertises and the bytes actually received, and replies with a plain message rather than dispatching when the download fails.
 
@@ -168,7 +175,7 @@ RuntimeClient(runtime_url: str, timeout: float = 300.0, dispatch_timeout: float 
 | Method | Endpoint |
 |---|---|
 | `health()` | `GET /health` (returns `True`/`False`, never raises) |
-| `dispatch_agent(agent_name, query, tenant_id, context_id=None, conversation_history=None, top_k=10, context=None)` | `POST /agents/{agent_name}/process` |
+| `dispatch_agent(agent_name, query, tenant_id, context_id=None, conversation_history=None, top_k=10, context=None, route=None, answer=None)` | `POST /agents/{agent_name}/process` |
 | `stream_events(task_id)` | `GET /events/workflows/{task_id}` (SSE) |
 | `create_invite_token(tenant_id, expires_in_hours=24)` | `POST /admin/messaging/invite` |
 | `register_user(platform, external_user_id, token)` | `POST /admin/messaging/register` — returns `{"status": "registered"\|"invalid_token"\|"unavailable", ...}`, never raises |
@@ -227,11 +234,16 @@ uv run pytest tests/messaging/unit/ -v --tb=long
 Covers command parsing, invite-token auth, gateway command dispatch, and the `RuntimeClient` CRUD wrappers. `tests/messaging/integration/test_gateway_webhook_serves.py` verifies `run_webhook()` actually binds and serves an HTTP server that Telegram can POST updates to, not just registers the webhook URL. Round-trip coverage against a real runtime lives in `tests/runtime/integration/test_inbound_messaging_primitive.py` and `tests/runtime/integration/test_inbound_messaging_redis.py`; end-to-end coverage lives in `tests/e2e/test_messaging_e2e.py` and `tests/e2e/test_messaging_gateway_e2e.py`.
 
 Photo-download coverage has two boundary levels. The regular integration test
-uses a real `python-telegram-bot` client against a local Bot API stub.
+uses a real `python-telegram-bot` client against a local Bot API stub
+(`tests/utils/telegram_chat.py`). The same stub drives each command and upload
+through the real runtime route and dispatcher in
+`tests/runtime/integration/test_wiki_beside_routed_search.py` and
+`tests/runtime/integration/test_video_and_photos_merged_by_score.py`, which pin
+the agent reached, the request it received and the text sent to the chat.
 `test_gateway_photo_download_real_telegram.py` is an opt-in `local_only` test
 that calls Telegram's real `getUpdates`, `getFile`, and file-download APIs,
-then verifies the exact downloaded bytes are forwarded to
-`image_search_agent`. Set `TELEGRAM_BOT_TOKEN` through the normal secret
+then verifies the exact downloaded bytes are forwarded with the photo's
+gateway request. Set `TELEGRAM_BOT_TOKEN` through the normal secret
 resolution path, send that bot a photo, and optionally set `TELEGRAM_CHAT_ID`
 to select a chat. It skips with an actionable reason when credentials, a
 pending photo, or `getUpdates` availability are absent; Telegram disables

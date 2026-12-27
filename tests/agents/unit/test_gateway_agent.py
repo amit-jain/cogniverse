@@ -11,16 +11,25 @@ from cogniverse_agents.gateway_agent import (
     ALL_LABELS,
     GENERATION_LABELS,
     MODALITY_LABELS,
-    SIMPLE_ROUTE_MAP,
     GatewayAgent,
     GatewayDeps,
     GatewayInput,
     GatewayOutput,
+    first_searched_source,
+    sources_asked_about,
 )
 from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
 from tests.agents.unit._recording_telemetry import (
     FailingTelemetryManager,
     RecordingTelemetryManager,
+)
+from tests.utils.shipped_agents import (
+    SHIPPED_RETRIEVAL_AGENT,
+    SHIPPED_SOURCE_OF_AGENT,
+    shipped_planner_agent,
+    shipped_registry,
+    shipped_route,
+    shipped_route_agent,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -57,6 +66,7 @@ def mock_gliner_model():
 def _make_gateway(**kwargs) -> GatewayAgent:
     deps = GatewayDeps(**kwargs)
     agent = GatewayAgent(deps=deps)
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.bind_config_manager(_memory_config_manager())
     return agent
 
@@ -89,6 +99,110 @@ def gateway_agent(mock_gliner_model):
 # ---------------------------------------------------------------------------
 
 
+class TestAComplexQueryIsRoutedToTheTenantsPlanner:
+    """``routed_to`` of a query searched first and planned from what that
+    found is the planner the registry names for the tenant."""
+
+    SEVERAL_MEDIA = [
+        {"text": "videos", "label": "video_content", "score": 0.85},
+        {"text": "documents", "label": "document_content", "score": 0.80},
+    ]
+
+    def _gateway(self, mock_gliner_model, planner):
+        agent = GatewayAgent(deps=GatewayDeps())
+        agent.set_routes(shipped_route_agent, planner)
+        agent.bind_config_manager(_memory_config_manager())
+        agent._gliner_model = mock_gliner_model
+        agent.telemetry_manager = RecordingTelemetryManager()
+        return agent
+
+    async def _decided(self, agent, query="Compare the video with the PDF document"):
+        return await agent._process_impl(
+            GatewayInput(query=query, tenant_id=TEST_TENANT_ID)
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "planner, routed_to",
+        [("notes_planner", "notes_planner"), (None, "search_agent")],
+        ids=["the registered planner", "none: the agent of the first search"],
+    )
+    async def test_it_is_the_planner_or_the_agent_of_the_first_search(
+        self, mock_gliner_model, planner, routed_to
+    ):
+        mock_gliner_model.predict_entities.return_value = self.SEVERAL_MEDIA
+        asked: list = []
+
+        async def named():
+            asked.append(TEST_TENANT_ID)
+            return planner
+
+        result = await self._decided(self._gateway(mock_gliner_model, named))
+
+        assert (result.complexity, result.modality, result.detected_modalities) == (
+            "complex",
+            "both",
+            ["video", "document"],
+        )
+        assert result.routed_to == routed_to
+        assert asked == [TEST_TENANT_ID]
+
+    @pytest.mark.asyncio
+    async def test_a_simple_query_asks_for_no_planner(self, mock_gliner_model):
+        mock_gliner_model.predict_entities.return_value = [
+            {"text": "cooking videos", "label": "video_content", "score": 0.92},
+        ]
+        asked: list = []
+
+        async def named():
+            asked.append(TEST_TENANT_ID)
+            return "notes_planner"
+
+        result = await self._decided(
+            self._gateway(mock_gliner_model, named), "Show me cooking videos"
+        )
+
+        assert (result.complexity, result.routed_to) == ("simple", "search_agent")
+        assert asked == []
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_given_no_routes_names_no_planner(self, mock_gliner_model):
+        mock_gliner_model.predict_entities.return_value = self.SEVERAL_MEDIA
+        agent = GatewayAgent(deps=GatewayDeps())
+        agent.bind_config_manager(_memory_config_manager())
+        agent._gliner_model = mock_gliner_model
+        agent.telemetry_manager = RecordingTelemetryManager()
+
+        with pytest.raises(RuntimeError) as raised:
+            await self._decided(agent)
+
+        assert str(raised.value) == (
+            "GatewayAgent cannot name the planner of a complex query: it was "
+            "given no agent registry to route through (set_routes)"
+        )
+
+    @pytest.mark.parametrize(
+        "modality, detected, about, first",
+        [
+            ("video", [], ("video",), "video"),
+            (
+                "both",
+                ["wiki", "document", "video"],
+                ("document", "video", "wiki"),
+                "document",
+            ),
+            ("wiki", ["wiki"], ("wiki",), "wiki"),
+            ("both", ["wiki", "mail"], ("wiki",), "wiki"),
+            ("both", [], (), "wiki"),
+        ],
+    )
+    def test_the_source_searched_first_is_the_first_asked_about_but_the_wiki(
+        self, modality, detected, about, first
+    ):
+        assert sources_asked_about(modality, detected) == about
+        assert first_searched_source(modality, detected) == first
+
+
 class TestGatewayAgentInit:
     def test_initialization(self):
         """Agent initializes with default deps."""
@@ -105,6 +219,7 @@ class TestGatewayAgentInit:
             fast_path_confidence_threshold=0.9,
         )
         agent = GatewayAgent(deps=deps)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.bind_config_manager(_memory_config_manager())
         assert agent.deps.gliner_model_name == "custom/model"
         assert agent.deps.gliner_threshold == 0.5
@@ -182,13 +297,15 @@ class TestLabelMappings:
             expected.update(labels)
         assert set(ALL_LABELS) == expected
 
-    def test_route_map_covers_all_modality_gen_combos(self):
-        """Every (modality, gen_type) pair has a route."""
-        modalities = list(MODALITY_LABELS.keys())
+    def test_every_modality_and_form_has_one_shipped_agent(self):
+        registry = shipped_registry()
         gen_types = ["raw_results", "summary", "detailed_report"]
-        for mod in modalities:
-            for gt in gen_types:
-                assert (mod, gt) in SIMPLE_ROUTE_MAP, f"Missing route for ({mod}, {gt})"
+
+        assert {
+            (mod, gt): len(registry.agents_serving(mod, gt))
+            for mod in MODALITY_LABELS
+            for gt in gen_types
+        } == {(mod, gt): 1 for mod in MODALITY_LABELS for gt in gen_types}
 
 
 # ---------------------------------------------------------------------------
@@ -2385,13 +2502,9 @@ class TestSources:
     sources only among the tenant's."""
 
     def test_each_source_has_its_own_retrieval_agent(self):
-        from cogniverse_agents.gateway_agent import (
-            RETRIEVAL_AGENT_OF_SOURCE,
-            SOURCE_OF_AGENT,
-        )
         from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 
-        assert RETRIEVAL_AGENT_OF_SOURCE == {
+        assert SHIPPED_RETRIEVAL_AGENT == {
             "video": "search_agent",
             "image": "image_search_agent",
             "audio": "audio_analysis_agent",
@@ -2399,12 +2512,16 @@ class TestSources:
             "code": "code_search_agent",
             "wiki": "wiki_search_agent",
         }
-        assert SOURCE_OF_AGENT == {
-            agent: source for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
+        assert SHIPPED_SOURCE_OF_AGENT == {
+            agent: source for source, agent in SHIPPED_RETRIEVAL_AGENT.items()
         }
-        assert SIMPLE_ROUTE_MAP == {
+        assert {
+            (source, form): shipped_route(source, form)
+            for form in ("raw_results", "summary", "detailed_report")
+            for source in ROUTER_SOURCES
+        } == {
             **{
-                (source, "raw_results"): RETRIEVAL_AGENT_OF_SOURCE[source]
+                (source, "raw_results"): SHIPPED_RETRIEVAL_AGENT[source]
                 for source in ROUTER_SOURCES
             },
             **{(source, "summary"): "summarizer_agent" for source in ROUTER_SOURCES},
@@ -2692,3 +2809,318 @@ class TestTheRouterNamesAStepAgent:
             STEP_DECISION_UNAVAILABLE,
         ]
         assert {d.detail.split(":")[0] for d in collected} == {"ConnectionError"}
+
+
+class TestARequestThatFixesItsRoute:
+    QUERY = "the gist of the cooking videos"
+    PROBS = {"video": 0.04, "image": 0.01, "audio": 0.01, "document": 0.94}
+    # What the router answers the form question for QUERY when it is asked.
+    FORM = {"summary": 0.9}
+
+    async def _routed(self, source=None, form=None, wants=None, asked_form=FORM):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        with (
+            recorded_gliclass_router(
+                {_prefixed(self.QUERY): self.PROBS},
+                form={_prefixed(self.QUERY): asked_form},
+                wants=wants,
+            ) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            out = await agent._process_impl(
+                GatewayInput(
+                    query=self.QUERY, tenant_id="acme", source=source, form=form
+                )
+            )
+        return agent, out, sent
+
+    @staticmethod
+    def _recorded(agent) -> dict:
+        import json
+
+        return json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+
+    async def test_nothing_fixed_asks_the_router_every_question(self):
+        agent, out, sent = await self._routed()
+
+        assert sent == [
+            _router_request(
+                self.QUERY,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+                _wants_question(),
+                _form_question(),
+            )
+        ]
+        assert (
+            out.modality,
+            out.generation_type,
+            out.routed_to,
+            out.router_decision,
+            out.form_decision,
+            out.confidence,
+        ) == ("document", "summary", "summarizer_agent", "bound", "summary", 0.9)
+
+    @pytest.mark.parametrize(
+        "form, routed",
+        [
+            ("raw_results", ("simple", "document_agent")),
+            ("summary", ("simple", "summarizer_agent")),
+            ("detailed_report", ("complex", "search_plan_agent")),
+        ],
+    )
+    async def test_a_fixed_form_is_taken_and_the_router_is_not_asked_for_it(
+        self, form, routed
+    ):
+        agent, out, sent = await self._routed(form=form)
+
+        assert sent == [
+            _router_request(
+                self.QUERY,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+                _wants_question(),
+            )
+        ]
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.generation_type,
+            out.form_decision,
+            out.form_report_probability,
+            out.form_summary_probability,
+            out.router_decision,
+            out.router_probabilities,
+            out.confidence,
+        ) == (
+            "document",
+            ["document"],
+            form,
+            "fixed",
+            None,
+            None,
+            "bound",
+            self.PROBS,
+            0.94,
+        )
+        assert (out.complexity, out.routed_to) == routed
+        recorded = self._recorded(agent)
+        assert (
+            recorded["generation_type"],
+            recorded["form_decision"],
+            recorded["form_report_probability"],
+            recorded["form_summary_probability"],
+            recorded["router_decision"],
+            recorded["chosen_agent"],
+        ) == (form, "fixed", None, None, "bound", routed[1])
+
+    @pytest.mark.parametrize(
+        "source, agent_name",
+        [("image", "image_search_agent"), ("video", "search_agent")],
+    )
+    async def test_a_fixed_source_is_taken_and_the_router_is_not_asked_for_it(
+        self, source, agent_name
+    ):
+        agent, out, sent = await self._routed(source=source, asked_form={})
+
+        assert sent == [
+            _router_request(
+                self.QUERY, _steps_question(), _wants_question(), _form_question()
+            )
+        ]
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.router_decision,
+            out.router_probabilities,
+            out.next_source,
+            out.generation_type,
+            out.form_decision,
+            out.confidence,
+            out.complexity,
+            out.routed_to,
+        ) == (
+            source,
+            [source],
+            "fixed",
+            {},
+            None,
+            "raw_results",
+            "neither",
+            1.0,
+            "simple",
+            agent_name,
+        )
+        recorded = self._recorded(agent)
+        assert (
+            recorded["modality"],
+            recorded["router_decision"],
+            recorded["router_adapter_id"],
+            recorded["router_probabilities"],
+            recorded["form_decision"],
+            recorded["chosen_agent"],
+        ) == (source, "fixed", None, {}, "neither", agent_name)
+
+    async def test_a_fixed_source_and_form_leave_the_router_steps_and_wants(self):
+        agent, out, sent = await self._routed(
+            source="image",
+            form="raw_results",
+            wants={_prefixed(self.QUERY): 0.9},
+        )
+
+        assert sent == [
+            _router_request(self.QUERY, _steps_question(), _wants_question())
+        ]
+        assert (
+            out.modality,
+            out.generation_type,
+            out.router_decision,
+            out.form_decision,
+            out.steps_decision,
+            out.wants_decision,
+            out.wants_answer_probability,
+            out.confidence,
+            out.routed_to,
+        ) == (
+            "image",
+            "raw_results",
+            "fixed",
+            "fixed",
+            "one",
+            "answer",
+            0.9,
+            1.0,
+            "image_search_agent",
+        )
+
+    @pytest.mark.parametrize(
+        "router, undecided, recorded",
+        [
+            ("down", "router_unavailable", [ROUTER_DOWN]),
+            ("off", "router_off", []),
+            ("none", None, []),
+        ],
+        ids=["service-down", "router-off", "no-router"],
+    )
+    async def test_what_a_request_fixed_stands_when_the_router_does_not_answer(
+        self, router, undecided, recorded
+    ):
+        from cogniverse_agents.gateway_agent import RouterBinding
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliner_client,
+        )
+
+        # GLiNER reads a report asked of the videos in the query.
+        entities = [
+            {
+                "text": "videos",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 24,
+                "end": 30,
+            },
+            {
+                "text": "gist",
+                "label": "detailed_report_request",
+                "score": 0.78,
+                "start": 4,
+                "end": 8,
+            },
+        ]
+        with (
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+            collecting_degradations() as collected,
+        ):
+            if router == "down":
+                agent = _routed_gateway(
+                    RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL),
+                    gliner,
+                )
+            else:
+                agent = _make_gateway()
+                agent._gliner_model = gliner
+                agent.telemetry_manager = RecordingTelemetryManager()
+                if router == "off":
+                    agent.set_router(
+                        RouterBinding(
+                            None,
+                            _router_labels(*ALL_INDEXES),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    )
+            out = await agent._process_impl(
+                GatewayInput(
+                    query=self.QUERY,
+                    tenant_id="acme",
+                    source="image",
+                    form="summary",
+                )
+            )
+
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.generation_type,
+            out.router_decision,
+            out.form_decision,
+            out.steps_decision,
+            out.wants_decision,
+            out.confidence,
+            out.complexity,
+            out.routed_to,
+        ) == (
+            "image",
+            ["image"],
+            "summary",
+            "fixed",
+            "fixed",
+            undecided,
+            undecided,
+            1.0,
+            "simple",
+            "summarizer_agent",
+        )
+        assert collected == [Degradation(*kind) for kind in recorded]
+
+    @pytest.mark.parametrize(
+        "fixed, refused",
+        [
+            (
+                {"source": "photos"},
+                "Input should be 'video', 'image', 'audio', 'document', 'code' "
+                "or 'wiki'",
+            ),
+            (
+                {"form": "answer"},
+                "Input should be 'raw_results', 'summary' or 'detailed_report'",
+            ),
+        ],
+        ids=["source", "form"],
+    )
+    def test_a_value_outside_the_vocabulary_is_no_gateway_input(self, fixed, refused):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as raised:
+            GatewayInput(query=self.QUERY, tenant_id="acme", **fixed)
+
+        [error] = raised.value.errors()
+        assert (error["loc"], error["msg"]) == (tuple(fixed), refused)

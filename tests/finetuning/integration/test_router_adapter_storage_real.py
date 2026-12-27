@@ -43,6 +43,7 @@ from tests.finetuning.integration.router_real import (
     settled_examples,
 )
 from tests.system.minio_test_manager import MinIOTestManager
+from tests.utils.shipped_agents import SHIPPED_SOURCE_OF_AGENT
 from tests.utils.tiny_gliclass import tiny_gliclass
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
@@ -325,7 +326,9 @@ async def test_a_new_pod_scores_the_active_adapter_from_its_uri(
     downloaded = Path(config.adapter_cache_dir) / _run_name(first)
     assert sorted(p.name for p in downloaded.iterdir()) == ADAPTER_FILES
     _, _, holdout = router_training_split(
-        await routed_examples(provider, project, ROUTER_SOURCES),
+        await routed_examples(
+            provider, project, ROUTER_SOURCES, SHIPPED_SOURCE_OF_AGENT
+        ),
         [],
         [],
         config.router_holdout_fraction,

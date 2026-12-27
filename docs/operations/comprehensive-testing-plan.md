@@ -988,9 +988,9 @@ print(f"Default threshold: {GATEWAY_DEFAULT_THRESHOLD}")
 
 - `GATEWAY_DEFAULT_THRESHOLD = 0.4` is the fallback when insufficient span data exists
 
-### 7.4 Full Agent Roster (25 Agents)
+### 7.4 Full Agent Roster (26 Agents)
 
-`cogniverse_agents` ships 25 A2A agents (see `configs/config.json` → `agents`).
+`cogniverse_agents` ships 26 A2A agents (see `configs/config.json` → `agents`).
 Every dispatched agent is reachable through the unified runtime dispatcher at
 `POST /agents/{agent_name}/process` (registered by
 `libs/runtime/cogniverse_runtime/routers/agents.py`); the 7 knowledge-graph
@@ -1005,6 +1005,8 @@ enabled before the dispatcher will route to them.
 | Agent | Port | Enabled | Purpose |
 |---|---|---|---|
 | `gateway_agent` | 8000 (mounted) | Yes | GLiNER-based fast-path classifier/router (see 7.2) |
+| `search_plan_agent` | 8000 (mounted) | Yes | Plans a planned request's further searches from its first results |
+| `cited_answer_agent` | 8000 (mounted) | Yes | Writes a planned request's answer, each sentence cited |
 | `summarizer_agent` | 8004 | Yes | Summarizes search/agent results |
 | `detailed_report_agent` | 8005 | Yes | Generates detailed multi-section reports |
 | `profile_selection_agent` | 8000 (mounted) | Yes | Picks the best backend profile for a query (modality + complexity + intent) |
@@ -1065,10 +1067,11 @@ curl -X POST http://localhost:8000/agents/search_agent/process \
 
 **Learning Points:**
 
-- 24 agents total: 16 enabled by default, 8 disabled (the KG-reasoning and
+- 26 agents total: 18 enabled by default, 8 disabled (the KG-reasoning and
   federation agents, except `audit_explanation_agent`)
 
-- `gateway_agent`, `profile_selection_agent`, `query_enhancement_agent`, and
+- `gateway_agent`, `search_plan_agent`, `cited_answer_agent`,
+  `profile_selection_agent`, `query_enhancement_agent`, and
   `entity_extraction_agent` are mounted inside the main runtime process
   (port 8000) rather than run as standalone services
 
@@ -1495,7 +1498,7 @@ argo get <workflow-name> -n cogniverse -o json | \
 
 ### Agents
 - [ ] Individual agents (search, summarizer, detailed_report, and others
-      from the 25-agent roster in 7.4) working
+      from the 26-agent roster in 7.4) working
 - [ ] Gateway agent (one search or a planned search) making correct
       routing decisions
 - [ ] Agent memory integration functional

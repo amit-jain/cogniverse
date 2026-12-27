@@ -40,6 +40,7 @@ class A2AEndpointsMixin:
             "protocol": "a2a",
             "protocol_version": "1.0",
             "capabilities": getattr(self, "agent_capabilities", []),
+            "modalities": getattr(self, "agent_modalities", []),
             "skills": getattr(self, "agent_skills", []),
         }
 
@@ -81,6 +82,8 @@ class A2AEndpointsMixin:
             "capabilities": card["capabilities"],
             "health_endpoint": "/health",
             "process_endpoint": getattr(self, "process_endpoint", "/tasks/send"),
+            "description": card["description"],
+            "modalities": card["modalities"],
             "agent_card_url": f"{card['url']}/.well-known/agent-card.json",
         }
 

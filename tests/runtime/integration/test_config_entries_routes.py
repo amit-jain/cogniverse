@@ -6,15 +6,24 @@ not from the route's answer alone.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    RegistrySnapshot,
+    RegistryVersion,
+    endpoint_data,
+)
 from cogniverse_foundation.config.agent_config import AgentConfig
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -23,9 +32,11 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_foundation.telemetry.config import TelemetryConfig
+from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.routers import admin, config_entries
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.utils.shipped_agents import shipped_endpoint
 from tests.utils.web_client import free_port
 
 pytestmark = [pytest.mark.integration]
@@ -571,6 +582,372 @@ class TestEntriesHistoryRollback:
             "adaptive",
             9,
         )
+
+
+NOTES = "notes_agent"
+DOCUMENT_SEARCH = "document:raw_results"
+NOT_A_ROUTE = (
+    "not a route; a route is <source>:<form> with a source of video, image, "
+    "audio, document, code, wiki and a form of raw_results, summary, "
+    "detailed_report"
+)
+
+
+def _stored_routing(reader, tenant):
+    return reader.store.get_config(
+        tenant, ConfigScope.ROUTING, "gateway_agent", "routing_config"
+    )
+
+
+def _document_routes(reader, *tenants) -> list:
+    """The agent each tenant's document search goes to, in a process that
+    reads the store through ``reader`` and serves the built-in document
+    search and a notes agent registered beside it."""
+    registry = AgentRegistry(tenant_id=tenants[0], config_manager=reader)
+    registry.register_agent(shipped_endpoint("document_agent"))
+    registry.register_agent(
+        AgentEndpoint(
+            name=NOTES,
+            url="http://notes.example:9000",
+            capabilities=["retrieval"],
+            modalities=["document"],
+        )
+    )
+    dispatcher = AgentDispatcher(
+        agent_registry=registry, config_manager=reader, schema_loader=MagicMock()
+    )
+
+    async def routes():
+        return [
+            await dispatcher._route_agent(tenant, "document", "raw_results")
+            for tenant in tenants
+        ]
+
+    return asyncio.run(routes())
+
+
+class TestATenantsRouteAgents:
+    """``route_agents`` of the routing section: the registered agent a tenant
+    uses for a route."""
+
+    def test_a_save_is_read_back_and_routes_that_tenants_requests_only(
+        self, client, tenant, reader
+    ):
+        other = f"cfg{uuid.uuid4().hex[:8]}:main"
+        named = {
+            DOCUMENT_SEARCH: NOTES,
+            "video:summary": "an_agent_nobody_registered",
+        }
+
+        saved = _put(client, "routing", {"route_agents": named}, 0, tenant_id=tenant)
+
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["version"], saved.json()["value"]["route_agents"]) == (
+            1,
+            named,
+        )
+        assert [
+            _routing(client, read)["value"]["route_agents"] for read in (tenant, other)
+        ] == [named, {}]
+        assert [
+            reader.get_routing_config(read).route_agents for read in (tenant, other)
+        ] == [named, {}]
+        assert _document_routes(reader, tenant, other) == [NOTES, "document_agent"]
+
+        cleared = _put(client, "routing", {"route_agents": {}}, 1, tenant_id=tenant)
+
+        assert (cleared.status_code, cleared.json()["value"]["route_agents"]) == (
+            200,
+            {},
+        )
+        assert _document_routes(reader, tenant, other) == ["document_agent"] * 2
+
+    def test_a_key_that_is_no_route_or_names_no_agent_refuses_the_whole_save(
+        self, client, tenant, reader
+    ):
+        response = _put(
+            client,
+            "routing",
+            {
+                "routing_mode": "direct",
+                "route_agents": {
+                    "documents:raw_results": NOTES,
+                    "video:summary": " ",
+                    "image:raw_results": "photo_agent",
+                },
+            },
+            0,
+            tenant_id=tenant,
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == {
+            "error": "config_value_invalid",
+            "message": "The routing config was not saved.",
+            "errors": [
+                f"route_agents.documents:raw_results: {NOT_A_ROUTE}",
+                "route_agents.video:summary: names no agent",
+            ],
+        }
+        assert _stored_routing(reader, tenant) is None
+        assert _document_routes(reader, tenant) == ["document_agent"]
+
+    def test_a_save_that_leaves_a_stored_mapping_alone_keeps_it(
+        self, client, tenant, reader, config_manager
+    ):
+        stored = {"documents:raw_results": NOTES}
+        config_manager.set_routing_config(
+            RoutingConfigUnified(tenant_id=tenant, route_agents=stored)
+        )
+        version = _routing(client, tenant)["version"]
+
+        kept = _put(
+            client,
+            "routing",
+            {"routing_mode": "direct", "route_agents": stored},
+            version,
+            tenant_id=tenant,
+        )
+        changed = _put(
+            client,
+            "routing",
+            {"route_agents": {**stored, DOCUMENT_SEARCH: NOTES}},
+            version + 1,
+            tenant_id=tenant,
+        )
+
+        assert kept.status_code == 200, kept.text
+        assert (changed.status_code, changed.json()["detail"]["errors"]) == (
+            422,
+            [f"route_agents.documents:raw_results: {NOT_A_ROUTE}"],
+        )
+        after = reader.get_routing_config(tenant)
+        assert (after.routing_mode, after.route_agents) == ("direct", stored)
+
+    def test_concurrent_saves_for_different_tenants_each_keep_their_own(
+        self, client, reader
+    ):
+        tenants = [f"cfg{uuid.uuid4().hex[:8]}:main" for _ in range(6)]
+        barrier = threading.Barrier(len(tenants))
+
+        def save(index: int):
+            barrier.wait()
+            return _put(
+                client,
+                "routing",
+                {"route_agents": {DOCUMENT_SEARCH: f"notes_agent_{index}"}},
+                0,
+                tenant_id=tenants[index],
+            )
+
+        with ThreadPoolExecutor(max_workers=len(tenants)) as pool:
+            saves = list(pool.map(save, range(len(tenants))))
+
+        assert [response.status_code for response in saves] == [200] * len(tenants)
+        assert [
+            reader.get_routing_config(tenant).route_agents for tenant in tenants
+        ] == [
+            {DOCUMENT_SEARCH: f"notes_agent_{index}"} for index in range(len(tenants))
+        ]
+
+    def test_concurrent_saves_for_one_tenant_keep_one_writers_whole_mapping(
+        self, client, tenant, reader
+    ):
+        mappings = [
+            {DOCUMENT_SEARCH: f"notes_agent_{index}", f"{source}:summary": "brief"}
+            for index, source in enumerate(
+                ["video", "image", "audio", "document", "code", "wiki"]
+            )
+        ]
+        barrier = threading.Barrier(len(mappings))
+
+        def save(index: int):
+            barrier.wait()
+            return _put(
+                client,
+                "routing",
+                {"route_agents": mappings[index]},
+                0,
+                tenant_id=tenant,
+            )
+
+        with ThreadPoolExecutor(max_workers=len(mappings)) as pool:
+            saves = list(pool.map(save, range(len(mappings))))
+
+        assert sorted(response.status_code for response in saves) == [200] + [409] * 5
+        winner = next(
+            index for index, response in enumerate(saves) if response.status_code == 200
+        )
+        assert reader.get_routing_config(tenant).route_agents == mappings[winner]
+        assert _stored_routing(reader, tenant).version == 1
+
+    def test_a_down_store_refuses_the_save_and_the_read_and_keeps_nothing(
+        self, tenant, reader, config_change_events
+    ):
+        dead = ConfigManager(
+            store=VespaConfigStore(
+                backend_url="http://localhost", backend_port=free_port()
+            )
+        )
+        app = FastAPI()
+        app.include_router(config_entries.router, prefix="/admin")
+        app.dependency_overrides[admin.get_config_manager_dependency] = lambda: dead
+        failed = {
+            "error": "config_store_unavailable",
+            "failure": "ConfigStoreUnavailableError",
+            "tenant_id": tenant,
+            "service": "gateway_agent",
+        }
+        with TestClient(app) as down:
+            write = _put(
+                down,
+                "routing",
+                {"route_agents": {DOCUMENT_SEARCH: NOTES}},
+                0,
+                tenant_id=tenant,
+            )
+            read = down.get(
+                "/admin/config/sections/routing", params={"tenant_id": tenant}
+            )
+
+        assert (write.status_code, write.json()["detail"]) == (
+            503,
+            {
+                **failed,
+                "message": "The config store did not answer while saving the "
+                "routing config; retry.",
+            },
+        )
+        assert (read.status_code, read.json()["detail"]) == (
+            503,
+            {
+                **failed,
+                "message": "The config store did not answer while reading the "
+                "routing config; retry.",
+            },
+        )
+        assert _stored_routing(reader, tenant) is None
+
+
+OUTSIDE_PLANNER = "notes_planner"
+NOT_A_CAPABILITY = (
+    "not a capability an agent is named for; those are search_planning, cited_answer"
+)
+
+
+def _planners(reader, *tenants) -> list:
+    """The agent that plans each tenant's searches, in a process that reads
+    the store through ``reader`` and serves the shipped planner and a planner
+    another process serves registered beside it."""
+    from cogniverse_agents.search_plan_agent import SearchPlanAgent
+
+    registry = AgentRegistry(tenant_id=tenants[0], config_manager=reader)
+    registry.register_agent(shipped_endpoint("search_plan_agent"))
+    registry._apply(
+        RegistrySnapshot(
+            RegistryVersion("store", 1),
+            registered={
+                OUTSIDE_PLANNER: endpoint_data(
+                    AgentEndpoint(
+                        name=OUTSIDE_PLANNER,
+                        url="http://plans.example:9000",
+                        capabilities=["search_planning"],
+                    )
+                )
+            },
+        )
+    )
+    dispatcher = AgentDispatcher(
+        agent_registry=registry, config_manager=reader, schema_loader=MagicMock()
+    )
+
+    async def planners():
+        return [
+            (await dispatcher._tenant_routes(tenant))
+            .declaring("search_planning", SearchPlanAgent)
+            .name
+            for tenant in tenants
+        ]
+
+    return asyncio.run(planners())
+
+
+class TestATenantsCapabilityAgents:
+    """``capability_agents`` of the routing section: the registered agent a
+    tenant uses to plan its searches and to write its answers."""
+
+    def test_a_save_is_read_back_and_plans_that_tenants_requests_only(
+        self, client, tenant, reader
+    ):
+        other = f"cfg{uuid.uuid4().hex[:8]}:main"
+        named = {
+            "search_planning": OUTSIDE_PLANNER,
+            "cited_answer": "a_writer_nobody_registered",
+        }
+        assert _planners(reader, tenant, other) == ["search_plan_agent"] * 2
+
+        saved = _put(
+            client, "routing", {"capability_agents": named}, 0, tenant_id=tenant
+        )
+
+        assert saved.status_code == 200, saved.text
+        assert (
+            saved.json()["version"],
+            saved.json()["value"]["capability_agents"],
+            saved.json()["value"]["route_agents"],
+        ) == (1, named, {})
+        assert [
+            _routing(client, read)["value"]["capability_agents"]
+            for read in (tenant, other)
+        ] == [named, {}]
+        assert [
+            reader.get_routing_config(read).capability_agents
+            for read in (tenant, other)
+        ] == [named, {}]
+        assert _planners(reader, tenant, other) == [
+            OUTSIDE_PLANNER,
+            "search_plan_agent",
+        ]
+
+        cleared = _put(
+            client, "routing", {"capability_agents": {}}, 1, tenant_id=tenant
+        )
+
+        assert (
+            cleared.status_code,
+            cleared.json()["value"]["capability_agents"],
+        ) == (200, {})
+        assert _planners(reader, tenant, other) == ["search_plan_agent"] * 2
+
+    def test_a_key_that_is_no_capability_or_names_no_agent_refuses_the_whole_save(
+        self, client, tenant, reader
+    ):
+        response = _put(
+            client,
+            "routing",
+            {
+                "routing_mode": "direct",
+                "capability_agents": {
+                    "planning": OUTSIDE_PLANNER,
+                    "cited_answer": " ",
+                    "search_planning": OUTSIDE_PLANNER,
+                },
+            },
+            0,
+            tenant_id=tenant,
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == {
+            "error": "config_value_invalid",
+            "message": "The routing config was not saved.",
+            "errors": [
+                "capability_agents.cited_answer: names no agent",
+                f"capability_agents.planning: {NOT_A_CAPABILITY}",
+            ],
+        }
+        assert _stored_routing(reader, tenant) is None
+        assert _planners(reader, tenant) == ["search_plan_agent"]
 
 
 class TestConcurrency:
