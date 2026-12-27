@@ -81,19 +81,32 @@ def random_label_set(
     return tuple(name for name in names if name in held)
 
 
+def batch_label_set(
+    needed: Sequence[str],
+    labels: RouterLabels,
+    serving: Optional[Sequence[str]],
+    always: Sequence[str],
+    rng: random.Random,
+) -> tuple[str, ...]:
+    """The label set examples labelled ``needed`` are scored over: ``serving``
+    (a tenant's labels) when given, else a random set holding ``needed`` and
+    ``always``, the labels the router asks whatever the tenant's others are."""
+    if serving:
+        return tuple(labels.subset(serving).criteria)
+    return random_label_set([*needed, *always], labels, rng)
+
+
 def holdout_label_sets(
     examples: Sequence[RouterExample],
     labels: RouterLabels,
     serving: Optional[Sequence[str]],
     seed: int,
+    always: Sequence[str] = (),
 ) -> List[tuple[str, ...]]:
-    """The label set each example is scored over: ``serving`` (a tenant's
-    sources) for every one, or without it a random set holding the example's
-    label, drawn from ``seed``."""
-    if serving:
-        return [tuple(labels.subset(serving).criteria)] * len(examples)
+    """The label set each example is scored over (``batch_label_set`` of its
+    label), the random ones drawn from ``seed``."""
     rng = random.Random(seed)
-    return [random_label_set([e.label], labels, rng) for e in examples]
+    return [batch_label_set([e.label], labels, serving, always, rng) for e in examples]
 
 
 class ClassifierFinetuner:
@@ -120,7 +133,7 @@ class ClassifierFinetuner:
         saved only when ``epochs`` is 0. ``config["serving_labels"]`` (a
         tenant's sources) is the label set every batch and validation example
         is scored over; without it each batch draws a random label set
-        holding its labels.
+        holding its labels and ``config["always_labels"]``.
 
         Returns ``{"adapter_path", "metrics": {"epochs", "validation",
         "best_epoch", "wrapped_linears", "trainable_params", "head_params"}}``;
@@ -134,6 +147,7 @@ class ClassifierFinetuner:
         allowed = (
             list(labels.subset(serving).criteria) if serving else list(labels.criteria)
         )
+        labels.subset(config.get("always_labels") or ())
         for name, rows in (("examples", examples), ("validation examples", validation)):
             unknown = sorted({e.label for e in rows} - set(allowed))
             if unknown:
@@ -225,7 +239,10 @@ class ClassifierFinetuner:
             ]
         )
         serving = config.get("serving_labels")
-        validation_sets = holdout_label_sets(validation, labels, serving, seed + 1)
+        always = tuple(config.get("always_labels") or ())
+        validation_sets = holdout_label_sets(
+            validation, labels, serving, seed + 1, always
+        )
         rng = random.Random(seed)
         batch_size = int(config["batch_size"])
         epochs = []
@@ -242,12 +259,8 @@ class ClassifierFinetuner:
             total = 0.0
             for start in range(0, len(order), batch_size):
                 batch = order[start : start + batch_size]
-                label_set = (
-                    tuple(labels.subset(serving).criteria)
-                    if serving
-                    else random_label_set(
-                        [examples[i].label for i in batch], labels, rng
-                    )
+                label_set = batch_label_set(
+                    [examples[i].label for i in batch], labels, serving, always, rng
                 )
                 logits = _logits(
                     peft_model,

@@ -1166,7 +1166,9 @@ its config declares. AdamW uses `learning_rate` for LoRA and
 `head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and
 `device` complete the config. A batch is scored as serving scores it:
 `search: <query>` after the labels and instruction, cross-entropy over the
-logits of the batch's label set. Every epoch, and the starting weights as epoch 0, are scored
+logits of the batch's label set (`batch_label_set`: the tenant's `serving_labels`, or without them a random
+set holding the batch's labels and `always_labels`, the labels the router asks of every tenant, such as the step
+question's `none`). Every epoch, and the starting weights as epoch 0, are scored
 on `validation`; the saved adapter is the trained epoch with the highest
 accuracy, then the lowest mean cross-entropy, then the earliest (epoch 0 only
 when `epochs` is 0). An empty `validation`, a
@@ -1826,7 +1828,7 @@ This inventory names every public top-level definition in the package source.
 | `dataset.router_steps` | `text_key`, `several_steps_prompt`, `two_part_search_prompt`, `steps_check_prompt`, `write_router_steps`, `save_written_steps`, `load_written_steps`, `draw_open_queries`, `steps_examples` |
 | `dataset.router_wants` | `question_prompt`, `two_question_prompt`, `find_and_tell_prompt`, `wants_check_prompt`, `write_router_wants`, `save_written_wants`, `load_written_wants`, `wants_examples` |
 | `dataset.open_router_corpus` | `OpenRouterSource`, `query_text`, `read_open_router_manifest`, `file_sha256`, `published_fetch`, `mirror_uri`, `mirror_fetch`, `write_open_router_mirror`, `load_open_router_corpus`, `open_router_content_items`, `write_open_router_queries`, `open_router_phrase_items`, `write_open_router_phrases`, `search_phrase_prompt`, `write_open_router_search_phrases`, `save_recorded_router_queries`, `load_recorded_router_queries`, `main` |
-| `training.classifier_trainer` | `RouterLabels`, `random_label_set`, `holdout_label_sets`, `ClassifierFinetuner` |
+| `training.classifier_trainer` | `RouterLabels`, `random_label_set`, `batch_label_set`, `holdout_label_sets`, `ClassifierFinetuner` |
 | `evaluation.promotion` | `PromotionDecision`, `decide_promotion`, `RouterGate`, `check_router_gate`, `LabelGate`, `check_label_gate`, `RouterThresholds`, `router_thresholds` |
 | `dataset.embedding_extractor` | `Triplet`, `TripletExtractor`, `TripletDataset` |
 | `dataset.formatters` | `InstructionFormatter`, `format_for_sft`, `format_for_dpo`, `format_trajectories_for_sft` |
