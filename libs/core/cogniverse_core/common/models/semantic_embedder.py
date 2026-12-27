@@ -23,7 +23,10 @@ from typing import List, Mapping, Optional, Sequence, Union
 
 import numpy as np
 
-from cogniverse_core.common.models.model_loaders import QUERY_ENCODE_TIMEOUT_S
+from cogniverse_core.common.models.model_loaders import (
+    QUERY_ENCODE_TIMEOUT_S,
+    inference_session,
+)
 from cogniverse_foundation.config.inference_auth import inference_headers
 from cogniverse_foundation.config.text_embedding import (
     DEFAULT_TEXT_EMBEDDING_MODEL,
@@ -216,7 +219,6 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
         *,
         _resolved_headers: Optional[Mapping[str, str]] = None,
     ):
-        import requests
 
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -228,7 +230,7 @@ class RemoteOpenAIEmbedder(SemanticEmbedder):
             self._headers = _resolved_headers
         else:
             self._headers = _resolved_inference_headers(self._base_url, headers)
-        self._session = requests.Session()
+        self._session = inference_session()
         logger.info(
             "Remote semantic embedder: %s via %s (model=%s)",
             self.__class__.__name__,
