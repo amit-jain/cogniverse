@@ -634,3 +634,21 @@ async def test_monthly_reports_preserves_exact_values_under_small_input(
 
     gc.collect()
     assert tracker.live_rows == 0
+
+
+def test_only_a_span_that_ended_in_error_counts_as_an_error():
+    """A span that set no status is ``UNSET`` in the trace store, and a
+    column the store left empty reads as None or NaN: none is an error."""
+    import pandas as pd
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    statuses = ["OK", "UNSET", "ERROR", None, float("nan"), "unset", "error"]
+    frame = pd.DataFrame(
+        {
+            "start_time": [start] * len(statuses),
+            "end_time": [start + timedelta(milliseconds=10)] * len(statuses),
+            "status_code": statuses,
+        }
+    )
+
+    assert cli._monthly_report_span_metrics(frame) == (7, 2, [10.0] * 7)

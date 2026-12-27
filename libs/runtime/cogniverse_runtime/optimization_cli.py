@@ -72,6 +72,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_id,
     read_span_io,
 )
+from cogniverse_foundation.telemetry.span_metrics import span_succeeded
 from cogniverse_sdk.document import source_title_key
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 
@@ -4415,12 +4416,7 @@ def _monthly_report_span_metrics(frame) -> tuple[int, int, list[float]]:
 
     for row in frame.itertuples(index=False):
         span_count += 1
-        status_code = getattr(row, "status_code", None)
-        if (
-            status_code is not None
-            and not (isinstance(status_code, float) and status_code != status_code)
-            and str(status_code).upper() != "OK"
-        ):
+        if not span_succeeded(getattr(row, "status_code", None)):
             error_count += 1
 
         start_time = getattr(row, "start_time", None)
@@ -4510,7 +4506,8 @@ async def run_monthly_reports(
         deployed per tenant (from organization_metadata + tenant_metadata).
       * **performance**: per-tenant span count, mean / p50 / p95 latency
         across every span the project emitted in the lookback window,
-        plus error rate (status_code != OK).
+        plus error rate (the share of spans that ended with an ERROR
+        status).
 
     Writes ``usage-YYYYMM.json`` and ``performance-YYYYMM.json`` to
     ``output_dir`` so a follow-up workflow step can upload to MinIO via
