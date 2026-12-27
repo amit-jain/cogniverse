@@ -27,14 +27,17 @@ const ALLOWED = [
   /^\/admin\/tenant\/[^/]+\/routing-decisions(\/[^/]+\/(approve|label))?$/,
   /^\/admin\/tenant\/[^/]+\/routing-decisions\/(annotation-candidates|label-statistics)$/,
   /^\/ag-ui\/results\/relevance$/,
-  /^\/ag-ui\/summarizer_agent$/,
   /^\/ag-ui\/threads\/[^/]+\/evaluation$/,
   /^\/agents\/$/,
+  /^\/agents\/route$/,
   /^\/agents\/annotations\/labels$/,
   /^\/agents\/annotations\/queue(\/enqueue|\/[^/]+\/(assign|complete))?$/,
   /^\/ingestion\/(upload|profiles)$/,
   /^\/ingestion\/[^/]+\/(events|status)$/,
 ];
+
+/** The runtime route naming the agent a tenant's form of reply goes to. */
+const ROUTE_AGENT_PATH = '/agents/route';
 
 const FORWARDED_REQUEST_HEADERS = ['content-type', 'accept'];
 const FORWARDED_RESPONSE_HEADERS = ['content-type', 'cache-control'];
@@ -81,17 +84,65 @@ export async function forwardToRuntime(
     } as RequestInit);
   } catch (error) {
     if (request.signal.aborted) throw error;
-    return jsonError(
-      502,
-      `The Cogniverse runtime at ${config.runtimeUrl} did not answer (${
-        error instanceof Error ? error.name : 'unknown error'
-      }).`,
-    );
+    return runtimeDown(config, error);
   }
+  return relayed(upstream);
+}
+
+function relayed(upstream: Response): Response {
   const responseHeaders = new Headers();
   for (const name of FORWARDED_RESPONSE_HEADERS) {
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
+}
+
+function runtimeDown(config: ServerConfig, error: unknown): Response {
+  return jsonError(
+    502,
+    `The Cogniverse runtime at ${config.runtimeUrl} did not answer (${
+      error instanceof Error ? error.name : 'unknown error'
+    }).`,
+  );
+}
+
+/**
+ * Runs the summary of ``request``'s hits (an AG-UI run body) on the runtime,
+ * streaming the run back: by the agent the runtime names for the summaries
+ * of the tenant the request names and the ``source`` in its query
+ * (``GET /agents/route``), with that tenant's key. When the runtime names no
+ * agent, its answer is the response.
+ */
+export async function summarizeOnRuntime(
+  config: ServerConfig,
+  request: Request,
+  keys: TenantKeys,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response> {
+  const tenant = requestTenant(request.headers);
+  if (!tenant) return jsonError(400, 'Choose a tenant before talking to an agent.');
+  const source = new URL(request.url).searchParams.get('source');
+  const route = new URLSearchParams({ tenant_id: tenant, form: 'summary', ...(source ? { source } : {}) });
+  const headers = new Headers();
+  for (const name of FORWARDED_REQUEST_HEADERS) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  try {
+    const named = await fetchFn(`${config.runtimeUrl}${ROUTE_AGENT_PATH}?${route}`, { signal: request.signal });
+    if (!named.ok) return relayed(named);
+    const { agent } = (await named.json()) as { agent: string };
+    return relayed(
+      await tenantFetch(keys, tenant, fetchFn)(`${config.runtimeUrl}/ag-ui/${encodeURIComponent(agent)}`, {
+        method: 'POST',
+        headers,
+        body: await request.text(),
+        signal: request.signal,
+      }),
+    );
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    return runtimeDown(config, error);
+  }
 }

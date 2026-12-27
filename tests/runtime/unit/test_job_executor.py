@@ -7,12 +7,13 @@ via ``httpx.ASGITransport`` and exercises the pure-helper classifiers.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 
 import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 import cogniverse_runtime.job_executor as je
 from cogniverse_foundation.config.text_embedding import TextEmbedder
@@ -161,9 +162,29 @@ def test_a_model_without_a_measured_threshold_raises(monkeypatch):
 # ---- _execute_action against a real ASGI app -----------------------------
 
 
-def _stub_app():
+BUILT_IN = {"summary": "summarizer_agent", "detailed_report": "detailed_report_agent"}
+
+
+def _name_routes(app: FastAPI, asked: list, named=None) -> None:
+    """``app`` answers ``GET /agents/route`` as the runtime does, with the
+    agent ``named(tenant_id, form, source)`` gives (``BUILT_IN`` when None),
+    and appends each request's query to ``asked``."""
+
+    @app.get("/agents/route")
+    async def _route(request: Request):
+        asked.append(dict(request.query_params))
+        query = request.query_params
+        form, source = query["form"], query.get("source")
+        agent = (
+            BUILT_IN[form] if named is None else named(query["tenant_id"], form, source)
+        )
+        return {"form": form, "source": source, "agent": agent}
+
+
+def _stub_app(named=None):
     app = FastAPI()
-    calls = {"agent": [], "wiki": [], "telegram": []}
+    calls = {"agent": [], "wiki": [], "telegram": [], "route": []}
+    _name_routes(app, calls["route"], named)
 
     @app.post("/agents/{agent_name}/process")
     async def _process(agent_name: str, body: dict):
@@ -187,15 +208,23 @@ def _stub_app():
     return app, calls
 
 
-async def _run_action(action, query, context, deliveries, monkeypatch):
+async def _step_of_action(action, query, previous, deliveries, monkeypatch, named=None):
+    """The step ``action`` makes of ``previous``, and what it called."""
     monkeypatch.setattr(je, "_detect_deliveries", lambda *a, **kw: deliveries)
-    app, calls = _stub_app()
+    app, calls = _stub_app(named)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        result = await _execute_action(
-            client, "http://test", "acme:acme", action, query, context, GEMMA
+        step = await _execute_action(
+            client, "http://test", "acme:acme", action, query, previous, GEMMA
         )
-    return result, calls
+    return step, calls
+
+
+async def _run_action(action, query, context, deliveries, monkeypatch):
+    step, calls = await _step_of_action(
+        action, query, je.Step(context), deliveries, monkeypatch
+    )
+    return step.text, calls
 
 
 async def test_pure_delivery_skips_agent_and_delivers_context(monkeypatch):
@@ -216,27 +245,115 @@ def _previous(title: str, text: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "action,agent",
+    "action,form",
     [
-        ("summarize and save to wiki", "summarizer_agent"),
-        ("summarize and send on telegram", "summarizer_agent"),
-        ("send me a summary on Telegram", "summarizer_agent"),
-        ("explain it and message me", "summarizer_agent"),
-        ("write a short poem about it", "summarizer_agent"),
-        ("translate it into French", "summarizer_agent"),
-        ("create a detailed report", "detailed_report_agent"),
-        ("analyze the findings and save to wiki", "detailed_report_agent"),
-        ("write an analysis for the wiki", "detailed_report_agent"),
-        ("find related documents", "gateway_agent"),
-        ("search for newer papers and report them", "gateway_agent"),
-        ("research the authors", "gateway_agent"),
-        ("Summarize, then save to wiki.", "summarizer_agent"),
-        ("Report: this week's findings", "detailed_report_agent"),
-        ("Find related documents, please", "gateway_agent"),
+        ("summarize and save to wiki", "summary"),
+        ("summarize and send on telegram", "summary"),
+        ("send me a summary on Telegram", "summary"),
+        ("explain it and message me", "summary"),
+        ("write a short poem about it", "summary"),
+        ("translate it into French", "summary"),
+        ("create a detailed report", "detailed_report"),
+        ("analyze the findings and save to wiki", "detailed_report"),
+        ("write an analysis for the wiki", "detailed_report"),
+        ("find related documents", None),
+        ("search for newer papers and report them", None),
+        ("research the authors", None),
+        ("Summarize, then save to wiki.", "summary"),
+        ("Report: this week's findings", "detailed_report"),
+        ("Find related documents, please", None),
     ],
 )
-def test_the_agent_an_action_is_sent_to(action, agent):
-    assert je._agent_for_action(action) == agent
+def test_the_form_an_action_asks_for(action, form):
+    assert je._form_for_action(action) == form
+
+
+@pytest.mark.parametrize(
+    "reply,source",
+    [
+        ({"gateway": {"modality": "document"}}, "document"),
+        ({"gateway": {"modality": "wiki"}, "modality": "video"}, "wiki"),
+        ({"gateway": {"modality": "both"}}, None),
+        ({"status": "blocked", "message": "Request blocked by pii"}, None),
+        ({"gateway": "document"}, None),
+        ({"modality": "document"}, None),
+    ],
+)
+def test_the_source_a_gateway_reply_was_routed_to(reply, source):
+    assert je._routed_source(reply) == source
+
+
+async def test_an_answer_action_goes_to_the_agent_named_for_the_previous_source(
+    monkeypatch,
+):
+    def named(tenant_id, form, source):
+        return f"{source}_{form}_agent"
+
+    summarized, summary_calls = await _step_of_action(
+        "summarize and send on telegram",
+        "weekly news",
+        je.Step("PRIOR", "document"),
+        ["telegram"],
+        monkeypatch,
+        named,
+    )
+    reported, report_calls = await _step_of_action(
+        "create a detailed report",
+        "weekly news",
+        je.Step("PRIOR", "wiki"),
+        [],
+        monkeypatch,
+        named,
+    )
+
+    assert summary_calls["route"] == [
+        {"tenant_id": "acme:acme", "form": "summary", "source": "document"}
+    ]
+    assert report_calls["route"] == [
+        {"tenant_id": "acme:acme", "form": "detailed_report", "source": "wiki"}
+    ]
+    assert [call["agent_name"] for call in summary_calls["agent"]] == [
+        "document_summary_agent"
+    ]
+    assert [call["agent_name"] for call in report_calls["agent"]] == [
+        "wiki_detailed_report_agent"
+    ]
+    assert summarized == je.Step("PROCESSED:summarize and send on telegram", "document")
+    assert reported == je.Step("PROCESSED:create a detailed report", "wiki")
+    assert [sent["message"] for sent in summary_calls["telegram"]] == [summarized.text]
+
+
+async def test_an_answer_action_on_a_step_of_no_one_source_names_no_source(
+    monkeypatch,
+):
+    step, calls = await _step_of_action(
+        "summarize it", "weekly news", je.Step("PRIOR"), [], monkeypatch
+    )
+
+    assert calls["route"] == [{"tenant_id": "acme:acme", "form": "summary"}]
+    assert [call["agent_name"] for call in calls["agent"]] == ["summarizer_agent"]
+    assert step == je.Step("PROCESSED:summarize it", None)
+
+
+async def test_a_delivery_and_a_search_ask_for_no_route(monkeypatch):
+    saved, save_calls = await _step_of_action(
+        "save to wiki", "weekly news", je.Step("PRIOR", "audio"), ["wiki"], monkeypatch
+    )
+    found, find_calls = await _step_of_action(
+        "find related documents",
+        "weekly news",
+        je.Step("PRIOR", "audio"),
+        [],
+        monkeypatch,
+    )
+
+    assert (save_calls["route"], find_calls["route"]) == ([], [])
+    assert saved == je.Step("PRIOR", "audio")
+    # The stub's gateway reply names no routed source.
+    assert found == je.Step(
+        "PROCESSED:find related documents\n\nContext from the previous step:\nPRIOR",
+        None,
+    )
 
 
 async def test_a_summarizing_action_delivers_the_summary_of_the_previous_text(
@@ -649,6 +766,8 @@ async def test_a_summarizer_that_is_down_fails_the_job_and_delivers_nothing(
     async def _found(body: dict):
         return {"message": "Found 1 results", "answer": "the week's papers"}
 
+    _name_routes(app, [])
+
     @app.post("/agents/summarizer_agent/process")
     async def _down(body: dict):
         raise HTTPException(status_code=503, detail="summarizer down")
@@ -701,6 +820,8 @@ async def test_concurrent_jobs_each_deliver_the_summary_of_their_own_text(
     async def _found(body: dict):
         return {"message": "Found 1 results", "answer": f"about {body['query']}"}
 
+    _name_routes(app, [])
+
     @app.post("/agents/summarizer_agent/process")
     async def _summarized(body: dict):
         await asyncio.wait_for(together.wait(), timeout=10)
@@ -724,6 +845,192 @@ async def test_concurrent_jobs_each_deliver_the_summary_of_their_own_text(
     assert sorted(saved) == [
         (query, f"summary of {query}: about {query}") for query in queries
     ]
+
+
+def _job_app(routed: dict, asked: list, named=None):
+    """A runtime whose gateway routes a query to ``routed[query]`` (a reply
+    with no gateway block for a query not in it) and whose agents answer
+    with their own name; ``asked`` gets each route lookup, and the returned
+    list each agent call as ``(agent, query)``."""
+    app = FastAPI()
+    ran: list = []
+    _name_routes(app, asked, named)
+
+    @app.post("/agents/{agent_name}/process")
+    async def _process(agent_name: str, body: dict):
+        ran.append((agent_name, body["query"]))
+        reply = {"answer": f"{agent_name} on {body['query']}"}
+        if agent_name == "gateway_agent" and body["query"] in routed:
+            reply["gateway"] = {"modality": routed[body["query"]]}
+        return reply
+
+    return app, ran
+
+
+async def test_a_jobs_answer_actions_follow_the_source_of_the_search_before_them(
+    monkeypatch,
+):
+    again = (
+        "find related videos\n\nContext from the previous step:\n"
+        "summarizer_agent on summarize it"
+    )
+    asked: list = []
+    app, ran = _job_app({"find papers": "document", again: "video"}, asked)
+    _serve_job(
+        monkeypatch,
+        app,
+        {
+            "query": "find papers",
+            "post_actions": [
+                "summarize it",
+                "find related videos",
+                "create a detailed report",
+            ],
+        },
+    )
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: [])
+
+    await je.run_job("j1", "acme:acme", "http://test")
+
+    assert asked == [
+        {"tenant_id": "acme:acme", "form": "summary", "source": "document"},
+        {"tenant_id": "acme:acme", "form": "detailed_report", "source": "video"},
+    ]
+    assert ran == [
+        ("gateway_agent", "find papers"),
+        ("summarizer_agent", "summarize it"),
+        ("gateway_agent", again),
+        ("detailed_report_agent", "create a detailed report"),
+    ]
+
+
+@pytest.mark.parametrize("routed", [{}, {"find papers": "both"}])
+async def test_a_job_whose_search_names_no_one_source_asks_for_the_forms_agent(
+    monkeypatch, routed
+):
+    asked: list = []
+    app, ran = _job_app(routed, asked)
+    _serve_job(
+        monkeypatch, app, {"query": "find papers", "post_actions": ["summarize it"]}
+    )
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: [])
+
+    await je.run_job("j1", "acme:acme", "http://test")
+
+    assert asked == [{"tenant_id": "acme:acme", "form": "summary"}]
+    assert ran == [
+        ("gateway_agent", "find papers"),
+        ("summarizer_agent", "summarize it"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "status,detail",
+    [
+        (404, "No registered agent serves summary for document"),
+        (503, {"error": "config_store_unavailable"}),
+    ],
+)
+async def test_a_route_the_runtime_cannot_name_fails_the_job_and_delivers_nothing(
+    monkeypatch, caplog, status, detail
+):
+    app = FastAPI()
+    ran, delivered = [], []
+
+    @app.get("/agents/route")
+    async def _route():
+        raise HTTPException(status_code=status, detail=detail)
+
+    @app.post("/agents/{agent_name}/process")
+    async def _process(agent_name: str, body: dict):
+        ran.append(agent_name)
+        return {"answer": "the week's papers", "gateway": {"modality": "document"}}
+
+    @app.post("/wiki/save")
+    async def _wiki(body: dict):
+        delivered.append(body)
+        return {"slug": "never"}
+
+    _serve_job(
+        monkeypatch,
+        app,
+        {"query": "find papers", "post_actions": ["summarize and save to wiki"]},
+    )
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: ["wiki"])
+    with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await je.run_job("j1", "acme:acme", "http://test")
+
+    assert raised.value.response.status_code == status
+    assert str(raised.value.request.url) == (
+        "http://test/agents/route?tenant_id=acme%3Aacme&form=summary&source=document"
+    )
+    assert (ran, delivered) == (["gateway_agent"], [])
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Route lookup failed ({status}): "
+        + json.dumps({"detail": detail}, separators=(",", ":"))
+    ]
+
+
+async def test_a_runtime_that_drops_the_route_lookup_fails_the_job(caplog):
+    def dropped(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(dropped)) as client:
+            with pytest.raises(httpx.ConnectError):
+                await je._route_agent(
+                    client, "http://test", "acme:acme", "summary", "document"
+                )
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "Route lookup at http://test/agents/route for {'tenant_id': 'acme:acme', "
+        "'form': 'summary', 'source': 'document'} failed: "
+        "ConnectError('connection refused')"
+    ]
+
+
+async def test_concurrent_jobs_of_two_tenants_each_run_their_own_routes_agent(
+    monkeypatch,
+):
+    """Every job's route lookup is held until all are in flight."""
+    tenants = [f"{org}:{n}" for n in range(3) for org in ("acme", "beta")]
+    together = asyncio.Barrier(len(tenants))
+    app = FastAPI()
+    summarized = []
+
+    @app.get("/agents/route")
+    async def _route(tenant_id: str, form: str, source: str):
+        await asyncio.wait_for(together.wait(), timeout=10)
+        org = tenant_id.split(":")[0]
+        return {"form": form, "source": source, "agent": f"{org}_{source}_{form}"}
+
+    @app.post("/agents/{agent_name}/process")
+    async def _process(agent_name: str, body: dict):
+        tenant_id = body["context"]["tenant_id"]
+        if agent_name == "gateway_agent":
+            source = "document" if tenant_id.startswith("acme") else "video"
+            return {"answer": f"found for {tenant_id}", "gateway": {"modality": source}}
+        (item,) = body["context"]["search_results"]
+        summarized.append((tenant_id, agent_name, item["description"]))
+        return {"answer": "summary"}
+
+    _serve_job(monkeypatch, app, None, post_actions=["summarize it"])
+    monkeypatch.setattr(je, "_detect_deliveries", lambda action, embedder: [])
+    await asyncio.gather(
+        *(je.run_job("news", tenant, "http://test") for tenant in tenants)
+    )
+
+    assert sorted(summarized) == sorted(
+        (
+            tenant,
+            "acme_document_summary"
+            if tenant.startswith("acme")
+            else "beta_video_summary",
+            f"found for {tenant}",
+        )
+        for tenant in tenants
+    )
 
 
 def _serve_job(monkeypatch, app, job, post_actions=("save to wiki",)):

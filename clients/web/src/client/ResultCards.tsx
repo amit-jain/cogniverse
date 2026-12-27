@@ -173,6 +173,18 @@ export function resultGroupsOf(state: unknown): ResultGroup[] {
   });
 }
 
+/** The sources a search is routed to, as the runtime names them. */
+const ROUTER_SOURCES = ['video', 'image', 'audio', 'document', 'code', 'wiki'];
+
+/** The one source a run's search was routed to: the gateway's routed source
+ * (``result.gateway.modality``), else the source the search says it ran over
+ * (``result.modality``). None when the reply names no one source. */
+export function routedSourceOf(state: unknown): string | undefined {
+  const result = record(record(state)?.result);
+  const named = text(record(result?.gateway)?.modality) ?? text(result?.modality);
+  return named !== undefined && ROUTER_SOURCES.includes(named) ? named : undefined;
+}
+
 /** The wiki pages a reply found beside its search of another source, or why
  * that wiki search did not run. */
 export type WikiFacts = { items: ResultItem[] } | { degraded: string };

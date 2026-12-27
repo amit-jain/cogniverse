@@ -1120,15 +1120,16 @@ class TestJobExecutorRoundTrip:
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://test"
                 ) as client:
-                    return await job_executor._execute_action(
+                    step = await job_executor._execute_action(
                         client,
                         "http://test",
                         "acme:acme",
                         action,
                         "weekly news",
-                        PREVIOUS_TEXT,
+                        job_executor.Step(PREVIOUS_TEXT),
                         None,
                     )
+                    return step.text
             finally:
                 agents._dispatcher = None
                 lm.close()
@@ -2643,3 +2644,171 @@ class TestSharedArgoClient:
         finally:
             loop_one.close()
         assert first is not second
+
+
+class TestTheAgentAFormOfReplyGoesTo:
+    """``GET /agents/route`` through the real route, dispatcher and registry
+    over an in-memory config store: the agent a caller that already holds
+    the results asks for a summary or a report."""
+
+    @pytest.fixture
+    def named(self):
+        import dataclasses
+
+        from cogniverse_core.registries.agent_registry import (
+            AgentEndpoint,
+            AgentRegistry,
+        )
+        from cogniverse_foundation.config.manager import ConfigManager
+        from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+        from cogniverse_runtime.routers import agents
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        store = InMemoryConfigStore()
+        store.initialize()
+        config_manager = ConfigManager(store=store)
+        registry = AgentRegistry(tenant_id="acme:acme", config_manager=config_manager)
+        for name, capability, modalities in (
+            ("summarizer_agent", "summarization", ["document", "video"]),
+            ("brief_agent", "summarization", ["document"]),
+            ("detailed_report_agent", "detailed_report", ["document"]),
+        ):
+            registry.register_agent(
+                AgentEndpoint(
+                    name=name,
+                    url="http://runtime.test",
+                    capabilities=[capability],
+                    modalities=modalities,
+                )
+            )
+        app = FastAPI()
+        app.include_router(agents.router, prefix="/agents")
+        held = agents._dispatcher
+        agents._dispatcher = AgentDispatcher(
+            agent_registry=registry, config_manager=config_manager, schema_loader=None
+        )
+
+        def ask(**route):
+            response = TestClient(app).get("/agents/route", params=route)
+            return response.status_code, response.json()
+
+        def prefer(tenant_id: str, route_agents: dict) -> None:
+            config_manager.set_routing_config(
+                dataclasses.replace(
+                    config_manager.get_routing_config(tenant_id),
+                    route_agents=route_agents,
+                )
+            )
+
+        ask.prefer = prefer
+        ask.dispatcher = agents._dispatcher
+        try:
+            yield ask
+        finally:
+            agents._dispatcher = held
+
+    def test_it_is_the_agent_the_tenant_prefers_for_the_source(self, named):
+        # With no preference a route goes to its first agent by name.
+        before = named(tenant_id="acme:acme", form="summary", source="document")
+        named.prefer("acme:acme", {"document:summary": "summarizer_agent"})
+
+        assert before == (
+            200,
+            {"form": "summary", "source": "document", "agent": "brief_agent"},
+        )
+        assert [
+            named(tenant_id=tenant, form=form, **source)[1]["agent"]
+            for tenant, form, source in (
+                ("acme:acme", "summary", {"source": "document"}),
+                ("acme", "summary", {"source": "document"}),
+                ("acme:acme", "summary", {"source": "video"}),
+                ("acme:acme", "summary", {}),
+                ("acme:acme", "detailed_report", {"source": "document"}),
+                ("beta:beta", "summary", {"source": "document"}),
+            )
+        ] == [
+            "summarizer_agent",
+            "summarizer_agent",
+            "summarizer_agent",
+            "brief_agent",
+            "detailed_report_agent",
+            "brief_agent",
+        ]
+        assert named(tenant_id="acme:acme", form="summary") == (
+            200,
+            {"form": "summary", "source": None, "agent": "brief_agent"},
+        )
+
+    def test_what_no_agent_serves_is_named_and_what_is_no_route_is_refused(self, named):
+        assert named(tenant_id="acme:acme", form="detailed_report", source="video") == (
+            404,
+            {
+                "detail": "No registered agent serves detailed_report for video: "
+                "none declares the modality 'video' with the capability "
+                "'detailed_report'"
+            },
+        )
+        assert named(tenant_id="acme:acme", form="raw_results") == (
+            404,
+            {
+                "detail": "No registered agent serves raw_results: none declares "
+                "the capability 'retrieval'"
+            },
+        )
+        assert [
+            (status, [problem["loc"] for problem in body["detail"]])
+            for status, body in (
+                named(tenant_id="acme:acme", form="summary", source="slides"),
+                named(tenant_id="acme:acme", form="essay"),
+                named(form="summary"),
+            )
+        ] == [
+            (422, [["query", "source"]]),
+            (422, [["query", "form"]]),
+            (422, [["query", "tenant_id"]]),
+        ]
+
+    def test_a_disabled_agent_is_not_the_forms_agent(self, named):
+        from cogniverse_core.registries.agent_registry import NoAgentServesFormError
+        from cogniverse_runtime.agent_dispatcher import TenantRoutes
+
+        registry = named.dispatcher._registry
+
+        def of_form(*disabled: str) -> str:
+            return TenantRoutes(
+                "acme:acme", registry, {}, frozenset(disabled)
+            ).agent_of_form("summary")
+
+        assert (of_form(), of_form("brief_agent")) == (
+            "brief_agent",
+            "summarizer_agent",
+        )
+        with pytest.raises(NoAgentServesFormError) as raised:
+            of_form("brief_agent", "summarizer_agent")
+        assert (str(raised.value), raised.value.form) == (
+            "No registered agent serves summary: none declares the capability "
+            "'summarization'",
+            "summary",
+        )
+
+    def test_a_registry_that_cannot_be_read_is_unavailable(self, named, monkeypatch):
+        from cogniverse_core.registries.agent_registry import (
+            AgentRegistryUnavailableError,
+        )
+
+        async def unread():
+            raise AgentRegistryUnavailableError("the registry store did not answer")
+
+        monkeypatch.setattr(named.dispatcher, "refresh_agent_registry", unread)
+
+        assert named(tenant_id="acme", form="summary", source="document") == (
+            503,
+            {
+                "detail": {
+                    "error": "agent_registry_unavailable",
+                    "message": "The shared agent registry did not answer; retry.",
+                    "failure": "AgentRegistryUnavailableError",
+                    "tenant_id": "acme:acme",
+                }
+            },
+        )

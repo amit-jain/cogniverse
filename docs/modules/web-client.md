@@ -35,6 +35,7 @@ Each view, and the runtime routes it calls, is listed in
 | `/healthz` | Liveness and readiness: `{"status":"ok"}` while the process serves, whatever the runtime's state |
 | `/ui-api/agents` | The runtime's agent registry |
 | `/ui-api/copilotkit/*` | CopilotKit runtime; runs go to the runtime's `/ag-ui/{agent}` |
+| `POST /ui-api/summary` | Summarizes the results on screen: asks the runtime's `GET /agents/route` for the tenant's summary agent of the `source` query parameter, then runs that agent at `/ag-ui/{agent}` with the tenant's key |
 | `/ui-api/runtime/*` | Forwards an allowlist of the runtime's admin, ingestion and event routes (`src/server/proxy.ts`), streaming server-sent events |
 | everything else | The built client (`index.html` for client-side routes) |
 

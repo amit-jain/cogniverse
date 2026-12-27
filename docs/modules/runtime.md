@@ -1259,6 +1259,20 @@ in the body and `ValueError` (400) in the dispatch context
 `/summarize`, `/report` and uploads are sent this way
 ([Messaging → Command Routing](messaging.md#command-routing)).
 
+A caller that already holds what a summary or a report is made from asks which
+agent writes it and sends that agent the items by name:
+`GET /agents/route?tenant_id=…&form=…[&source=…]` (`AgentDispatcher.route_agent`)
+answers `{form, source, agent}`. With `source` (the source the results were
+searched in) the agent is the one the tenant's routes name
+(`TenantRoutes.agent`, so `route_agents` applies); without it, when the results
+are of no one source, it is the registry's agent for the form
+(`TenantRoutes.agent_of_form`, `AgentRegistry.agent_declaring`). No agent
+serving it is 404 with the route in `detail`; a form or source outside the
+vocabulary is 422; a configuration store or registry that does not answer is
+503 (`config_store_unavailable`, `agent_registry_unavailable`). Scheduled jobs'
+post-actions and the web client's "Summarize results" resolve their agent this
+way.
+
 A dispatch that is a step of an orchestrator's run (its context carries
 `orchestration_step`) collects its fallbacks apart from any enclosing request
 and names them in its reply as
@@ -1639,7 +1653,7 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 
 **PUT / GET / DELETE /admin/tenant/{tenant_id}/instructions** — The tenant's agent instructions, body `{text}`; GET answers `{text, updated_at}` or 404.
 
-**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor`, which sends the query to `gateway_agent`, and stores the job only once it is accepted. A post-action that works on the answer is sent with it to `summarizer_agent`, to `detailed_report_agent` when it asks for a report or an analysis, or back to `gateway_agent` when it asks for a search; what that agent replies is what is delivered.
+**POST / GET /admin/tenant/{tenant_id}/jobs**, **DELETE /admin/tenant/{tenant_id}/jobs/{job_id}** — Scheduled agent jobs, body `{name, schedule, query, post_actions}`. With Argo configured, create submits a CronWorkflow running `job_executor`, which sends the query to `gateway_agent`, and stores the job only once it is accepted. A post-action that works on the answer is sent with it to the agent `GET /agents/route` names for the tenant's summaries of the source the job's search was routed to, to the one it names for detailed reports when the action asks for a report or an analysis, or back to `gateway_agent` when it asks for a search; what that agent replies is what is delivered.
 
 **POST /admin/tenant/{tenant_id}/optimize/runs/{workflow_name}/cancel** and **/retry** — Argo `stop` (the exit handler restores what a teacher run stopped) or `retry` of the failed nodes; both answer the run's status.
 

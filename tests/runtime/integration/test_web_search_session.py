@@ -12,6 +12,7 @@ forwarding proxy so a test can hold or fail them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 import threading
@@ -156,6 +157,17 @@ class GroundedSummarizer(AgentBase[SummaryInput, SummaryOutput, SummaryDeps]):
         )
 
 
+class ShortSummarizer(GroundedSummarizer):
+    """Says the hits its run was grounded in, in one line."""
+
+    async def _process_impl(self, input: SummaryInput) -> SummaryOutput:
+        titles = [hit["metadata"]["video_title"] for hit in input.search_results]
+        return SummaryOutput(
+            summary=f"In short: {', '.join(titles)}.",
+            key_points=[f"{len(titles)} clips"],
+        )
+
+
 def _search_agent(agent: SearchAgent) -> SearchAgent:
     agent.query_encoder = StubEncoder()
     backend = TopKBackend(HITS)
@@ -191,8 +203,12 @@ def telemetry(phoenix_container, phoenix_proxy):
 
 
 @pytest.fixture(scope="module")
-def runtime_url(telemetry, workflow_state_redis_url):
-    config_manager = memory_config_manager()
+def config_manager():
+    return memory_config_manager()
+
+
+@pytest.fixture(scope="module")
+def runtime_url(telemetry, workflow_state_redis_url, config_manager):
     registry = AgentRegistry(tenant_id="acme:web", config_manager=config_manager)
     registry.register_agent(
         AgentEndpoint(
@@ -207,11 +223,20 @@ def runtime_url(telemetry, workflow_state_redis_url):
             name="summarizer_agent",
             modalities=["video", "image", "audio", "document", "code", "wiki"],
             url="http://localhost:8000",
-            capabilities=["web_summary"],
+            capabilities=["summarization"],
+        )
+    )
+    registry.register_agent(
+        AgentEndpoint(
+            name="tldr_agent",
+            modalities=["video"],
+            url="http://localhost:8000",
+            capabilities=["summarization"],
         )
     )
     replaced = dict(ConfigLoader.AGENT_CLASSES)
     ConfigLoader.AGENT_CLASSES["summarizer_agent"] = f"{__name__}:GroundedSummarizer"
+    ConfigLoader.AGENT_CLASSES["tldr_agent"] = f"{__name__}:ShortSummarizer"
     dispatcher = AgentDispatcher(
         agent_registry=registry,
         config_manager=config_manager,
@@ -255,9 +280,11 @@ def runtime_url(telemetry, workflow_state_redis_url):
     app.include_router(ag_ui.router, prefix="/ag-ui")
     app.include_router(agents.router, prefix="/agents")
     agents.set_agent_registry(registry)
+    agents._dispatcher = dispatcher
     openai_compat.set_dispatcher_provider(lambda: dispatcher)
     with harness_key_admin(app, config_manager), serve_app(app) as url:
         yield url
+    agents._dispatcher = None
     openai_compat.set_dispatcher_provider(None)
     openai_compat.set_api_keys({})
     ConfigLoader.AGENT_CLASSES.clear()
@@ -1062,13 +1089,45 @@ class TestSearchWorkspace:
             )
         ).to_have_text(["Tower at night matches", "Tower at dusk matches"])
 
+    def test_the_summary_is_written_by_the_agent_the_tenants_routes_name(
+        self, page, web_url, tenants, config_manager
+    ):
+        tenant, _ = tenants
+        config_manager.set_routing_config(
+            dataclasses.replace(
+                config_manager.get_routing_config(tenant),
+                route_agents={"video:summary": "tldr_agent"},
+            )
+        )
+        _workspace(page, web_url)
+        page.get_by_role("group", name="Session").get_by_label(
+            "Results per search"
+        ).fill("2")
+        _ask(page, QUERY)
+        results = page.get_by_role("complementary", name="Results")
+        expect(results.locator(".result-title")).to_have_text(
+            ["Tower at night", "Tower at dusk"]
+        )
+
+        summary = results.get_by_role("region", name="Summary")
+        summary.get_by_role("button", name="Summarize results with Tldr").click()
+
+        expect(summary.locator(".summary-text")).to_have_text(
+            "In short: Tower at night, Tower at dusk."
+        )
+        expect(
+            summary.get_by_role("list", name="Summary key points").get_by_role(
+                "listitem"
+            )
+        ).to_have_text(["2 clips"])
+
     def test_a_summary_that_fails_says_why(self, page, web_url, tenants):
         _workspace(page, web_url)
         _ask(page, QUERY)
         results = page.get_by_role("complementary", name="Results")
         expect(results.locator(".result-title")).to_have_count(3)
         page.route(
-            "**/ui-api/runtime/ag-ui/summarizer_agent",
+            "**/ui-api/summary?source=video",
             lambda route: route.fulfill(
                 status=503,
                 content_type="application/json",

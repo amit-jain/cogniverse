@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { agentLabel } from './api';
 import { newId } from './ids';
 import { NOTICE_ACTIVITY, type Notice } from './Notice';
-import { ResultPanel, resultGroupsOf, type Rating } from './ResultCards';
-import { Annotations, History, SessionBar, SessionEvaluation, SUMMARIZER, SummarizeResults } from './SearchSession';
+import { ResultPanel, resultGroupsOf, routedSourceOf, type Rating } from './ResultCards';
+import { Annotations, History, SessionBar, SessionEvaluation, SummarizeResults } from './SearchSession';
 import {
   DEFAULT_SETTINGS,
   loadAnnotations,
@@ -100,7 +100,6 @@ export function AgentWorkspace({
   agentName,
   threadId,
   onNewThread,
-  agents = [],
   settings = DEFAULT_SETTINGS,
   onSettings = () => undefined,
 }: {
@@ -108,8 +107,6 @@ export function AgentWorkspace({
   agentName: string;
   threadId: string;
   onNewThread: () => void;
-  /** Every registered agent; the summarizer is offered when it is one. */
-  agents?: string[];
   settings?: SearchSettings;
   onSettings?: (settings: SearchSettings) => void;
 }) {
@@ -275,8 +272,15 @@ export function AgentWorkspace({
           run={{ query, latencyMs, minScore: settings.minScore }}
           onRated={rated}
         >
-          {hits.length > 0 && agents.includes(SUMMARIZER) && agentName !== SUMMARIZER && (
-            <SummarizeResults key={`${threadId}-${turns.length}`} tenant={tenant} query={query} hits={hits} />
+          {hits.length > 0 && (
+            <SummarizeResults
+              key={`${threadId}-${turns.length}`}
+              tenant={tenant}
+              query={query}
+              hits={hits}
+              source={routedSourceOf(agent.state)}
+              ran={agentName}
+            />
           )}
           <Annotations tenant={tenant} threadId={threadId} agent={agentName} turns={turns} annotations={annotations} />
           <SessionEvaluation tenant={tenant} threadId={threadId} spanIds={spanIdsOf(turns)} />

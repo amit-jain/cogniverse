@@ -54,6 +54,7 @@ from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import (
+    CAPABILITY_OF_FORM,
     CITED_ANSWER_CAPABILITY,
     FIXED_DECISION,
     PLANNED_SEARCH_CAPABILITIES,
@@ -80,7 +81,11 @@ from cogniverse_core.events import (
     create_error_event,
     create_status_event,
 )
-from cogniverse_core.registries.agent_registry import AgentRegistry, serves_a_route
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    NoAgentServesFormError,
+    serves_a_route,
+)
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.registered_agent_calls import (
@@ -927,6 +932,22 @@ class TenantRoutes:
                     detail,
                 )
         return choice.agent
+
+    def agent_of_form(self, form: str) -> str:
+        """The agent ``form`` goes to when what it is made from is of no one
+        source, so no route of the tenant's names it: the registry's agent
+        for the form's capability (``AgentRegistry.agent_declaring``), among
+        the agents the configuration does not disable.
+
+        Raises:
+            NoAgentServesFormError: no agent writes the form.
+        """
+        agent = self.registry.agent_declaring(
+            CAPABILITY_OF_FORM[form], disabled=self.disabled
+        )
+        if agent is None:
+            raise NoAgentServesFormError(form)
+        return agent.name
 
     def declaring(self, capability: str, agent_cls: type) -> Optional[AgentEndpoint]:
         """The registered agent that does what ``capability`` names for the
@@ -5544,6 +5565,25 @@ class AgentDispatcher:
         """The registered agent ``tenant_id``'s ``form`` for ``source`` is
         routed to (``TenantRoutes.agent``)."""
         return (await self._tenant_routes(tenant_id)).agent(source, form)
+
+    async def route_agent(
+        self, tenant_id: str, form: str, source: Optional[str] = None
+    ) -> str:
+        """The registered agent ``tenant_id``'s ``form`` of reply goes to, as
+        the registry holds it now: for ``source``, the agent the tenant's
+        routes name (``TenantRoutes.agent``); with no source, the agent of
+        the form (``TenantRoutes.agent_of_form``).
+
+        Raises:
+            NoAgentServesRouteError: no agent serves the form for ``source``.
+            NoAgentServesFormError: no source, and no agent writes the form.
+            AgentRegistryUnavailableError: the shared registry cannot be read.
+        """
+        await self.refresh_agent_registry()
+        routes = await self._tenant_routes(tenant_id)
+        if source is None:
+            return routes.agent_of_form(form)
+        return routes.agent(source, form)
 
     def _plan_step_agents(self, tenant_id: str) -> Dict[str, str]:
         """The agents the router may name to take a step on what a planned

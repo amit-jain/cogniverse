@@ -82,10 +82,17 @@ of the search that returned the hit (`POST /ag-ui/results/relevance`), where
 the embedding triplet miner reads it, and a rating that was not stored shows
 its reason on the card.
 
-Below the results, each for the conversation's tenant: "Summarize results" runs
-the summarizer agent grounded in the hits on screen (`POST
-/ag-ui/summarizer_agent` with `forwardedProps.cogniverse.search_results`) and
-shows its streamed summary and key points; the count of ratings saved in the
+Below the results, for the conversation's tenant, "Summarize results" runs
+the agent the tenant's summaries go to, grounded in the hits on screen, and
+shows its streamed summary and key points. The runtime names that agent (`GET
+/agents/route` with `form=summary` and, when the reply names the one source its
+search was routed to, that `source`): the button carries its name and is not
+offered when no agent serves the summary or the hits are that agent's own. The
+run is `POST /ui-api/summary?source=…` with
+`forwardedProps.cogniverse.search_results`; the web server asks the runtime for
+the agent again and runs it on `/ag-ui/{agent}` with the tenant's key.
+
+Also below the results: the count of ratings saved in the
 conversation, with "Export annotations" downloading them as JSON under the
 conversation's `tenant_id` and thread; "Evaluate this conversation", which
 stores an outcome (success, partial, failure) and a 0-1 quality on each search

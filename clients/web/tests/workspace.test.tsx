@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { noticeMessage, runNotice } from '../src/client/AgentWorkspace';
 import { NoticeView } from '../src/client/Notice';
-import { ResultPanel, codingOf, resultGroupsOf, resultsOf } from '../src/client/ResultCards';
+import { ResultPanel, codingOf, resultGroupsOf, resultsOf, routedSourceOf } from '../src/client/ResultCards';
 
 const VIDEO_HIT = {
   id: 'v1_seg_3',
@@ -192,6 +192,22 @@ describe('resultGroupsOf', () => {
   it('has no groups for a payload without hits', () => {
     expect(resultGroupsOf({ agent: 'summarizer_agent', result: { summary: 'hi' } })).toEqual([]);
     expect(resultGroupsOf(undefined)).toEqual([]);
+  });
+});
+
+describe('routedSourceOf', () => {
+  it("is the gateway's routed source, else the source the search ran over", () => {
+    expect(
+      [
+        { result: { gateway: { modality: 'document' }, modality: 'video' } },
+        { result: { modality: 'video' } },
+        { result: { gateway: { modality: 'both' }, modality: 'video' } },
+        { result: { gateway: { modality: 'both' } } },
+        { result: { modality: 'text' } },
+        { result: { results: [] } },
+        undefined,
+      ].map(routedSourceOf),
+    ).toEqual(['document', 'video', undefined, undefined, undefined, undefined, undefined]);
   });
 });
 

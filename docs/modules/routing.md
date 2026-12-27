@@ -330,6 +330,9 @@ No agent serving the route raises `NoAgentServesRouteError`, which names the sou
 form. A named agent that does not serve the route falls back by rules 2 and 3, is logged, and is
 recorded on the request as the degradation `route_agent_unavailable`.
 
+A caller that holds the results a summary or a report is written from reads the same choice
+over HTTP: `GET /agents/route` ([Runtime](runtime.md)).
+
 A complex query is labelled with the agent that plans it: `routed_to` is the planner the registry
 resolves for the tenant (`GatewayAgent._planned_by` ← `AgentDispatcher._planner_name`; **The
 planner and the answer writer** below), or, when no planner is registered, the agent of its first

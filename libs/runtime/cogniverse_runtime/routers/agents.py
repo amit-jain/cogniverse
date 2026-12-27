@@ -24,6 +24,7 @@ from cogniverse_core.common.router_vocabulary import (
     ReplyForm,
     RouterSource,
 )
+from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.messaging import InboundMessage, QueueClosedError
 from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
 from cogniverse_core.query.encoders import (
@@ -34,6 +35,8 @@ from cogniverse_core.query.serving_pause import ServingPausedError
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     AgentRegistryUnavailableError,
+    NoAgentServesFormError,
+    NoAgentServesRouteError,
     endpoint_from_data,
 )
 from cogniverse_foundation.config.inference_service import (
@@ -61,6 +64,7 @@ from cogniverse_runtime.task_events import (
     TaskEventStore,
     TaskEventsUnavailable,
 )
+from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 from cogniverse_vespa.search_timeout import SearchTimedOut
 
@@ -697,6 +701,45 @@ async def find_agents_by_capability(capability: str) -> Dict[str, Any]:
             for agent in agents
         ],
     }
+
+
+@router.get("/route")
+async def route_agent(
+    tenant_id: str = Query(..., min_length=1),
+    form: ReplyForm = Query(...),
+    source: Optional[RouterSource] = Query(None),
+) -> Dict[str, Any]:
+    """The registered agent a tenant's ``form`` of reply goes to
+    (``AgentDispatcher.route_agent``), for a caller that already holds what
+    the reply is made from and asks that agent for it by name.
+
+    ``source`` is the source those results were searched in: the agent is the
+    one the tenant's routes name for it. Without it, when the results are of
+    no one source, the agent is the registry's for the form. The reply is
+    ``form``, ``source`` and ``agent``.
+
+    404 when no agent serves it; 503 when the configuration store or the
+    shared registry does not answer.
+    """
+    try:
+        tenant = require_tenant_id(tenant_id, source="GET /agents/route")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        agent = await _ensure_dispatcher().route_agent(tenant, form, source)
+    except (NoAgentServesRouteError, NoAgentServesFormError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except AgentRegistryUnavailableError as exc:
+        raise _registry_unavailable(exc, tenant_id=tenant) from exc
+    except ConfigStoreUnavailableError as exc:
+        raise failure_response(
+            503,
+            "config_store_unavailable",
+            "The configuration store did not answer; retry.",
+            exc,
+            tenant_id=tenant,
+        ) from exc
+    return {"form": form, "source": source, "agent": agent}
 
 
 @router.get("/{agent_name}")

@@ -58,6 +58,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
     Degradation,
     collecting_degradations,
 )
+from cogniverse_runtime import job_executor
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
     CITABLE_WIKI_FILTERS,
@@ -68,6 +69,7 @@ from cogniverse_runtime.agent_dispatcher import (
     fuse_hits,
 )
 from cogniverse_runtime.harness_turn import extract_answer_text
+from cogniverse_runtime.routers import agents as agents_router
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.recorded_endpoints import (
@@ -1676,6 +1678,275 @@ async def test_a_config_store_outage_fails_the_route_and_names_the_read(stack):
         "config_metadata/docid/wikibeside%3Aalpha%3Arouting%3Agateway_agent%3A"
         "routing_config "
     ) in message
+
+
+@contextlib.asynccontextmanager
+async def _runtime_http(dispatcher):
+    """An HTTP client of the runtime's agents routes over ``dispatcher``."""
+    app = FastAPI()
+    app.include_router(agents_router.router, prefix="/agents")
+    held = agents_router._dispatcher
+    agents_router._dispatcher = dispatcher
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runtime"
+        ) as client:
+            yield client
+    finally:
+        agents_router._dispatcher = held
+        await dispatcher.close_registered_agent_calls()
+
+
+async def _named(client: httpx.AsyncClient, **route) -> tuple:
+    response = await client.get("/agents/route", params=route)
+    return response.status_code, response.json()
+
+
+async def test_the_route_lookup_names_the_agent_a_tenant_prefers_for_the_source(
+    stack, registrations
+):
+    dispatcher = _dispatcher(stack, store=await registrations())
+    await dispatcher._registry.add_registration(
+        _elsewhere("http://127.0.0.1:9", BRIEF, "summarization")
+    )
+    async with _runtime_http(dispatcher) as client:
+        with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+            preferred = await _named(
+                client, tenant_id=ALPHA, form="summary", source="document"
+            )
+            other_source = await _named(
+                client, tenant_id=ALPHA, form="summary", source="wiki"
+            )
+            other_form = await _named(
+                client, tenant_id=ALPHA, form="detailed_report", source="document"
+            )
+            no_source = await _named(client, tenant_id=ALPHA, form="summary")
+            other_tenant = await _named(
+                client, tenant_id=BETA, form="summary", source="document"
+            )
+        built_in = await _named(
+            client, tenant_id=ALPHA, form="summary", source="document"
+        )
+
+    assert preferred == (
+        200,
+        {"form": "summary", "source": "document", "agent": BRIEF},
+    )
+    assert other_source == (
+        200,
+        {"form": "summary", "source": "wiki", "agent": "summarizer_agent"},
+    )
+    assert other_form == (
+        200,
+        {
+            "form": "detailed_report",
+            "source": "document",
+            "agent": "detailed_report_agent",
+        },
+    )
+    assert no_source == (
+        200,
+        {"form": "summary", "source": None, "agent": "summarizer_agent"},
+    )
+    built_in_reply = (
+        200,
+        {"form": "summary", "source": "document", "agent": "summarizer_agent"},
+    )
+    assert (other_tenant, built_in) == (built_in_reply, built_in_reply)
+
+
+async def test_the_route_lookup_refuses_what_is_no_route_and_names_what_none_serves(
+    stack,
+):
+    dispatcher = _dispatcher(
+        stack, agents=("gateway_agent", "document_agent", "wiki_search_agent")
+    )
+    async with _runtime_http(dispatcher) as client:
+        of_source = await _named(
+            client, tenant_id=ALPHA, form="summary", source="document"
+        )
+        of_form = await _named(client, tenant_id=ALPHA, form="detailed_report")
+        searched = await _named(
+            client, tenant_id=ALPHA, form="raw_results", source="document"
+        )
+        bad_source = await client.get(
+            "/agents/route",
+            params={"tenant_id": ALPHA, "form": "summary", "source": "slides"},
+        )
+        bad_form = await client.get(
+            "/agents/route", params={"tenant_id": ALPHA, "form": "essay"}
+        )
+        no_tenant = await client.get("/agents/route", params={"form": "summary"})
+
+    assert of_source == (
+        404,
+        {
+            "detail": "No registered agent serves summary for document: none "
+            "declares the modality 'document' with the capability 'summarization'"
+        },
+    )
+    assert of_form == (
+        404,
+        {
+            "detail": "No registered agent serves detailed_report: none declares "
+            "the capability 'detailed_report'"
+        },
+    )
+    assert searched == (
+        200,
+        {"form": "raw_results", "source": "document", "agent": "document_agent"},
+    )
+    assert [
+        (response.status_code, [e["loc"] for e in response.json()["detail"]])
+        for response in (bad_source, bad_form, no_tenant)
+    ] == [
+        (422, [["query", "source"]]),
+        (422, [["query", "form"]]),
+        (422, [["query", "tenant_id"]]),
+    ]
+
+
+async def test_a_config_store_outage_fails_the_route_lookup_as_unavailable(stack):
+    dispatcher = _dispatcher(stack)
+    dispatcher._config_manager = ConfigManager(
+        store=VespaConfigStore(
+            backend_url="http://127.0.0.1", backend_port=_free_port()
+        )
+    )
+    async with _runtime_http(dispatcher) as client:
+        down = await _named(client, tenant_id=ALPHA, form="summary", source="document")
+
+    assert down == (
+        503,
+        {
+            "detail": {
+                "error": "config_store_unavailable",
+                "message": "The configuration store did not answer; retry.",
+                "failure": "ConfigStoreUnavailableError",
+                "tenant_id": ALPHA,
+            }
+        },
+    )
+
+
+async def test_concurrent_route_lookups_of_two_tenants_each_get_their_own_agent(
+    stack, registrations
+):
+    dispatcher = _dispatcher(stack, store=await registrations())
+    await dispatcher._registry.add_registration(
+        _elsewhere("http://127.0.0.1:9", BRIEF, "summarization")
+    )
+    reading = threading.Barrier(8, timeout=30)
+    read = dispatcher._read_tenant_routes
+
+    def read_together(tenant_id):
+        reading.wait()
+        return read(tenant_id)
+
+    dispatcher._read_tenant_routes = read_together
+    async with _runtime_http(dispatcher) as client:
+        with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+            named = await asyncio.gather(
+                *(
+                    _named(
+                        client,
+                        tenant_id=(ALPHA, BETA)[index % 2],
+                        form="summary",
+                        source="document",
+                    )
+                    for index in range(8)
+                )
+            )
+
+    assert [reply["agent"] for _, reply in named] == [BRIEF, "summarizer_agent"] * 4
+
+
+JOB_ACTION = "summarize it for the crew"
+
+
+async def _job_steps(client, tenant_id: str, monkeypatch) -> job_executor.Step:
+    """A job of ``tenant_id`` asking ``DOC_QUERY`` then ``JOB_ACTION``."""
+    monkeypatch.setattr(job_executor, "_detect_deliveries", lambda *a: [])
+    return await job_executor._run_steps(
+        client, "http://runtime", tenant_id, "j1", DOC_QUERY, [JOB_ACTION], None
+    )
+
+
+async def test_a_jobs_summary_is_written_by_the_agent_the_tenant_prefers_for_its_source(
+    stack, registrations, monkeypatch
+):
+    with registered_agent_service(_answering(BRIEF_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(
+            _elsewhere(url, BRIEF, "summarization")
+        )
+        async with _runtime_http(dispatcher) as client:
+            found = await job_executor._search(
+                client, "http://runtime", ALPHA, DOC_QUERY
+            )
+            dispatcher.searches.clear()
+            with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+                step = await _job_steps(client, ALPHA, monkeypatch)
+
+    documents, pages = found.text.split("\n\nFrom the wiki:\n")
+    assert documents == f"Found 2 documents for '{DOC_QUERY}'\n" + "\n".join(
+        f"- {document['title']}: {document['title']}. {document['text']}"
+        for document in ALPHA_DOCUMENTS
+    )
+    # The page that records the decision ranks first; the other two tie closely.
+    decision, *others = (
+        f"- Session — {asked}: {answered}" for asked, answered in ALPHA_PAGES
+    )
+    listed = pages.split("\n")
+    assert (listed[0], sorted(listed[1:])) == (decision, sorted(others))
+    assert found.source == "document"
+    assert step == job_executor.Step(BRIEF_REPLY["result"]["result"], "document")
+    (request,) = requests
+    sent = dict(request["body"]["context"])
+    assert re.fullmatch(r"[0-9a-f]{32}", sent.pop("request_id"))
+    assert (
+        request["path"],
+        request["body"]["agent_name"],
+        request["body"]["query"],
+    ) == (
+        "/tasks/send",
+        BRIEF,
+        JOB_ACTION,
+    )
+    assert sent == {
+        "tenant_id": ALPHA,
+        "search_results": [
+            {
+                "title": DOC_QUERY,
+                "content_type": "text",
+                "description": found.text,
+                "score": 1.0,
+            }
+        ],
+    }
+    # The job's one search is its query's; the summary searches nothing.
+    assert sorted(dispatcher.searches) == _built_in_search(ALPHA)
+
+
+async def test_a_jobs_preferred_summary_agent_that_is_down_fails_the_job(
+    stack, registrations, monkeypatch
+):
+    dispatcher = _dispatcher(stack, store=await registrations())
+    await dispatcher._registry.add_registration(
+        _elsewhere(f"http://127.0.0.1:{_free_port()}", BRIEF, "summarization")
+    )
+    async with _runtime_http(dispatcher) as client:
+        with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+            with pytest.raises(httpx.HTTPStatusError) as raised:
+                await _job_steps(client, ALPHA, monkeypatch)
+
+    assert raised.value.response.status_code == 502
+    assert str(raised.value.request.url) == (f"http://runtime/agents/{BRIEF}/process")
+    assert raised.value.response.json()["detail"]["error"] == (
+        "registered_agent_unavailable"
+    )
 
 
 # Telegram users, each registered with one tenant, and the chat each writes in.

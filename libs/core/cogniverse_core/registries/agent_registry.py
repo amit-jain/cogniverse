@@ -137,6 +137,17 @@ class NoAgentServesRouteError(LookupError):
         )
 
 
+class NoAgentServesFormError(LookupError):
+    """No registered agent writes a form of reply."""
+
+    def __init__(self, form: str):
+        self.form = form
+        super().__init__(
+            f"No registered agent serves {form}: none declares the capability "
+            f"'{CAPABILITY_OF_FORM.get(form, form)}'"
+        )
+
+
 @dataclass(frozen=True)
 class RouteChoice:
     """The agent a route goes to. ``unavailable`` names the agent the tenant

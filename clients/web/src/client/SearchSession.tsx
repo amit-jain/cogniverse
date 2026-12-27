@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { agentLabel } from './api';
 import { newId } from './ids';
 import { messageOf } from './ops/common';
-import { errorMessage, runtimeJson, seg } from './ops/http';
+import { RuntimeRequestError, errorMessage, runtimeJson, seg } from './ops/http';
 import { TENANT_HEADER } from './tenant';
 import { parseSse } from './ops/sse';
 import {
@@ -14,8 +14,6 @@ import {
   type TurnRecord,
 } from './session';
 
-/** The agent "Summarize results" runs, grounded in the hits on screen. */
-export const SUMMARIZER = 'summarizer_agent';
 /** The most hits the runtime grounds one answer in. */
 const MAX_GROUNDING_HITS = 50;
 
@@ -123,17 +121,28 @@ interface SummaryRun {
   running: boolean;
 }
 
-/** One summarizer run for ``tenant`` over ``hits`` on the runtime's AG-UI
- * surface; ``onUpdate`` sees the reply grow, each status, the key points and
- * a failure. */
+/** The agent ``tenant``'s summaries go to (``GET /agents/route``): the one
+ * its routes name for ``source``, the source the hits were searched in; with
+ * no source, the registry's summary agent. */
+export async function summaryAgent(tenant: string, source?: string, signal?: AbortSignal): Promise<string> {
+  const route = new URLSearchParams({ tenant_id: tenant, form: 'summary', ...(source ? { source } : {}) });
+  const reply = await runtimeJson<{ agent: string }>(`/agents/route?${route}`, { tenant, signal });
+  return reply.agent;
+}
+
+/** One summary of ``hits`` for ``tenant`` on the runtime's AG-UI surface, by
+ * the agent its summaries of ``source`` go to (the web server names it at the
+ * run); ``onUpdate`` sees the reply grow, each status, the key points and a
+ * failure. */
 export async function summarize(
   tenant: string,
+  source: string | undefined,
   query: string,
   hits: Record<string, unknown>[],
   onUpdate: (update: Partial<SummaryRun>) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`/ui-api/runtime/ag-ui/${SUMMARIZER}`, {
+  const response = await fetch(`/ui-api/summary${source ? `?${new URLSearchParams({ source })}` : ''}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream', [TENANT_HEADER]: tenant },
     signal,
@@ -180,18 +189,46 @@ export async function summarize(
   }
 }
 
-/** "Summarize results": the summarizer's streamed summary of the hits on
- * screen and its key points. */
+/** "Summarize results": the streamed summary of the hits on screen and its
+ * key points, by the agent the tenant's summaries of ``source`` go to. Not
+ * offered when no agent serves it, or when that agent is ``ran``, the one the
+ * hits came from. */
 export function SummarizeResults({
   tenant,
   query,
   hits,
+  source,
+  ran,
 }: {
   tenant: string;
   query: string;
   hits: Record<string, unknown>[];
+  /** The source the hits' search was routed to, when its reply names one. */
+  source?: string;
+  ran: string;
 }) {
+  const [agent, setAgent] = useState<string>();
+  const [unread, setUnread] = useState('');
   const [run, setRun] = useState<SummaryRun>();
+  useEffect(() => {
+    const leaving = new AbortController();
+    summaryAgent(tenant, source, leaving.signal)
+      .then(setAgent)
+      .catch((e: unknown) => {
+        if (leaving.signal.aborted || (e instanceof RuntimeRequestError && e.status === 404)) return;
+        setUnread(messageOf(e));
+      });
+    return () => leaving.abort();
+  }, [tenant, source]);
+  if (unread)
+    return (
+      <section className="summary" aria-label="Summary">
+        <p className="alert error" role="alert">
+          {`The summary agent could not be read: ${unread}`}
+        </p>
+      </section>
+    );
+  if (!agent || agent === ran) return null;
   const start = () => {
     let current: SummaryRun = { text: '', status: '', keyPoints: [], error: '', running: true };
     setRun(current);
@@ -199,14 +236,14 @@ export function SummarizeResults({
       current = { ...current, ...change };
       setRun(current);
     };
-    summarize(tenant, query, hits, update)
+    summarize(tenant, source, query, hits, update)
       .catch((e: unknown) => update({ error: messageOf(e) }))
       .finally(() => update({ running: false, status: '' }));
   };
   return (
     <section className="summary" aria-label="Summary">
       <button type="button" disabled={run?.running} onClick={start}>
-        {run?.running ? 'Summarizing…' : `Summarize results with ${agentLabel(SUMMARIZER)}`}
+        {run?.running ? 'Summarizing…' : `Summarize results with ${agentLabel(agent)}`}
       </button>
       {run?.status && <p className="status">{run.status}</p>}
       {run?.text && <p className="summary-text">{run.text}</p>}
