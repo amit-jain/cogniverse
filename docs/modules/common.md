@@ -592,6 +592,7 @@ def search_memory(
         On a backend outage — an outage is never flattened to [] (which
         would read as "no relevant memories"), matching get_all_memories.
         Callers that treat memory as best-effort catch at their own layer.
+        MemoryManagerDroppedError: the registry dropped this manager.
 
     Returns:
         List of memories with scores:
@@ -633,6 +634,9 @@ def get_all_memories(
 
     Returns:
         List of all memories
+
+    Raises:
+        MemoryManagerDroppedError: the registry dropped this manager.
     """
 ```
 

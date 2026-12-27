@@ -1486,6 +1486,15 @@ whether the tenant partition schema is deployed. `get_all_memories()`
 uses it to return an empty result for schema-less tenants before any
 store read runs.
 
+The registry of managers drops one when it evicts or clears its tenants and
+releases the store the manager held. A call through a dropped manager raises
+`MemoryManagerDroppedError` (a `RuntimeError`): reads never answer it as a
+tenant with no memories, and deletes, clears, updates and restores never
+answer it as nothing to change. A read already past that check when the drop
+happens finishes on the store it started with. `holds_store()` says whether a
+manager is initialized and raises the same error for a dropped one;
+`Mem0MemoryManager(tenant_id)` is always the tenant's current manager.
+
 #### Text embedder adapter
 
 The manager configures Mem0's embedder with the `cogniverse_text_embedder`

@@ -478,7 +478,7 @@ class StrategyLearner:
         repeated rediscovery of the same strategy a *positive* signal that
         keeps the strategy alive against the schema-driven retirement hook.
         """
-        if not self.memory_manager or self.memory_manager.memory is None:
+        if not self.memory_manager or not self.memory_manager.holds_store():
             logger.warning("Memory manager not initialized, skipping strategy storage")
             return False
 
@@ -613,7 +613,7 @@ class StrategyLearner:
             ValueError: wildcard lookup without a ``config_manager``.
             Any read error from the agent configs or a namespace search.
         """
-        if not self.memory_manager or self.memory_manager.memory is None:
+        if not self.memory_manager or not self.memory_manager.holds_store():
             return []
 
         if agent_name and agent_name != "*":

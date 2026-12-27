@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,7 +35,10 @@ from cogniverse_agents.search_plan_agent import (
     learned_plan_statement,
     remember_learned_plans,
 )
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 from cogniverse_core.registries import WorkflowStoreRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
@@ -580,6 +584,142 @@ def test_a_write_that_fails_raises_and_leaves_what_was_learned_before(memory):
             "video: 100% completed, 2.0 s on average.",
         ]
     )
+
+
+DROPPED = (
+    f"The memory manager of tenant {TENANT} was dropped from its registry "
+    "and holds no store"
+)
+
+
+def test_a_memory_dropped_during_a_run_fails_it_and_keeps_what_was_learned(
+    shared_memory_vespa, text_embedder_url, config_manager, memory
+):
+    """The registry drops the tenant's manager once a run has stored its new
+    statement and not yet deleted the earlier one: the run raises, both
+    statements are held and the next run leaves the new one. A run through a
+    manager dropped before it reads raises and writes nothing."""
+    token = uuid.uuid4().hex[:8]
+    steps = ["search_agent", "search_plan_agent"]
+    earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
+    newer = _template("workflow-newer", steps, f"list the crane clips {token}")
+    tide, crane = (
+        f"LEARNED PLAN - Requests like 'list the {what} clips {token}' searched "
+        "video: 100% completed, 2.0 s on average."
+        for what in ("tide", "crane")
+    )
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+    add = memory.add_memory
+
+    def dropped_once_written(**kwargs):
+        stored = add(**kwargs)
+        Mem0MemoryManager._instances.clear()
+        return stored
+
+    memory.add_memory = dropped_once_written
+    try:
+        with pytest.raises(MemoryManagerDroppedError) as raised:
+            remember_learned_plans(
+                memory, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+            )
+    finally:
+        del memory.add_memory
+    assert str(raised.value) == DROPPED
+
+    again = _started_memory(shared_memory_vespa, text_embedder_url, config_manager)
+    assert _held(again) == sorted([tide, crane])
+    assert (
+        remember_learned_plans(
+            again, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+    assert _held(again) == [crane]
+
+    Mem0MemoryManager._instances.clear()
+    with pytest.raises(MemoryManagerDroppedError) as raised:
+        remember_learned_plans(
+            again, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+    assert str(raised.value) == DROPPED
+    assert _held(
+        _started_memory(shared_memory_vespa, text_embedder_url, config_manager)
+    ) == [crane]
+
+
+def test_readers_racing_a_dropped_memory_read_the_plan_or_raise(memory):
+    """Eight readers of a tenant's learned plans, listing and searching,
+    while the registry drops its manager: each read before the drop answers
+    the stored plan, each read racing it answers the plan or raises, and
+    each read after it raises. None answers that the tenant holds nothing."""
+    token = uuid.uuid4().hex[:8]
+    request = f"list the crane clips {token}"
+    statement = (
+        f"LEARNED PLAN - Requests like '{request}' searched video: 100% "
+        "completed, 2.0 s on average."
+    )
+    assert (
+        remember_learned_plans(
+            memory,
+            TENANT,
+            [_template("workflow-a", ["search_agent", "search_plan_agent"], request)],
+            SHIPPED_SOURCE_OF_AGENT,
+            SHIPPED_PLANNERS,
+        )
+        == 1
+    )
+    readers = 8
+    rounds = 5
+    all_read_once = threading.Barrier(readers + 1, timeout=120)
+    dropped = threading.Event()
+
+    def listed():
+        rows = memory.get_all_memories(
+            tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY, limit=None
+        )
+        return [row["memory"] for row in rows]
+
+    def nearest():
+        rows = memory.search_memory(
+            query=request, tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY
+        )
+        return [row["memory"] for row in rows]
+
+    def outcome(read):
+        try:
+            return read()
+        except MemoryManagerDroppedError as raised:
+            return str(raised)
+
+    def reader(read):
+        before = outcome(read)
+        all_read_once.wait()
+        racing = [outcome(read) for _ in range(rounds)]
+        assert dropped.wait(timeout=120)
+        return before, racing, outcome(read)
+
+    with ThreadPoolExecutor(max_workers=readers) as pool:
+        reads = [
+            pool.submit(reader, read) for read in [listed, nearest] * (readers // 2)
+        ]
+        all_read_once.wait()
+        Mem0MemoryManager._instances.clear()
+        dropped.set()
+        results = [read.result(timeout=300) for read in reads]
+
+    assert [before for before, _, _ in results] == [[statement]] * readers
+    assert [
+        answer
+        for _, racing, _ in results
+        for answer in racing
+        if answer not in ([statement], DROPPED)
+    ] == []
+    assert [after for _, _, after in results] == [DROPPED] * readers
 
 
 @pytest.mark.asyncio
