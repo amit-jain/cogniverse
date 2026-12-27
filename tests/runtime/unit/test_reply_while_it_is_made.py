@@ -214,6 +214,11 @@ NOTES_AND_CLIPS = {
     "modality": "both",
     "detected_modalities": ["video", "document"],
 }
+NOTES_AND_CLIPS_WITH_TEXT = (
+    "[1] video: demo video - Someone starts the web server.\n"
+    "[2] document: port document - The server listens on port 8090.\n"
+    "[3] document: heap document - Vespa gets a two gigabyte heap."
+)
 UNSURE_SUMMARY = {**PLANNED, "generation_type": "summary", "confidence": 0.35}
 REPORT = {**PLANNED, "generation_type": "detailed_report"}
 
@@ -514,6 +519,87 @@ async def test_a_second_round_is_announced_and_replaces_the_first(served):
         PORT["text"],
         code["text"],
     ]
+
+
+NOTES_WITH_TEXT = (
+    "[1] document: port document - The server listens on port 8090.\n"
+    "[2] document: heap document - Vespa gets a two gigabyte heap."
+)
+
+
+async def test_a_plan_after_an_answer_reads_the_text_of_what_was_found(served):
+    """The plan made for what an answer lacks reads the start of each found
+    item's text, as the plan made from the first search does."""
+    code = {"text": "The code binds it too.", "cites": [2]}
+    answers = [_answer(PORT, missing=MISSING), _answer(PORT, code)]
+    one_more = _plan("written", ("serve port", "code"))
+
+    answer_first: list = []
+    with recorded_completion_lm(_lanes([one_more], answers), answer_first) as lm:
+        with dspy.context(lm=lm):
+            await _dispatched(served())
+    several: list = []
+    lanes = _lanes([_plan("written"), one_more], answers)
+    with recorded_completion_lm(lanes, several) as lm, dspy.context(lm=lm):
+        await _dispatched(served(SEVERAL))
+
+    def plans_read(requests: list) -> list:
+        return [
+            (_missing_read(request), _found_shown(request))
+            for request in requests
+            if not _is_writer(request)
+        ]
+
+    assert plans_read(answer_first) == [(MISSING, NOTES_WITH_TEXT)]
+    assert plans_read(several) == [("", NOTES_WITH_TEXT), (MISSING, NOTES_WITH_TEXT)]
+
+
+async def test_plans_after_answers_made_at_once_each_read_their_own_items(served):
+    """Four questions whose first searches return together, each answer
+    lacking something: the plan that follows each reads the items its own
+    question found and what its own answer lacked."""
+    count = 4
+    together = asyncio.Barrier(count)
+    dispatcher = served()
+
+    async def downstream(*, query, **_):
+        await asyncio.wait_for(together.wait(), 20)
+        return {
+            "status": "success",
+            "agent": "document",
+            "message": f"Found 1 results for '{query}'",
+            "results_count": 1,
+            "results": [_hit("document", query, f"Notes on {query}.")],
+        }
+
+    dispatcher._execute_downstream_agent = downstream
+    plans: list = []
+
+    def lanes(request):
+        prompt = request["messages"][-1]["content"]
+        asked = prompt.split("[[ ## request ## ]]\n")[1].split("\n")[0]
+        if _is_writer(request):
+            sentence = {"text": f"About {asked}.", "cites": [1]}
+            return _answer(sentence, missing=f"more on {asked}")
+        plans.append((asked, _missing_read(request), _found_shown(request)))
+        return _plan("written")
+
+    with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+        replies = await asyncio.gather(
+            *(_dispatched(dispatcher, f"question {n}") for n in range(count))
+        )
+
+    assert sorted(plans) == [
+        (
+            f"question {n}",
+            f"more on question {n}",
+            f"[1] document: question {n} document - Notes on question {n}.",
+        )
+        for n in range(count)
+    ]
+    assert [reply["plan"] for reply in replies] == [
+        {"status": "planned", "wants": "written", "searches": [], "refused": []}
+    ] * count
 
 
 async def test_a_second_round_that_is_no_better_is_taken_back(served):
@@ -3259,9 +3345,9 @@ class TestARunningRequestIsSteered:
                 reply = await _dispatched(dispatcher, session_id=SESSION)
 
         assert codes == [202, 202, 202, 202]
-        assert [_missing_read(request) for request in requests] == [
-            "only the 2023 notes; skip the videos"
-        ]
+        assert [
+            (_missing_read(request), _found_shown(request)) for request in requests
+        ] == [("only the 2023 notes; skip the videos", NOTES_AND_CLIPS_WITH_TEXT)]
         assert reply["steering"] == {
             "applied": ["only the 2023 notes", "skip the videos"]
         }
@@ -3898,6 +3984,71 @@ def _names(dispatcher, tenant_id: str = TENANT, **capability_agents) -> None:
 
 class TestAPlannerAnotherProcessServes:
     """The planner is a real HTTP service on a port of its own."""
+
+    async def test_after_an_answer_it_is_sent_what_was_found_and_what_is_missing(
+        self, served
+    ):
+        code = {"text": "The code binds it too.", "cites": [2]}
+        answers = [_answer(PORT, missing=MISSING), _answer(PORT, code)]
+        with registered_agent_service(_json(OUTSIDE_PLAN)) as (url, received):
+            dispatcher = _outside(
+                served(without=(PLANNER,)), OUTSIDE_PLANNER, "search_planning", url
+            )
+            with recorded_completion_lm(_lanes([], answers)) as lm:
+                with dspy.context(lm=lm):
+                    reply = await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert [request["body"] for request in received] == [
+            {
+                "agent_name": OUTSIDE_PLANNER,
+                "query": QUESTION,
+                "context": {
+                    "tenant_id": TENANT,
+                    "found": NOTES_FOUND,
+                    "sources": ["video", "document", "code"],
+                    "searched": [["document", QUESTION]],
+                    "past_outcomes": "",
+                    "missing": MISSING,
+                    "budget_s": 30.0,
+                },
+            }
+        ]
+        assert [s["text"] for s in reply["written"]["sentences"]] == [
+            PORT["text"],
+            code["text"],
+        ]
+
+    async def test_with_it_down_after_an_answer_the_first_answer_stands(self, served):
+        url = _nothing_listens()
+        dispatcher = _outside(
+            served(without=(PLANNER,)),
+            OUTSIDE_PLANNER,
+            "search_planning",
+            url,
+            timeout=1,
+        )
+        lm_answer = _answer(PORT, missing=MISSING)
+        with recorded_completion_lm(lm_answer) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+        await dispatcher.close_registered_agent_calls()
+
+        address = url.removeprefix("http://")
+        reason = (
+            f"{OUTSIDE_PLANNER} at {address}: ConnectError: "
+            "All connection attempts failed"
+        )
+        assert collected == [Degradation("search_plan_unavailable", reason)]
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": MISSING,
+        }
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert "plan" not in reply
 
     async def test_it_is_sent_what_the_planner_reads_and_its_plan_is_run(self, served):
         requests: list = []
