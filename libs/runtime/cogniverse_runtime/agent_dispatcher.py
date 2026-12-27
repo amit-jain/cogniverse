@@ -749,6 +749,13 @@ GENERATION_FAILURE_LOGGED_CHARS = 500
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
+# Seconds from its start a planned request gives the agents the router named
+# for a step. A messaging caller waits 120 s for the whole reply
+# (``RuntimeClient.dispatch_timeout``) and gets nothing from a request that
+# takes longer; what follows the steps took 0.1 to 0.8 s in the served
+# requests of 2026-12-27, and 20 s are kept for it.
+PLANNED_STEPS_BUDGET_S = 100.0
+
 # Reciprocal rank fusion constant for the searches one reply is made of.
 PLANNED_FUSION_K = 60
 
@@ -1043,6 +1050,11 @@ def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
     it overran its budget or failed: ``<source>_search_timed_out`` or
     ``<source>_search_failed``."""
     return f"{source}_search_{'timed_out' if timed_out else 'failed'}"
+
+
+def past_request_budget_reason() -> str:
+    """Why a step of a planned request was not waited for any longer."""
+    return f"no answer within the request's {PLANNED_STEPS_BUDGET_S:g} s"
 
 
 def plan_failure_reason(exc: BaseException) -> str:
@@ -5634,8 +5646,10 @@ class AgentDispatcher:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
         ``{agent, status: completed, reply}`` with its own reply, or
         ``{agent, status: unavailable, reason}`` when it fails, answers with
-        an error or does not answer within its registered timeout, recorded
-        as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
+        an error or does not answer in time, recorded as degraded
+        (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``. Its time is its
+        registered timeout, or what is left of ``PLANNED_STEPS_BUDGET_S``
+        since the request began when that is less.
 
         The agent is dispatched with the request as its query and the hits
         as ``search_results``, as ``documents`` (each a ``label`` and its
@@ -5644,7 +5658,9 @@ class AgentDispatcher:
         (``promoted_context``): in this process, or at its registered address
         when another process serves it (``served_elsewhere``)."""
         since = time.monotonic()
-        budget = self._registry.get_agent(agent_name).timeout
+        registered = self._registry.get_agent(agent_name).timeout
+        left = PLANNED_STEPS_BUDGET_S - (since - ran.started)
+        budget = min(registered, left)
         handed = {
             **step_context(tenant_id, context.get("session_id")),
             **({"rlm": context["rlm"]} if "rlm" in context else {}),
@@ -5669,11 +5685,12 @@ class AgentDispatcher:
         except TaskCancelled:
             raise
         except Exception as exc:
-            reason = (
-                past_budget_reason(budget)
-                if isinstance(exc, TimeoutError)
-                else f"{type(exc).__name__}: {exc}"
-            )
+            if not isinstance(exc, TimeoutError):
+                reason = f"{type(exc).__name__}: {exc}"
+            elif registered <= left:
+                reason = past_budget_reason(registered)
+            else:
+                reason = past_request_budget_reason()
             logger.warning(
                 "Planned step %s unavailable for tenant %s: %s",
                 agent_name,

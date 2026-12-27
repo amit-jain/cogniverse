@@ -9,6 +9,7 @@ gets, in order, and the reply they end on.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import socket
 import threading
@@ -2578,6 +2579,159 @@ class TestTheRouterHasAnAgentTakeAStep:
                 steps=[*((agent, True) for agent in agents[:3]), (ANALYSER, False)],
             )
         ]
+
+    async def test_a_step_still_running_when_the_requests_time_is_up_is_left_and_flagged(
+        self, served, monkeypatch
+    ):
+        """The agent is registered with 30 s and the model it waits on never
+        answers: the request ends when its own time for steps is up."""
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 3.0)
+        ended: list = []
+
+        async def analysed(query, context, tenant_id):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=30)
+        reason = "no answer within the request's 3 s"
+        since = time.monotonic()
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+        took = time.monotonic() - since
+
+        assert took < 8.0
+        assert ended == ["cancelled"]
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["plan"]["steps"] == [
+            {"agent": ANALYSER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{ANALYSER}: {reason}")
+        ]
+
+    async def test_a_model_that_stops_answering_leaves_the_hits_within_the_budgets(
+        self, served, monkeypatch
+    ):
+        """The chat endpoint answers the plan and then accepts every call and
+        never answers: the writer and the step's own model call both hang."""
+        monkeypatch.setattr(agent_dispatcher, "CITED_ANSWER_BUDGET_S", 1.0)
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 3.0)
+        released = threading.Event()
+        hung: list = []
+
+        def lanes(request):
+            if not _is_writer(request) and "analyse" not in str(request["messages"]):
+                return _plan("written")
+            hung.append("writer" if _is_writer(request) else "step")
+            released.wait(20)
+            return "{}"
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+
+            async def analysed(query, context, tenant_id):
+                await asyncio.to_thread(lm, "analyse the notes")
+
+            dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=30)
+            since = time.monotonic()
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+            took = time.monotonic() - since
+            released.set()
+
+        assert took < 8.0
+        assert sorted(hung) == ["step", "writer"]
+        assert reply["status"] == "success"
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        assert reply["written"] == {
+            "status": "unavailable",
+            "reason": "no answer within 1 s",
+        }
+        step_reason = "no answer within the request's 3 s"
+        assert reply["plan"]["steps"] == [
+            {"agent": ANALYSER, "status": "unavailable", "reason": step_reason}
+        ]
+        assert sorted(collected, key=lambda d: d.reason) == [
+            Degradation("planned_step_unavailable", f"{ANALYSER}: {step_reason}"),
+            Degradation("written_answer_unavailable", "no answer within 1 s"),
+        ]
+
+    async def test_a_step_is_not_started_once_the_requests_time_is_used(
+        self, served, monkeypatch
+    ):
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 0.0)
+        steps: list = []
+
+        async def analysed(query, context, tenant_id):
+            steps.append(query)
+            return dict(ANALYSIS)
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=30)
+        reason = "no answer within the request's 0 s"
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        assert steps == []
+        assert reply["plan"]["steps"] == [
+            {"agent": ANALYSER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{ANALYSER}: {reason}")
+        ]
+
+    async def test_concurrent_requests_each_leave_their_own_hung_step_in_time(
+        self, served, monkeypatch
+    ):
+        """Six requests whose steps all hang: each ends when its own time is
+        up, with its own hits and its own step flagged."""
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 3.0)
+        count = 6
+        hung: list = []
+
+        async def analysed(query, context, tenant_id):
+            hung.append(query)
+            await asyncio.sleep(30)
+
+        dispatcher = _stepping(served(_asking_for(ANALYSER)), analysed, timeout=30)
+        reason = "no answer within the request's 3 s"
+        since = time.monotonic()
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(_dispatched(dispatcher, f"question {n}") for n in range(count))
+            )
+        took = time.monotonic() - since
+
+        assert took < 8.0
+        assert sorted(hung) == [f"question {n}" for n in range(count)]
+        assert [
+            ({hit["tenant"] for hit in reply["results"]}, reply["plan"]["steps"])
+            for reply in replies
+        ] == [
+            (
+                {f"question {n}"},
+                [{"agent": ANALYSER, "status": "unavailable", "reason": reason}],
+            )
+            for n in range(count)
+        ]
+
+    async def test_the_time_for_steps_ends_before_a_messaging_caller_stops_waiting(
+        self,
+    ):
+        from cogniverse_messaging.runtime_client import RuntimeClient
+
+        waited = inspect.signature(RuntimeClient).parameters["dispatch_timeout"]
+        assert waited.default - agent_dispatcher.PLANNED_STEPS_BUDGET_S == 20.0
 
     async def test_only_agents_a_step_can_run_are_named_to_the_router_and_none_need_run(
         self, served, monkeypatch, tmp_path
