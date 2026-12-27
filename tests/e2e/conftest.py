@@ -57,6 +57,7 @@ from tests.e2e.collection import (
     _modal_inference_deselections,
     _require_modal_inference_endpoints,
     _telegram_real_flow_deselections,
+    tests_needing_shipped_settings,
 )
 from tests.e2e.cron_guard import (
     SESSION_TRIGGER_HOLD_SECONDS,
@@ -1545,6 +1546,29 @@ def _e2e_deploy_reuse_state(
     return "stale", "deployment identity changed"
 
 
+# Set by the session fixture before it inspects the cluster.
+_e2e_shipped_settings_tests: tuple[str, ...] = ()
+
+
+def _e2e_release_reuse_problems() -> list[str]:
+    from tests.e2e.release import session_inputs, session_reuse_problems
+
+    overlays, set_overrides = session_inputs(_e2e_deployment_overrides())
+    return session_reuse_problems(
+        KUBECTL_CONTEXT, overlays=overlays, set_overrides=set_overrides
+    )
+
+
+def _e2e_stale_release_state(stale_detail: str) -> tuple[str, str]:
+    from tests.e2e.release import stale_cluster_state
+
+    return stale_cluster_state(
+        stale_detail,
+        shipped_settings_tests=_e2e_shipped_settings_tests,
+        reuse_problems=_e2e_release_reuse_problems,
+    )
+
+
 def _kubectl_e2e_command(*args: str) -> list[str]:
     return ["kubectl", "--context", KUBECTL_CONTEXT, *args]
 
@@ -1652,7 +1676,9 @@ def _e2e_cluster_state() -> tuple[str, str]:
     deployed_state = _read_e2e_deploy_state()
     state, detail = _e2e_deploy_reuse_state(_e2e_repo_root(), deployed_state)
     if state == "stale":
-        return state, detail
+        state, detail = _e2e_stale_release_state(detail)
+        if state != "reusable":
+            return state, detail
     if not runtime_available():
         return "unhealthy", f"runtime readiness failed at {RUNTIME}"
     models_ready, model_detail = _required_e2e_models_ready()
@@ -1856,14 +1882,22 @@ def e2e_stack(request, resolved_inference_endpoints):
       * REUSE — if a running ``cogniverse-e2e`` whose stamped deploy
         identity matches the current repo state, reuse it (~seconds).
         Editing only ``tests/`` keeps the deploy identity unchanged, so
-        assertion iteration is fast.
+        assertion iteration is fast. A cluster deployed some other way is
+        reused too when its release already is what this session would
+        deploy onto the release's own values (``tests/e2e/release.py``);
+        the operator's other values and held workloads stay as they are.
+      * REPAIR — a stale cluster is deployed over in place with the shipped
+        settings: changed images rebuilt, the release upgraded, the state
+        stamped. Tests marked ``needs_shipped_settings`` always get this
+        when the stamp does not match.
       * CREATE — only when no ``cogniverse-e2e`` cluster exists, stop any dev
         cluster (RAM + ports), build, deploy, wait, and stamp the deploy state.
       * START — resume a stopped shared cluster through the supported project
         lifecycle, then inspect it again before reuse.
-      * REJECT — a stale or unhealthy existing shared cluster is never
-        replaced. Repair it or explicitly delete it before rerunning.
-        ``E2E_FRESH`` likewise requires the shared cluster to be absent.
+      * REJECT — an unhealthy existing shared cluster, or one whose release
+        cannot be read, fails the session. Repair it or explicitly delete it
+        before rerunning. ``E2E_FRESH`` requires the shared cluster to be
+        absent.
       * TEARDOWN — the cluster is left warm unless this session created it for
         an ``E2E_FRESH`` run. A session never deletes a cluster it did not own.
 
@@ -1879,6 +1913,8 @@ def e2e_stack(request, resolved_inference_endpoints):
         request.session.items,
         resolved_inference_endpoints,
     )
+    global _e2e_shipped_settings_tests
+    _e2e_shipped_settings_tests = tests_needing_shipped_settings(request.session.items)
 
     from tests.e2e import run_lock
 
@@ -1928,7 +1964,8 @@ def e2e_stack(request, resolved_inference_endpoints):
 
     if _e2e_action_for_cluster_state(cluster_state) == "reuse":
         print(
-            f"Reusing warm e2e cluster {E2E_CLUSTER_NAME} (deploy identity unchanged)"
+            f"Reusing warm e2e cluster {E2E_CLUSTER_NAME} (a deploy would change "
+            "nothing this session needs)"
         )
         _sync_sandbox_into_cluster(KUBECTL_CONTEXT, roll_runtime=True)
     else:

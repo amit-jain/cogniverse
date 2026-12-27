@@ -117,6 +117,7 @@ def require_kubectl_cluster() -> None:
 
 
 @pytest.mark.e2e
+@pytest.mark.needs_shipped_settings("a running quality monitor")
 class TestQualityMonitorDeployment:
     """Verify the quality monitor runs in its own pod, decoupled from serving."""
 

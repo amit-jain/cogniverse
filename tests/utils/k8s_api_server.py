@@ -127,12 +127,16 @@ def _await_ready(kubeconfig: Path, container: str, deadline: float) -> None:
 
 
 def start_k8s_api_server(
-    work_dir: Path, *, timeout_s: float = 180.0
+    work_dir: Path,
+    *,
+    timeout_s: float = 180.0,
+    api_server_args: tuple[str, ...] = (),
 ) -> dict[str, str | int]:
     """Boot an agentless k3s API server and prepare it for the test suites.
 
     Returns ``{"container": name, "kubeconfig": path, "port": port}``. The
-    kubeconfig is written under ``work_dir``. Raises with the container's
+    kubeconfig is written under ``work_dir``. ``api_server_args`` are passed
+    to the API server (``name=value``). Raises with the container's
     recent log output when any provisioning step fails; the container is
     removed on failure so a broken boot never leaks.
     """
@@ -168,6 +172,7 @@ def start_k8s_api_server(
             "--disable-network-policy",
             "--disable-helm-controller",
             "--write-kubeconfig-mode=644",
+            *(f"--kube-apiserver-arg={arg}" for arg in api_server_args),
         ],
         check=True,
         capture_output=True,
