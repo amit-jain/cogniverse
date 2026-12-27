@@ -600,7 +600,49 @@ The runtime dispatches to agents via `POST /agents/{agent_name}/process`. An age
 
 To have the gateway route a source's queries to the agent, register it with the source in `modalities` and the capability of the form of reply it gives (`retrieval` for search hits, `summarization` for a summary, `detailed_report` for a report), then name it in the tenant's routing configuration (`route_agents`, e.g. `{"document:raw_results": "summary_agent"}`, saved with `PUT /admin/config/sections/routing`; [routing.md](../modules/routing.md), **Simple routes**). The task's `context` carries the request context with `tenant_id`, the source as `modality` and the number of items to find as `top_k`, for a routed request and for a search beside the routed source alike; a report written from a planned search's hits carries `search_results` and no `modality`. The agent replies in the shape of the built-in agent of the route: a search with `results` and `results_count`, a report with `message`, `result` and `grounding`.
 
-The capabilities `search_planning` and `cited_answer` name the planner and the answer writer of a planned request. Only an agent the runtime runs with `SearchPlanAgent` or `CitedAnswerAgent` is chosen for them; one registered at its own address with either capability is listed by `GET /agents/` and is never chosen or offered as a step agent.
+The capabilities `search_planning` and `cited_answer` name the planner and the answer writer of a planned request. An agent registered at its own address with one of them is chosen when the tenant's routing configuration names it (`capability_agents`, e.g. `{"search_planning": "summary_planner"}`, saved with `PUT /admin/config/sections/routing`) or no configured agent declares the capability; it is never offered as a step agent.
+
+A planner is sent the request as `query` and, in `context`, what the runtime's own planner reads; it answers with what the person wants and the further searches:
+
+```json
+{"agent_name": "summary_planner",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "found": [{"source": "document", "title": "port document",
+              "text": "The server listens on port 8090.", "passages": []}],
+   "sources": ["video", "document", "code"],
+   "searched": [["document", "which port does the web server listen on"]],
+   "past_outcomes": "",
+   "missing": "",
+   "budget_s": 30.0}}
+```
+
+```json
+{"wants": "written",
+ "searches": [{"query": "serve port", "source": "code"}]}
+```
+
+`wants` is `list` (the items are the reply) or `written` (an answer is written from them). Each search names one of `sources`; a search in another source, one already in `searched`, or one past the fourth is not run.
+
+A writer is sent the request and the items, numbered from 1 in order; it answers with sentences that each cite the items they rest on:
+
+```json
+{"agent_name": "summary_writer",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "items": [{"source": "document", "title": "port document",
+              "text": "The server listens on port 8090.", "passages": []}],
+   "budget_s": 30.0}}
+```
+
+```json
+{"sentences": [{"text": "The notes give port 8090.", "cites": [1]}],
+ "missing": ""}
+```
+
+A sentence that cites nothing or an item it was not sent fails the answer whole: the reply keeps the hits and says why (`written.reason`). `missing` names the part of the request the items do not answer; with no sentence and a `missing`, the request is searched again. Reply within `budget_s` seconds or the agent's registered `timeout`, whichever is shorter ([routing.md](../modules/routing.md), **The planner and the answer writer**).
 
 ---
 

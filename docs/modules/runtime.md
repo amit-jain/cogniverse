@@ -89,6 +89,7 @@ cogniverse_runtime/
 ├── acp/                             # ACP server and tools
 ├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
 ├── registered_agent_calls.py        # RegisteredAgentCalls: tasks sent to agents registered at their own address
+├── registered_plan_agents.py        # RegisteredPlanner, RegisteredWriter: a planned request's planner and answer writer served at their own address
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
 ├── sandbox_pool.py                  # Capacity-bounded per-task sandbox leases
@@ -1056,7 +1057,7 @@ curl -X POST http://localhost:8000/agents/register \
   }'
 ```
 
-`description` (default empty) says what the agent does and `modalities` (default empty) the router sources it serves; `GET /agents/{agent_name}` returns both with the other registered fields. A modality outside `video`, `image`, `audio`, `document`, `code`, `wiki` is refused with 400. An agent whose `modalities` hold a source and whose `capabilities` hold `retrieval`, `summarization` or `detailed_report` serves that route ([routing.md](routing.md), **Simple routes**); the gateway routes to it when the tenant's `route_agents` names it or no configured agent serves the route. An agent registered at its own address with the capability `search_planning` or `cited_answer` is listed but never chosen as a planned request's planner or answer writer, and is not offered as a step agent ([routing.md](routing.md), **The planner and the answer writer**). An agent registered at an address other than the runtime's own (`agent_registry_url`), under a name the runtime holds no class for (`ConfigLoader.AGENT_CLASSES`), is served by its own process: the dispatcher sends it each task as `POST {url}{process_endpoint}` (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
+`description` (default empty) says what the agent does and `modalities` (default empty) the router sources it serves; `GET /agents/{agent_name}` returns both with the other registered fields. A modality outside `video`, `image`, `audio`, `document`, `code`, `wiki` is refused with 400. An agent whose `modalities` hold a source and whose `capabilities` hold `retrieval`, `summarization` or `detailed_report` serves that route ([routing.md](routing.md), **Simple routes**); the gateway routes to it when the tenant's `route_agents` names it or no configured agent serves the route. An agent registered at its own address with the capability `search_planning` or `cited_answer` plans a planned request's searches or writes its answer when the tenant's `capability_agents` names it or no configured agent declares the capability; it is sent the planner's or the writer's task and is not offered as a step agent ([routing.md](routing.md), **The planner and the answer writer**). An agent registered at an address other than the runtime's own (`agent_registry_url`), under a name the runtime holds no class for (`ConfigLoader.AGENT_CLASSES`), is served by its own process: the dispatcher sends it each task as `POST {url}{process_endpoint}` (see [Agents registered at their own address](#agents-registered-at-their-own-address)).
 
 **GET /agents/** - List all registered agents
 ```bash
@@ -1169,13 +1170,14 @@ A call that gets no usable reply raises `RegisteredAgentCallError` with `agent`,
 |---|---|
 | `egress_denied` | The address is not on the policy's allow-list; nothing was sent |
 | `unreachable` | The connection failed |
-| `timed_out` | No reply within the registered `timeout` |
+| `timed_out` | No reply within the registered `timeout`, or the caller's shorter bound (`within`) |
 | `http_error` | A 4xx or 5xx status |
 | `reply_not_json` / `reply_not_object` | The body is not JSON, or not a JSON object |
+| `reply_outside_schema` | A planner's or an answer writer's reply is outside its schema (`registered_plan_agents.reply_as`) |
 | `task_not_json` | The dispatch context cannot be sent as JSON; nothing was sent |
 | `closed` | The runtime is shutting down |
 
-`POST /agents/{agent_name}/process` answers it with 502 `registered_agent_unavailable` carrying `agent`, `address`, `kind` and `request_id`. As a step of a planned request it is `{agent, status: "unavailable", reason}` (`planned_step_unavailable`).
+`POST /agents/{agent_name}/process` answers it with 502 `registered_agent_unavailable` carrying `agent`, `address`, `kind` and `request_id`. As a step of a planned request it is `{agent, status: "unavailable", reason}` (`planned_step_unavailable`); as the planner or the answer writer of one (`registered_plan_agents.py`: `RegisteredPlanner`, `RegisteredWriter`) it is the `reason` of an unavailable `plan` or `written` ([routing.md](routing.md), **The planner and the answer writer**).
 
 Each dispatch binds the canonical request tenant through
 `cogniverse_foundation.telemetry.tenant_context.tenant_span_context`, so DSPy
@@ -1471,7 +1473,7 @@ such as its instructions.
 
 **GET /admin/config/sections** - Each section's `name`, `title`, `tenant_scoped`, fixed `service` (null for `agent`) and `schema`: its dataclass's JSON schema without the fields the location sets (`tenant_id`), secrets marked `writeOnly`, the fields that take one of a fixed set given their `enum` and `backend_port` its `minimum` and `maximum`
 **GET /admin/config/sections/{section}?tenant_id=&service=** - The stored config as its form edits it: `value`, `version` (0 with the section's defaults when nothing is stored), `updated_at`, and `secrets` saying which secrets hold a value; a secret's value is always null. 400 when a tenant section has no `tenant_id`, a system one has one, or `agent` has no `service`; 404 for an unknown section
-**PUT /admin/config/sections/{section}** - `{tenant_id, service, value, version}`: applies `value`'s fields to the `version` the editor read and stores the result as the next version. A field left out keeps its stored value; a secret left null keeps its value and `""` clears it. 409 `config_version_conflict` with `current_version` when another write replaced that version (nothing written); 422 `config_value_invalid` with `errors` naming each unknown field, each value the dataclass refuses, each changed value outside its field's choices or range, and each problem a field's check finds with a changed value (`FIELD_CHECKS`: a `routing` section's `route_agents` keys are routes, `<source>:<form>`, and its values name an agent; [routing.md](routing.md), **Simple routes**). A stored value that would be refused is kept when a save leaves it unchanged
+**PUT /admin/config/sections/{section}** - `{tenant_id, service, value, version}`: applies `value`'s fields to the `version` the editor read and stores the result as the next version. A field left out keeps its stored value; a secret left null keeps its value and `""` clears it. 409 `config_version_conflict` with `current_version` when another write replaced that version (nothing written); 422 `config_value_invalid` with `errors` naming each unknown field, each value the dataclass refuses, each changed value outside its field's choices or range, and each problem a field's check finds with a changed value (`FIELD_CHECKS`: a `routing` section's `route_agents` keys are routes, `<source>:<form>`, its `capability_agents` keys are `search_planning` or `cited_answer`, and the values of both name an agent; [routing.md](routing.md), **Simple routes**). A stored value that would be refused is kept when a save leaves it unchanged
 **GET /admin/config/entries?tenant_id=** - The tenant's (absent: the system's) stored configs, latest versions, with the `section` that edits each (null for configs edited elsewhere, such as backend profiles); schema rows are left out
 **GET /admin/config/history?scope=&service=&config_key=&tenant_id=** - A config's versions, newest first, at most 100, each with `created_at` and `updated_at`; values of a section are shown through its form, secrets withheld. 404 when the config has no versions
 **POST /admin/config/rollback** - `{tenant_id, scope, service, config_key, version, expected_version}`: stores version `version`'s value as the next version when `expected_version` is still the latest. 409 when it is not; 404 when `version` is no longer kept

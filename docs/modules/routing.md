@@ -375,23 +375,117 @@ registered agents (`agents.search_plan_agent`, `agents.cited_answer_agent`; `GET
 them). Each declares the one capability a planned request finds it by, `search_planning`
 (`SEARCH_PLAN_CAPABILITY`) and `cited_answer` (`CITED_ANSWER_CAPABILITY`), and no modality, so
 neither serves a route. Per request the dispatcher asks the registry for each
-(`TenantRoutes.run_here` → `AgentRegistry.agent_declaring`): of the registered agents that
-declare the capability, that the configuration does not disable (`agents.<name>.enabled`) and
-that this runtime runs with `SearchPlanAgent` or `CitedAnswerAgent`
-(`ConfigLoader.AGENT_CLASSES`), the first by name of those registered under a configured
-agent's name, otherwise the first by name. The agent is built once per tenant under that
-name, which is also its memory namespace, the name its artefact overlay is read for and its
-step in the workflow record. As shipped `AGENT_CLASSES` maps one name to each class,
-`search_plan_agent` and `cited_answer_agent`.
+(`TenantRoutes.declaring` → `AgentRegistry.agent_declaring`). An agent can be chosen when it
+declares the capability, the configuration does not disable it (`agents.<name>.enabled`), and
+either this runtime runs it with `SearchPlanAgent` or `CitedAnswerAgent`
+(`ConfigLoader.AGENT_CLASSES`) or another process serves it (`POST /agents/register` at an
+address other than the runtime's own). Of those:
 
-A registration another process serves (`POST /agents/register` at its own address) is not
-chosen for either capability: the typed plan, the cited sentences and the sentences streamed as
-they are written have no HTTP form.
+1. the agent the tenant's routing configuration names for the capability
+   (`RoutingConfigUnified.capability_agents`, e.g. `{"search_planning": "notes_planner"}`);
+2. otherwise the agent registered under a configured agent's name (the first by name when
+   several are);
+3. otherwise the first by name.
+
+A named agent that cannot be chosen falls back by rules 2 and 3, is logged, and is recorded on
+the request as the degradation `capability_agent_unavailable`. `capability_agents` is a field of
+the routing config section beside `route_agents`, saved the same way:
+
+```bash
+curl -X PUT http://localhost:8000/admin/config/sections/routing \
+  -H "Content-Type: application/json" \
+  -d '{"tenant_id": "acme:prod", "version": 3,
+       "value": {"capability_agents": {"search_planning": "notes_planner",
+                                       "cited_answer": "notes_writer"}}}'
+```
+
+A changed mapping is checked (`capability_agents_problems`): each key is `search_planning` or
+`cited_answer` and each value names an agent; otherwise the save is refused whole with 422
+`config_value_invalid`.
+
+An agent this runtime runs is built once per tenant under its registered name, the name its
+artefact overlay is read for and its step in the workflow record. A tenant's learned plans are
+its own, whichever agent plans: the dispatcher reads how similar requests went and records each
+finished plan in the memory namespace `search_plan_agent`, and sends what it read to the planner.
+
+**A planner or a writer another process serves** is sent one task per plan or answer through the
+registered-agent call (`RegisteredAgentCalls.call`: `POST {url}{process_endpoint}`, the pooled
+client, the `registered_agents` egress policy, trace headers). The call ends at the agent's
+registered `timeout` or the step's budget (`SEARCH_PLAN_BUDGET_S`, `CITED_ANSWER_BUDGET_S`),
+whichever is shorter.
+
+The planner's task and reply (`registered_plan_agents.plan_task`, `PlanReply`):
+
+```json
+{"agent_name": "notes_planner",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "found": [{"source": "document", "title": "port document",
+              "text": "The server listens on port 8090.", "passages": []}],
+   "sources": ["video", "document", "code"],
+   "searched": [["document", "which port does the web server listen on"]],
+   "past_outcomes": "",
+   "missing": "",
+   "budget_s": 30.0}}
+```
+
+```json
+{"wants": "written",
+ "searches": [{"query": "serve port", "source": "code"}]}
+```
+
+`found` holds the items found so far, `sources` the sources the plan may name, `searched` each
+`[source, query]` already run, `past_outcomes` how similar requests of the tenant went and
+`missing` what an answer written from the items lacked. `wants` is `list` or `written`; each
+search names a router source. The runtime keeps and refuses the searches as it does its own
+planner's (`planned_output` → `kept_searches`: at most `MAX_PLANNED_SEARCHES`, none in a source
+the tenant does not serve, none already run).
+
+The writer's task and reply (`registered_plan_agents.answer_task`, `AnswerReply`):
+
+```json
+{"agent_name": "notes_writer",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "items": [{"source": "document", "title": "port document",
+              "text": "The server listens on port 8090.", "passages": []}],
+   "budget_s": 30.0}}
+```
+
+```json
+{"sentences": [{"text": "The notes give port 8090.", "cites": [1]}],
+ "missing": ""}
+```
+
+`cites` number the items from 1 in the order sent; `missing` (default `""`) is the part of the
+request the items do not answer. The reply passes the citation check the runtime's own writer's
+answer passes (`checked_answer` → `checked_reply`) or the answer is not used. Its sentences are
+shown as `answer_sentence` events once the reply arrives and has passed, in order, so the events
+of a request and their shapes are those of an answer written here; nothing is withdrawn.
+
+Both record the span the runtime's own agent records (`cogniverse.search_plan`,
+`cogniverse.cited_answer`). A reply with keys beyond these is accepted; one outside the schema,
+an address the egress policy does not list, an error status, a reply that is not a JSON object
+or none in time degrades the request as a failed plan or answer does, with a reason naming the
+agent and its address:
+
+| Failure | `reason` |
+|---|---|
+| Not on the egress policy | `notes_planner at host:port: egress to host:port is not allowed by configs/agent_policies/registered_agents.yaml` |
+| Nothing listens | `notes_planner at host:port: ConnectError: ...` |
+| Error status | `notes_planner at host:port: HTTP 500` |
+| No reply in time | `notes_planner at host:port: no reply within 30 s` |
+| Outside the schema | `notes_planner at host:port: the plan is outside its schema: wants: Field required` |
+| An uncited answer | `the answer was not cited: a sentence cites no item: '...'` |
 
 | Missing | Reply | Recorded as |
 |---|---|---|
-| No planner (disabled, not registered, or only served elsewhere) | The hits of the first search; `plan` is `{status: "unavailable", reason: NO_PLANNER_REASON}`; an answer-first request keeps its first answer | `search_plan_unavailable` |
+| No planner (disabled or not registered) | The hits of the first search; `plan` is `{status: "unavailable", reason: NO_PLANNER_REASON}`; an answer-first request keeps its first answer | `search_plan_unavailable` |
 | No answer writer | The hits; `written` is `{status: "unavailable", reason: NO_WRITER_REASON}` | `written_answer_unavailable` |
+| The planner gives no usable plan | As with no planner, `reason` saying why | `search_plan_unavailable` |
+| The writer gives no usable answer | As with no writer, `reason` saying why | `written_answer_unavailable` |
 
 Neither is offered to the router as a step agent (`PLANNED_SEARCH_CAPABILITIES`), wherever an
 agent declaring one of the two capabilities is served. Dispatched by name

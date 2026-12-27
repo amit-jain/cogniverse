@@ -457,14 +457,15 @@ class AgentRegistry:
         self,
         capability: str,
         *,
+        preferred: Optional[str] = None,
         disabled: Collection[str] = (),
         eligible: Callable[[AgentEndpoint], bool] = lambda agent: True,
     ) -> Optional[AgentEndpoint]:
         """The agent that does what ``capability`` names: of the registered
         agents that declare it, are not among ``disabled`` and are
-        ``eligible``, the first by name of those registered under a
-        configured agent's name, otherwise the first by name. None when
-        there is none."""
+        ``eligible``, the ``preferred`` one when it is among them; otherwise
+        the first by name of those registered under a configured agent's
+        name; otherwise the first by name. None when there is none."""
         declaring = sorted(
             (
                 agent
@@ -475,6 +476,9 @@ class AgentRegistry:
             ),
             key=lambda agent: agent.name,
         )
+        for agent in declaring:
+            if agent.name == preferred:
+                return agent
         built_in = [agent for agent in declaring if agent.name in self._configured]
         return next(iter(built_in or declaring), None)
 

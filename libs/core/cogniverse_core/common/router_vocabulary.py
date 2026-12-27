@@ -52,6 +52,34 @@ def route_agents_problems(route_agents: Mapping[str, str]) -> list[str]:
     return problems
 
 
+# The capabilities a registered agent declares to plan a request's further
+# searches and to write its cited answer.
+SEARCH_PLAN_CAPABILITY = "search_planning"
+CITED_ANSWER_CAPABILITY = "cited_answer"
+PLANNED_SEARCH_CAPABILITIES: tuple[str, ...] = (
+    SEARCH_PLAN_CAPABILITY,
+    CITED_ANSWER_CAPABILITY,
+)
+
+
+def capability_agents_problems(capability_agents: Mapping[str, str]) -> list[str]:
+    """What a tenant's ``capability_agents`` gets wrong, a line per key that
+    is no capability a tenant can name an agent for and per capability given
+    no agent name, in key order. Whether a named agent is registered is not
+    checked: a request whose named agent is not there goes to the configured
+    one."""
+    problems = []
+    for key, agent in sorted(capability_agents.items()):
+        if key not in PLANNED_SEARCH_CAPABILITIES:
+            problems.append(
+                f"capability_agents.{key}: not a capability an agent is named "
+                f"for; those are {', '.join(PLANNED_SEARCH_CAPABILITIES)}"
+            )
+        elif not agent.strip():
+            problems.append(f"capability_agents.{key}: names no agent")
+    return problems
+
+
 QueryStyle = Literal["phrase", "question", "description"]
 QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)
 

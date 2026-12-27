@@ -42,7 +42,6 @@ import httpx
 from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
     CITED_ANSWER_BUDGET_S,
-    CITED_ANSWER_CAPABILITY,
     past_budget_reason,
 )
 from cogniverse_agents.optimizer.artifact_manager import (
@@ -50,14 +49,17 @@ from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_LOADED,
     ARTIFACT_LOAD_STORE_UNAVAILABLE,
 )
-from cogniverse_agents.search_plan_agent import (
-    SEARCH_PLAN_AGENT,
-    SEARCH_PLAN_CAPABILITY,
-)
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.agent_models import AgentEndpoint
-from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES, route_key
+from cogniverse_core.common.router_vocabulary import (
+    CITED_ANSWER_CAPABILITY,
+    PLANNED_SEARCH_CAPABILITIES,
+    ROUTER_SOURCES,
+    SEARCH_PLAN_CAPABILITY,
+    route_key,
+)
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
     require_tenant_id,
@@ -81,6 +83,7 @@ from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_runtime.harness_turn import NoAnswerError, extract_answer_text
 from cogniverse_runtime.registered_agent_calls import (
     REGISTERED_AGENTS_POLICY,
+    RegisteredAgentCallError,
     RegisteredAgentCalls,
     registered_class,
     runtime_serves,
@@ -761,6 +764,9 @@ PLANNED_STEP_UNAVAILABLE = "planned_step_unavailable"
 # The tenant's routing configuration names, for a route, an agent that does
 # not serve it; the route went to the agent the registry chose.
 ROUTE_AGENT_UNAVAILABLE = "route_agent_unavailable"
+# The tenant's routing configuration names, to plan or to write, an agent
+# that cannot; the registry's choice did it.
+CAPABILITY_AGENT_UNAVAILABLE = "capability_agent_unavailable"
 # Deep synthesis asked for could not run, or ended without a submitted answer.
 DEEP_SYNTHESIS_UNAVAILABLE = "deep_synthesis_unavailable"
 DEEP_SYNTHESIS_NOT_SUBMITTED = "deep_synthesis_not_submitted"
@@ -774,20 +780,13 @@ DEEP_SYNTHESIS_NOT_SUBMITTED_MESSAGE = "Deep synthesis ended without a submitted
 # The steps of a planned request that are no agent of the configuration's
 # ``agents`` block.
 PLANNED_SEARCH_IN_PROCESS_STEPS = frozenset({DEEP_SYNTHESIS_STEP})
-# The capabilities of the agents a planned request runs itself: they take no
-# step of a plan.
-PLANNED_SEARCH_CAPABILITIES = frozenset(
-    {SEARCH_PLAN_CAPABILITY, CITED_ANSWER_CAPABILITY}
-)
 # Why a planned request has no plan, and no written answer, when no agent is
 # registered for it.
 NO_PLANNER_REASON = (
-    f"no agent this runtime runs is registered to plan searches "
-    f"(capability '{SEARCH_PLAN_CAPABILITY}')"
+    f"no registered agent plans searches (capability '{SEARCH_PLAN_CAPABILITY}')"
 )
 NO_WRITER_REASON = (
-    f"no agent this runtime runs is registered to write the answer "
-    f"(capability '{CITED_ANSWER_CAPABILITY}')"
+    f"no registered agent writes the answer (capability '{CITED_ANSWER_CAPABILITY}')"
 )
 
 
@@ -895,6 +894,10 @@ class TenantRoutes:
     registry: AgentRegistry
     preferred: Mapping[str, str]
     disabled: FrozenSet[str]
+    # The agent the tenant's routing configuration names for a capability
+    # (``capability_agents``), and the addresses this runtime is served at.
+    capable: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    runtime: FrozenSet[Tuple[str, int]] = frozenset()
 
     def agent(self, source: str, form: str = "raw_results") -> str:
         """The agent ``form`` for ``source`` is routed to. A preferred agent
@@ -923,22 +926,42 @@ class TenantRoutes:
                 )
         return choice.agent
 
-    def run_here(self, capability: str, agent_cls: type) -> Optional[str]:
-        """The registered agent that does what ``capability`` names and that
-        this runtime runs with ``agent_cls``
-        (``AgentRegistry.agent_declaring``), among the agents the
-        configuration does not disable; None when there is none.
+    def declaring(self, capability: str, agent_cls: type) -> Optional[AgentEndpoint]:
+        """The registered agent that does what ``capability`` names for the
+        tenant; None when there is none.
 
-        A registration another process serves is never it: what the planner
-        and the answer writer exchange with a request (the typed plan, the
-        cited sentences as they are written) has no HTTP form."""
-        class_path = f"{agent_cls.__module__}:{agent_cls.__name__}"
+        Of the agents that declare it, are not disabled and either run here
+        with ``agent_cls`` (``runs_here``) or are served by another process:
+        the one the tenant's routing configuration names
+        (``capability_agents``), else the registry's choice
+        (``AgentRegistry.agent_declaring``). A named agent that is not among
+        them is logged and recorded once on the request as degraded
+        (``CAPABILITY_AGENT_UNAVAILABLE``)."""
+        named = self.capable.get(capability)
         agent = self.registry.agent_declaring(
             capability,
+            preferred=named,
             disabled=self.disabled,
-            eligible=lambda agent: registered_class(agent.name) == class_path,
+            eligible=lambda agent: (
+                runs_here(agent, agent_cls) or served_elsewhere(agent, self.runtime)
+            ),
         )
-        return None if agent is None else agent.name
+        if named and agent is not None and agent.name != named:
+            detail = f"{named} does not do {capability}; {agent.name} does it"
+            if record_degradation_once(CAPABILITY_AGENT_UNAVAILABLE, detail):
+                logger.warning(
+                    "Capability preference of tenant %s not served: %s",
+                    self.tenant_id,
+                    detail,
+                )
+        return agent
+
+
+def runs_here(agent: AgentEndpoint, agent_cls: type) -> bool:
+    """Whether this runtime runs ``agent`` with ``agent_cls``."""
+    return (
+        registered_class(agent.name) == f"{agent_cls.__module__}:{agent_cls.__name__}"
+    )
 
 
 @dataclasses.dataclass
@@ -1001,13 +1024,16 @@ def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
 
 def plan_failure_reason(exc: BaseException) -> str:
     """Why a request's further searches were not planned, as its reply names
-    it: no agent is registered to plan (``NO_PLANNER_REASON``), the planner
-    answered outside its schema, it did not answer within
+    it: no agent is registered to plan (``NO_PLANNER_REASON``), a planner
+    another process serves gave no usable plan (its name, its address and
+    why), the planner answered outside its schema, it did not answer within
     ``SEARCH_PLAN_BUDGET_S``, or the failure's own type and message."""
     from dspy.utils.exceptions import AdapterParseError
 
     if isinstance(exc, NoPlannerRegisteredError):
         return NO_PLANNER_REASON
+    if isinstance(exc, RegisteredAgentCallError):
+        return str(exc)
     if isinstance(exc, AdapterParseError):
         return "the planner answered outside its schema"
     if isinstance(exc, TimeoutError):
@@ -1016,14 +1042,17 @@ def plan_failure_reason(exc: BaseException) -> str:
 
 
 def answer_failure_reason(exc: BaseException) -> str:
-    """Why a request's answer was not written, as its reply names it: the
-    writer answered outside its schema, a sentence cited nothing or an item
-    it was not given, it did not answer within ``CITED_ANSWER_BUDGET_S``, or
-    the failure's own type and message."""
+    """Why a request's answer was not written, as its reply names it: a
+    writer another process serves gave no usable answer (its name, its
+    address and why), the writer answered outside its schema, a sentence
+    cited nothing or an item it was not given, it did not answer within
+    ``CITED_ANSWER_BUDGET_S``, or the failure's own type and message."""
     from dspy.utils.exceptions import AdapterParseError
 
     from cogniverse_agents.cited_answer_agent import UncitedAnswerError
 
+    if isinstance(exc, RegisteredAgentCallError):
+        return str(exc)
     if isinstance(exc, AdapterParseError):
         return "the writer answered outside its schema"
     if isinstance(exc, UncitedAnswerError):
@@ -5047,22 +5076,25 @@ class AgentDispatcher:
             SearchPlanDeps,
             SearchPlanInput,
         )
+        from cogniverse_runtime.registered_plan_agents import RegisteredPlanner
 
         routes = await self._tenant_routes(tenant_id)
-        planner = routes.run_here(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
-        writer = routes.run_here(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
-        agent = (
+        planner = routes.declaring(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
+        writer = routes.declaring(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
+        # The tenant's learned plans are read and written under the shipped
+        # planner's name, whichever registered agent plans.
+        plans_memory = (
             None
             if planner is None
             else await self._get_or_build_generic_agent(
-                planner, tenant_id, SearchPlanAgent, SearchPlanDeps
+                SEARCH_PLAN_AGENT, tenant_id, SearchPlanAgent, SearchPlanDeps
             )
         )
 
         def past_outcomes() -> Awaitable[str]:
-            if agent is None:
+            if plans_memory is None:
                 return _nothing_remembered()
-            return agent.past_outcomes(query, tenant_id)
+            return plans_memory.past_outcomes(query, tenant_id)
 
         remembered = None if answer_first else asyncio.create_task(past_outcomes())
         since = time.monotonic()
@@ -5111,7 +5143,7 @@ class AgentDispatcher:
         )
 
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
-            if agent is None:
+            if planner is None:
                 raise NoPlannerRegisteredError()
             ran.planned = True
             since, made = time.monotonic(), False
@@ -5119,29 +5151,42 @@ class AgentDispatcher:
             missing = "; ".join([*asked_for, *([missing] if missing else [])])
             try:
                 sources = await asyncio.to_thread(self._served_sources, tenant_id)
-                agent.set_dispatched_artefact(
-                    await self._request_overlay(planner, tenant_id, request_seed)
+                task = SearchPlanInput(
+                    query=asked,
+                    tenant_id=tenant_id,
+                    found=found,
+                    sources=list(sources),
+                    searched=list(searched),
+                    past_outcomes=outcomes,
+                    missing=missing,
+                    budget_s=SEARCH_PLAN_BUDGET_S,
                 )
-                with self._session_context(agent, tenant_id, session_id):
-                    with self._scoped_session(agent, session_id):
-                        plan = await agent.process(
-                            SearchPlanInput(
-                                query=asked,
-                                tenant_id=tenant_id,
-                                found=found,
-                                sources=list(sources),
-                                searched=list(searched),
-                                past_outcomes=outcomes,
-                                missing=missing,
-                                budget_s=SEARCH_PLAN_BUDGET_S,
-                            )
+                if runs_here(planner, SearchPlanAgent):
+                    agent = (
+                        plans_memory
+                        if planner.name == SEARCH_PLAN_AGENT
+                        else await self._get_or_build_generic_agent(
+                            planner.name, tenant_id, SearchPlanAgent, SearchPlanDeps
                         )
+                    )
+                    agent.set_dispatched_artefact(
+                        await self._request_overlay(
+                            planner.name, tenant_id, request_seed
+                        )
+                    )
+                    with self._session_context(agent, tenant_id, session_id):
+                        with self._scoped_session(agent, session_id):
+                            plan = await agent.process(task)
+                else:
+                    plan = await RegisteredPlanner(
+                        planner, self._registered_agents
+                    ).process(task)
                 made = True
                 plans.append(plan)
                 steering.mark_applied(asked_for)
                 return plan
             finally:
-                ran.step(planner, since, made)
+                ran.step(planner.name, since, made)
 
         plans: List[Any] = []
         planned: List[Tuple[Any, Dict[str, Any]]] = []
@@ -5216,7 +5261,7 @@ class AgentDispatcher:
                 asked, hits, tenant_id, session_id, request_seed, writer, progress
             )
             if writer is not None and citable_hits(hits):
-                ran.step(writer, since, written["status"] != "unavailable")
+                ran.step(writer.name, since, written["status"] != "unavailable")
             return written
 
         async def composed_from(reply: Dict[str, Any]) -> Dict[str, Any]:
@@ -5392,7 +5437,7 @@ class AgentDispatcher:
             "refused": [search.model_dump() for search in refused],
         }
         if steering.stopped_before is None:
-            agent.remember_plan(
+            plans_memory.remember_plan(
                 query,
                 tenant_id,
                 [
@@ -5421,9 +5466,9 @@ class AgentDispatcher:
 
     def _read_tenant_routes(self, tenant_id: str) -> TenantRoutes:
         """``tenant_id``'s routes (``TenantRoutes``): the agents its routing
-        configuration names (``route_agents``) and the agents the
-        configuration disables. Blocking: config-store reads; a store that
-        cannot answer raises."""
+        configuration names (``route_agents``, ``capability_agents``), the
+        agents the configuration disables and this runtime's own addresses.
+        Blocking: config-store reads; a store that cannot answer raises."""
         from cogniverse_foundation.config.utils import get_config
 
         routing = self._config_manager.get_routing_config(tenant_id)
@@ -5439,6 +5484,8 @@ class AgentDispatcher:
                 for name, entry in declared.items()
                 if not entry.get("enabled", True)
             ),
+            dict(routing.capability_agents),
+            self._runtime_addresses(),
         )
 
     async def _tenant_routes(self, tenant_id: str) -> TenantRoutes:
@@ -5493,7 +5540,7 @@ class AgentDispatcher:
                 and entry.get("enabled", True)
                 and not serves_a_route(endpoint)
                 and "gateway" not in endpoint.capabilities
-                and not PLANNED_SEARCH_CAPABILITIES & set(endpoint.capabilities)
+                and not set(PLANNED_SEARCH_CAPABILITIES) & set(endpoint.capabilities)
                 and (step_can_fill(name) or served_elsewhere(endpoint, runtime))
             ):
                 agents[name] = does
@@ -5745,12 +5792,13 @@ class AgentDispatcher:
         tenant_id: str,
         session_id: Optional[str],
         request_seed: str,
-        writer_name: Optional[str],
+        writer: Optional[AgentEndpoint],
         progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """The ``written`` block of a reply whose request wants an answer
-        written from ``hits`` by ``writer_name``, the registered answer
-        writer (``TenantRoutes.run_here``).
+        written from ``hits`` by ``writer``, the registered answer writer
+        (``TenantRoutes.declaring``): this runtime's own, or one another
+        process serves, whose answer is held to the same citation check.
 
         ``written`` carries the answer's text, its sentences with the numbers
         they cite, each cited hit under ``sources`` by that number, and the
@@ -5765,13 +5813,15 @@ class AgentDispatcher:
         those; hits of which none may be cited are ``unanswered`` with the
         request as what is missing, without a call to the writer. Each
         sentence goes to ``progress`` once it is complete and passed the
-        writer's citation check."""
+        writer's citation check; a writer another process serves has
+        written them all by then."""
         from cogniverse_agents.cited_answer_agent import (
             CitedAnswerAgent,
             CitedAnswerDeps,
             CitedAnswerInput,
             CitedSentence,
         )
+        from cogniverse_runtime.registered_plan_agents import RegisteredWriter
 
         if not hits:
             return {"status": "not_found"}
@@ -5802,26 +5852,30 @@ class AgentDispatcher:
             record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
             return {"status": "unavailable", "reason": reason}
 
-        if writer_name is None:
+        if writer is None:
             return unwritten(NO_WRITER_REASON)
+        task = CitedAnswerInput(
+            query=query,
+            tenant_id=tenant_id,
+            items=found_items(hits),
+            budget_s=CITED_ANSWER_BUDGET_S,
+            on_sentence=show if progress.shown else None,
+        )
         try:
-            writer = await self._get_or_build_generic_agent(
-                writer_name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
-            )
-            writer.set_dispatched_artefact(
-                await self._request_overlay(writer_name, tenant_id, request_seed)
-            )
-            with self._session_context(writer, tenant_id, session_id):
-                with self._scoped_session(writer, session_id):
-                    answer = await writer.process(
-                        CitedAnswerInput(
-                            query=query,
-                            tenant_id=tenant_id,
-                            items=found_items(hits),
-                            budget_s=CITED_ANSWER_BUDGET_S,
-                            on_sentence=show if progress.shown else None,
-                        )
-                    )
+            if runs_here(writer, CitedAnswerAgent):
+                agent = await self._get_or_build_generic_agent(
+                    writer.name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
+                )
+                agent.set_dispatched_artefact(
+                    await self._request_overlay(writer.name, tenant_id, request_seed)
+                )
+                with self._session_context(agent, tenant_id, session_id):
+                    with self._scoped_session(agent, session_id):
+                        answer = await agent.process(task)
+            else:
+                answer = await RegisteredWriter(
+                    writer, self._registered_agents
+                ).process(task)
         except TaskCancelled:
             raise
         except Exception as exc:

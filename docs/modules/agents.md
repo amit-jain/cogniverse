@@ -517,7 +517,7 @@ Simple queries go to the registered agent that serves `(modality, generation_typ
 
 `modalities` are router sources (`video`, `image`, `audio`, `document`, `code`, `wiki`; any other value is refused); `retrieval`, `summarization` and `detailed_report` are the capabilities of the three forms of reply.
 
-Complex queries route to `"search_plan_agent"`, the gateway's name for a planned request; the planner and the answer writer that run in it are the registered agents declaring `search_planning` and `cited_answer` ([routing.md](routing.md), **The planner and the answer writer**).
+Complex queries route to `"search_plan_agent"`, the gateway's name for a planned request; the planner and the answer writer that run in it are the registered agents declaring `search_planning` and `cited_answer`, the runtime's own or ones another process serves, the tenant's `capability_agents` naming its choice ([routing.md](routing.md), **The planner and the answer writer**).
 
 #### GLiNER Labels
 
@@ -2572,7 +2572,7 @@ optimizer (`OrchestrationEvaluator`) and the Workflow reviews read:
 | `input.value` | the query |
 | `workflow_id` | `planned_search_<uuid4 hex>` |
 | `pattern` | `PLANNED_SEARCH_PATTERN` (`planned_search`) |
-| `agent_sequence` | each agent once, in the order first used: the agent that searched each source (`TenantRoutes.agent`), the planner (`TenantRoutes.run_here`; `search_plan_agent` as shipped), then whichever of the answer writer (`cited_answer_agent` as shipped), `detailed_report_agent` and `deep_synthesis` ran |
+| `agent_sequence` | each agent once, in the order first used: the agent that searched each source (`TenantRoutes.agent`), the planner (`TenantRoutes.declaring`; `search_plan_agent` as shipped), then whichever of the answer writer (`cited_answer_agent` as shipped), `detailed_report_agent` and `deep_synthesis` ran |
 | `execution_order` | every step in the order run; a source searched twice appears twice |
 | `agent_observations` | one `{agent_name, execution_time, success}` per step. The sources searched as typed run together and each carries that search's seconds. A degraded search, a planner that gave no plan, a writer or report that is `unavailable` and a deep synthesis that submitted nothing are steps with `success: false` |
 | `tasks_completed` | the agents of `agent_sequence` with a completed step |

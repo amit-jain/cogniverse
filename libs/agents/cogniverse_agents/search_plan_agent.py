@@ -18,7 +18,11 @@ from pydantic import BaseModel, Field
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
-from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA, RouterSource
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    SEARCH_PLAN_CAPABILITY,
+    RouterSource,
+)
 from cogniverse_foundation.config.lm_deadline import LMCallDeadline
 from cogniverse_foundation.config.semantic_router import routed_lm_context_for_async
 from cogniverse_foundation.dspy import StructuredJSONAdapter
@@ -30,8 +34,6 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 SEARCH_PLAN_AGENT = "search_plan_agent"
-# The capability a registered agent declares to plan a request's searches.
-SEARCH_PLAN_CAPABILITY = "search_planning"
 SEARCH_PLAN_SPAN = "cogniverse.search_plan"
 
 # Further searches one plan may run.
@@ -229,6 +231,58 @@ def kept_searches(
     return kept[:MAX_PLANNED_SEARCHES], refused
 
 
+class PlanReply(BaseModel):
+    """A plan as a planner answers it: what the person wants and the further
+    searches, each in a known source."""
+
+    wants: Wants
+    searches: List[PlannedSearch]
+
+
+def planned_output(reply: PlanReply, input: SearchPlanInput) -> SearchPlanOutput:
+    """The plan ``input``'s request runs out of what its planner answered:
+    the searches kept and those refused (``kept_searches``)."""
+    kept, refused = kept_searches(list(reply.searches), input.sources, input.searched)
+    if refused:
+        logger.warning(
+            "Search plan for tenant %s named sources it does not serve: %s",
+            input.tenant_id,
+            [search.source for search in refused],
+        )
+    return SearchPlanOutput(wants=reply.wants, searches=kept, refused=refused)
+
+
+def record_plan(
+    telemetry_manager: Any, input: SearchPlanInput, output: SearchPlanOutput
+) -> None:
+    """One ``cogniverse.search_plan`` span carrying what the planner read and
+    what it planned."""
+    if telemetry_manager is None:
+        return
+    try:
+        with telemetry_manager.span(
+            name=SEARCH_PLAN_SPAN, tenant_id=input.tenant_id
+        ) as span:
+            record_span_io(
+                span,
+                input_value=input.query,
+                output={
+                    "found": found_lines(input.found),
+                    "sources": list(input.sources),
+                    "past_outcomes": input.past_outcomes,
+                    "missing": input.missing,
+                    **output.model_dump(),
+                },
+                operation=OP_SEARCH_PLAN,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Failed to emit search plan telemetry: tenant=%s error=%s",
+            input.tenant_id,
+            exc,
+        )
+
+
 def learned_plan_statement(template: Any, source_of_agent: Mapping[str, str]) -> str:
     """What the workflow optimizer learned from the planned requests that ran
     one set of steps (a ``WorkflowTemplate``), as the planner's memory holds
@@ -337,7 +391,7 @@ class SearchPlanAgent(
                 agent_description=(
                     "Plans a request's further searches from its first results"
                 ),
-                capabilities=["search_planning"],
+                capabilities=[SEARCH_PLAN_CAPABILITY],
             ),
             dspy_module=self.plan_module,
         )
@@ -364,19 +418,11 @@ class SearchPlanAgent(
                 ),
                 timeout=input.budget_s,
             )
-        kept, refused = kept_searches(
-            list(prediction.searches), input.sources, input.searched
+        output = planned_output(
+            PlanReply(wants=prediction.wants, searches=list(prediction.searches)),
+            input,
         )
-        if refused:
-            logger.warning(
-                "Search plan for tenant %s named sources it does not serve: %s",
-                input.tenant_id,
-                [search.source for search in refused],
-            )
-        output = SearchPlanOutput(
-            wants=prediction.wants, searches=kept, refused=refused
-        )
-        self._record_plan(input, lines, output)
+        record_plan(self.telemetry_manager, input, output)
         return output
 
     async def past_outcomes(self, query: str, tenant_id: str) -> str:
@@ -403,34 +449,4 @@ class SearchPlanAgent(
         else:
             self.write_memory_in_background(
                 self.remember_failure, query, f"nothing found: {ran}"
-            )
-
-    def _record_plan(
-        self, input: SearchPlanInput, lines: List[str], output: SearchPlanOutput
-    ) -> None:
-        """One ``cogniverse.search_plan`` span carrying what the planner read
-        and what it planned."""
-        if self.telemetry_manager is None:
-            return
-        try:
-            with self.telemetry_manager.span(
-                name=SEARCH_PLAN_SPAN, tenant_id=input.tenant_id
-            ) as span:
-                record_span_io(
-                    span,
-                    input_value=input.query,
-                    output={
-                        "found": lines,
-                        "sources": list(input.sources),
-                        "past_outcomes": input.past_outcomes,
-                        "missing": input.missing,
-                        **output.model_dump(),
-                    },
-                    operation=OP_SEARCH_PLAN,
-                )
-        except Exception as exc:
-            logger.warning(
-                "Failed to emit search plan telemetry: tenant=%s error=%s",
-                input.tenant_id,
-                exc,
             )

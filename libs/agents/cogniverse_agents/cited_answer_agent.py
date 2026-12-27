@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Annotated, Callable, List, Optional
+from typing import Annotated, Any, Callable, List, Optional
 
 import dspy
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.search_plan_agent import FoundItem, found_lines
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.router_vocabulary import CITED_ANSWER_CAPABILITY
 from cogniverse_foundation.config.lm_deadline import LMCallDeadline
 from cogniverse_foundation.config.semantic_router import routed_lm_context_for_async
 from cogniverse_foundation.dspy import StructuredJSONAdapter
@@ -38,8 +39,6 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 CITED_ANSWER_AGENT = "cited_answer_agent"
-# The capability a registered agent declares to write a cited answer.
-CITED_ANSWER_CAPABILITY = "cited_answer"
 
 # Characters of each passage of an item the writer reads: a document window
 # of 300 encoder tokens fits whole.
@@ -256,6 +255,79 @@ class CitedAnswerDeps(AgentDeps):
     """Dependencies for CitedAnswerAgent."""
 
 
+class AnswerReply(BaseModel):
+    """An answer as a writer answers it: its sentences, each with the items
+    it cites, and the part of the request left unanswered."""
+
+    sentences: List[CitedSentence]
+    missing: str = ""
+
+
+def checked_answer(
+    telemetry_manager: Any, input: CitedAnswerInput, reply: AnswerReply
+) -> CitedAnswerOutput:
+    """The answer to ``input``'s request out of what its writer answered,
+    once it passes the citation check (``checked_reply``). Either outcome is
+    recorded (``record_answer``).
+
+    Raises:
+        UncitedAnswerError: the reply fails the check.
+    """
+    lines = found_lines(input.items, ANSWER_ITEM_TEXT_CHARS)
+    written = list(reply.sentences)
+    missing = " ".join(reply.missing.split())
+    try:
+        sentences = checked_reply(written, missing, len(input.items))
+    except UncitedAnswerError as exc:
+        record_answer(
+            telemetry_manager,
+            input,
+            lines,
+            {
+                "sentences": [sentence.model_dump() for sentence in written],
+                "text": answer_text(written),
+                "missing": missing,
+                "check": str(exc),
+            },
+        )
+        raise
+    output = CitedAnswerOutput(
+        sentences=sentences, text=answer_text(sentences), missing=missing
+    )
+    record_answer(
+        telemetry_manager,
+        input,
+        lines,
+        {**output.model_dump(), "check": CITED_ANSWER_CHECK_ACCEPTED},
+    )
+    return output
+
+
+def record_answer(
+    telemetry_manager: Any, input: CitedAnswerInput, lines: List[str], reply: dict
+) -> None:
+    """One ``cogniverse.cited_answer`` span carrying what the writer read,
+    what it wrote and the outcome of the citation check."""
+    if telemetry_manager is None:
+        return
+    try:
+        with telemetry_manager.span(
+            name=SPAN_NAME_CITED_ANSWER, tenant_id=input.tenant_id
+        ) as span:
+            record_span_io(
+                span,
+                input_value=input.query,
+                output={"items": lines, **reply},
+                operation=OP_CITED_ANSWER,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Failed to emit cited answer telemetry: tenant=%s error=%s",
+            input.tenant_id,
+            exc,
+        )
+
+
 class CitedAnswerAgent(
     MemoryAwareMixin, A2AAgent[CitedAnswerInput, CitedAnswerOutput, CitedAnswerDeps]
 ):
@@ -270,7 +342,7 @@ class CitedAnswerAgent(
                 agent_description=(
                     "Writes an answer from found items, each sentence cited"
                 ),
-                capabilities=["cited_answer"],
+                capabilities=[CITED_ANSWER_CAPABILITY],
             ),
             dspy_module=self.answer_module,
         )
@@ -302,52 +374,14 @@ class CitedAnswerAgent(
                 ),
                 timeout=input.budget_s,
             )
-        written = list(prediction.sentences)
-        missing = " ".join(str(prediction.missing or "").split())
-        try:
-            sentences = checked_reply(written, missing, len(input.items))
-        except UncitedAnswerError as exc:
-            self._record_answer(
-                input,
-                lines,
-                {
-                    "sentences": [sentence.model_dump() for sentence in written],
-                    "text": answer_text(written),
-                    "missing": missing,
-                    "check": str(exc),
-                },
-            )
-            raise
+        output = checked_answer(
+            self.telemetry_manager,
+            input,
+            AnswerReply(
+                sentences=list(prediction.sentences),
+                missing=str(prediction.missing or ""),
+            ),
+        )
         if reader is not None:
-            reader.finish(sentences)
-        output = CitedAnswerOutput(
-            sentences=sentences, text=answer_text(sentences), missing=missing
-        )
-        self._record_answer(
-            input, lines, {**output.model_dump(), "check": CITED_ANSWER_CHECK_ACCEPTED}
-        )
+            reader.finish(output.sentences)
         return output
-
-    def _record_answer(
-        self, input: CitedAnswerInput, lines: List[str], reply: dict
-    ) -> None:
-        """One ``cogniverse.cited_answer`` span carrying what the writer read,
-        what it wrote and the outcome of the citation check."""
-        if self.telemetry_manager is None:
-            return
-        try:
-            with self.telemetry_manager.span(
-                name=SPAN_NAME_CITED_ANSWER, tenant_id=input.tenant_id
-            ) as span:
-                record_span_io(
-                    span,
-                    input_value=input.query,
-                    output={"items": lines, **reply},
-                    operation=OP_CITED_ANSWER,
-                )
-        except Exception as exc:
-            logger.warning(
-                "Failed to emit cited answer telemetry: tenant=%s error=%s",
-                input.tenant_id,
-                exc,
-            )

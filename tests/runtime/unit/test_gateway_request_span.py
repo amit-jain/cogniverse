@@ -72,6 +72,7 @@ from tests.utils.shipped_agents import (
     SHIPPED_WRITER,
     register_shipped_agents,
     serve_shipped_routes,
+    shipped_endpoint,
     shipped_route_agent,
 )
 
@@ -465,7 +466,12 @@ async def test_an_answer_the_writer_could_not_write_is_recorded():
 
     with collecting_degradations() as collected:
         written = await dispatcher._cited_answer(
-            "how much did revenue grow", [hit], TENANT, None, "", SHIPPED_WRITER
+            "how much did revenue grow",
+            [hit],
+            TENANT,
+            None,
+            "",
+            shipped_endpoint(SHIPPED_WRITER),
         )
 
     assert written == {

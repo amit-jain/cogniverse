@@ -46,7 +46,7 @@ from tests.runtime.integration.test_quality_monitor_cited_answer import (
 from tests.utils.llm_config import _load_config
 from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 from tests.utils.memory_store import InMemoryConfigStore
-from tests.utils.shipped_agents import SHIPPED_WRITER
+from tests.utils.shipped_agents import SHIPPED_WRITER, shipped_endpoint
 
 pytestmark = pytest.mark.integration
 
@@ -396,7 +396,12 @@ async def _served_answer(real_telemetry, tenant_id: str, stub, request: str) -> 
     )
     with dspy.context(lm=lm):
         return await _dispatcher(real_telemetry, tenant_id)._cited_answer(
-            request, [_hit(marker)], tenant_id, None, uuid.uuid4().hex, SHIPPED_WRITER
+            request,
+            [_hit(marker)],
+            tenant_id,
+            None,
+            uuid.uuid4().hex,
+            shipped_endpoint(SHIPPED_WRITER),
         )
 
 

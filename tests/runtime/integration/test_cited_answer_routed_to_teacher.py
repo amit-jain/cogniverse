@@ -24,7 +24,7 @@ from tests.foundation.integration.conftest import (
     semantic_router_stack as semantic_router_stack,
 )
 from tests.utils.memory_store import InMemoryConfigStore
-from tests.utils.shipped_agents import SHIPPED_WRITER
+from tests.utils.shipped_agents import SHIPPED_WRITER, shipped_endpoint
 
 pytestmark = pytest.mark.integration
 
@@ -107,7 +107,7 @@ async def test_the_writer_sends_the_request_and_its_items_to_the_teacher(
     query = f"when was the north gate {marker} repaired"
 
     written = await dispatcher._cited_answer(
-        query, [_hit(marker)], TENANT, None, "", SHIPPED_WRITER
+        query, [_hit(marker)], TENANT, None, "", shipped_endpoint(SHIPPED_WRITER)
     )
 
     # The stub reflects what it was sent rather than writing an answer.
@@ -134,7 +134,12 @@ async def test_concurrent_answers_each_carry_only_their_own_items(
     replies = await asyncio.gather(
         *(
             dispatcher._cited_answer(
-                query, [_hit(marker)], TENANT, None, "", SHIPPED_WRITER
+                query,
+                [_hit(marker)],
+                TENANT,
+                None,
+                "",
+                shipped_endpoint(SHIPPED_WRITER),
             )
             for query, marker in zip(queries, markers)
         )
@@ -169,7 +174,7 @@ async def test_a_teacher_that_is_down_leaves_the_hits_and_names_the_failure(
     query = f"when was the north gate {marker} repaired"
 
     written = await dispatcher._cited_answer(
-        query, [_hit(marker)], TENANT, None, "", SHIPPED_WRITER
+        query, [_hit(marker)], TENANT, None, "", shipped_endpoint(SHIPPED_WRITER)
     )
 
     assert written == {

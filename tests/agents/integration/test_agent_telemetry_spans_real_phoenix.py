@@ -314,7 +314,7 @@ class TestAgentTelemetrySpansRealPhoenix:
         name must be the literal, or the declared span-name constant, each
         agent passes to telemetry_manager.span(), so a rename on either side
         fails here."""
-        from cogniverse_agents.cited_answer_agent import CitedAnswerAgent
+        from cogniverse_agents.cited_answer_agent import record_answer
         from cogniverse_agents.entity_extraction_agent import EntityExtractionAgent
         from cogniverse_agents.gateway_agent import GatewayAgent as A2AGatewayAgent
         from cogniverse_agents.profile_selection_agent import ProfileSelectionAgent
@@ -331,7 +331,7 @@ class TestAgentTelemetrySpansRealPhoenix:
             AgentType.QUERY_ENHANCEMENT: QueryEnhancementAgent._emit_enhancement_span,
             AgentType.ENTITY_EXTRACTION: EntityExtractionAgent._emit_extraction_span,
             AgentType.PROFILE_SELECTION: ProfileSelectionAgent._emit_profile_span,
-            AgentType.CITED_ANSWER: CitedAnswerAgent._record_answer,
+            AgentType.CITED_ANSWER: record_answer,
         }
         assert set(agent_classes).isdisjoint(domain_span_emitters)
         assert set(agent_classes) | set(domain_span_emitters) == set(

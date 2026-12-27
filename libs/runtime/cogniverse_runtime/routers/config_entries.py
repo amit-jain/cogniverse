@@ -23,7 +23,10 @@ from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from cogniverse_core.common.router_vocabulary import route_agents_problems
+from cogniverse_core.common.router_vocabulary import (
+    capability_agents_problems,
+    route_agents_problems,
+)
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.sections import (
@@ -54,7 +57,10 @@ CONFIG_CHANGE_ACK_TIMEOUT_S = 15.0
 # What a section's field must hold beyond its type, by section and field:
 # the problems with a value a save changes it to.
 FIELD_CHECKS: Dict[str, Dict[str, Callable[[Any], List[str]]]] = {
-    "routing": {"route_agents": route_agents_problems},
+    "routing": {
+        "route_agents": route_agents_problems,
+        "capability_agents": capability_agents_problems,
+    },
 }
 
 # Delivers config changes to every runtime and ingestion worker; wired at

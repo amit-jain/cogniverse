@@ -34,7 +34,8 @@ class RegisteredAgentCallError(RuntimeError):
 
     ``kind`` names why, from a fixed vocabulary: ``egress_denied``,
     ``unreachable``, ``timed_out``, ``http_error``, ``reply_not_json``,
-    ``reply_not_object``, ``task_not_json`` or ``closed``."""
+    ``reply_not_object``, ``reply_outside_schema``, ``task_not_json`` or
+    ``closed``."""
 
     def __init__(self, agent: str, address: str, kind: str, reason: str) -> None:
         super().__init__(f"{agent} at {address}: {reason}")
@@ -113,19 +114,25 @@ class RegisteredAgentCalls:
             return client
 
     async def call(
-        self, agent: AgentEndpoint, query: str, context: Dict[str, Any]
+        self,
+        agent: AgentEndpoint,
+        query: str,
+        context: Dict[str, Any],
+        *,
+        within: Optional[float] = None,
     ) -> Dict[str, Any]:
         """``agent``'s reply to ``query``: the JSON object its process
-        endpoint answers the task with.
+        endpoint answers the task with, within the agent's registered
+        timeout, or ``within`` seconds when that is shorter.
 
         Raises:
             RegisteredAgentCallError: the task cannot be sent as JSON; the
                 address is outside the egress policy, cannot be reached,
                 answers with an error status, with anything but a JSON
-                object, or not within the agent's registered timeout; or the
-                runtime is shutting down.
+                object, or not in time; or the runtime is shutting down.
         """
         address = agent_address(agent)
+        timeout = agent.timeout if within is None else min(agent.timeout, within)
 
         def failed(kind: str, reason: str) -> RegisteredAgentCallError:
             return RegisteredAgentCallError(agent.name, address, kind, reason)
@@ -143,12 +150,12 @@ class RegisteredAgentCalls:
         self._in_flight.add(calling)
         self._idle.clear()
         try:
-            async with asyncio.timeout(agent.timeout):
+            async with asyncio.timeout(timeout):
                 response = await client.post(
                     f"{agent.url.rstrip('/')}/{agent.process_endpoint.lstrip('/')}",
                     content=task,
                     headers={**trace_headers(), "Content-Type": "application/json"},
-                    timeout=httpx.Timeout(agent.timeout, connect=CONNECT_TIMEOUT_S),
+                    timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT_S),
                 )
         except EgressDeniedError as denied:
             raise failed(
@@ -157,7 +164,7 @@ class RegisteredAgentCalls:
                 f"configs/agent_policies/{REGISTERED_AGENTS_POLICY}.yaml",
             ) from denied
         except (TimeoutError, httpx.TimeoutException) as late:
-            raise failed("timed_out", f"no reply within {agent.timeout} s") from late
+            raise failed("timed_out", f"no reply within {timeout:g} s") from late
         except httpx.RequestError as unreachable:
             raise failed(
                 "unreachable", f"{type(unreachable).__name__}: {unreachable}"

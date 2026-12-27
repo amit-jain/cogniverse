@@ -559,6 +559,11 @@ class RoutingConfigUnified:
     # when several registered agents serve it. A route not named here goes to
     # the configured agent.
     route_agents: Dict[str, str] = field(default_factory=dict)
+    # The registered agent this tenant uses to plan a request's further
+    # searches (``search_planning``) and to write its cited answer
+    # (``cited_answer``), when several registered agents declare the
+    # capability. One not named here goes to the configured agent.
+    capability_agents: Dict[str, str] = field(default_factory=dict)
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -620,6 +625,7 @@ class RoutingConfigUnified:
             "router_enabled": self.router_enabled,
             "search_query_rewrite": self.search_query_rewrite,
             "route_agents": dict(self.route_agents),
+            "capability_agents": dict(self.capability_agents),
             "enable_auto_optimization": self.enable_auto_optimization,
             "optimization_interval_seconds": self.optimization_interval_seconds,
             "min_samples_for_optimization": self.min_samples_for_optimization,
@@ -659,6 +665,7 @@ class RoutingConfigUnified:
             router_enabled=data.get("router_enabled", True),
             search_query_rewrite=data.get("search_query_rewrite", False),
             route_agents=dict(data.get("route_agents") or {}),
+            capability_agents=dict(data.get("capability_agents") or {}),
             enable_auto_optimization=data.get("enable_auto_optimization", True),
             optimization_interval_seconds=data.get(
                 "optimization_interval_seconds", 3600

@@ -11,9 +11,11 @@ import pytest
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import (
     CAPABILITY_OF_FORM,
+    PLANNED_SEARCH_CAPABILITIES,
     REPLY_FORMS,
     ROUTE_KEYS,
     ROUTER_SOURCES,
+    capability_agents_problems,
     route_agents_problems,
     route_key,
 )
@@ -369,6 +371,38 @@ class TestTheTenantsRouteAgents:
         assert config_manager.get_routing_config("other:tenant").route_agents == {}
         assert RoutingConfigUnified(tenant_id=TENANT).to_dict()["route_agents"] == {}
 
+    def test_a_tenants_capability_agents_come_back_as_they_were_saved(self):
+        named = {"search_planning": "notes_planner", "cited_answer": "notes_writer"}
+        config_manager = _config_manager()
+        config_manager.set_routing_config(
+            RoutingConfigUnified(tenant_id=TENANT, capability_agents=named)
+        )
+
+        read = ConfigManager(store=config_manager.store).get_routing_config(TENANT)
+        assert (read.capability_agents, read.route_agents) == (named, {})
+        assert config_manager.get_routing_config("other:tenant").capability_agents == {}
+        assert (
+            RoutingConfigUnified(tenant_id=TENANT).to_dict()["capability_agents"] == {}
+        )
+
+    def test_a_capability_agent_is_named_for_planning_or_writing_alone(self):
+        assert PLANNED_SEARCH_CAPABILITIES == ("search_planning", "cited_answer")
+        assert (
+            capability_agents_problems(
+                {"search_planning": "notes_planner", "cited_answer": "notes_writer"}
+            )
+            == []
+        )
+        assert capability_agents_problems(
+            {"retrieval": "notes_agent", "cited_answer": "  ", "": "x"}
+        ) == [
+            "capability_agents.: not a capability an agent is named for; those "
+            "are search_planning, cited_answer",
+            "capability_agents.cited_answer: names no agent",
+            "capability_agents.retrieval: not a capability an agent is named "
+            "for; those are search_planning, cited_answer",
+        ]
+
 
 class TestWhichAgentDoesWhatACapabilityNames:
     """``agent_declaring``: the planner and the answer writer of a planned
@@ -425,6 +459,33 @@ class TestWhichAgentDoesWhatACapabilityNames:
         )
 
         assert chosen.name == "search_plan_agent"
+
+    def test_a_preferred_one_is_it_over_the_configured_ones(self):
+        registry = self._planners()
+
+        assert [
+            registry.agent_declaring("search_planning", preferred=name).name
+            for name in ("a_planner", "search_plan_agent", "house_planner")
+        ] == ["a_planner", "search_plan_agent", "house_planner"]
+
+    @pytest.mark.parametrize(
+        "preferred, why",
+        [
+            ("ghost_planner", {}),
+            ("document_agent", {}),
+            ("a_planner", {"disabled": {"a_planner"}}),
+            ("a_planner", {"eligible": lambda agent: agent.name != "a_planner"}),
+        ],
+        ids=["not registered", "declares another capability", "disabled", "ineligible"],
+    )
+    def test_a_preferred_one_that_cannot_leaves_it_to_the_registrys_choice(
+        self, preferred, why
+    ):
+        registry = self._planners()
+
+        chosen = registry.agent_declaring("search_planning", preferred=preferred, **why)
+
+        assert chosen.name == "house_planner"
 
     def test_none_is_none(self):
         registry = self._planners()

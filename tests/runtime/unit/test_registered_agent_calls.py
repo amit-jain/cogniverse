@@ -108,8 +108,11 @@ def _dispatcher(*agents: AgentEndpoint, sandbox_manager=None, runtime_url=None):
     store = InMemoryConfigStore()
     store.initialize()
     config_manager = ConfigManager(store=store)
-    if runtime_url is not None:
-        config_manager.set_system_config(SystemConfig(agent_registry_url=runtime_url))
+    config_manager.set_system_config(
+        SystemConfig()
+        if runtime_url is None
+        else SystemConfig(agent_registry_url=runtime_url)
+    )
     registry = AgentRegistry(tenant_id=TENANT, config_manager=config_manager)
     for agent in agents:
         registry.register_agent(agent)
@@ -513,6 +516,43 @@ class TestAnAgentThatGivesNoUsableReply:
             failed.value.__cause__, (TimeoutError, httpx.TimeoutException)
         )
         assert 1.0 <= elapsed < 5.0
+        assert len(requests) == 1
+
+    @pytest.mark.parametrize(
+        "timeout, within, waited",
+        [(30, 1.0, "1"), (1, 30.0, "1"), (30, 0.5, "0.5")],
+        ids=["the caller's bound", "the registered timeout", "under a second"],
+    )
+    async def test_a_call_is_given_up_on_at_the_shorter_of_its_two_bounds(
+        self, closing, timeout, within, waited
+    ):
+        release = threading.Event()
+
+        def hangs(request):
+            assert release.wait(30)
+            return _answers()
+
+        loop = asyncio.get_running_loop()
+        with registered_agent_service(hangs) as (url, requests):
+            agent = _notes(url, timeout=timeout)
+            dispatcher = _dispatcher(agent)
+            closing(dispatcher)
+            started = loop.time()
+            try:
+                with pytest.raises(RegisteredAgentCallError) as failed:
+                    await dispatcher._registered_agents.call(
+                        agent, QUESTION, {"tenant_id": TENANT}, within=within
+                    )
+                elapsed = loop.time() - started
+            finally:
+                release.set()
+
+        address = url.removeprefix("http://")
+        assert str(failed.value) == (
+            f"{NOTES} at {address}: no reply within {waited} s"
+        )
+        assert failed.value.kind == "timed_out"
+        assert float(waited) <= elapsed < float(waited) + 4.0
         assert len(requests) == 1
 
     async def test_a_task_that_is_not_json_is_not_sent(self):

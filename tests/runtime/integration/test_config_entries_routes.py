@@ -18,7 +18,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from cogniverse_core.common.agent_models import AgentEndpoint
-from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.agent_registry import (
+    AgentRegistry,
+    RegistrySnapshot,
+    RegistryVersion,
+    endpoint_data,
+)
 from cogniverse_foundation.config.agent_config import AgentConfig
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -822,6 +827,127 @@ class TestATenantsRouteAgents:
             },
         )
         assert _stored_routing(reader, tenant) is None
+
+
+OUTSIDE_PLANNER = "notes_planner"
+NOT_A_CAPABILITY = (
+    "not a capability an agent is named for; those are search_planning, cited_answer"
+)
+
+
+def _planners(reader, *tenants) -> list:
+    """The agent that plans each tenant's searches, in a process that reads
+    the store through ``reader`` and serves the shipped planner and a planner
+    another process serves registered beside it."""
+    from cogniverse_agents.search_plan_agent import SearchPlanAgent
+
+    registry = AgentRegistry(tenant_id=tenants[0], config_manager=reader)
+    registry.register_agent(shipped_endpoint("search_plan_agent"))
+    registry._apply(
+        RegistrySnapshot(
+            RegistryVersion("store", 1),
+            registered={
+                OUTSIDE_PLANNER: endpoint_data(
+                    AgentEndpoint(
+                        name=OUTSIDE_PLANNER,
+                        url="http://plans.example:9000",
+                        capabilities=["search_planning"],
+                    )
+                )
+            },
+        )
+    )
+    dispatcher = AgentDispatcher(
+        agent_registry=registry, config_manager=reader, schema_loader=MagicMock()
+    )
+
+    async def planners():
+        return [
+            (await dispatcher._tenant_routes(tenant))
+            .declaring("search_planning", SearchPlanAgent)
+            .name
+            for tenant in tenants
+        ]
+
+    return asyncio.run(planners())
+
+
+class TestATenantsCapabilityAgents:
+    """``capability_agents`` of the routing section: the registered agent a
+    tenant uses to plan its searches and to write its answers."""
+
+    def test_a_save_is_read_back_and_plans_that_tenants_requests_only(
+        self, client, tenant, reader
+    ):
+        other = f"cfg{uuid.uuid4().hex[:8]}:main"
+        named = {
+            "search_planning": OUTSIDE_PLANNER,
+            "cited_answer": "a_writer_nobody_registered",
+        }
+        assert _planners(reader, tenant, other) == ["search_plan_agent"] * 2
+
+        saved = _put(
+            client, "routing", {"capability_agents": named}, 0, tenant_id=tenant
+        )
+
+        assert saved.status_code == 200, saved.text
+        assert (
+            saved.json()["version"],
+            saved.json()["value"]["capability_agents"],
+            saved.json()["value"]["route_agents"],
+        ) == (1, named, {})
+        assert [
+            _routing(client, read)["value"]["capability_agents"]
+            for read in (tenant, other)
+        ] == [named, {}]
+        assert [
+            reader.get_routing_config(read).capability_agents
+            for read in (tenant, other)
+        ] == [named, {}]
+        assert _planners(reader, tenant, other) == [
+            OUTSIDE_PLANNER,
+            "search_plan_agent",
+        ]
+
+        cleared = _put(
+            client, "routing", {"capability_agents": {}}, 1, tenant_id=tenant
+        )
+
+        assert (
+            cleared.status_code,
+            cleared.json()["value"]["capability_agents"],
+        ) == (200, {})
+        assert _planners(reader, tenant, other) == ["search_plan_agent"] * 2
+
+    def test_a_key_that_is_no_capability_or_names_no_agent_refuses_the_whole_save(
+        self, client, tenant, reader
+    ):
+        response = _put(
+            client,
+            "routing",
+            {
+                "routing_mode": "direct",
+                "capability_agents": {
+                    "planning": OUTSIDE_PLANNER,
+                    "cited_answer": " ",
+                    "search_planning": OUTSIDE_PLANNER,
+                },
+            },
+            0,
+            tenant_id=tenant,
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == {
+            "error": "config_value_invalid",
+            "message": "The routing config was not saved.",
+            "errors": [
+                "capability_agents.cited_answer: names no agent",
+                f"capability_agents.planning: {NOT_A_CAPABILITY}",
+            ],
+        }
+        assert _stored_routing(reader, tenant) is None
+        assert _planners(reader, tenant) == ["search_plan_agent"]
 
 
 class TestConcurrency:
