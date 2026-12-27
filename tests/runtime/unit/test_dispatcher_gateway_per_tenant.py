@@ -320,6 +320,19 @@ def _counted_builds(d) -> list[str]:
     return built
 
 
+def _recorded_searches(d, sources: dict) -> list[list[str]]:
+    """The tenant lists ``d`` is asked to prepare the searches of from here
+    on; each tenant is answered with its ``sources``."""
+    asked: list[list[str]] = []
+
+    async def prepare_searches(tenant_ids):
+        asked.append(list(tenant_ids))
+        return {tenant_id: sources.get(tenant_id, []) for tenant_id in tenant_ids}
+
+    d.prepare_searches = prepare_searches
+    return asked
+
+
 @pytest.mark.asyncio
 async def test_a_prepared_gateway_is_the_one_the_tenants_requests_get(dispatcher):
     d, _ = dispatcher
@@ -416,24 +429,29 @@ async def test_startup_prepares_the_listed_tenants_up_to_what_the_dispatcher_hol
     import re
 
     from cogniverse_runtime.agent_dispatcher import GATEWAY_AGENT_CACHE_CAPACITY
-    from cogniverse_runtime.main import prepare_tenant_gateways
+    from cogniverse_runtime.main import prepare_tenants
 
     d, _ = dispatcher
     built = _counted_builds(d)
+    searches = _recorded_searches(d, {"globex:globex": ["video", "wiki"]})
 
     async def listed():
         return ["globex:globex", "acme:acme", "initech:initech"]
 
     assert GATEWAY_AGENT_CACHE_CAPACITY == 64
     with caplog.at_level(logging.INFO, logger="cogniverse_runtime.main"):
-        await prepare_tenant_gateways(d, listed, limit=2)
+        await prepare_tenants(d, listed, limit=2)
 
     assert built == ["globex:globex", "acme:acme"]
+    assert searches == [["globex:globex", "acme:acme"]]
     assert [
         re.sub(r"in [0-9.]+ ms", "in N ms", record.getMessage())
         for record in caplog.records
         if record.name == "cogniverse_runtime.main"
-    ] == ["Prepared the gateways of 2 of 3 tenants in N ms"]
+    ] == [
+        "Prepared the gateways of 2 of 3 tenants in N ms",
+        "Prepared 2 searches of 2 tenants in N ms",
+    ]
 
 
 @pytest.mark.asyncio
@@ -442,16 +460,18 @@ async def test_a_tenant_listing_that_fails_prepares_nothing_and_says_so(
 ):
     import logging
 
-    from cogniverse_runtime.main import prepare_tenant_gateways
+    from cogniverse_runtime.main import prepare_tenants
 
     d, _ = dispatcher
     built = _counted_builds(d)
+    searches = _recorded_searches(d, {})
 
     async def unavailable():
         raise ConnectionError("tenant registry down")
 
     with caplog.at_level(logging.INFO, logger="cogniverse_runtime.main"):
-        await prepare_tenant_gateways(d, unavailable)
+        await prepare_tenants(d, unavailable)
+    assert searches == []
     acme = await d._get_or_build_gateway_agent("acme:acme")
 
     assert [
@@ -462,7 +482,7 @@ async def test_a_tenant_listing_that_fails_prepares_nothing_and_says_so(
         (
             "ERROR",
             "Tenants could not be listed; each tenant's first request builds "
-            "its gateway",
+            "its gateway and its search",
             "tenant registry down",
         )
     ]

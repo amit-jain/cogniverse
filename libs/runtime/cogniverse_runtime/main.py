@@ -1149,26 +1149,26 @@ def preload_served_context_windows(
             )
 
 
-async def prepare_tenant_gateways(
+async def prepare_tenants(
     dispatcher: Any,
     list_tenant_ids: Callable[[], Awaitable[list[str]]],
     *,
     limit: int = GATEWAY_AGENT_CACHE_CAPACITY,
 ) -> None:
-    """Build the gateway of the first ``limit`` tenants listed (as many as the
-    dispatcher holds), so this worker's first request for one of them does
-    not wait for the build.
+    """Build the gateway and the search side of the first ``limit`` tenants
+    listed (as many gateways as the dispatcher holds), so this worker's first
+    request for one of them builds nothing.
 
     Runs in the background once startup completes. A tenant listing that
-    fails is logged as an error and no gateway is prepared: each tenant's
-    first request builds its own, as it does for a tenant past ``limit``.
+    fails is logged as an error and nothing is prepared: each tenant's first
+    request builds its own, as it does for a tenant past ``limit``.
     """
     try:
         tenant_ids = await list_tenant_ids()
     except Exception:
         logger.exception(
             "Tenants could not be listed; each tenant's first request builds "
-            "its gateway"
+            "its gateway and its search"
         )
         return
     started = time.perf_counter()
@@ -1177,6 +1177,14 @@ async def prepare_tenant_gateways(
         "Prepared the gateways of %d of %d tenants in %.1f ms",
         len(prepared),
         len(tenant_ids),
+        (time.perf_counter() - started) * 1000,
+    )
+    started = time.perf_counter()
+    searches = await dispatcher.prepare_searches(tenant_ids[:limit])
+    logger.info(
+        "Prepared %d searches of %d tenants in %.1f ms",
+        sum(len(sources) for sources in searches.values()),
+        len(searches),
         (time.perf_counter() - started) * 1000,
     )
 
@@ -2014,8 +2022,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     tenant_gateways = asyncio.create_task(
-        prepare_tenant_gateways(dispatcher, tenant_manager.list_active_tenant_ids),
-        name="tenant-gateways",
+        prepare_tenants(dispatcher, tenant_manager.list_active_tenant_ids),
+        name="tenant-preparation",
     )
     gateway_refresh = asyncio.create_task(
         dispatcher.keep_gateways_fresh(), name="gateway-refresh"

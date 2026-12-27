@@ -12,6 +12,7 @@ import asyncio
 import gzip
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
+    RoutingConfigUnified,
     SystemConfig,
 )
 from cogniverse_runtime.admin import tenant_manager
@@ -50,6 +52,7 @@ from tests.runtime.integration.test_runtime_worker_processes import (
 )
 from tests.utils.docker_utils import generate_unique_ports
 from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.recorded_endpoints import recorded_gliner_client
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, make_config_manager
 
 pytestmark = pytest.mark.integration
@@ -277,7 +280,7 @@ def listed_tenant(shared_vespa, searchable_tenant):
     return searchable_tenant
 
 
-def test_each_worker_builds_a_listed_tenants_gateway_after_startup(
+def test_each_worker_prepares_a_listed_tenant_after_startup(
     tmp_path,
     workflow_state_redis_url,
     vespa_instance,
@@ -288,6 +291,7 @@ def test_each_worker_builds_a_listed_tenants_gateway_after_startup(
         [
             f"No gliclass inference service; GLiNER routes {listed_tenant}",
             f"Prepared the gateway of tenant {listed_tenant}",
+            f"Prepared the search of tenant {listed_tenant} in ['video'] (N ms)",
         ]
         * WORKERS
     )
@@ -298,13 +302,118 @@ def test_each_worker_builds_a_listed_tenants_gateway_after_startup(
 
         def said(level: str) -> list[str]:
             return sorted(
-                message
+                re.sub(r"\([0-9.]+ ms\)", "(N ms)", message)
                 for message in _records(log, DISPATCHER_LOGGER, level)
                 if listed_tenant in message
             )
 
         assert _settled(lambda: said("INFO"), built, GATEWAYS_TIMEOUT_S) == built
         assert said("ERROR") == []
+
+
+BUILD_RECORDS = (
+    (BACKEND_LOGGER, CLIENT_BUILT),
+    (SEARCH_LOGGER, STRATEGIES_LOADED),
+    ("cogniverse_core.query.encoders", "Cached encoder for key"),
+    ("cogniverse_agents.search_agent", "Initializing SearchAgent"),
+    ("cogniverse_core.agents.a2a_agent", "Initialized gateway_agent"),
+    ("cogniverse_agents.gateway_agent", "Initialised remote GLiNER client"),
+    ("cogniverse_foundation.telemetry.manager", "Created "),
+)
+
+
+# The tenant's signature variants, which any request re-reads once they are
+# past their refresh bound.
+VARIANT_LOOKUP = (
+    "counter system:admin_overrides:signature_variants",
+    "visit admin_overrides",
+)
+
+
+def _builds(log) -> dict[str, int]:
+    """How many times each thing a first request builds was built."""
+    return {
+        said: sum(message.startswith(said) for message in _records(log, logger, "INFO"))
+        for logger, said in BUILD_RECORDS
+    }
+
+
+def test_a_listed_tenants_first_request_on_each_worker_builds_nothing(
+    tmp_path,
+    workflow_state_redis_url,
+    vespa_instance,
+    listed_tenant,
+    remote_inference,
+    semantic_embedder_env,
+):
+    tenant = listed_tenant
+    data_port, config_port = generate_unique_ports("prepared-search-proxy")
+    encoder = remote_inference.resolve("vllm_omni_embed").base_url
+    prepared = [f"Prepared the search of tenant {tenant} in ['video'] (N ms)"] * WORKERS
+    with (
+        recorded_gliner_client(
+            [], model_name=RoutingConfigUnified(tenant_id=tenant).gliner_model
+        ) as gliner,
+        InterceptFaultProxy(
+            f"http://localhost:{vespa_instance['http_port']}", port=data_port
+        ) as vespa,
+        InterceptFaultProxy(
+            f"http://localhost:{vespa_instance['config_port']}", port=config_port
+        ),
+        _runtime(
+            tmp_path,
+            workflow_state_redis_url,
+            extra_env={
+                "BACKEND_URL": "http://127.0.0.1",
+                "BACKEND_PORT": str(data_port),
+                "INFERENCE_SERVICE_URLS": json.dumps(
+                    {"vllm_omni_embed": encoder, "gliner": gliner._url}
+                ),
+            },
+            embedder_env=semantic_embedder_env,
+        ) as (process, log, port),
+    ):
+        workers = _serving(process, log)
+
+        def said() -> list[str]:
+            return [
+                re.sub(r"\([0-9.]+ ms\)", "(N ms)", message)
+                for message in _records(log, DISPATCHER_LOGGER, "INFO")
+                if message.startswith(f"Prepared the search of tenant {tenant}")
+            ]
+
+        assert _settled(said, prepared, GATEWAYS_TIMEOUT_S) == prepared
+        built_before = _builds(log)
+        reads, replies = {}, {}
+        for pid in workers:
+            pinned = _pinned(SimpleNamespace(port=port, workers=workers), 1)
+            seen = len(vespa.requests)
+            status, body = _request(
+                pinned[pid][0],
+                "POST",
+                "/agents/gateway_agent/process",
+                {
+                    "agent_name": "gateway_agent",
+                    "query": f"a dog {uuid.uuid4().hex[:6]}",
+                    "context": {
+                        "tenant_id": tenant,
+                        "route": {"source": "video", "form": "raw_results"},
+                    },
+                    "top_k": 3,
+                },
+            )
+            _close(pinned)
+            replies[pid] = (status, body.get("results"), body.get("modality"))
+            reads[pid] = [
+                read
+                for read in _tenant_reads(vespa.requests[seen:], tenant)
+                if read not in VARIANT_LOOKUP
+            ]
+
+        assert replies == {pid: (200, [], "video") for pid in workers}
+        assert reads == {pid: ["search"] for pid in workers}
+        assert (_builds(log), built_before) == (built_before, built_before)
+        assert built_before[CLIENT_BUILT] == WORKERS
 
 
 @pytest.fixture

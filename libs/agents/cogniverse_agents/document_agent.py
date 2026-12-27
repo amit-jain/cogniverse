@@ -649,19 +649,33 @@ class DocumentAgent(
 
         return results
 
+    def _get_backend(self):
+        """Resolve the shared search backend from the registry on every call:
+        the registry owns its lifetime."""
+        return get_backend_registry().get_search_backend(
+            self._backend_type,
+            self._backend_config,
+            config_manager=self.config_manager,
+            schema_loader=self.schema_loader,
+        )
+
+    def prepare(self) -> None:
+        """Build what the tenant's first search builds before it queries
+        (the backend's ``prepare_tenant_search``), without searching.
+        Blocking."""
+        with leased_backend(self._get_backend) as backend:
+            schemas = self._strategy_schemas()
+            for strategy, profile in (
+                ("visual", self._visual_profile),
+                ("text", self._text_profile),
+            ):
+                if schemas.get(strategy) in self._deployed_document_schemas:
+                    backend.prepare_tenant_search(self._tenant_id, profile)
+
     def _search_backend(self, query_dict: Dict[str, Any]):
         """Run one search on the shared backend, resolved and held for the
-        call: the registry owns its lifetime."""
-
-        def backend():
-            return get_backend_registry().get_search_backend(
-                self._backend_type,
-                self._backend_config,
-                config_manager=self.config_manager,
-                schema_loader=self.schema_loader,
-            )
-
-        with leased_backend(backend) as leased:
+        call."""
+        with leased_backend(self._get_backend) as leased:
             return leased.search(query_dict)
 
     async def _search_single_vector(

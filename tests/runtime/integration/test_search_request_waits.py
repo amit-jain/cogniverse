@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import gc
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -27,8 +28,10 @@ from pathlib import Path
 import pytest
 
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.models import semantic_embedder
 from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.registries.exceptions import RegistryStorageError
@@ -53,9 +56,11 @@ from cogniverse_foundation.config.unified_config import (
 )
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.main import preload_search_backend
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.recorded_endpoints import recorded_gliner_client
+from tests.utils.shipped_agents import register_shipped_agents
 from tests.utils.vespa_docker import VespaDockerManager
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
@@ -1106,3 +1111,364 @@ async def test_photo_and_audio_searches_follow_the_registry_and_fail_with_it(
         MEDIA_TARGET[BETA],
     )
     assert (str(photo.value), str(audio.value)) == (unreadable, unreadable)
+
+
+DISPATCHER_LOGGER = "cogniverse_runtime.agent_dispatcher"
+SEARCH_CLIENT_BUILT = "VespaSearchBackend initialized with all profiles"
+SEARCH_AGENT_BUILT = "Initializing SearchAgent"
+FIRST_QUERY = "harbour dredging"
+
+
+def _cold() -> None:
+    """Drop the search client, encoders and embedders this process holds."""
+    BackendRegistry.clear_instances()
+    with QueryEncoderFactory._encoder_cache_lock:
+        QueryEncoderFactory._encoder_cache.clear()
+    with semantic_embedder._lock:
+        semantic_embedder._cache.clear()
+
+
+def _worker_dispatcher(stack, **kwargs) -> AgentDispatcher:
+    """A dispatcher as a worker that has just started holds it: serving
+    every shipped agent over a config manager that has read nothing, in a
+    process holding the shared search backend its startup builds and no
+    encoder."""
+    _cold()
+    config_manager = ConfigManager(store=stack.config_manager.store)
+    preload_search_backend(
+        lambda: BackendRegistry.get_instance().get_search_backend(
+            name="vespa",
+            config_manager=config_manager,
+            schema_loader=stack.schema_loader,
+        )
+    )
+    return AgentDispatcher(
+        agent_registry=register_shipped_agents(
+            AgentRegistry(tenant_id=ALPHA, config_manager=config_manager)
+        ),
+        config_manager=config_manager,
+        schema_loader=stack.schema_loader,
+        **kwargs,
+    )
+
+
+def _built(dispatcher: AgentDispatcher, caplog) -> dict:
+    """What the process has built for searching since ``caplog`` was last
+    cleared, and holds."""
+    said = [record.getMessage() for record in caplog.records]
+    return {
+        "search clients": said.count(SEARCH_CLIENT_BUILT),
+        "search agents built": sum(
+            message.startswith(SEARCH_AGENT_BUILT) for message in said
+        ),
+        "search agents": {
+            tenant_id: sorted(held)
+            for tenant_id in (ALPHA, BETA)
+            if (held := dispatcher._search_agent_cache.get(tenant_id))
+        },
+        "encoders": sorted(map(repr, QueryEncoderFactory._encoder_cache)),
+        "embedders": sorted(map(repr, semantic_embedder._cache)),
+    }
+
+
+async def _first_searches(dispatcher: AgentDispatcher, tenant_id: str) -> dict:
+    """What a first request for each of ``tenant_id``'s profiles gets: the
+    targets of the agents built for it, and how the search of each profile
+    ends on the agent that searches it (the error it raises: every encoder
+    of the stack is unreachable)."""
+    document = await dispatcher._document_search_agent(tenant_id)
+    photo = await dispatcher._photo_search_agent(tenant_id)
+    audio = await dispatcher._audio_search_agent(tenant_id)
+    agents = {"document": document, "image": photo, "audio": audio}
+    ended = {}
+    for profile in TENANT_PROFILES[tenant_id]:
+        kind = _PROFILES[profile]["type"]
+        agent = agents.get(kind) or await asyncio.to_thread(
+            dispatcher._get_search_agent, profile, tenant_id
+        )
+        try:
+            if kind == "audio":
+                hits = await agent.search_audio(FIRST_QUERY, limit=3)
+            else:
+                hits = await asyncio.to_thread(
+                    agent._search_backend,
+                    {
+                        "query": FIRST_QUERY,
+                        "type": kind,
+                        "profile": profile,
+                        "tenant_id": tenant_id,
+                        "top_k": 3,
+                    },
+                )
+            ended[profile] = len(hits)
+        except Exception as exc:
+            ended[profile] = type(exc).__name__
+    return {
+        "document": _document_target(document),
+        "media": await _media_target(dispatcher, tenant_id),
+        "ended": ended,
+    }
+
+
+# Nothing listens at the stack's encoder addresses: the backend's encoders
+# raise ``EncoderUnavailableError`` and the audio agent's own acoustic
+# embedder a ``RuntimeError``. The stack configures no semantic embedder,
+# which the wiki profile embeds with.
+FIRST_SEARCH_FAILS = {
+    AUDIO_PROFILE: "RuntimeError",
+    WIKI_PROFILE: "EncoderNotConfiguredError",
+}
+FIRST_SEARCHES = {
+    tenant_id: {
+        "document": DOCUMENT_TARGET[tenant_id],
+        "media": MEDIA_TARGET[tenant_id],
+        "ended": {
+            profile: FIRST_SEARCH_FAILS.get(profile, "EncoderUnavailableError")
+            for profile in profiles
+        },
+    }
+    for tenant_id, profiles in TENANT_PROFILES.items()
+}
+# The sources a preparation completes for each tenant: every one it serves
+# but the wiki, whose encoder cannot be built.
+PREPARED = {
+    tenant_id: [source for source in _sources(profiles) if source != "wiki"]
+    for tenant_id, profiles in TENANT_PROFILES.items()
+}
+WIKI_NOT_PREPARED = (
+    rf"The wiki search of tenant {ALPHA} was not prepared: "
+    rf"EncoderNotConfiguredError: Profile '{WIKI_PROFILE}' declares a query "
+    r"encoder that could not be built: SemanticEmbedderNotConfiguredError: .+ "
+    r"\(backend http://localhost:[0-9]+, telemetry \S+ and \S+\); its first "
+    r"request builds it"
+)
+
+
+def _said(caplog, level: str) -> list:
+    """What the dispatcher logged at ``level``, preparation times masked."""
+    return [
+        re.sub(r"\([0-9.]+ ms\)", "(N ms)", record.getMessage())
+        for record in caplog.records
+        if record.name == DISPATCHER_LOGGER and record.levelname == level
+    ]
+
+
+async def test_a_prepared_tenants_first_searches_read_and_build_nothing(
+    stack, reads, caplog
+):
+    """Preparation builds and reads what the tenants' first searches do
+    today; the first searches after it build and read nothing, and end as
+    they do unprepared."""
+    caplog.set_level(logging.INFO)
+    unprepared = _worker_dispatcher(stack)
+    reads.clear()
+    today = {t: await _first_searches(unprepared, t) for t in (ALPHA, BETA)}
+    built_today, read_today = _built(unprepared, caplog), Counter(reads.seen)
+
+    caplog.clear()
+    dispatcher = _worker_dispatcher(stack)
+    reads.clear()
+    prepared = await dispatcher.prepare_searches([ALPHA, BETA])
+    built, read = _built(dispatcher, caplog), Counter(reads.seen)
+    reads.clear()
+    first = {t: await _first_searches(dispatcher, t) for t in (ALPHA, BETA)}
+
+    assert prepared == PREPARED
+    assert (reads.seen, _built(dispatcher, caplog)) == ([], built)
+    assert (built, read_today - read) == (built_today, Counter())
+    assert (first, today) == (FIRST_SEARCHES, FIRST_SEARCHES)
+    assert (built["search clients"], built["search agents"]) == (
+        1,
+        {ALPHA: [WIKI_PROFILE]},
+    )
+    assert _said(caplog, "INFO") == [
+        f"Prepared the search of tenant {tenant_id} in {sources} (N ms)"
+        for tenant_id, sources in PREPARED.items()
+    ]
+    (wiki,) = _said(caplog, "ERROR")
+    assert re.fullmatch(WIKI_NOT_PREPARED, wiki), wiki
+
+
+async def test_requests_arriving_during_a_preparation_share_its_builds(
+    stack, reads, caplog
+):
+    """Both tenants' first requests arrive while the preparation's first
+    read of each tenant's deployed schemas is held. They wait for it, and
+    the whole of it builds and reads what a preparation alone does; each
+    tenant's requests get their own tenant's targets."""
+    caplog.set_level(logging.INFO)
+    alone = _worker_dispatcher(stack)
+    reads.clear()
+    await alone.prepare_searches([ALPHA, BETA])
+    built_alone, read_alone = _built(alone, caplog), Counter(reads.seen)
+
+    caplog.clear()
+    dispatcher = _worker_dispatcher(stack)
+    reads.clear()
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=4 * CONCURRENT)
+    )
+    release = threading.Event()
+    reads.before = lambda method, service: (
+        release.wait(timeout=60) if service == SCHEMA_REGISTRY_SERVICE else None
+    )
+    preparation = asyncio.ensure_future(dispatcher.prepare_searches([ALPHA, BETA]))
+    requests = [
+        asyncio.ensure_future(_first_searches(dispatcher, tenant_id))
+        for _ in range(CONCURRENT)
+        for tenant_id in (ALPHA, BETA)
+    ]
+    try:
+        deadline = time.monotonic() + 30
+        while len(reads.lookup_tenants()) < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        held = (
+            sorted(reads.lookup_tenants()),
+            preparation.done(),
+            [request.done() for request in requests],
+        )
+    finally:
+        release.set()
+    prepared = await preparation
+    first = await asyncio.gather(*requests)
+
+    assert held == ([ALPHA, BETA], False, [False] * (2 * CONCURRENT))
+    assert prepared == PREPARED
+    assert (_built(dispatcher, caplog), Counter(reads.seen)) == (
+        built_alone,
+        read_alone,
+    )
+    assert first[0::2] == [FIRST_SEARCHES[ALPHA]] * CONCURRENT
+    assert first[1::2] == [FIRST_SEARCHES[BETA]] * CONCURRENT
+
+
+async def test_a_tenant_the_store_cannot_serve_is_left_to_its_first_request(
+    stack, caplog
+):
+    """With the config store down the preparation names the tenant, the
+    failure and the store's address, the dispatcher is still built, and the
+    tenant's first request reads the store itself and raises as it does
+    unprepared."""
+    down = ConfigManager(
+        store=VespaConfigStore(
+            backend_url="http://localhost", backend_port=DEAD_STORE_PORT
+        )
+    )
+    dispatcher = AgentDispatcher(
+        agent_registry=AgentRegistry(tenant_id=ALPHA, config_manager=down),
+        config_manager=down,
+        schema_loader=stack.schema_loader,
+    )
+    unreadable = (
+        r"Failed to read Vespa config document after 5 attempts over [0-9.]+s: "
+        r"ConnectionError: HTTPConnectionPool\(host='localhost', "
+        rf"port={DEAD_STORE_PORT}\): Max retries exceeded with url: "
+        r"/document/v1/config_version_counter/config_metadata/docid/"
+        rf"{ALPHA.replace(':', '%3A')}%3Abackend%3Abackend%3Abackend_config "
+        r".*Connection refused.*"
+    )
+
+    with caplog.at_level(logging.INFO, logger=DISPATCHER_LOGGER):
+        prepared = await dispatcher.prepare_searches([ALPHA])
+    with pytest.raises(ConfigStoreUnavailableError) as failure:
+        await dispatcher._sources_beside("document", ALPHA, ("image",))
+
+    said = [
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if record.name == DISPATCHER_LOGGER
+    ]
+    assert prepared == {ALPHA: []}
+    assert [level for level, _ in said] == ["ERROR", "INFO"]
+    assert re.fullmatch(
+        rf"The sources of tenant {ALPHA} was not prepared: "
+        rf"ConfigStoreUnavailableError: {unreadable} \(backend unread, "
+        r"ConfigStoreUnavailableError, telemetry \S+ and \S+\); its first "
+        r"request builds it",
+        said[0][1],
+    ), said[0][1]
+    assert re.fullmatch(
+        rf"Prepared the search of tenant {ALPHA} in \[\] \([0-9.]+ ms\)", said[1][1]
+    ), said[1][1]
+    assert re.fullmatch(unreadable, str(failure.value)), str(failure.value)
+
+
+async def test_a_tenant_whose_telemetry_cannot_be_built_has_its_searches_prepared(
+    stack, caplog
+):
+    """A telemetry provider that cannot be built is logged with the tenant
+    and the telemetry endpoints; the tenant's searches are still prepared,
+    and its first request builds the provider itself and is served on
+    defaults as it is unprepared."""
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+    def unreachable(tenant_id):
+        raise ConnectionError(f"no telemetry provider for {tenant_id}")
+
+    dispatcher = _worker_dispatcher(stack, artifact_manager_factory=unreachable)
+    endpoints = get_telemetry_manager().provider_endpoints()
+
+    with caplog.at_level(logging.ERROR, logger=DISPATCHER_LOGGER):
+        prepared = await dispatcher.prepare_searches([BETA])
+    overlay = await dispatcher.resolve_artefact_for_request(
+        "gateway_agent", BETA, "request-1"
+    )
+
+    assert prepared == {BETA: ["document"]}
+    assert [
+        (record.levelname, record.getMessage(), str(record.exc_info[1]))
+        for record in caplog.records
+        if record.name == DISPATCHER_LOGGER and record.levelname == "ERROR"
+    ] == [
+        (
+            "ERROR",
+            f"The telemetry of tenant {BETA} was not prepared: ConnectionError: "
+            f"no telemetry provider for {BETA} (backend http://localhost:"
+            f"{stack.vespa['http_port']}, telemetry {endpoints['grpc_endpoint']} "
+            f"and {endpoints['http_endpoint']}); its first request builds it",
+            f"no telemetry provider for {BETA}",
+        )
+    ]
+    assert (overlay["served_from"], overlay["error"]) == (
+        "default",
+        f"ConnectionError: no telemetry provider for {BETA}",
+    )
+
+
+async def test_a_source_no_agent_serves_leaves_the_tenants_other_sources_prepared(
+    stack, caplog
+):
+    """The dispatcher's registry holds no photo or audio agent: those two
+    sources are logged with the tenant and the backend's address, as is the
+    wiki, whose encoder cannot be built, and the tenant's documents are
+    prepared."""
+    dispatcher = _dispatcher(stack)
+
+    with caplog.at_level(logging.ERROR, logger=DISPATCHER_LOGGER):
+        prepared = await dispatcher.prepare_searches([ALPHA])
+
+    said = [
+        (record.getMessage(), type(record.exc_info[1]).__name__)
+        for record in caplog.records
+        if record.name == DISPATCHER_LOGGER
+    ]
+    assert prepared == {ALPHA: ["document"]}
+    assert [kind for _, kind in said] == [
+        "NoAgentServesRouteError",
+        "NoAgentServesRouteError",
+        "EncoderNotConfiguredError",
+    ]
+    unserved = [
+        source for source in _sources(TENANT_PROFILES[ALPHA]) if source != "document"
+    ]
+    assert unserved == ["image", "audio", "wiki"]
+    for source, (message, _) in zip(unserved[:2], said, strict=False):
+        assert re.fullmatch(
+            rf"The {source} search of tenant {ALPHA} was not prepared: "
+            r"NoAgentServesRouteError: .+ \(backend http://localhost:"
+            rf"{stack.vespa['http_port']}, telemetry \S+ and \S+\); its first "
+            r"request builds it",
+            message,
+        ), message
+    assert re.fullmatch(WIKI_NOT_PREPARED, said[2][0]), said[2][0]

@@ -228,6 +228,10 @@ returns the saved pages it finds before the filed ones, and the index page last.
 resolver seam — it resolves through `BackendRegistry` on every call — and
 `_search_backend(query_dict)` runs one search with that instance leased for
 the call. `AudioAnalysisAgent` and `SearchService` use the same two methods.
+`prepare(tenant_id)` builds what the tenant's first search on the active
+profile builds before it queries (`VespaBackend.prepare_tenant_search`);
+`DocumentAgent`, `ImageSearchAgent` and `AudioAnalysisAgent` have a
+`prepare()` for their own tenant's profiles. A worker calls them at startup.
 
 **Recorded searches**: every text search the agent runs records a
 `search_service.search` span (`search_span`, the span `SearchService.search`

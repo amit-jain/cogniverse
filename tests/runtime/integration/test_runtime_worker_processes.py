@@ -1264,6 +1264,7 @@ class TestSharedStateAcrossWorkers:
                 "health_endpoint": "/health",
                 "process_endpoint": "/tasks/send",
                 "description": "",
+                "modalities": [],
             },
         )
         assert listed[0] == 200
