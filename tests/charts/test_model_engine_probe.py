@@ -279,6 +279,25 @@ def test_readiness_runs_the_script_on_vllm_pods_only():
     }
 
 
+def test_readiness_tolerance_is_the_measured_one():
+    """The slowest /health answer measured on a working pod was 0.08 s and
+    the slowest whole probe run 0.40 s; neither probe overrides the read
+    timeout the script ships."""
+    container = _model_pods(_rocm())["vllm_llm_student"]["containers"][0]
+    commands = (
+        container["livenessProbe"]["exec"]["command"]
+        + container["readinessProbe"]["exec"]["command"]
+    )
+
+    assert _engine_probe().READ_TIMEOUT_SECONDS == 5.0
+    assert [arg for arg in commands if arg == "--read-timeout-seconds"] == []
+    assert (
+        container["readinessProbe"]["periodSeconds"],
+        container["readinessProbe"]["timeoutSeconds"],
+        container["readinessProbe"]["failureThreshold"],
+    ) == (10, 10, 3)
+
+
 def test_readiness_pace_comes_from_the_probe_settings():
     pods = _model_pods(
         _rocm(

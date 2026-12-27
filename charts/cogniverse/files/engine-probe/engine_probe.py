@@ -35,6 +35,7 @@ WAITING_SERIES = "vllm:num_requests_waiting"
 START_SERIES = "process_start_time_seconds"
 REQUIRED_SERIES = (*PROGRESS_SERIES, RUNNING_SERIES, WAITING_SERIES, START_SERIES)
 
+READ_TIMEOUT_SECONDS = 5.0
 CHECK_PATHS = {
     "completion": "/v1/completions",
     "pooling": "/pooling",
@@ -293,7 +294,9 @@ def main(argv: list[str]) -> int:
     live.set_defaults(run=liveness)
     probes.add_parser("readiness").set_defaults(run=readiness)
     for probe in (live, probes.choices["readiness"]):
-        probe.add_argument("--read-timeout-seconds", type=float, default=5.0)
+        probe.add_argument(
+            "--read-timeout-seconds", type=float, default=READ_TIMEOUT_SECONDS
+        )
         probe.add_argument("--url", default="http://127.0.0.1:8000")
         probe.add_argument("--state-file", default="/tmp/engine-probe.json")
     args = parser.parse_args(argv)

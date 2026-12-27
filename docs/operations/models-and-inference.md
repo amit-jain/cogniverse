@@ -990,6 +990,18 @@ it through the Service still pass. A stuck pod leaves its Service about four
 minutes after its engine stops, up to a minute and a half before
 the restart.
 
+A read of `/health` gets 5 s and the kubelet gives a readiness run 10 s.
+Measured inside each pod while it worked, sampled every 0.5 s for 80 s:
+
+| Pod | Work during the samples | Slowest `/health` | Slowest whole probe run |
+|---|---|---|---|
+| Chat | six requests running, one a 12,553-token prompt, one a new 30-field JSON grammar | 0.03 s | 0.05 s |
+| EmbeddingGemma 2 | 247 batches of 32 texts | 0.002 s | 0.06 s |
+| Whisper | 24 transcriptions of 104 s of audio | 0.08 s | 0.40 s |
+
+The 5 s read is 60 times the slowest answer and the 10 s run is 25 times the
+slowest run, and a pod leaves its Service only after three misses in a row.
+
 With no ready pod behind a Service, a connection is refused at once instead
 of hanging until the caller's timeout:
 
