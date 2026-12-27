@@ -73,6 +73,7 @@ from tests.utils.shipped_agents import (
     register_shipped_agents,
     serve_shipped_routes,
     shipped_endpoint,
+    shipped_planner_agent,
     shipped_route_agent,
 )
 
@@ -133,7 +134,7 @@ def _gateway(manager, config_manager, entities=None, failure=None) -> GatewayAge
     """The real gateway with an in-process GLiNER model: it answers
     ``entities`` or raises ``failure``."""
     agent = GatewayAgent(deps=GatewayDeps())
-    agent.set_routes(shipped_route_agent)
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.bind_config_manager(config_manager)
     model = MagicMock()
     if failure is not None:

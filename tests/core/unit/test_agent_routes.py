@@ -28,6 +28,7 @@ from cogniverse_core.registries.agent_registry import (
     configured_routes,
     endpoint_data,
     endpoint_from_data,
+    planning_agents,
     retrieval_agent_sources,
     serves_a_route,
 )
@@ -331,11 +332,12 @@ class TestRoutesOfAProcessWithoutARegistry:
                 "modalities": ["code"],
             },
         }
-        route_agent = configured_routes(
+        route_agent, planner = configured_routes(
             TENANT,
             _config_manager(),
             declared,
             {"document:raw_results": "notes_agent", "code:raw_results": "paused_agent"},
+            {},
         )
 
         assert [
@@ -347,6 +349,59 @@ class TestRoutesOfAProcessWithoutARegistry:
                 ("document", "summary"),
             )
         ] == ["notes_agent", "code_search_agent", "search_agent", "summarizer_agent"]
+        assert await planner() == "search_plan_agent"
+
+    @pytest.mark.parametrize(
+        "named, disabled, planned_by",
+        [
+            ("search_plan_agent", (), "search_plan_agent"),
+            ("ghost_planner", (), "notes_planner"),
+            (None, ("notes_planner",), "search_plan_agent"),
+            (None, ("search_plan_agent", "notes_planner"), None),
+        ],
+        ids=["the one named", "a name nobody carries", "the one enabled", "none"],
+    )
+    async def test_it_names_the_planner_among_the_enabled_declared_agents(
+        self, named, disabled, planned_by
+    ):
+        declared = {
+            **SHIPPED_AGENTS,
+            "notes_planner": {
+                "url": "http://agents.example:9000",
+                "capabilities": ["search_planning"],
+            },
+        }
+        declared = {
+            name: {**entry, "enabled": name not in disabled}
+            for name, entry in declared.items()
+        }
+        _, planner = configured_routes(
+            TENANT,
+            _config_manager(),
+            declared,
+            {},
+            {"search_planning": named} if named else {},
+        )
+
+        assert await planner() == planned_by
+
+    def test_the_agents_that_plan_are_the_declared_ones_and_the_one_named(self):
+        declared = {
+            **SHIPPED_AGENTS,
+            "house_planner": {"capabilities": ["search_planning", "ledger"]},
+        }
+
+        assert planning_agents(SHIPPED_AGENTS, {}) == {"search_plan_agent"}
+        assert planning_agents(declared, {"cited_answer": "notes_writer"}) == {
+            "search_plan_agent",
+            "house_planner",
+        }
+        assert planning_agents(declared, {"search_planning": "notes_planner"}) == {
+            "search_plan_agent",
+            "house_planner",
+            "notes_planner",
+        }
+        assert planning_agents({}, {}) == frozenset()
 
 
 class TestTheTenantsRouteAgents:

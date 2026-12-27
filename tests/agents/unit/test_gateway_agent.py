@@ -15,6 +15,8 @@ from cogniverse_agents.gateway_agent import (
     GatewayDeps,
     GatewayInput,
     GatewayOutput,
+    first_searched_source,
+    sources_asked_about,
 )
 from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
 from tests.agents.unit._recording_telemetry import (
@@ -24,6 +26,7 @@ from tests.agents.unit._recording_telemetry import (
 from tests.utils.shipped_agents import (
     SHIPPED_RETRIEVAL_AGENT,
     SHIPPED_SOURCE_OF_AGENT,
+    shipped_planner_agent,
     shipped_registry,
     shipped_route,
     shipped_route_agent,
@@ -63,7 +66,7 @@ def mock_gliner_model():
 def _make_gateway(**kwargs) -> GatewayAgent:
     deps = GatewayDeps(**kwargs)
     agent = GatewayAgent(deps=deps)
-    agent.set_routes(shipped_route_agent)
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.bind_config_manager(_memory_config_manager())
     return agent
 
@@ -96,6 +99,110 @@ def gateway_agent(mock_gliner_model):
 # ---------------------------------------------------------------------------
 
 
+class TestAComplexQueryIsRoutedToTheTenantsPlanner:
+    """``routed_to`` of a query searched first and planned from what that
+    found is the planner the registry names for the tenant."""
+
+    SEVERAL_MEDIA = [
+        {"text": "videos", "label": "video_content", "score": 0.85},
+        {"text": "documents", "label": "document_content", "score": 0.80},
+    ]
+
+    def _gateway(self, mock_gliner_model, planner):
+        agent = GatewayAgent(deps=GatewayDeps())
+        agent.set_routes(shipped_route_agent, planner)
+        agent.bind_config_manager(_memory_config_manager())
+        agent._gliner_model = mock_gliner_model
+        agent.telemetry_manager = RecordingTelemetryManager()
+        return agent
+
+    async def _decided(self, agent, query="Compare the video with the PDF document"):
+        return await agent._process_impl(
+            GatewayInput(query=query, tenant_id=TEST_TENANT_ID)
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "planner, routed_to",
+        [("notes_planner", "notes_planner"), (None, "search_agent")],
+        ids=["the registered planner", "none: the agent of the first search"],
+    )
+    async def test_it_is_the_planner_or_the_agent_of_the_first_search(
+        self, mock_gliner_model, planner, routed_to
+    ):
+        mock_gliner_model.predict_entities.return_value = self.SEVERAL_MEDIA
+        asked: list = []
+
+        async def named():
+            asked.append(TEST_TENANT_ID)
+            return planner
+
+        result = await self._decided(self._gateway(mock_gliner_model, named))
+
+        assert (result.complexity, result.modality, result.detected_modalities) == (
+            "complex",
+            "both",
+            ["video", "document"],
+        )
+        assert result.routed_to == routed_to
+        assert asked == [TEST_TENANT_ID]
+
+    @pytest.mark.asyncio
+    async def test_a_simple_query_asks_for_no_planner(self, mock_gliner_model):
+        mock_gliner_model.predict_entities.return_value = [
+            {"text": "cooking videos", "label": "video_content", "score": 0.92},
+        ]
+        asked: list = []
+
+        async def named():
+            asked.append(TEST_TENANT_ID)
+            return "notes_planner"
+
+        result = await self._decided(
+            self._gateway(mock_gliner_model, named), "Show me cooking videos"
+        )
+
+        assert (result.complexity, result.routed_to) == ("simple", "search_agent")
+        assert asked == []
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_given_no_routes_names_no_planner(self, mock_gliner_model):
+        mock_gliner_model.predict_entities.return_value = self.SEVERAL_MEDIA
+        agent = GatewayAgent(deps=GatewayDeps())
+        agent.bind_config_manager(_memory_config_manager())
+        agent._gliner_model = mock_gliner_model
+        agent.telemetry_manager = RecordingTelemetryManager()
+
+        with pytest.raises(RuntimeError) as raised:
+            await self._decided(agent)
+
+        assert str(raised.value) == (
+            "GatewayAgent cannot name the planner of a complex query: it was "
+            "given no agent registry to route through (set_routes)"
+        )
+
+    @pytest.mark.parametrize(
+        "modality, detected, about, first",
+        [
+            ("video", [], ("video",), "video"),
+            (
+                "both",
+                ["wiki", "document", "video"],
+                ("document", "video", "wiki"),
+                "document",
+            ),
+            ("wiki", ["wiki"], ("wiki",), "wiki"),
+            ("both", ["wiki", "mail"], ("wiki",), "wiki"),
+            ("both", [], (), "wiki"),
+        ],
+    )
+    def test_the_source_searched_first_is_the_first_asked_about_but_the_wiki(
+        self, modality, detected, about, first
+    ):
+        assert sources_asked_about(modality, detected) == about
+        assert first_searched_source(modality, detected) == first
+
+
 class TestGatewayAgentInit:
     def test_initialization(self):
         """Agent initializes with default deps."""
@@ -112,7 +219,7 @@ class TestGatewayAgentInit:
             fast_path_confidence_threshold=0.9,
         )
         agent = GatewayAgent(deps=deps)
-        agent.set_routes(shipped_route_agent)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.bind_config_manager(_memory_config_manager())
         assert agent.deps.gliner_model_name == "custom/model"
         assert agent.deps.gliner_threshold == 0.5

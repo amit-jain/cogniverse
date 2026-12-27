@@ -154,7 +154,7 @@ Video processing strategy that extracts individual frames. Used with ColPali for
 ## G
 
 ### GatewayAgent
-LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to the planned search (`search_plan_agent`). Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
+LLM-free A2A entry point (`cogniverse_agents/gateway_agent.py`) that classifies queries via GLiNER zero-shot NER (target latency <100ms, no LLM call) and routes simple queries directly to an execution agent, complex ones to the planned search, labelled with the registered agent that plans the tenant's searches (`search_plan_agent` as shipped). Returns a `GatewayOutput` with a categorical `complexity` (`simple`/`complex`), detected `modality`, and a numeric `confidence`. Registered under `agents.gateway_agent`, enabled by default.
 
 ### GEPA (Genetic-Pareto)
 DSPy optimizer that evolves prompts by reflecting on feedback. Used for routing optimization.

@@ -62,7 +62,7 @@ from cogniverse_foundation.telemetry.span_contract import (
 )
 from cogniverse_foundation.telemetry.span_metrics import profile_selection_metrics
 from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT, AgentType
-from tests.utils.shipped_agents import shipped_route_agent
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 
 def _memory_config_manager():
@@ -462,7 +462,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
 
         tenant_id = _tenant_id("gateway-custom-span")
         agent = GatewayAgent(deps=GatewayDeps(), port=19014)
-        agent.set_routes(shipped_route_agent)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         agent.set_telemetry_manager(real_telemetry)
         query = "show me videos about cats"
         with (
@@ -558,7 +558,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
 
         tenant_id = _tenant_id("routing-failed")
         agent = GatewayAgent(deps=GatewayDeps(), port=19015)
-        agent.set_routes(shipped_route_agent)
+        agent.set_routes(shipped_route_agent, shipped_planner_agent)
         # GLiNER present but FAILING mid-predict -> entity_extraction_failed=True.
         agent._gliner_model = MagicMock()
         agent._gliner_model.predict_entities.side_effect = RuntimeError("gliner down")

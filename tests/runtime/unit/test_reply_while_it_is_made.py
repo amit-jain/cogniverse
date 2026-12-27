@@ -4464,3 +4464,60 @@ class TestWhichAgentPlansAndWrites:
         ] * 4
         assert [reply["written"]["sentences"] for reply in replies] == [[PORT]] * 8
         assert [reply["plan"]["status"] for reply in replies] == ["planned"] * 8
+
+
+class TestAPlannedRequestIsLabelledWithWhoPlannedIt:
+    """A request is planned because the gateway decided it is complex,
+    whatever the agent it is routed to is called."""
+
+    async def test_a_complex_request_is_planned_under_any_planners_name(self, served):
+        lanes = _lanes([_plan("written", ("serve port", "code"))], [_answer(PORT)])
+        dispatcher = served({**SEVERAL, "routed_to": "notes_planner"})
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["plan"] == {
+            "status": "planned",
+            "wants": "written",
+            "searches": [{"query": "serve port", "source": "code", "results_count": 1}],
+            "refused": [],
+        }
+        assert (reply["gateway"]["complexity"], reply["gateway"]["routed_to"]) == (
+            "complex",
+            "notes_planner",
+        )
+        assert reply["written"]["sentences"] == [PORT]
+
+    @pytest.mark.parametrize(
+        "planner, named, routed_to, degraded",
+        [
+            ("shipped", False, PLANNER, []),
+            ("outside", True, OUTSIDE_PLANNER, []),
+            (
+                "none",
+                False,
+                "document_agent",
+                [Degradation("search_plan_unavailable", NO_PLANNER_REASON)],
+            ),
+        ],
+        ids=["the configured planner", "the planner the tenant names", "no planner"],
+    )
+    async def test_deep_synthesis_is_labelled_with_the_tenants_planner(
+        self, served, rlm, planner, named, routed_to, degraded
+    ):
+        rlm.script = [SUBMITTED]
+        plan = _json({"wants": "written", "searches": []})
+        with registered_agent_service(plan) as (url, received):
+            dispatcher = served(without=(PLANNER,) if planner == "none" else ())
+            if planner == "outside":
+                _outside(dispatcher, OUTSIDE_PLANNER, "search_planning", url)
+            if named:
+                _names(dispatcher, search_planning=OUTSIDE_PLANNER)
+            with collecting_degradations() as collected:
+                reply = await _deep(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert reply["gateway"]["routed_to"] == routed_to
+        assert reply["answer"] == "The server listens on port 8090."
+        assert collected == degraded
+        assert len(received) == (1 if planner == "outside" else 0)

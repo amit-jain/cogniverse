@@ -656,7 +656,9 @@ none are). Returns
 The mode runs `run_workflow_learning(tenant_id, lookback_hours, telemetry_otlp_endpoint, max_batches, *, schemas_dir)`:
 `run_workflow_optimization`, then `remember_workflow_plans(tenant_id, *, schemas_dir)`, which reads the stored
 templates back and has the search planner's memory hold one statement for each template a planned search
-produced (`search_plan_agent.remember_learned_plans`): the three latest requests that completed, the collections
+produced (`search_plan_agent.remember_learned_plans`; a template is one when an agent that plans took a step of
+it: `planning_agents`, each configured agent declaring `search_planning` and the one the tenant's
+`capability_agents` names): the three latest requests that completed, the collections
 they searched, the other steps they ran, the share that completed and the mean seconds, as in
 `LEARNED PLAN - Requests like 'compare the crane notes with the crane clips' searched video, document, code: 100% completed, 4.2 s on average.`
 (`learned_plan_statement`). The planner recalls these with the outcomes of its own requests

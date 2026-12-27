@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Iterable, List, Literal, Mapping, Optional, Tuple
+from typing import Any, Collection, Iterable, List, Literal, Mapping, Optional, Tuple
 
 import dspy
 from pydantic import BaseModel, Field
@@ -283,14 +283,16 @@ def record_plan(
         )
 
 
-def learned_plan_statement(template: Any, source_of_agent: Mapping[str, str]) -> str:
+def learned_plan_statement(
+    template: Any, source_of_agent: Mapping[str, str], planners: Collection[str]
+) -> str:
     """What the workflow optimizer learned from the planned requests that ran
     one set of steps (a ``WorkflowTemplate``), as the planner's memory holds
     it: the latest ``LEARNED_PLAN_REQUESTS`` of them that completed, the
     collections they searched (the source of each step agent in
     ``source_of_agent``, ``retrieval_agent_sources``), every other step they
-    ran but the plan itself, the share that completed and their mean
-    seconds."""
+    ran but the plan itself (a step of one of ``planners``), the share that
+    completed and their mean seconds."""
     agents = [task["agent"] for task in template.task_sequence]
     searched = ", ".join(
         source_of_agent[agent] for agent in agents if agent in source_of_agent
@@ -298,7 +300,7 @@ def learned_plan_statement(template: Any, source_of_agent: Mapping[str, str]) ->
     ran = ", ".join(
         agent
         for agent in agents
-        if agent not in source_of_agent and agent != SEARCH_PLAN_AGENT
+        if agent not in source_of_agent and agent not in planners
     )
     steps = " and ".join(
         part
@@ -327,10 +329,13 @@ def remember_learned_plans(
     tenant_id: str,
     templates: Iterable[Any],
     source_of_agent: Mapping[str, str],
+    planners: Collection[str],
 ) -> int:
     """Have the planner's memory for ``tenant_id`` hold one statement
     (``learned_plan_statement``) for each of ``templates`` that a planned
-    search produced, and none learned before: a statement it already holds
+    search produced (one of ``planners``, the agents that plan the tenant's
+    searches, ``planning_agents``, took a step of it), and none learned
+    before: a statement it already holds
     stays, a new one is written, and the earlier ones are deleted once every
     new one is stored. Returns how many statements the templates make.
 
@@ -338,11 +343,9 @@ def remember_learned_plans(
     be read or written, with every statement it held before still there."""
     statements = list(
         dict.fromkeys(
-            learned_plan_statement(template, source_of_agent)
+            learned_plan_statement(template, source_of_agent, planners)
             for template in templates
-            if any(
-                task["agent"] == SEARCH_PLAN_AGENT for task in template.task_sequence
-            )
+            if any(task["agent"] in planners for task in template.task_sequence)
         )
     )
     earlier = [

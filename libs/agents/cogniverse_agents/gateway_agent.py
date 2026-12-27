@@ -30,7 +30,6 @@ from typing import (
 
 from pydantic import Field
 
-from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.common.models.model_loaders import (
@@ -367,6 +366,25 @@ def next_ranked_source(
 # Names the registered agent a form of reply for a source is routed to, for
 # one tenant (``AgentRegistry.agent_serving``). Raises when none serves it.
 RouteAgent = Callable[[str, str], Awaitable[str]]
+# Names the registered agent that plans a tenant's searches, None when the
+# tenant has none.
+Planner = Callable[[], Awaitable[Optional[str]]]
+
+
+def sources_asked_about(modality: str, detected: Iterable[str]) -> Tuple[str, ...]:
+    """The sources read in a query: its one ``modality``, or each ``detected``
+    one when they are several (``both``), the wiki last, since it is searched
+    beside every other source and never the other way round."""
+    named = detected if modality == "both" else [modality]
+    searchable = [source for source in named if source in ROUTER_SOURCES]
+    return tuple(sorted(searchable, key=lambda source: source == "wiki"))
+
+
+def first_searched_source(modality: str, detected: Iterable[str]) -> str:
+    """The source a query is searched in first: the first it is about
+    (``sources_asked_about``), the wiki when it is about none."""
+    return next(iter(sources_asked_about(modality, detected)), "wiki")
+
 
 # ---------------------------------------------------------------------------
 # Modality classification (pure: no model, no I/O)
@@ -457,8 +475,10 @@ class GatewayOutput(AgentOutput):
     routed_to: str = Field(
         ...,
         description=(
-            "The agent a simple query runs on, 'search_plan_agent' for a "
-            "query searched first and planned from its results"
+            "The agent a simple query runs on; for a complex one, searched "
+            "first and planned from its results, the registered agent that "
+            "plans the tenant's searches, or the agent of its first search "
+            "when none does"
         ),
     )
     confidence: float = Field(
@@ -654,10 +674,28 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         )
         self._router: Optional[RouterBinding] = None
         self._route_agent: Optional[RouteAgent] = None
+        self._planner: Optional[Planner] = None
 
-    def set_routes(self, route_agent: RouteAgent) -> None:
-        """Name the agent of every simple route with ``route_agent``."""
+    def set_routes(self, route_agent: RouteAgent, planner: Planner) -> None:
+        """Name the agent of every simple route with ``route_agent`` and the
+        agent that plans a complex query's searches with ``planner``."""
         self._route_agent = route_agent
+        self._planner = planner
+
+    async def _planned_by(self, source: str) -> str:
+        """The agent a complex query first searched in ``source`` is routed
+        to: the registered planner, or the agent that searches ``source``
+        when the tenant has none.
+
+        Raises:
+            RuntimeError: the gateway was given no routes (``set_routes``).
+        """
+        if self._planner is None:
+            raise RuntimeError(
+                "GatewayAgent cannot name the planner of a complex query: it "
+                "was given no agent registry to route through (set_routes)"
+            )
+        return await self._planner() or await self._routed_agent(source, "raw_results")
 
     async def _routed_agent(self, source: str, form: str) -> str:
         """The registered agent ``form`` for ``source`` is routed to.
@@ -1331,7 +1369,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         )
         if reasons:
             complexity = "complex"
-            routed_to = SEARCH_PLAN_AGENT
+            routed_to = await self._planned_by(
+                first_searched_source(modality, detected_modalities)
+            )
             searched = detected_modalities if modality == "both" else [modality]
             reasoning = (
                 f"Searched in {' and '.join(searched)} first, then planned from "

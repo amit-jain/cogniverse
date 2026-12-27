@@ -31,7 +31,7 @@ from cogniverse_foundation.telemetry.request_degradation import (
 )
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from tests.utils.memory_store import InMemoryConfigStore
-from tests.utils.shipped_agents import shipped_route_agent
+from tests.utils.shipped_agents import shipped_planner_agent, shipped_route_agent
 
 pytestmark = [pytest.mark.integration, pytest.mark.local_only]
 
@@ -125,7 +125,7 @@ def _gateway(url: str, step_agents: dict) -> tuple[GatewayAgent, RouterBinding]:
         step_agents,
     )
     gateway = GatewayAgent(deps=GatewayDeps())
-    gateway.set_routes(shipped_route_agent)
+    gateway.set_routes(shipped_route_agent, shipped_planner_agent)
     return gateway, binding
 
 

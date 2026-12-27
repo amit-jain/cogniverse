@@ -241,3 +241,67 @@ async def test_concurrent_cold_dispatches_build_gateway_once(dispatcher):
     assert calls["n"] == 1, "concurrent cold dispatches ran duplicate gateway builds"
     assert results[0] is results[1] is results[2]
     assert results[0]._artifact_tenant_id == "acme:acme"
+
+
+@pytest.mark.asyncio
+async def test_each_tenants_gateway_names_the_planner_the_registry_resolves_for_it(
+    dispatcher,
+):
+    """The gateway the dispatcher builds labels a planned request with the
+    tenant's planner: the one its routing configuration names, else the
+    configured one; with none registered, the agent that searches the source."""
+    from cogniverse_core.common.agent_models import AgentEndpoint
+    from cogniverse_core.registries.agent_registry import (
+        AgentRegistry,
+        RegistrySnapshot,
+        RegistryVersion,
+        endpoint_data,
+    )
+    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
+    from tests.utils.shipped_agents import register_shipped_agents
+
+    d, _ = dispatcher
+    d._registry = register_shipped_agents(
+        AgentRegistry(tenant_id="acme:acme", config_manager=d._config_manager)
+    )
+    outside = AgentEndpoint(
+        name="notes_planner",
+        url="http://plans.example:9000",
+        capabilities=["search_planning"],
+    )
+    d._registry._apply(
+        RegistrySnapshot(
+            RegistryVersion("unit", 1),
+            registered={"notes_planner": endpoint_data(outside)},
+        )
+    )
+    d._config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id="acme:acme",
+            capability_agents={"search_planning": "notes_planner"},
+        )
+    )
+
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    globex = await d._get_or_build_gateway_agent("globex:globex")
+
+    assert [await gateway._planned_by("document") for gateway in (acme, globex)] == [
+        "notes_planner",
+        "search_plan_agent",
+    ]
+    assert [await d._planner_name(t) for t in ("acme:acme", "globex:globex")] == [
+        "notes_planner",
+        "search_plan_agent",
+    ]
+
+    d._registry = register_shipped_agents(
+        AgentRegistry(tenant_id="acme:acme", config_manager=d._config_manager),
+        ["document_agent", "search_agent"],
+    )
+
+    assert [
+        await gateway._planned_by(source)
+        for gateway in (acme, globex)
+        for source in ("document", "video")
+    ] == ["document_agent", "search_agent"] * 2
+    assert await d._planner_name("acme:acme") is None

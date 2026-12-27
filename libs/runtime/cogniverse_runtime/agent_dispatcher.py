@@ -1656,7 +1656,10 @@ class AgentDispatcher:
         deps.gliner_device = routing_cfg.gliner_device
         deps.fast_path_confidence_threshold = routing_cfg.fast_path_confidence_threshold
         agent = GatewayAgent(deps=deps)
-        agent.set_routes(functools.partial(self._route_agent, tenant_id))
+        agent.set_routes(
+            functools.partial(self._route_agent, tenant_id),
+            functools.partial(self._planner_name, tenant_id),
+        )
         agent.telemetry_manager = get_telemetry_manager()
         agent._artifact_tenant_id = tenant_id
         await asyncio.to_thread(agent._load_artifact)
@@ -4648,7 +4651,10 @@ class AgentDispatcher:
                     "message": f"Request blocked by {exc.rail_name}",
                 }
 
-        from cogniverse_agents.gateway_agent import GatewayInput
+        from cogniverse_agents.gateway_agent import (
+            GatewayInput,
+            first_searched_source,
+        )
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
         self._read_served_sources_early(tenant_id)
@@ -4671,8 +4677,10 @@ class AgentDispatcher:
             final = await self._execute_planned_search(
                 result, query, context, tenant_id, top_k, progress, deep=True
             )
-            routed_to = SEARCH_PLAN_AGENT
-        elif result.routed_to == SEARCH_PLAN_AGENT:
+            routed_to = await self._planner_name(tenant_id) or (
+                await self._tenant_routes(tenant_id)
+            ).agent(first_searched_source(result.modality, result.detected_modalities))
+        elif result.complexity == "complex":
             final = await self._execute_planned_search(
                 result,
                 query,
@@ -4752,16 +4760,21 @@ class AgentDispatcher:
 
     @staticmethod
     def _sources_asked_about(result: Any) -> Tuple[str, ...]:
-        """The sources the gateway read in a query: its one modality, or each
-        one it detected when they are several, the wiki last, since it is
-        searched beside every other source and never the other way round."""
-        named = (
-            result.detected_modalities
-            if result.modality == "both"
-            else [result.modality]
+        """The sources the gateway read in a query (``sources_asked_about``)."""
+        from cogniverse_agents.gateway_agent import sources_asked_about
+
+        return sources_asked_about(result.modality, result.detected_modalities)
+
+    async def _planner_name(self, tenant_id: str) -> Optional[str]:
+        """The registered agent that plans ``tenant_id``'s searches
+        (``TenantRoutes.declaring``), the agent a planned request is routed
+        to; None when the tenant has none."""
+        from cogniverse_agents.search_plan_agent import SearchPlanAgent
+
+        planner = (await self._tenant_routes(tenant_id)).declaring(
+            SEARCH_PLAN_CAPABILITY, SearchPlanAgent
         )
-        searchable = [source for source in named if source in ROUTER_SOURCES]
-        return tuple(sorted(searchable, key=lambda source: source == "wiki"))
+        return None if planner is None else planner.name
 
     async def _searched_as_typed(
         self,

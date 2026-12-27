@@ -41,6 +41,7 @@ from tests.e2e.test_api_e2e import (
     _deploy_profile_for_tenant,
     _expected_available_profile_names,
 )
+from tests.utils.shipped_agents import SHIPPED_PLANNER
 
 SAMPLE_VIDEO = (
     DATA_ROOT / "testset" / "evaluation" / "sample_videos" / "v_-nl4G-00PtA.mp4"
@@ -510,7 +511,7 @@ class TestGatewayComplexRouting:
         assert gw["generation_type"] == "detailed_report", gw
         assert (gw["complexity"], gw["routed_to"]) == (
             "complex",
-            "search_plan_agent",
+            SHIPPED_PLANNER,
         ), gw
         assert_planned_search(data, query, gw)
         assert data["results"] != [], data

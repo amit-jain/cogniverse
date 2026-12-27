@@ -59,6 +59,7 @@ from tests.utils.memory_store import (
 from tests.utils.shipped_agents import (
     SHIPPED_ROUTE_AGENTS,
     register_shipped_agents,
+    shipped_planner_agent,
     shipped_route_agent,
 )
 
@@ -316,7 +317,7 @@ async def test_the_served_base_model_decides_the_form_of_each_reply(
             gliner_inference_url=remote_inference.resolve("gliner").base_url
         )
     )
-    agent.set_routes(shipped_route_agent)
+    agent.set_routes(shipped_route_agent, shipped_planner_agent)
     agent.set_telemetry_manager(telemetry)
     agent.set_router(
         RouterBinding(

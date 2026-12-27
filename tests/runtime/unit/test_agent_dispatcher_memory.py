@@ -353,8 +353,9 @@ class TestGatewayAgentCaching:
             def set_router(self, binding):
                 self.router = binding
 
-            def set_routes(self, route_agent):
+            def set_routes(self, route_agent, planner):
                 self.route_agent = route_agent
+                self.planner = planner
 
             async def _process_impl(self, input_data):
                 return MagicMock(complexity="simple", recommended_agent="search_agent")

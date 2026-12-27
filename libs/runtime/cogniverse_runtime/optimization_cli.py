@@ -5257,13 +5257,19 @@ async def remember_workflow_plans(
     reached."""
     from cogniverse_agents.search_plan_agent import remember_learned_plans
     from cogniverse_core.registries import WorkflowStoreRegistry
-    from cogniverse_core.registries.agent_registry import retrieval_agent_sources
+    from cogniverse_core.registries.agent_registry import (
+        planning_agents,
+        retrieval_agent_sources,
+    )
     from cogniverse_foundation.config.utils import get_config
 
     if config_manager is None:
         config_manager = _cli_config_manager()
     templates = await WorkflowStoreRegistry.get(name="telemetry").load_templates(
         tenant_id
+    )
+    declared = get_config(tenant_id=tenant_id, config_manager=config_manager).get(
+        "agents", {}
     )
     memory = _tenant_memory(
         tenant_id=tenant_id,
@@ -5280,10 +5286,9 @@ async def remember_workflow_plans(
         memory,
         tenant_id,
         templates,
-        retrieval_agent_sources(
-            get_config(tenant_id=tenant_id, config_manager=config_manager).get(
-                "agents", {}
-            )
+        retrieval_agent_sources(declared),
+        planning_agents(
+            declared, config_manager.get_routing_config(tenant_id).capability_agents
         ),
     )
 
@@ -7090,14 +7095,16 @@ async def _build_cli_routing_decider(
         from cogniverse_foundation.config.utils import get_config
 
         agent = GatewayAgent(deps=GatewayDeps(gliner_inference_url=gliner_url))
+        routing = config_manager.get_routing_config(tenant_id)
         agent.set_routes(
-            configured_routes(
+            *configured_routes(
                 tenant_id,
                 config_manager,
                 get_config(tenant_id=tenant_id, config_manager=config_manager).get(
                     "agents", {}
                 ),
-                config_manager.get_routing_config(tenant_id).route_agents,
+                routing.route_agents,
+                routing.capability_agents,
             )
         )
         return _prepare_cli_agent(

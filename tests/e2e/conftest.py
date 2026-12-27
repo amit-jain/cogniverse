@@ -33,7 +33,6 @@ import pytest
 from cogniverse_cli.images import DEPLOY_INPUT_PATHS
 from cogniverse_cli.secrets import read_secret
 
-from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_foundation.config.bootstrap import INFERENCE_API_KEY_ENV
 from cogniverse_foundation.config.inference_auth import (
     endpoint_root,
@@ -86,7 +85,11 @@ from tests.e2e.sample_corpus import (
     profile_selection_corpus_videos,
 )
 from tests.utils.profile_payload import profile_create_payload
-from tests.utils.shipped_agents import SHIPPED_RETRIEVAL_AGENT, shipped_route
+from tests.utils.shipped_agents import (
+    SHIPPED_PLANNER,
+    SHIPPED_RETRIEVAL_AGENT,
+    shipped_route,
+)
 
 # Deployment-lifecycle tests bring up their own port-forward-based cluster
 # and are exercised via a dedicated ``pytest tests/e2e/deployment/`` run —
@@ -121,7 +124,7 @@ def expected_gateway_routing(gw: dict) -> tuple[str, str]:
         or gw["steps_decision"] == "several"
         or unsure_summary
     ):
-        return "complex", SEARCH_PLAN_AGENT
+        return "complex", SHIPPED_PLANNER
     return "simple", shipped_route(gw["modality"], gw["generation_type"])
 
 
@@ -129,7 +132,7 @@ def assert_complex_reply(data: dict, query: str, gw: dict) -> None:
     """The payload the dispatcher builds for a query the gateway judged
     complex: it was searched first and planned from what that found, and a
     detailed report asked for was written from the hits."""
-    assert gw["routed_to"] == SEARCH_PLAN_AGENT, gw
+    assert gw["complexity"] == "complex", gw
     assert_planned_search(data, query, gw)
 
 

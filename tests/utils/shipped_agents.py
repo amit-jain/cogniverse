@@ -14,6 +14,7 @@ from cogniverse_core.common.router_vocabulary import REPLY_FORMS, ROUTER_SOURCES
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     endpoint_from_data,
+    planning_agents,
     retrieval_agent_sources,
 )
 from cogniverse_foundation.config.manager import ConfigManager
@@ -64,6 +65,11 @@ async def shipped_route_agent(source: str, form: str) -> str:
     return shipped_route(source, form)
 
 
+async def shipped_planner_agent() -> str:
+    """The shipped planner as a gateway takes it (``GatewayAgent.set_routes``)."""
+    return SHIPPED_PLANNER
+
+
 def serve_shipped_routes(registry):
     """Have a registry stand-in name the shipped agent of each route, as a
     registry of the shipped agents does."""
@@ -91,3 +97,6 @@ SHIPPED_SOURCE_OF_AGENT: dict = retrieval_agent_sources(SHIPPED_AGENTS)
 SHIPPED_PLANNER: str = _REGISTRY.agent_declaring(SEARCH_PLAN_CAPABILITY).name
 SHIPPED_WRITER: str = _REGISTRY.agent_declaring(CITED_ANSWER_CAPABILITY).name
 SHIPPED_PLANNED_SEARCH_AGENTS: list = [SHIPPED_PLANNER, SHIPPED_WRITER]
+
+# The shipped agents that plan searches, as the learned plans recognise them.
+SHIPPED_PLANNERS: frozenset = planning_agents(SHIPPED_AGENTS, {})

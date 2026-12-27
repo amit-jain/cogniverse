@@ -32,7 +32,11 @@ from cogniverse_core.common.agent_models import (
     DEFAULT_AGENT_CALL_TIMEOUT_SECONDS,
     AgentEndpoint,
 )
-from cogniverse_core.common.router_vocabulary import CAPABILITY_OF_FORM, route_key
+from cogniverse_core.common.router_vocabulary import (
+    CAPABILITY_OF_FORM,
+    SEARCH_PLAN_CAPABILITY,
+    route_key,
+)
 
 if TYPE_CHECKING:
     from cogniverse_foundation.config.manager import ConfigManager
@@ -165,17 +169,36 @@ def retrieval_agent_sources(
     }
 
 
+def planning_agents(
+    declarations: Mapping[str, Mapping[str, Any]], capable: Mapping[str, str]
+) -> FrozenSet[str]:
+    """The agents that plan a tenant's searches: each declared agent with the
+    planning capability and the one the tenant's ``capability_agents``
+    (``capable``) names for it. ``declarations`` is the ``agents`` section
+    of a configuration."""
+    declared = {
+        name
+        for name, entry in declarations.items()
+        if SEARCH_PLAN_CAPABILITY in (entry.get("capabilities") or ())
+    }
+    named = capable.get(SEARCH_PLAN_CAPABILITY)
+    return frozenset(declared | ({named} if named else set()))
+
+
 def configured_routes(
     tenant_id: str,
     config_manager: "ConfigManager",
     declarations: Mapping[str, Mapping[str, Any]],
     preferred: Mapping[str, str],
+    capable: Mapping[str, str],
 ):
-    """Names the agent of a route (``agent_serving``) among the enabled
-    agents of ``declarations``, the ``agents`` section of a configuration,
-    for a process that serves no registry of its own: an async
-    ``(source, form) -> agent``. ``preferred`` is the tenant's
-    ``route_agents``."""
+    """Names the agent of a route (``agent_serving``) and the agent that
+    plans searches (``agent_declaring``) among the enabled agents of
+    ``declarations``, the ``agents`` section of a configuration, for a
+    process that serves no registry of its own: an async
+    ``(source, form) -> agent`` and an async ``() -> agent or None``, as a
+    gateway takes them. ``preferred`` is the tenant's ``route_agents`` and
+    ``capable`` its ``capability_agents``."""
     registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
     for name, entry in declarations.items():
         if entry.get("enabled", True):
@@ -186,7 +209,13 @@ def configured_routes(
             source, form, preferred=preferred.get(route_key(source, form))
         ).agent
 
-    return route_agent
+    async def planner() -> Optional[str]:
+        agent = registry.agent_declaring(
+            SEARCH_PLAN_CAPABILITY, preferred=capable.get(SEARCH_PLAN_CAPABILITY)
+        )
+        return None if agent is None else agent.name
+
+    return route_agent, planner
 
 
 class AgentRegistry:
