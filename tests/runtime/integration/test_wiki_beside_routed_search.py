@@ -15,6 +15,7 @@ import dataclasses
 import http.server
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -30,7 +31,13 @@ from fastapi import FastAPI
 from cogniverse_agents.adapter_loader import ActiveAdapterResolver
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.models import semantic_embedder
-from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+from cogniverse_core.common.router_vocabulary import (
+    FORM_INSTRUCTION,
+    ROUTER_INSTRUCTION,
+    ROUTER_QUERY_PREFIX,
+    STEPS_INSTRUCTION,
+    WANTS_INSTRUCTION,
+)
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
 from cogniverse_core.conversation import ConversationStore
 from cogniverse_core.query.encoders import EncoderUnavailableError
@@ -70,6 +77,7 @@ from tests.utils.recorded_endpoints import (
     registered_agent_service,
 )
 from tests.utils.shipped_agents import shipped_endpoint
+from tests.utils.telegram_chat import bot_api, telegram_runtime, text_update
 from tests.utils.vespa_docker import VespaDockerManager
 from tests.utils.vespa_test_helpers import feed_text_documents
 
@@ -104,7 +112,10 @@ WIKI_QUERY = "what did the wiki record about the hive inspections"
 SUMMARY_QUERY = "give me the gist of the safety reel footage choice"
 REPORT_QUERY = "write up in full how the safety reel footage was chosen"
 TORN_QUERY = "what was written down about dredging the northern berth"
+# A question to answer, where the others describe items to find.
+ASKED_QUERY = "why did we pick that snow footage for the safety reel"
 ANSWERS = {
+    f"{ROUTER_QUERY_PREFIX}{ASKED_QUERY}": {"document": 0.96, "wiki": 0.04},
     f"{ROUTER_QUERY_PREFIX}{TORN_QUERY}": {"document": 0.42, "wiki": 0.58},
     f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}": {"document": 0.95, "wiki": 0.05},
     f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {"document": 0.04, "wiki": 0.96},
@@ -115,6 +126,7 @@ FORM = {
     f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82},
     f"{ROUTER_QUERY_PREFIX}{REPORT_QUERY}": {"report": 0.88},
 }
+WANTS = {f"{ROUTER_QUERY_PREFIX}{ASKED_QUERY}": 0.91}
 THRESHOLDS = {
     "bind": 0.9,
     "top2_floor": 0.3,
@@ -262,6 +274,7 @@ class Stack:
     pages: dict
     filed: dict
     wiki_managers: object
+    router_requests: list
 
 
 def _doc_ids(hits) -> list:
@@ -318,12 +331,16 @@ def _wait_for_documents(http_port: int, schema: str, count: int) -> None:
 @pytest.fixture(scope="module")
 def services():
     with (
-        recorded_gliclass_router(ANSWERS, form=FORM) as (router, _),
+        recorded_gliclass_router(ANSWERS, form=FORM, wants=WANTS) as (router, asked),
         recorded_gliner_client(
             [], model_name=RoutingConfigUnified(tenant_id=ALPHA).gliner_model
         ) as gliner,
     ):
-        yield {"router_url": router._url, "gliner_url": gliner._url}
+        yield {
+            "router_url": router._url,
+            "gliner_url": gliner._url,
+            "router_requests": asked,
+        }
 
 
 @pytest.fixture(scope="module")
@@ -504,6 +521,7 @@ def stack(beside_vespa, services, text_embedder_url, served_semantic_embedder):
             pages={tenant_id: saved for tenant_id, (saved, _) in seeded.items()},
             filed={tenant_id: filed for tenant_id, (_, filed) in seeded.items()},
             wiki_managers=stack_parts["wiki_managers"],
+            router_requests=services["router_requests"],
         )
     finally:
         tenant_manager.set_config_manager(previous[0])
@@ -1226,25 +1244,6 @@ def _prefers(stack: Stack, tenant_id: str, route_agents: dict):
         )
 
 
-@pytest.fixture
-async def registrations(shared_state_redis_url):
-    """Builds a store of the registrations every process shares."""
-    from cogniverse_runtime.agent_registry_store import RedisAgentRegistryStore
-    from cogniverse_runtime.shared_state import connect_shared_state_redis
-
-    prefix = f"test:routes:{uuid.uuid4().hex}"
-    clients: list = []
-
-    async def build():
-        client = await connect_shared_state_redis(shared_state_redis_url)
-        clients.append(client)
-        return RedisAgentRegistryStore(client, key_prefix=prefix)
-
-    yield build
-    for client in clients:
-        await client.aclose()
-
-
 def _built_in_search(tenant_id: str) -> list:
     return [
         (tenant_id, "document", "document_agent", 10),
@@ -1677,3 +1676,507 @@ async def test_a_config_store_outage_fails_the_route_and_names_the_read(stack):
         "config_metadata/docid/wikibeside%3Aalpha%3Arouting%3Agateway_agent%3A"
         "routing_config "
     ) in message
+
+
+# Telegram users, each registered with one tenant, and the chat each writes in.
+ALPHA_USER, BETA_USER = 7, 8
+ALPHA_CHAT, BETA_CHAT = 70, 80
+USERS = {ALPHA_USER: ALPHA, BETA_USER: BETA}
+ASKED_WITH_THE_FORM = [
+    ROUTER_INSTRUCTION,
+    STEPS_INSTRUCTION,
+    WANTS_INSTRUCTION,
+    FORM_INSTRUCTION,
+]
+ASKED_WITHOUT_THE_FORM = ASKED_WITH_THE_FORM[:-1]
+ALPHA_WIKI_TEXT = (
+    "From the wiki:\n"
+    "1. Session — which snow footage did we pick for the safety reel (score)\n"
+    "2. Session — how often are the hives inspected (score)\n"
+    "3. Session — who signs off the harbour dredging budget (score)"
+)
+
+
+def _alpha_hits_text(query: str) -> str:
+    return (
+        f"Found 2 documents for '{query}'\n\n"
+        "1. Safety Reel Shot List (score)\n"
+        "2. Harbour Dredging Survey (score)\n\n"
+        f"{ALPHA_WIKI_TEXT}"
+    )
+
+
+ALPHA_SEARCH_TEXT = _alpha_hits_text(DOC_QUERY)
+BETA_SEARCH_TEXT = (
+    f"Found 2 documents for '{DOC_QUERY}'\n\n"
+    "1. Fundraiser Poster Brief (score)\n"
+    "2. Tide Table Notes (score)\n\n"
+    "From the wiki:\n"
+    "1. Session — which photo did we choose for the fundraiser poster (score)\n"
+    "2. Session — when is the tide table printed (score)"
+)
+NOTES_TEXT = f"Found 1 results\n\n1. Unknown (score)\n\n{ALPHA_WIKI_TEXT}"
+BRIEF_TEXT = "Reel 12 was picked for its clear ridge line."
+# A report's text, then the tenant's saved wiki pages it was written beside.
+REPORT_TEXT = f"{BRIEF_TEXT}\n\nFrom the wiki:\n" + "\n".join(
+    f"- Session — {ALPHA_PAGES[page][0]}: {ALPHA_PAGES[page][1]}" for page in (0, 1, 2)
+)
+RUNTIME_DOWN_TEXT = "Service temporarily unavailable — please try again shortly."
+
+
+def _sent_elsewhere(tenant_id: str, chat_id: int, **fixed) -> dict:
+    """The context an agent served elsewhere is sent for a command from
+    ``chat_id``: the request's own, with what the command fixed, and the
+    source it was routed for."""
+    return {
+        "tenant_id": tenant_id,
+        "context_id": str(chat_id),
+        **fixed,
+        "request_id": str(chat_id),
+        "conversation_history": [],
+    }
+
+
+@contextlib.asynccontextmanager
+async def _telegram(dispatcher, conversation_ledger, users=USERS):
+    """Telegram chats answered by the messaging gateway over ``dispatcher``.
+    The runtime keeps no conversation store here, so no turn has a history."""
+    dispatcher.set_conversation_ledger(conversation_ledger)
+    dispatcher._conversation_store_factory = lambda tenant_id: None
+    with bot_api() as api:
+        async with telegram_runtime(api, dispatcher, users) as chats:
+            try:
+                yield chats
+            finally:
+                while dispatcher._background_tasks:
+                    await asyncio.gather(
+                        *list(dispatcher._background_tasks), return_exceptions=True
+                    )
+                await dispatcher.close_registered_agent_calls()
+
+
+def _unscored(text: str) -> str:
+    """``text`` with each hit's score replaced: an embedder's score is
+    repeatable to three decimals and a chat shows two."""
+    return re.sub(r"\((-?\d+\.\d\d)\)", "(score)", text)
+
+
+def _asked_of_the_router(stack: Stack, since: int) -> list:
+    """Each router request since ``since`` as (the text, the instruction of
+    each question)."""
+    return [
+        (
+            request["queries"],
+            [question["instruction"] for question in request["questions"]],
+        )
+        for request in stack.router_requests[since:]
+    ]
+
+
+def _decided(reply: dict) -> tuple:
+    gateway = reply["gateway"]
+    return (
+        gateway["modality"],
+        gateway["generation_type"],
+        gateway["routed_to"],
+        gateway["router_decision"],
+        gateway["form_decision"],
+    )
+
+
+async def test_slash_search_lists_what_the_agent_of_the_routed_source_finds(
+    stack, registrations, conversation_ledger
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher, store=await registrations())
+    asked = len(stack.router_requests)
+    async with _telegram(dispatcher, conversation_ledger) as chats:
+        await chats.receive(
+            text_update(chats.bot, f"/search {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER)
+        )
+        searched = _asked_of_the_router(stack, asked)
+        await chats.receive(
+            text_update(chats.bot, DOC_QUERY, ALPHA_CHAT + 1, ALPHA_USER)
+        )
+        typed = _asked_of_the_router(stack, asked)[len(searched) :]
+
+    [(status, reply), (_, plain)] = chats.replies
+    assert status == 200
+    # The command fixed the form, so only a typed message has the router
+    # asked for it.
+    assert searched == [([f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}"], ASKED_WITHOUT_THE_FORM)]
+    assert typed == [([f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}"], ASKED_WITH_THE_FORM)]
+    assert (_decided(reply), _decided(plain)) == (
+        ("document", "raw_results", "document_agent", "bound", "fixed"),
+        ("document", "raw_results", "document_agent", "bound", "neither"),
+    )
+    assert _doc_ids(reply["results"]) == ["alpha_shot_list", "alpha_dredging"]
+    assert _wiki_ids(reply["wiki"]["results"])[0] == stack.pages[ALPHA][0]
+    assert "written" not in reply
+    assert sorted(dispatcher.searches) == sorted(_built_in_search(ALPHA) * 2)
+    assert [_unscored(text) for text in chats.api.texts(ALPHA_CHAT)] == [
+        ALPHA_SEARCH_TEXT
+    ]
+
+
+async def test_slash_search_of_a_question_lists_hits_and_writes_no_answer(
+    stack, registrations, conversation_ledger
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher, store=await registrations())
+    async with _telegram(dispatcher, conversation_ledger) as chats:
+        await chats.receive(
+            text_update(chats.bot, f"/search {ASKED_QUERY}", ALPHA_CHAT, ALPHA_USER)
+        )
+
+    [(_, reply)] = chats.replies
+    assert (reply["gateway"]["wants_decision"], _decided(reply)) == (
+        "answer",
+        ("document", "raw_results", "document_agent", "bound", "fixed"),
+    )
+    assert "written" not in reply
+    assert "plan" not in reply
+    assert sorted(dispatcher.searches) == sorted(_built_in_search(ALPHA))
+    assert [_unscored(text) for text in chats.api.texts(ALPHA_CHAT)] == [
+        _alpha_hits_text(ASKED_QUERY)
+    ]
+
+
+@pytest.mark.parametrize("answer", [{}, {"answer": "never"}], ids=["auto", "never"])
+async def test_a_source_a_request_fixes_is_searched_alone(stack, answer):
+    """The router sends WIKI_QUERY to the wiki, and a routed document search
+    has the wiki searched beside it; a request that fixes the documents is
+    searched in them alone, and the router is not asked for the source."""
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    asked = len(stack.router_requests)
+
+    reply = await dispatcher._execute_gateway_task(
+        WIKI_QUERY, {"route": {"source": "document"}, **answer}, ALPHA
+    )
+
+    assert _asked_of_the_router(stack, asked) == [
+        (
+            [f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}"],
+            [STEPS_INSTRUCTION, WANTS_INSTRUCTION, FORM_INSTRUCTION],
+        )
+    ]
+    assert _decided(reply) == (
+        "document",
+        "raw_results",
+        "document_agent",
+        "fixed",
+        "neither",
+    )
+    assert (reply["gateway"]["confidence"], set(reply) & {"wiki", "searched_with"}) == (
+        1.0,
+        set(),
+    )
+    assert dispatcher.searches == [(ALPHA, "document", "document_agent", 10)]
+    assert sorted(_doc_ids(reply["results"])) == ["alpha_dredging", "alpha_shot_list"]
+
+
+async def test_slash_search_goes_to_the_agent_a_tenant_prefers_for_the_source(
+    stack, registrations, conversation_ledger
+):
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(_elsewhere(url, NOTES, "retrieval"))
+        async with _telegram(dispatcher, conversation_ledger) as chats:
+            with _prefers(stack, ALPHA, {DOCUMENT_SEARCH: NOTES}):
+                await chats.receive(
+                    text_update(
+                        chats.bot, f"/search {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER
+                    )
+                )
+                asked = list(dispatcher.searches)
+                await chats.receive(
+                    text_update(chats.bot, f"/search {DOC_QUERY}", BETA_CHAT, BETA_USER)
+                )
+
+    [(_, preferred), (_, other)] = chats.replies
+    assert _decided(preferred) == ("document", "raw_results", NOTES, "bound", "fixed")
+    assert preferred["downstream_result"] == NOTES_REPLY
+    assert [request["body"] for request in requests] == [
+        {
+            "agent_name": NOTES,
+            "query": DOC_QUERY,
+            "context": {
+                **_sent_elsewhere(
+                    ALPHA, ALPHA_CHAT, answer="never", route={"form": "raw_results"}
+                ),
+                "detected_modalities": ["document"],
+                "top_k": 10,
+                "modality": "document",
+            },
+        }
+    ]
+    # The built-in document search did not run for the tenant that prefers
+    # the registered agent.
+    assert asked == [(ALPHA, "wiki", "wiki_search_agent", 3)]
+    assert [_unscored(text) for text in chats.api.texts(ALPHA_CHAT)] == [NOTES_TEXT]
+    assert _decided(other) == (
+        "document",
+        "raw_results",
+        "document_agent",
+        "bound",
+        "fixed",
+    )
+    assert sorted(_doc_ids(other["results"])) == [
+        "beta_poster_brief",
+        "beta_tide_table",
+    ]
+    assert [_unscored(text) for text in chats.api.texts(BETA_CHAT)] == [
+        BETA_SEARCH_TEXT
+    ]
+
+
+async def test_slash_summarize_is_written_by_the_agent_the_routes_name(
+    stack, registrations, conversation_ledger, ensure_served_llms
+):
+    from cogniverse_runtime.main import preload_served_context_windows
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    preload_served_context_windows(
+        get_config(
+            tenant_id=BETA, config_manager=stack.config_manager
+        ).get_llm_config(),
+        stack.config_manager.get_system_config().inference_service_urls,
+    )
+    asked = len(stack.router_requests)
+    with registered_agent_service(_answering(BRIEF_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(
+            _elsewhere(url, BRIEF, "summarization")
+        )
+        async with _telegram(dispatcher, conversation_ledger) as chats:
+            with _prefers(stack, ALPHA, {"document:summary": BRIEF}):
+                # The router reads no summary in DOC_QUERY: the command asks.
+                await chats.receive(
+                    text_update(
+                        chats.bot, f"/summarize {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER
+                    )
+                )
+                searched = list(dispatcher.searches)
+                await chats.receive(
+                    text_update(
+                        chats.bot, f"/summarize {DOC_QUERY}", BETA_CHAT, BETA_USER
+                    )
+                )
+
+    [(_, preferred), (_, other)] = chats.replies
+    assert (
+        _asked_of_the_router(stack, asked)
+        == [([f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}"], ASKED_WITHOUT_THE_FORM)] * 2
+    )
+    assert (preferred["gateway"]["complexity"], _decided(preferred)) == (
+        "simple",
+        ("document", "summary", BRIEF, "bound", "fixed"),
+    )
+    assert preferred["downstream_result"] == BRIEF_REPLY
+    assert [request["body"] for request in requests] == [
+        {
+            "agent_name": BRIEF,
+            "query": DOC_QUERY,
+            "context": {
+                **_sent_elsewhere(ALPHA, ALPHA_CHAT, route={"form": "summary"}),
+                "detected_modalities": ["document", "wiki"],
+                "top_k": 10,
+                "modality": "document",
+            },
+        }
+    ]
+    assert searched == []
+    assert chats.api.texts(ALPHA_CHAT) == [BRIEF_TEXT]
+    assert (other["gateway"]["complexity"], _decided(other)) == (
+        "simple",
+        ("document", "summary", "summarizer_agent", "bound", "fixed"),
+    )
+    grounding = other["grounding"]
+    assert (
+        grounding["modalities"],
+        grounding["profiles"],
+        grounding["result_count"],
+    ) == (
+        ["document", "wiki"],
+        [DOCUMENT_PROFILE, WIKI_PROFILE],
+        len(BETA_DOCUMENTS) + len(BETA_PAGES) + len(BETA_FILED) + 1,
+    )
+    assert chats.api.texts(BETA_CHAT) == [other["answer"]]
+    assert other["answer"] == extract_answer_text(other["downstream_result"])
+
+
+async def test_slash_report_is_written_by_the_agent_a_tenant_prefers_for_it(
+    stack, registrations, conversation_ledger, ensure_served_llms
+):
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    report = {
+        **BRIEF_REPLY,
+        "grounding": {"state": "threaded_results", "result_count": 2},
+    }
+    asked = len(stack.router_requests)
+    with registered_agent_service(_answering(report)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(
+            _elsewhere(url, BRIEF, "detailed_report")
+        )
+        async with _telegram(dispatcher, conversation_ledger) as chats:
+            with _prefers(stack, ALPHA, {"document:detailed_report": BRIEF}):
+                # The router reads no report in DOC_QUERY: the command asks.
+                await chats.receive(
+                    text_update(
+                        chats.bot, f"/report {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER
+                    )
+                )
+
+    [(status, preferred)] = chats.replies
+    assert _asked_of_the_router(stack, asked)[0] == (
+        [f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}"],
+        ASKED_WITHOUT_THE_FORM,
+    )
+    gateway = preferred["gateway"]
+    assert (
+        gateway["complexity"],
+        gateway["modality"],
+        gateway["generation_type"],
+        gateway["router_decision"],
+        gateway["form_decision"],
+    ) == ("complex", "document", "detailed_report", "bound", "fixed")
+    assert (preferred["downstream_result"], preferred["result"]) == (
+        report,
+        report["result"],
+    )
+    [request] = requests
+    assert (request["body"]["agent_name"], request["body"]["query"]) == (
+        BRIEF,
+        DOC_QUERY,
+    )
+    sent = request["body"]["context"]
+    assert sent.pop("search_results") == preferred["results"]
+    assert sent == {
+        **_sent_elsewhere(ALPHA, ALPHA_CHAT, route={"form": "detailed_report"}),
+        "detected_modalities": ["document"],
+    }
+    assert chats.api.texts(ALPHA_CHAT) == [REPORT_TEXT]
+
+
+async def test_a_command_whose_preferred_agent_is_down_tells_the_chat(
+    stack, registrations, conversation_ledger
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher, store=await registrations())
+    address = f"127.0.0.1:{_free_port()}"
+    down = f"http://{address}"
+    await dispatcher._registry.add_registration(_elsewhere(down, NOTES, "retrieval"))
+    async with _telegram(dispatcher, conversation_ledger) as chats:
+        with _prefers(stack, ALPHA, {DOCUMENT_SEARCH: NOTES}):
+            await chats.receive(
+                text_update(chats.bot, f"/search {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER)
+            )
+            await chats.receive(
+                text_update(chats.bot, f"/search {DOC_QUERY}", BETA_CHAT, BETA_USER)
+            )
+
+    [failed, (_, other)] = chats.replies
+    assert failed == (
+        502,
+        {
+            "detail": {
+                "error": "registered_agent_unavailable",
+                "message": f"Agent 'gateway_agent', served at {address}, gave "
+                "no usable reply (unreachable).",
+                "failure": "RegisteredAgentCallError",
+                "agent": "gateway_agent",
+                "address": address,
+                "kind": "unreachable",
+                "request_id": str(ALPHA_CHAT),
+            }
+        },
+    )
+    assert chats.api.texts(ALPHA_CHAT) == ["Error: Agent returned 502"]
+    assert _decided(other)[2] == "document_agent"
+    assert [_unscored(text) for text in chats.api.texts(BETA_CHAT)] == [
+        BETA_SEARCH_TEXT
+    ]
+
+
+async def test_a_command_sent_while_the_runtime_is_down_tells_the_chat(
+    stack, registrations, conversation_ledger
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher, store=await registrations())
+    async with _telegram(dispatcher, conversation_ledger) as chats:
+        await chats.receive(
+            text_update(chats.bot, f"/search {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER)
+        )
+        up = chats.gateway.runtime_client._client
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{_free_port()}"
+        ) as nothing_listens:
+            chats.gateway.runtime_client._client = nothing_listens
+            for command in ("/search", "/summarize", "/report"):
+                await chats.receive(
+                    text_update(
+                        chats.bot, f"{command} {DOC_QUERY}", ALPHA_CHAT, ALPHA_USER
+                    )
+                )
+        chats.gateway.runtime_client._client = up
+
+    assert len(chats.replies) == 1
+    assert [_unscored(text) for text in chats.api.texts(ALPHA_CHAT)] == [
+        ALPHA_SEARCH_TEXT,
+        RUNTIME_DOWN_TEXT,
+        RUNTIME_DOWN_TEXT,
+        RUNTIME_DOWN_TEXT,
+    ]
+
+
+async def test_concurrent_commands_of_two_tenants_each_get_their_own_route(
+    stack, registrations, conversation_ledger
+):
+    each = 5
+    users = {
+        **{700 + n: ALPHA for n in range(each)},
+        **{800 + n: BETA for n in range(each)},
+    }
+    with registered_agent_service(_answering(NOTES_REPLY)) as (url, requests):
+        dispatcher = _dispatcher(
+            stack, _RecordingDispatcher, store=await registrations()
+        )
+        await dispatcher._registry.add_registration(_elsewhere(url, NOTES, "retrieval"))
+        async with _telegram(dispatcher, conversation_ledger, users) as chats:
+            with _prefers(stack, ALPHA, {DOCUMENT_SEARCH: NOTES}):
+                await asyncio.gather(
+                    *(
+                        chats.receive(
+                            text_update(chats.bot, f"/search {DOC_QUERY}", user, user)
+                        )
+                        for user in users
+                    )
+                )
+
+    assert {
+        user: [_unscored(text) for text in chats.api.texts(user)] for user in users
+    } == {
+        user: [NOTES_TEXT if tenant == ALPHA else BETA_SEARCH_TEXT]
+        for user, tenant in users.items()
+    }
+    assert sorted(
+        (
+            request["body"]["context"]["tenant_id"],
+            request["body"]["context"]["context_id"],
+        )
+        for request in requests
+    ) == [(ALPHA, str(700 + n)) for n in range(each)]
+    assert sorted(dispatcher.searches) == sorted(
+        [(ALPHA, "wiki", "wiki_search_agent", 3)] * each
+        + [
+            (BETA, "document", "document_agent", 10),
+            (BETA, "wiki", "wiki_search_agent", 3),
+        ]
+        * each
+    )

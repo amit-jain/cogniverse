@@ -7,7 +7,7 @@ types of the profiles it can serve, in ``ROUTER_SOURCES`` order."""
 from __future__ import annotations
 
 import re
-from typing import Literal, Mapping, get_args
+from typing import Any, Literal, Mapping, Optional, Tuple, get_args
 
 RouterSource = Literal["video", "image", "audio", "document", "code", "wiki"]
 ROUTER_SOURCES: tuple[RouterSource, ...] = get_args(RouterSource)
@@ -78,6 +78,44 @@ def capability_agents_problems(capability_agents: Mapping[str, str]) -> list[str
         elif not agent.strip():
             problems.append(f"capability_agents.{key}: names no agent")
     return problems
+
+
+# What a request fixes of its own route: ``{"source": ..., "form": ...}``,
+# either or both. The gateway takes each given value as decided and asks its
+# router only for the other.
+ROUTE_CONTEXT_KEY = "route"
+# The gateway's source or form decision for a value the request fixed.
+FIXED_DECISION = "fixed"
+
+
+def fixed_route(context: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """``(source, form)`` a request fixes under ``context["route"]``, each
+    None when the request leaves it to the router.
+
+    Raises:
+        ValueError: ``context["route"]`` is not a mapping of ``source`` and
+            ``form``, or one of them is outside its vocabulary.
+    """
+    route = context.get(ROUTE_CONTEXT_KEY)
+    if route is None:
+        return None, None
+    if not isinstance(route, Mapping) or set(route) - {"source", "form"}:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}'] must be a mapping of 'source' "
+            f"and 'form', got {route!r}"
+        )
+    source, form = route.get("source"), route.get("form")
+    if source is not None and source not in ROUTER_SOURCES:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}']['source'] must be one of "
+            f"{', '.join(ROUTER_SOURCES)}, got {source!r}"
+        )
+    if form is not None and form not in REPLY_FORMS:
+        raise ValueError(
+            f"context['{ROUTE_CONTEXT_KEY}']['form'] must be one of "
+            f"{', '.join(REPLY_FORMS)}, got {form!r}"
+        )
+    return source, form
 
 
 QueryStyle = Literal["phrase", "question", "description"]

@@ -55,9 +55,11 @@ from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.router_vocabulary import (
     CITED_ANSWER_CAPABILITY,
+    FIXED_DECISION,
     PLANNED_SEARCH_CAPABILITIES,
     ROUTER_SOURCES,
     SEARCH_PLAN_CAPABILITY,
+    fixed_route,
     route_key,
 )
 from cogniverse_core.common.tenant_utils import (
@@ -2308,14 +2310,20 @@ class AgentDispatcher:
         answer (``reply_progress.AnswerSetting``): ``auto``, the default, as
         the router decides, ``always`` or ``never``.
 
+        ``context["route"]`` fixes the source, the form of reply, or both, of
+        a gateway request (``router_vocabulary.fixed_route``); the gateway
+        decides what it leaves out.
+
         A dispatch that is a step of another request names the
         fallbacks it ran on under ``degradations`` in its reply, for the
         request the run belongs to.
 
         Raises:
             ValueError: If agent is not found or has no supported execution
-                path, ``context["learn"]`` is not a boolean, or
-                ``context["answer"]`` is not a setting.
+                path, ``context["learn"]`` is not a boolean,
+                ``context["answer"]`` is not a setting, or
+                ``context["route"]`` names a source or a form outside the
+                router's vocabulary.
             AgentRegistryUnavailableError: If the shared registry cannot be read.
         """
         from cogniverse_agents.memory_aware_mixin import (
@@ -2328,6 +2336,7 @@ class AgentDispatcher:
             context = {}
         learn = learning_from(context)
         answer_setting(context)
+        fixed_route(context)
 
         await self.refresh_agent_registry()
         agent = self._registry.get_agent(agent_name)
@@ -4621,6 +4630,12 @@ class AgentDispatcher:
         the query is about, whatever the router decided, and calls neither the
         planner nor the writer. ``always`` has every search answered.
 
+        ``context["route"]`` fixes the source, the form of reply, or both: the
+        gateway takes each as decided (``fixed`` under ``router_decision`` and
+        ``form_decision``) and asks its router for the rest. The agent is the
+        one the tenant's routes name, as for any request. A fixed source is
+        searched alone, with no source beside it.
+
         While something reads the request's progress, the hits a plan or an
         answer is still made from, and the answer's sentences, are shown as
         they are ready (``ReplyProgress``), unless output rails have to check
@@ -4659,7 +4674,10 @@ class AgentDispatcher:
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
         self._read_served_sources_early(tenant_id)
 
-        input_data = GatewayInput(query=query, tenant_id=tenant_id)
+        source, form = fixed_route(context)
+        input_data = GatewayInput(
+            query=query, tenant_id=tenant_id, source=source, form=form
+        )
         # Front-door rails already run in the dispatcher, so the direct
         # implementation hop stays intentional here.
         result = await gateway_agent._process_impl(input_data)
@@ -4846,7 +4864,8 @@ class AgentDispatcher:
         its routed source (``agent`` is its registration when the caller
         holds it), with the sources searched beside it: those of
         ``also``, those the router was torn between, and the next-ranked one
-        when too little in the query told the gateway its source."""
+        when too little in the query told the gateway its source. None when
+        the request fixed its source."""
         from cogniverse_agents.gateway_agent import sources_searched_beside
 
         conversation_history = context.get("conversation_history", [])
@@ -4861,24 +4880,28 @@ class AgentDispatcher:
             )
             if k in context
         }
-        beside = await self._sources_beside(
-            result.modality,
-            tenant_id,
-            tuple(
-                source
-                for source in dict.fromkeys(
-                    (
-                        *also,
-                        *sources_searched_beside(
-                            result.modality,
-                            result.router_decision,
-                            result.router_probabilities,
-                        ),
-                        result.next_source,
+        beside = (
+            ()
+            if result.router_decision == FIXED_DECISION
+            else await self._sources_beside(
+                result.modality,
+                tenant_id,
+                tuple(
+                    source
+                    for source in dict.fromkeys(
+                        (
+                            *also,
+                            *sources_searched_beside(
+                                result.modality,
+                                result.router_decision,
+                                result.router_probabilities,
+                            ),
+                            result.next_source,
+                        )
                     )
-                )
-                if source not in (None, result.modality)
-            ),
+                    if source not in (None, result.modality)
+                ),
+            )
         )
         routed_modalities = getattr(result, "detected_modalities", None)
         modalities = (

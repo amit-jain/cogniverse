@@ -802,9 +802,9 @@ curl -X POST http://localhost:28000/admin/messaging/invite \
 
 | Command | Agent | Example |
 |---------|-------|---------|
-| `/search <query>` | search_agent | `/search machine learning tutorial` |
-| `/summarize <query>` | summarizer_agent | `/summarize the Python basics video` |
-| `/report <query>` | detailed_report_agent | `/report Q4 content performance` |
+| `/search <query>` | the search agent of the source the query is about | `/search machine learning tutorial` |
+| `/summarize <query>` | the summary agent of that source | `/summarize the Python basics video` |
+| `/report <query>` | the report agent of that source | `/report Q4 content performance` |
 | `/research <query>` | deep_research_agent | `/research best practices for async Python` |
 | `/code <query>` | coding_agent | `/code write a FastAPI health endpoint` |
 | `/wiki save` | — | Save current session to the wiki |
@@ -820,7 +820,7 @@ curl -X POST http://localhost:28000/admin/messaging/invite \
 | `/jobs create "<cron>" <query>` | — | Create a new scheduled job |
 | `/jobs delete <job_id>` | — | Delete a scheduled job |
 | Plain text | gateway_agent | `what videos do you have on transformers?` |
-| Photo/video | search_agent | Send a frame to search for similar content |
+| Photo/video | the tenant's photo or video search agent | Send a frame to search for similar content |
 | `/help` | — | Show all available commands |
 
 Conversation history is maintained via Mem0 across sessions. The gateway runs in polling mode for development (`GATEWAY_MODE=polling`) and webhook mode for production (`GATEWAY_MODE=webhook` with `TELEGRAM_WEBHOOK_URL` set).
@@ -882,8 +882,8 @@ sequenceDiagram
 
     USR->>BOT: /search machine learning tutorial
     BOT->>GW: Update (search command)
-    GW->>GW: parse_message() → search_agent
-    GW->>RT: POST /agents/search_agent/process<br/>(context_id = chat id)
+    GW->>GW: parse_message() → gateway_agent, form fixed
+    GW->>RT: POST /agents/gateway_agent/process<br/>(context_id = chat id, route, answer)
     RT->>MEM: ConversationStore.get_history()
     MEM-->>RT: prior turns
     RT->>MEM: ConversationStore.store_turn()

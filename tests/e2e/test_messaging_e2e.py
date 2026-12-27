@@ -217,7 +217,11 @@ class TestTelegramRealFlow:
         async def _run_search():
             # Parse command
             parsed = parse_message(text="/search videos of people exercising")
-            assert parsed.agent_name == "search_agent"
+            assert (parsed.agent_name, parsed.route, parsed.answer) == (
+                "gateway_agent",
+                {"form": "raw_results"},
+                "never",
+            )
 
             # Dispatch to real runtime
             client = RuntimeClient(RUNTIME)
@@ -228,10 +232,18 @@ class TestTelegramRealFlow:
                     tenant_id=TENANT_ID,
                     context_id=str(TEST_CHAT_ID),
                     top_k=3,
+                    route=parsed.route,
+                    answer=parsed.answer,
                 )
 
                 assert response["status"] == "success", response
-                assert response["agent"] == "search_agent", response
+                assert response["agent"] == "gateway_agent", response
+                gw = response["gateway"]
+                assert (gw["generation_type"], gw["form_decision"]) == (
+                    "raw_results",
+                    "fixed",
+                ), gw
+                assert response["downstream_result"]["agent"] == gw["routed_to"]
                 assert response["results_count"] == len(response["results"]), response
 
                 # Format response

@@ -37,6 +37,7 @@ from cogniverse_core.common.models.model_loaders import (
     GliclassQuestion,
 )
 from cogniverse_core.common.router_vocabulary import (
+    FIXED_DECISION,
     FORM_CRITERIA,
     FORM_INSTRUCTION,
     ROUTER_INSTRUCTION,
@@ -50,6 +51,8 @@ from cogniverse_core.common.router_vocabulary import (
     STEPS_INSTRUCTION,
     WANTS_CRITERIA,
     WANTS_INSTRUCTION,
+    ReplyForm,
+    RouterSource,
 )
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
@@ -169,11 +172,14 @@ def served_sources(
     )
 
 
+# ``fixed``: the request named the source itself and the router was not
+# asked for it.
 RouterDecisionName = Literal[
     "bound",
     "top2",
     "unsure",
     "single_source",
+    "fixed",
     "router_off",
     "router_unavailable",
     "adapter_unavailable",
@@ -247,10 +253,13 @@ class WantsDecision:
     adapter_id: Optional[str] = None
 
 
+# ``fixed``: the request named the form of its reply itself and the router
+# was not asked for it.
 FormDecisionName = Literal[
     "report",
     "summary",
     "neither",
+    "fixed",
     "router_off",
     "router_unavailable",
     "adapter_unavailable",
@@ -279,6 +288,15 @@ def decide_form(probabilities: Mapping[str, float]) -> FormDecisionName:
     if probabilities["summary"] >= FORM_FLOOR:
         return "summary"
     return "neither"
+
+
+# The form decision of a request that fixed the form of its reply.
+FIXED_FORM = FormDecision(FIXED_DECISION, None, None)
+
+
+def fixed_source_decision(source: str) -> RouterDecision:
+    """The source decision of a request that fixed ``source`` itself."""
+    return RouterDecision(FIXED_DECISION, source, (source,), 1.0, {}, None)
 
 
 StepAgentDecisionName = Literal["agent", "none", "router_off", "router_unavailable"]
@@ -449,6 +467,18 @@ class GatewayInput(AgentInput):
     query: str = Field(..., description="User query to classify and route")
     tenant_id: Optional[str] = Field(
         default=None, description="Tenant identifier (per-request)"
+    )
+    source: Optional[RouterSource] = Field(
+        default=None,
+        description=(
+            "The source the request fixes; None: the gateway decides the source"
+        ),
+    )
+    form: Optional[ReplyForm] = Field(
+        default=None,
+        description=(
+            "The form of reply the request fixes; None: the gateway decides it"
+        ),
     )
 
 
@@ -636,9 +666,17 @@ def _validate_threshold(value: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 
-async def _no_router_decisions() -> Tuple[None, None, None, None]:
-    """The router's decisions for a gateway built without a router."""
-    return None, None, None, None
+async def _no_router_decisions(
+    fixed_source: Optional[str] = None, fixed_form: Optional[str] = None
+) -> Tuple[Optional[RouterDecision], None, None, Optional[FormDecision]]:
+    """The decisions for a gateway built without a router: none, but the
+    source and the form of a request that fixed them."""
+    return (
+        fixed_source_decision(fixed_source) if fixed_source is not None else None,
+        None,
+        None,
+        FIXED_FORM if fixed_form is not None else None,
+    )
 
 
 async def _no_step_decision() -> None:
@@ -716,19 +754,29 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         self._router = binding
 
     def _ask_router(
-        self, binding: RouterBinding, query: str
+        self,
+        binding: RouterBinding,
+        query: str,
+        fixed_source: Optional[str] = None,
+        fixed_form: Optional[str] = None,
     ) -> Tuple[RouterDecision, StepsDecision, WantsDecision, FormDecision]:
         """The router's source, steps, wants and form decisions for ``query``.
         Blocking: one HTTP call carrying every question the router is asked
-        (the source question when it chooses the tenant's source, the steps,
-        wants and form questions whenever it is on). A call that fails leaves
-        all undecided: GLiNER chooses the source and the form of the reply,
-        and the query is taken as one search for items."""
+        (the source question when it chooses the tenant's source, the steps
+        and wants questions whenever it is on, the form question unless the
+        request fixed the form). A request that fixed its source
+        (``fixed_source``) or its form (``fixed_form``) has that decision
+        ``fixed`` and the router is not asked for it. A call that fails leaves
+        the rest undecided: GLiNER chooses the source and the form of the
+        reply, and the query is taken as one search for items."""
         source_adapter = binding.adapter[0] if binding.adapter else None
         steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
         wants_adapter = binding.wants_adapter[0] if binding.wants_adapter else None
         single = len(binding.labels) == 1
-        if single:
+        fixed = FIXED_FORM if fixed_form is not None else None
+        if fixed_source is not None:
+            routed = fixed_source_decision(fixed_source)
+        elif single:
             (only,) = binding.labels
             routed = RouterDecision(
                 "single_source", only, (only,), 1.0, {only: 1.0}, source_adapter
@@ -740,14 +788,15 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 routed,
                 StepsDecision("router_off", None),
                 WantsDecision("router_off", None),
-                FormDecision("router_off", None, None),
+                fixed or FormDecision("router_off", None, None),
             )
-        ask_source = not single and binding.adapter is not None
+        ask_source = fixed_source is None and not single and binding.adapter is not None
         questions = [
             GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter),
             GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, binding.wants_adapter),
-            GliclassQuestion(FORM_INSTRUCTION, FORM_CRITERIA),
         ]
+        if fixed is None:
+            questions.append(GliclassQuestion(FORM_INSTRUCTION, FORM_CRITERIA))
         if ask_source:
             questions.insert(
                 0, GliclassQuestion(ROUTER_INSTRUCTION, binding.labels, binding.adapter)
@@ -783,7 +832,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 routed,
                 StepsDecision(failed, None, steps_adapter),
                 WantsDecision(failed, None, wants_adapter),
-                FormDecision(failed, None, None),
+                fixed or FormDecision(failed, None, None),
             )
         if ask_source:
             (probabilities,) = answers[0]
@@ -793,7 +842,11 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             routed = RouterDecision(
                 decision, modality, detected, confidence, probabilities, source_adapter
             )
-        (steps,), (wants,), (form,) = answers[-3:]
+            answers = answers[1:]
+        (steps,), (wants,) = answers[:2]
+        if fixed is None:
+            ((form,),) = answers[2:]
+            fixed = FormDecision(decide_form(form), form["report"], form["summary"])
         return (
             routed,
             StepsDecision(
@@ -806,7 +859,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 wants["answer"],
                 wants_adapter,
             ),
-            FormDecision(decide_form(form), form["report"], form["summary"]),
+            fixed,
         )
 
     def _ask_step_agent(self, binding: RouterBinding, query: str) -> StepAgentDecision:
@@ -1081,11 +1134,17 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         return best_type, gen_scores[best_type]
 
     def _generation_type(
-        self, form: Optional[FormDecision], entities: List[Dict[str, Any]]
+        self,
+        form: Optional[FormDecision],
+        entities: List[Dict[str, Any]],
+        fixed: Optional[str] = None,
     ) -> Tuple[str, float]:
-        """``(generation_type, confidence)``: the form the router decided, a
-        report or a summary at its probability and neither as raw results at
-        1.0; GLiNER's generation labels when the router did not decide."""
+        """``(generation_type, confidence)``: the form the request ``fixed``,
+        at 1.0; else the form the router decided, a report or a summary at
+        its probability and neither as raw results at 1.0; GLiNER's
+        generation labels when the router did not decide."""
+        if fixed is not None:
+            return fixed, 1.0
         if form is not None and form.decision == "report":
             return "detailed_report", form.report
         if form is not None and form.decision == "summary":
@@ -1323,9 +1382,11 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             step,
         ) = await asyncio.gather(
             asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
-            asyncio.to_thread(self._ask_router, router, input.query)
+            asyncio.to_thread(
+                self._ask_router, router, input.query, input.source, input.form
+            )
             if router is not None
-            else _no_router_decisions(),
+            else _no_router_decisions(input.source, input.form),
             asyncio.to_thread(self._ask_step_agent, router, input.query)
             if router is not None
             else _no_step_decision(),
@@ -1343,7 +1404,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             detected_modalities = self._detected_modalities(
                 entities, input.query, sources
             )
-        generation_type, gen_confidence = self._generation_type(form, entities)
+        generation_type, gen_confidence = self._generation_type(
+            form, entities, input.form
+        )
 
         # A source the router did not bind is already searched with the
         # next-ranked one beside it, so its probability does not count.

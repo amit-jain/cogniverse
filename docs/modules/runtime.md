@@ -1245,6 +1245,20 @@ task fails) and in the dispatch context (`ValueError`). `always` does not
 change a summary, a report or an orchestrated run; `never` replaces each with
 its searches.
 
+A gateway request may fix its own route: `route` in the body of
+`POST /agents/{agent_name}/process` (`FixedRoute`) carries `source` (one of
+`ROUTER_SOURCES`), `form` (one of `REPLY_FORMS`), or both. The gateway takes a
+fixed value as decided and asks its router only for the other, then resolves
+the agent through the registry as for any message, so a tenant's `route_agents`
+applies. A fixed source is searched alone, with no source beside it. The
+reply's `gateway` block and the `cogniverse.routing` span report a fixed value
+as `router_decision` `fixed` (source) and `form_decision` `fixed` (form). A
+value outside the vocabulary, or a key other than `source` and `form`, is 422
+in the body and `ValueError` (400) in the dispatch context
+(`router_vocabulary.fixed_route`). The messaging gateway's `/search`,
+`/summarize`, `/report` and uploads are sent this way
+([Messaging → Command Routing](messaging.md#command-routing)).
+
 A dispatch that is a step of an orchestrator's run (its context carries
 `orchestration_step`) collects its fallbacks apart from any enclosing request
 and names them in its reply as

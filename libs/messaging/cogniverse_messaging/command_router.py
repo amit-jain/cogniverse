@@ -1,21 +1,37 @@
 """Command routing for messaging gateway.
 
-Maps slash commands and plain text to agent names.
+Maps slash commands, plain text and uploads to the request the runtime gets:
+the gateway's, with what the message fixes of its route, or one agent's when
+the command asks for that agent.
 """
 
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+GATEWAY_AGENT = "gateway_agent"
+
+# Commands that ask for one agent on purpose.
 AGENT_COMMANDS = {
-    "/search": "search_agent",
-    "/summarize": "summarizer_agent",
-    "/report": "detailed_report_agent",
     "/research": "deep_research_agent",
     "/code": "coding_agent",
 }
+
+# Commands the gateway answers in the form of reply they fix. The gateway
+# decides the source, and the agent is the one the tenant's routes name.
+FORM_COMMANDS = {
+    "/search": "raw_results",
+    "/summarize": "summary",
+    "/report": "detailed_report",
+}
+
+# The source an upload is searched in; the reply is its hits.
+UPLOAD_SOURCES = {"photo": "image", "video": "video"}
+
+# A request that lists hits and writes no answer from them.
+HITS_ONLY = "never"
 
 FAMILY_COMMANDS = {
     "/wiki": "is_wiki",
@@ -57,6 +73,10 @@ class ParsedCommand:
     agent_name: str
     query: str
     is_command: bool
+    # What the message fixes of the gateway's route (``source``, ``form``),
+    # and whether its reply is the hits alone.
+    route: Optional[Dict[str, str]] = None
+    answer: Optional[str] = None
     is_registration: bool = False
     registration_token: Optional[str] = None
     is_help: bool = False
@@ -92,20 +112,19 @@ def parse_message(
     if has_photo or has_video:
         media_type = "photo" if has_photo else "video"
         file_id = photo_file_id if has_photo else video_file_id
-        # A photo is searchable by its CONTENT: the image agent embeds the photo
-        # itself and matches it against stored image embeddings. A video file has
-        # no single query embedding, so a video keeps caption-text search on the
-        # video index rather than pretending to match its frames.
+        # A photo is searched by its content: the gateway carries its bytes to
+        # the tenant's image search. A video file has no single query
+        # embedding, so its caption is searched for in the tenant's videos.
         if has_photo:
-            agent_name = "image_search_agent"
             query = text or "Find visually similar images"
         else:
-            agent_name = "search_agent"
             query = text or "Find similar video content"
         return ParsedCommand(
-            agent_name=agent_name,
+            agent_name=GATEWAY_AGENT,
             query=query,
             is_command=False,
+            route={"source": UPLOAD_SOURCES[media_type], "form": "raw_results"},
+            answer=HITS_ONLY,
             has_media=True,
             media_type=media_type,
             media_file_id=file_id,
@@ -113,7 +132,7 @@ def parse_message(
 
     if not text:
         return ParsedCommand(
-            agent_name="gateway_agent",
+            agent_name=GATEWAY_AGENT,
             query="",
             is_command=False,
         )
@@ -159,7 +178,8 @@ def parse_message(
             },
         )
 
-    agent = AGENT_COMMANDS.get(command)
+    form = FORM_COMMANDS.get(command)
+    agent = GATEWAY_AGENT if form else AGENT_COMMANDS.get(command)
     if agent:
         if not rest:
             return ParsedCommand(
@@ -172,10 +192,12 @@ def parse_message(
             agent_name=agent,
             query=rest,
             is_command=True,
+            route={"form": form} if form else None,
+            answer=HITS_ONLY if form == "raw_results" else None,
         )
 
     return ParsedCommand(
-        agent_name="gateway_agent",
+        agent_name=GATEWAY_AGENT,
         query=text,
         is_command=False,
     )

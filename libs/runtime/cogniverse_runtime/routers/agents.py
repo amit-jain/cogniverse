@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cogniverse_agents.routing.annotation_queue import (
     AnnotationCompletionInProgressError,
@@ -19,6 +19,11 @@ from cogniverse_agents.routing.annotation_queue import (
     TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+from cogniverse_core.common.router_vocabulary import (
+    ROUTE_CONTEXT_KEY,
+    ReplyForm,
+    RouterSource,
+)
 from cogniverse_core.messaging import InboundMessage, QueueClosedError
 from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
 from cogniverse_core.query.encoders import (
@@ -262,6 +267,15 @@ async def close_registered_agent_calls() -> None:
         await _dispatcher.close_registered_agent_calls()
 
 
+class FixedRoute(BaseModel):
+    """The source, the form of reply, or both, a gateway request fixes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Optional[RouterSource] = None
+    form: Optional[ReplyForm] = None
+
+
 class AgentTask(BaseModel):
     """Task request for agent processing.
 
@@ -296,6 +310,9 @@ class AgentTask(BaseModel):
     rlm: Optional[Dict[str, Any]] = None
     # Whether a gateway request gets a written answer; None: ``auto``.
     answer: Optional[AnswerSetting] = None
+    # What a gateway request fixes of its own route; the gateway decides
+    # whatever is left out.
+    route: Optional[FixedRoute] = None
 
 
 class AgentRegistrationData(BaseModel):
@@ -780,6 +797,8 @@ async def process_agent_task(
         dispatch_context["rlm"] = task.rlm
     if task.answer is not None:
         dispatch_context[ANSWER_CONTEXT_KEY] = task.answer
+    if task.route is not None:
+        dispatch_context[ROUTE_CONTEXT_KEY] = task.route.model_dump(exclude_none=True)
 
     # Stable per-request seed for canary/variant bucketing — session-sticky
     # when a session/context id is present, else a fresh id so one-shot calls

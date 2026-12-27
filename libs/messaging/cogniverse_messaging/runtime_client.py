@@ -60,17 +60,24 @@ class RuntimeClient:
         conversation_history: Optional[List[Dict[str, str]]] = None,
         top_k: int = 10,
         context: Optional[Dict[str, Any]] = None,
+        route: Optional[Dict[str, str]] = None,
+        answer: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Post a task to an agent and return the response.
 
         Args:
-            agent_name: Target agent (gateway_agent, search_agent, etc.)
+            agent_name: Target agent (the gateway, or an agent a command
+                asks for by name)
             query: User query text
             tenant_id: Tenant identifier (org:user format)
             context_id: Conversation identifier (Telegram chat_id)
             conversation_history: Prior conversation turns
             top_k: Max results for search agents
             context: Additional context dict (media URLs, etc.)
+            route: What a gateway request fixes of its route (``source``,
+                ``form``); the gateway decides the rest
+            answer: Whether a gateway request gets a written answer
+                (``auto``, ``always``, ``never``); None: ``auto``
         """
         client = await self._get_client()
 
@@ -86,6 +93,10 @@ class RuntimeClient:
             payload["context_id"] = context_id
         if conversation_history:
             payload["conversation_history"] = conversation_history
+        if route:
+            payload["route"] = route
+        if answer:
+            payload["answer"] = answer
 
         # A dead/hung/reset runtime must degrade to a status dict the gateway
         # renders as a graceful reply — not raise into the PTB global error

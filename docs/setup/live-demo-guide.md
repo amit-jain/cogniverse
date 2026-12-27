@@ -794,9 +794,9 @@ The user sends `/start abc123def456...` to the bot to link their Telegram accoun
 
 | Command | Agent | Example |
 |---------|-------|---------|
-| `/search <query>` | search_agent | `/search machine learning tutorial` |
-| `/summarize <query>` | summarizer_agent | `/summarize the Python basics video` |
-| `/report <query>` | detailed_report_agent | `/report Q4 content performance` |
+| `/search <query>` | the search agent of the source the query is about | `/search machine learning tutorial` |
+| `/summarize <query>` | the summary agent of that source | `/summarize the Python basics video` |
+| `/report <query>` | the report agent of that source | `/report Q4 content performance` |
 | `/research <query>` | deep_research_agent | `/research best practices for async Python` |
 | `/code <query>` | coding_agent | `/code write a FastAPI health endpoint` |
 | `/wiki search <query>` | — | Search the wiki knowledge base |
@@ -808,7 +808,7 @@ The user sends `/start abc123def456...` to the bot to link their Telegram accoun
 | `/jobs create ...` | — | Create background processing jobs |
 | `/jobs list` | — | List job status |
 | Plain text | gateway_agent | `what videos do you have on transformers?` |
-| Photo/video | search_agent | Send media to search for similar content |
+| Photo/video | the tenant's photo or video search agent | Send media to search for similar content |
 | `/help` | — | Show all available commands |
 
 Conversation history is maintained via Mem0 across sessions. The gateway runs in **polling** mode for development and **webhook** mode for production (`GATEWAY_MODE=webhook` with `TELEGRAM_WEBHOOK_URL` set).

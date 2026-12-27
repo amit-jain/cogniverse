@@ -16,6 +16,7 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTE_KEYS,
     ROUTER_SOURCES,
     capability_agents_problems,
+    fixed_route,
     route_agents_problems,
     route_key,
 )
@@ -605,3 +606,91 @@ class TestWhatATenantsRouteAgentsMayHold:
             f"route_agents.documents:raw_results: {not_a_route}",
             "route_agents.video:summary: names no agent",
         ]
+
+
+class TestWhatARequestFixesOfItsRoute:
+    @pytest.mark.parametrize(
+        "context, fixed",
+        [
+            ({}, (None, None)),
+            ({"route": None}, (None, None)),
+            ({"route": {}}, (None, None)),
+            ({"route": {"form": "summary"}}, (None, "summary")),
+            ({"route": {"source": "image"}}, ("image", None)),
+            (
+                {"route": {"source": "video", "form": "raw_results"}},
+                ("video", "raw_results"),
+            ),
+            (
+                {"route": {"source": None, "form": "detailed_report"}},
+                (None, "detailed_report"),
+            ),
+        ],
+        ids=["absent", "none", "empty", "form", "source", "both", "source-none"],
+    )
+    def test_each_given_value_is_fixed_and_the_rest_left_to_the_router(
+        self, context, fixed
+    ):
+        assert fixed_route(context) == fixed
+
+    def test_every_source_and_form_of_the_vocabulary_may_be_fixed(self):
+        assert [
+            fixed_route({"route": {"source": source, "form": form}})
+            for source in ROUTER_SOURCES
+            for form in REPLY_FORMS
+        ] == [(source, form) for source in ROUTER_SOURCES for form in REPLY_FORMS]
+
+    @pytest.mark.parametrize(
+        "route, refusal",
+        [
+            (
+                {"source": "photos"},
+                "context['route']['source'] must be one of video, image, audio, "
+                "document, code, wiki, got 'photos'",
+            ),
+            (
+                {"source": "Video"},
+                "context['route']['source'] must be one of video, image, audio, "
+                "document, code, wiki, got 'Video'",
+            ),
+            (
+                {"source": "both", "form": "summary"},
+                "context['route']['source'] must be one of video, image, audio, "
+                "document, code, wiki, got 'both'",
+            ),
+            (
+                {"form": "answer"},
+                "context['route']['form'] must be one of raw_results, summary, "
+                "detailed_report, got 'answer'",
+            ),
+            (
+                {"source": "video", "form": ["summary"]},
+                "context['route']['form'] must be one of raw_results, summary, "
+                "detailed_report, got ['summary']",
+            ),
+            (
+                {"source": "video", "agent": "search_agent"},
+                "context['route'] must be a mapping of 'source' and 'form', got "
+                "{'source': 'video', 'agent': 'search_agent'}",
+            ),
+            (
+                "video:summary",
+                "context['route'] must be a mapping of 'source' and 'form', got "
+                "'video:summary'",
+            ),
+        ],
+        ids=[
+            "unknown-source",
+            "source-case",
+            "several-media",
+            "unknown-form",
+            "form-list",
+            "names-an-agent",
+            "route-key",
+        ],
+    )
+    def test_a_value_outside_the_vocabulary_is_refused_naming_it(self, route, refusal):
+        with pytest.raises(ValueError) as refused:
+            fixed_route({"route": route})
+
+        assert str(refused.value) == refusal

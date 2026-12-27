@@ -217,7 +217,11 @@ class TestMessageHandlingIntegration:
         """Parse command → dispatch to runtime → format response."""
         await _assert_runtime_ready()
         parsed = parse_message(text="/search videos of cats playing")
-        assert parsed.agent_name == "search_agent"
+        assert (parsed.agent_name, parsed.route, parsed.answer) == (
+            "gateway_agent",
+            {"form": "raw_results"},
+            "never",
+        )
 
         client = RuntimeClient(RUNTIME_URL)
         try:
@@ -227,9 +231,24 @@ class TestMessageHandlingIntegration:
                 tenant_id="flywheel_org:production",
                 context_id="integration_test_chat",
                 top_k=3,
+                route=parsed.route,
+                answer=parsed.answer,
             )
 
-            _assert_search_response(response, parsed.query, managed_context=True)
+            # The command fixed the form and asked for hits only: the reply
+            # is the search of the source the router read in the query, by
+            # the agent the registry names for it.
+            assert response["status"] == "success", response
+            assert response["agent"] == "gateway_agent", response
+            gw = response["gateway"]
+            assert (gw["generation_type"], gw["form_decision"]) == (
+                "raw_results",
+                "fixed",
+            ), gw
+            assert response["downstream_result"]["agent"] == gw["routed_to"], response
+            assert "written" not in response, response
+            assert response["conversation"]["state"] == "loaded", response
+            assert response["results_count"] == len(response["results"]), response
             assert response["results_count"] <= 3, response
             chunks = format_agent_response(response)
             assert_telegram_chunks(chunks, response)

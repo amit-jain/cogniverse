@@ -16,6 +16,7 @@ import pandas as pd
 
 from cogniverse_agents.routing.annotation_storage import review_annotation_name
 from cogniverse_core.common.router_vocabulary import (
+    FIXED_DECISION,
     QUERY_STYLES,
     ROUTER_SOURCES,
     QueryStyle,
@@ -63,7 +64,8 @@ async def routed_examples(
     index of the agent it routed to. ``source_of_agent`` gives the index each
     searching agent serves (``retrieval_agent_sources``). Unreviewed and undecided decisions,
     rejected ones without a suggestion, and labels outside ``labels`` give
-    none. Store failures propagate.
+    none; so does a decision whose source the request fixed, the query not
+    being what chose it. Store failures propagate.
     """
     spans = await provider.traces.get_all_spans(
         project=project,
@@ -90,7 +92,10 @@ async def routed_examples(
         review = latest.get(span_id)
         if review is None:
             continue
-        label = _reviewed_index(review, read_span_io(span)["output"], source_of_agent)
+        decision = read_span_io(span)["output"]
+        if decision.get("router_decision") == FIXED_DECISION:
+            continue
+        label = _reviewed_index(review, decision, source_of_agent)
         if label is None or label not in labels:
             continue
         query = read_span_io(span)["input"]

@@ -936,3 +936,22 @@ def ingestion_worker(own_redis, vespa_instance, tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+@pytest.fixture
+async def registrations(shared_state_redis_url):
+    """Builds a store of the registrations every process shares."""
+    from cogniverse_runtime.agent_registry_store import RedisAgentRegistryStore
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    prefix = f"test:routes:{uuid.uuid4().hex}"
+    clients: list = []
+
+    async def build():
+        client = await connect_shared_state_redis(shared_state_redis_url)
+        clients.append(client)
+        return RedisAgentRegistryStore(client, key_prefix=prefix)
+
+    yield build
+    for client in clients:
+        await client.aclose()
