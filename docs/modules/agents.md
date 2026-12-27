@@ -1554,6 +1554,8 @@ Document analysis and search with dual strategy support (visual + text). The dis
 
 A text hit carries the start of its matched window as `content_preview`, the whole window as `metadata.full_text`, the window's page as `page_number` and its heading chain as `metadata.section_headings`.
 
+The page index stores no text. A document found by its page alone takes the text of that page from the tenant's text index (`_add_page_text`): the windows that begin on the page, in reading order, or, when none does, the last window beginning before it, which the page lies in. It carries that text as `metadata.full_text` and its start as `content_preview`, so an answer written from the hit reads the page. The read runs on the time budget of the text profile's `default_ranking`, one query of `PAGE_TEXT_READ_ROWS` windows at a time, and a failed read fails the search. A document the text index does not hold (a PDF without a text layer, or a tenant with no deployed text schema) carries its title only.
+
 ```mermaid
 flowchart LR
     Query["<span style='color:#000'>Query</span>"] --> Strategy{"<span style='color:#000'>Strategy<br/>Selection</span>"}

@@ -26,7 +26,9 @@ from cogniverse_agents.search.vespa_query import (
     maxsim_query_inputs,
     ranking_timeout_s,
     vespa_error_detail,
+    vespa_hit_fields,
     vespa_search_children,
+    vespa_search_post,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
@@ -40,6 +42,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     record_search_io_on_current_span,
 )
 from cogniverse_sdk.document import result_similarity
+from cogniverse_vespa._yql import yql_quote
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,9 @@ PAGE_SEGMENTATION = "DocumentVisualSegmentationStrategy"
 # The document schemas' document_mapping.id: text windows and PDF pages of one
 # source share it.
 DOCUMENT_ID_FIELD = "document_id"
+# Text windows read per query when a page's text is looked up, latest first: a
+# page's own windows and the one before them fit in one read.
+PAGE_TEXT_READ_ROWS = 8
 
 
 class DocumentResult(AgentOutput):
@@ -366,6 +372,7 @@ class DocumentAgent(
                 [result.metadata.get("full_text") for result in results],
             )
             results = [results[i] for i in order][:limit]
+            await self._add_page_text(results)
 
             logger.info(f"✅ Found {len(results)} document results")
 
@@ -648,6 +655,128 @@ class DocumentAgent(
             )
 
         return results
+
+    async def _add_page_text(self, results: List[DocumentResult]) -> None:
+        """Give each of ``results`` found by its page alone the text of that
+        page, read from the tenant's text index.
+
+        The page index stores no text, so such a result reaches an answer as
+        its title only. Its text is the windows beginning on its page, in
+        reading order; a page no window begins on lies inside the last window
+        beginning before it and takes that one. A document the text index
+        does not hold keeps no text, and so does every result of a tenant
+        without a deployed text schema.
+
+        The read runs on the time budget the text schema declares for the
+        text profile's default ranking. Raises what :meth:`_page_windows`
+        raises: a page whose text could not be read is not returned as a page
+        without text.
+        """
+        bare = [
+            result
+            for result in results
+            if result.page_number is not None and not result.metadata.get("full_text")
+        ]
+        if not bare:
+            return
+        text_schema = self._strategy_schemas().get("text")
+        if text_schema not in self._deployed_document_schemas:
+            return
+        ranking = self._profile_config(self._text_profile).get("default_ranking")
+        if not ranking:
+            raise ValueError(
+                f"Document profile {self._text_profile!r} declares no "
+                "default_ranking, whose time budget the page text is read on"
+            )
+        timeout_s = await asyncio.to_thread(
+            ranking_timeout_s, self.schema_loader, text_schema, ranking
+        )
+        pages = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    self._page_windows,
+                    text_schema,
+                    result.document_id,
+                    result.page_number,
+                    timeout_s,
+                )
+                for result in bare
+            )
+        )
+        for result, windows in zip(bare, pages):
+            if not windows:
+                continue
+            text = "".join(window["full_text"] for window in windows)
+            result.content_preview = text[:200]
+            result.metadata = {
+                **result.metadata,
+                "full_text": text,
+                "section_headings": windows[0].get("section_headings", ""),
+            }
+
+    def _page_windows(
+        self, base_schema: str, document_id: str, page_number: int, timeout_s: float
+    ) -> List[Dict[str, Any]]:
+        """The text windows of ``document_id`` that cover page ``page_number``,
+        in reading order: those beginning on it, else the last one beginning
+        before it. Empty when the text index holds none. Each query runs on
+        ``timeout_s``. Blocking.
+
+        Raises:
+            VespaSearchError: Vespa answered with a non-200 status.
+            SearchTimedOut: A query ran out of its time budget.
+            VespaSearchDegraded: A query carried ``root.errors``, searched
+                only part of the documents, or returned a window without
+                its fields.
+        """
+        from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
+        safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
+        schema = f"{base_schema}_{safe_tenant}"
+        correlation_id = f"document_agent:{self._tenant_id}"
+        yql = (
+            f"select {DOCUMENT_ID_FIELD}, page_number, chunk_index, full_text, "
+            f"section_headings from {schema} "
+            f"where {DOCUMENT_ID_FIELD} contains {yql_quote(document_id)} "
+            f"and page_number <= {int(page_number)} order by chunk_index desc"
+        )
+        on_page: List[Dict[str, Any]] = []
+        offset = 0
+        while True:
+            response = vespa_search_post(
+                self._vespa_endpoint,
+                {
+                    "yql": yql,
+                    "model.restrict": schema,
+                    "ranking": "unranked",
+                    "hits": PAGE_TEXT_READ_ROWS,
+                    "offset": offset,
+                },
+                timeout_s=timeout_s,
+                correlation_id=correlation_id,
+            )
+            if response.status_code != 200:
+                raise VespaSearchError(
+                    f"Reading the text of page {page_number} of document "
+                    f"{document_id!r} returned {response.status_code}: "
+                    f"{vespa_error_detail(response)}"
+                )
+            hits = vespa_search_children(
+                response.json(), correlation_id=correlation_id, whole=True
+            )
+            for hit in hits:
+                window = vespa_hit_fields(
+                    hit, (DOCUMENT_ID_FIELD, "page_number", "chunk_index", "full_text")
+                )
+                # A string attribute matches without regard to case.
+                if window[DOCUMENT_ID_FIELD] != document_id:
+                    continue
+                if window["page_number"] != page_number:
+                    return on_page[::-1] or [window]
+                on_page.append(window)
+            if len(hits) < PAGE_TEXT_READ_ROWS:
+                return on_page[::-1]
+            offset += len(hits)
 
     def _search_backend(self, query_dict: Dict[str, Any]):
         """Run one search on the shared backend, resolved and held for the

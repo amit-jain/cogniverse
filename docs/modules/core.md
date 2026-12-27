@@ -2674,6 +2674,20 @@ model, _ = loader.load_model()
 doc_tokens = model.encode(["Vespa stores token embeddings."], is_query=False)[0]
 ```
 
+### Model endpoint sessions (model_loaders.py)
+
+Every remote model client in `model_loaders.py` and `semantic_embedder.py`
+(`RemoteInferenceClient`, the remote ColBERT and Whisper wrappers,
+`RemoteClapClient`, `RemoteGlinerClient`, `RemoteGliclassClient`,
+`RemoteOpenAIEmbedder`) sends through `inference_session()`, a pooled
+`requests.Session` mounted with `ResendOnClosedConnection`. A server ends a
+kept-alive connection it has held idle, and a request that goes out on it at
+that moment gets no reply: that request is sent once more, on a new connection.
+A timeout, a refused connection and a reply that began are raised as they are
+and not sent again. A second close raises `requests.ConnectionError` naming the
+endpoint. The resend is part of one attempt: `retried=False` and "one attempt"
+below count it as one.
+
 ### RemoteInferenceClient (model_loaders.py)
 
 Client for remote model inference providers:
@@ -2788,8 +2802,7 @@ transport or HTTP failure raises as itself. Texts go in requests of at most
 `GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
 order; a longer text goes alone and the service refuses it. A failed request
 raises rather than returning part of the list.
-`GLICLASS_REQUEST_TIMEOUT_S` bounds each request. A request whose connection
-closes without a reply is sent once more; a timed-out one is not.
+`GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 
 ### RemoteClapClient (model_loaders.py)
 

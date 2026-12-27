@@ -4,6 +4,7 @@ import builtins
 
 import numpy as np
 import pytest
+import requests
 
 from cogniverse_core.common.models import model_loaders
 from cogniverse_core.common.models.model_loaders import (
@@ -2066,6 +2067,383 @@ class TestARouterConnectionClosedWhileIdle:
 
         assert answers == [[{"video": float(text), "image": 0.0}] for text in texts]
         assert sorted(read) == sorted([[text] for text in texts] * 2)
+
+
+class _ClosingEndpoint:
+    """A keep-alive model endpoint on a real socket. It reads request ``n``
+    and then does what ``act(n)`` names: ``"answer"`` replies with the JSON it
+    read, ``"close"`` ends the connection without a reply, ``"cut"`` ends it
+    after the reply's headers and half its body. ``read`` holds, per request
+    in arrival order, the client's port and the JSON it sent."""
+
+    def __init__(self, act):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.read: list[tuple[int, dict]] = []
+        lock = threading.Lock()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with lock:
+                    number = len(owner.read)
+                    owner.read.append((self.client_address[1], body))
+                action = act(number)
+                if action == "close":
+                    self.close_connection = True
+                    return
+                reply = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                if action == "cut":
+                    self.wfile.write(reply[: len(reply) // 2])
+                    self.close_connection = True
+                    return
+                self.wfile.write(reply)
+
+            def log_message(self, *args):
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self.port = self._server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}/v1/embeddings"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._server.shutdown()
+        self._server.server_close()
+
+    def sent(self) -> list[dict]:
+        return [body for _, body in self.read]
+
+    def ports(self) -> list[int]:
+        return [port for port, _ in self.read]
+
+
+class TestAModelConnectionClosedWhileIdle:
+    """A model endpoint ends a kept-alive connection as the next request goes
+    out on it. That request was never answered: it is sent once more, on a new
+    connection. Nothing else is sent twice."""
+
+    def test_the_request_is_sent_once_more_on_a_new_connection(self):
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        with _ClosingEndpoint(lambda n: "close" if n == 1 else "answer") as endpoint:
+            session = inference_session()
+            answers = [
+                session.post(endpoint.url, json={"input": text}, timeout=5).json()
+                for text in ("first", "second")
+            ]
+            session.close()
+
+        assert answers == [{"input": "first"}, {"input": "second"}]
+        assert endpoint.sent() == [
+            {"input": "first"},
+            {"input": "second"},
+            {"input": "second"},
+        ]
+        kept_alive, closed, resent = endpoint.ports()
+        assert closed == kept_alive
+        assert resent != closed
+
+    def test_an_endpoint_that_closes_both_sends_raises_naming_itself(self):
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        with _ClosingEndpoint(lambda n: "close") as endpoint:
+            session = inference_session()
+            with pytest.raises(requests.ConnectionError) as raised:
+                session.post(endpoint.url, json={"input": "first"}, timeout=5)
+            session.close()
+
+        assert str(raised.value) == (
+            f"{endpoint.url} closed the connection without a reply to both sends "
+            "of one request: ('Connection aborted.', RemoteDisconnected('Remote "
+            "end closed connection without response'))"
+        )
+        assert endpoint.sent() == [{"input": "first"}, {"input": "first"}]
+
+    def test_a_request_that_timed_out_is_not_sent_again(self):
+        import threading
+
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        release = threading.Event()
+
+        def hold(number):
+            release.wait(10)
+            return "answer"
+
+        with _ClosingEndpoint(hold) as endpoint:
+            session = inference_session()
+            try:
+                with pytest.raises(requests.ReadTimeout) as raised:
+                    session.post(endpoint.url, json={"input": "slow"}, timeout=0.3)
+            finally:
+                release.set()
+            session.close()
+
+        assert str(raised.value) == (
+            f"HTTPConnectionPool(host='127.0.0.1', port={endpoint.port}): Read "
+            "timed out. "
+            "(read timeout=0.3)"
+        )
+        assert endpoint.sent() == [{"input": "slow"}]
+
+    def test_a_reply_cut_short_is_not_sent_again(self):
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        with _ClosingEndpoint(lambda n: "cut") as endpoint:
+            session = inference_session()
+            with pytest.raises(requests.exceptions.ChunkedEncodingError):
+                session.post(endpoint.url, json={"input": "first"}, timeout=5)
+            session.close()
+
+        assert endpoint.sent() == [{"input": "first"}]
+
+    def test_a_refused_connection_is_not_sent_again(self, monkeypatch):
+        import socket
+
+        from requests.adapters import HTTPAdapter
+
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        attempts = []
+        attempt = HTTPAdapter.send
+
+        def counted(adapter, request, *args, **kwargs):
+            attempts.append(request.url)
+            return attempt(adapter, request, *args, **kwargs)
+
+        monkeypatch.setattr(HTTPAdapter, "send", counted)
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        url = f"http://127.0.0.1:{port}/v1/embeddings"
+        session = inference_session()
+        with pytest.raises(requests.ConnectionError) as raised:
+            session.post(url, json={"input": "first"}, timeout=5)
+        session.close()
+
+        assert str(raised.value) == (
+            f"HTTPConnectionPool(host='127.0.0.1', port={port}): Max retries "
+            "exceeded with url: /v1/embeddings (Caused by NewConnectionError("
+            f"\"HTTPConnection(host='127.0.0.1', port={port}): Failed to establish "
+            'a new connection: [Errno 111] Connection refused"))'
+        )
+        assert attempts == [url]
+
+    def test_requests_closed_together_are_each_answered_once(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from cogniverse_core.common.models.model_loaders import inference_session
+
+        count = 8
+        warm = threading.Barrier(count)
+        together = threading.Barrier(count)
+
+        def act(number):
+            if number < count:
+                warm.wait(timeout=20)
+                return "answer"
+            if number < 2 * count:
+                together.wait(timeout=20)
+                return "close"
+            return "answer"
+
+        def ask(session, url, text):
+            return session.post(url, json={"input": text}, timeout=20).json()
+
+        texts = [f"text {number}" for number in range(count)]
+        with _ClosingEndpoint(act) as endpoint:
+            session = inference_session()
+            with ThreadPoolExecutor(count) as pool:
+                warmed = list(
+                    pool.map(lambda text: ask(session, endpoint.url, text), texts)
+                )
+                answers = list(
+                    pool.map(lambda text: ask(session, endpoint.url, text), texts)
+                )
+            session.close()
+
+        expected = [{"input": text} for text in texts]
+        assert warmed == expected
+        assert answers == expected
+        sent = endpoint.sent()
+        by_text = sorted(sent, key=lambda body: body["input"])
+        assert by_text == sorted(expected * 3, key=lambda body: body["input"])
+        ports = endpoint.ports()
+        kept_alive = set(ports[:count])
+        assert len(kept_alive) == count
+        assert set(ports[count : 2 * count]) == kept_alive
+        assert len(set(ports[2 * count :])) == count
+        assert set(ports[2 * count :]).isdisjoint(kept_alive)
+
+    def test_a_page_query_encode_is_answered_after_the_close(self):
+        """The page embedder's client, which makes one attempt per query."""
+        from cogniverse_core.common.models.model_loaders import (
+            PPLX_PAGE_SERVICE,
+            RemoteInferenceClient,
+        )
+        from cogniverse_foundation.inference_specs import (
+            get_inference_service_spec,
+        )
+
+        dimension = get_inference_service_spec(PPLX_PAGE_SERVICE).output_dimension
+        vector = [0.5] * dimension
+        read = []
+
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                read.append(body["input"])
+                if len(read) == 2:
+                    self.close_connection = True
+                    return
+                reply = json.dumps(
+                    {"data": [{"index": 0, "embedding": vector}]}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = RemoteInferenceClient(
+                f"http://127.0.0.1:{server.server_address[1]}"
+            )
+            encoded = [
+                client.embed_texts(
+                    [query], service=PPLX_PAGE_SERVICE, timeout=5, retried=False
+                ).tolist()
+                for query in ("harbour", "ferry")
+            ]
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert encoded == [[vector], [vector]]
+        assert read == [["harbour"], ["ferry"], ["ferry"]]
+
+
+def _model_endpoint_sessions():
+    """Every pooled session a model client of this package opens, by client."""
+    from cogniverse_core.common.models.model_loaders import (
+        RemoteClapClient,
+        RemoteColBERTLoader,
+        RemoteGliclassClient,
+        RemoteGlinerClient,
+        RemoteInferenceClient,
+        RemoteWhisperLoader,
+    )
+    from cogniverse_core.common.models.semantic_embedder import RemoteOpenAIEmbedder
+
+    url = "http://model.test:8000"
+    colbert, _ = RemoteColBERTLoader(
+        model_name="lightonai/LateOn", config={"remote_inference_url": url}
+    ).load_model()
+    whisper, _ = RemoteWhisperLoader(
+        model_name="openai/whisper-large-v3-turbo",
+        config={"remote_inference_url": url, "voice_detection_url": url},
+    ).load_model()
+    return {
+        "RemoteInferenceClient": RemoteInferenceClient(url).session,
+        "RemoteColBERTLoader": colbert.session,
+        "RemoteWhisperLoader": whisper.session,
+        "RemoteClapClient": RemoteClapClient(url)._session,
+        "RemoteGlinerClient": RemoteGlinerClient(url, "gliner_large-v2.1")._session,
+        "RemoteGliclassClient": RemoteGliclassClient(url, GLICLASS_MODEL)._session,
+        "RemoteOpenAIEmbedder": RemoteOpenAIEmbedder(url, "model")._session,
+    }
+
+
+def test_every_model_client_sends_through_the_resending_transport():
+    from cogniverse_core.common.models.model_loaders import ResendOnClosedConnection
+
+    transports = {
+        client: [
+            type(session.get_adapter(f"{scheme}://model.test:8000/v1/embeddings"))
+            for scheme in ("http", "https")
+        ]
+        for client, session in _model_endpoint_sessions().items()
+    }
+
+    assert transports == {
+        client: [ResendOnClosedConnection, ResendOnClosedConnection]
+        for client in (
+            "RemoteInferenceClient",
+            "RemoteColBERTLoader",
+            "RemoteWhisperLoader",
+            "RemoteClapClient",
+            "RemoteGlinerClient",
+            "RemoteGliclassClient",
+            "RemoteOpenAIEmbedder",
+        )
+    }
+
+
+def test_no_model_client_opens_a_session_outside_the_resending_transport():
+    """A client added to these modules with its own ``requests.Session()``
+    would send on a closed kept-alive connection once and fail."""
+    import inspect
+
+    from cogniverse_core.common.models import model_loaders, semantic_embedder
+
+    assert _bare_sessions(
+        "import requests\n"
+        "def a():\n    return requests.Session()\n"
+        "def inference_session():\n    return requests.Session()\n"
+        "class B:\n    def __init__(self):\n        self.s = requests.Session()\n"
+    ) == ["a", "__init__"]
+    assert {
+        module.__name__: _bare_sessions(inspect.getsource(module))
+        for module in (model_loaders, semantic_embedder)
+    } == {model_loaders.__name__: [], semantic_embedder.__name__: []}
+
+
+def _bare_sessions(source: str) -> list[str]:
+    """The functions of ``source``, other than ``inference_session``, that
+    call ``requests.Session()``."""
+    import ast
+
+    found = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if function.name == "inference_session":
+            continue
+        for node in ast.walk(function):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "Session"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "requests"
+            ):
+                found.append(function.name)
+    return found
 
 
 class TestRemoteGliclassClientHTTPContract:

@@ -39,6 +39,7 @@ from typing import (
 
 import numpy as np
 import requests
+from requests.adapters import HTTPAdapter
 from urllib3.exceptions import ProtocolError
 
 from cogniverse_core.common.models.voice_detection import remote_voice_detector
@@ -139,6 +140,56 @@ def _resolved_inference_headers(
     if not api_key or api_key != api_key.strip():
         raise ValueError("api_key must be a non-empty canonical value")
     return MappingProxyType({"Authorization": f"Bearer {api_key}"})
+
+
+def _closed_without_reply(exc: requests.ConnectionError) -> bool:
+    """Whether the server ended the connection before any byte of a reply."""
+    error = exc.args[0] if exc.args else None
+    return (
+        isinstance(error, ProtocolError)
+        and len(error.args) > 1
+        and isinstance(error.args[1], (ConnectionResetError, BrokenPipeError))
+    )
+
+
+class ResendOnClosedConnection(HTTPAdapter):
+    """Sends a request once more when the server ended its connection before
+    any byte of a reply, as it does to a kept-alive connection it closes while
+    idle just as the next request goes out on it.
+
+    The closed connection is discarded, so the second send opens a new one. A
+    timeout, a refused connection and a reply that began are raised as they
+    are; so is a request whose body is a stream, which cannot be sent twice.
+    A second close raises ``requests.ConnectionError`` naming the endpoint.
+    """
+
+    def send(self, request, *args, **kwargs):
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError as exc:
+            if not _closed_without_reply(exc) or not isinstance(
+                request.body, (bytes, str, type(None))
+            ):
+                raise
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError as exc:
+            if not _closed_without_reply(exc):
+                raise
+            raise requests.ConnectionError(
+                f"{request.url} closed the connection without a reply to both "
+                f"sends of one request: {exc}",
+                request=request,
+            ) from exc
+
+
+def inference_session() -> requests.Session:
+    """A pooled session to a model endpoint, sending through
+    :class:`ResendOnClosedConnection`."""
+    session = requests.Session()
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, ResendOnClosedConnection())
+    return session
 
 
 class ModelLoader(ABC):
@@ -474,7 +525,7 @@ class RemoteInferenceClient:
         self.endpoint_url = endpoint_url.rstrip("/")
         self.api_key = api_key
         self.logger = logger or logging.getLogger(self.__class__.__name__)
-        self.session = requests.Session()
+        self.session = inference_session()
         self.query_encode_timeout_s: float = QUERY_ENCODE_TIMEOUT_S
 
         if _resolved_headers is not None:
@@ -1370,7 +1421,7 @@ class RemoteColBERTLoader(ModelLoader):
             def __init__(self, endpoint_url, headers, model_name):
                 self.endpoint_url = endpoint_url.rstrip("/")
                 self.model_name = model_name
-                self.session = requests.Session()
+                self.session = inference_session()
                 self.session.headers.update(headers)
 
             def _close(self) -> None:
@@ -1593,7 +1644,7 @@ class RemoteWhisperLoader(ModelLoader):
                 self.model_name = model_name
                 self.logger = logger
                 self.detect_voice = detect_voice
-                self.session = requests.Session()
+                self.session = inference_session()
                 self.session.headers.update(headers)
 
             def _close(self) -> None:
@@ -1681,7 +1732,7 @@ class RemoteClapClient:
     ) -> None:
         self._url = endpoint_url.rstrip("/")
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         if _resolved_headers is not None:
             if api_key is not None:
                 raise ValueError("api_key and _resolved_headers are mutually exclusive")
@@ -2293,7 +2344,7 @@ class RemoteGlinerClient:
         self._model_name = model_name
         self._timeout = timeout
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         if _resolved_headers is not None:
             if api_key is not None:
                 raise ValueError("api_key and _resolved_headers are mutually exclusive")
@@ -2443,7 +2494,7 @@ class RemoteGliclassClient:
         self._model_name = model_name
         self._timeout = timeout
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         self._session.headers.update(_resolved_inference_headers(self._url, api_key))
 
     def _close(self) -> None:
@@ -2480,16 +2531,6 @@ class RemoteGliclassClient:
                 answer.extend(predictions)
         return answers
 
-    def _post(self, endpoint: str, payload: Dict[str, Any]) -> requests.Response:
-        """Send one request; once more when the connection closed without a
-        reply, as a kept-alive one does when the service ends it while idle."""
-        try:
-            return self._session.post(endpoint, json=payload, timeout=self._timeout)
-        except requests.ConnectionError as exc:
-            if not (exc.args and isinstance(exc.args[0], ProtocolError)):
-                raise
-            return self._session.post(endpoint, json=payload, timeout=self._timeout)
-
     def _classify_chunk(
         self, texts: List[str], questions: List[GliclassQuestion]
     ) -> List[List[Dict[str, float]]]:
@@ -2511,7 +2552,7 @@ class RemoteGliclassClient:
             "model": self._model_name,
         }
         try:
-            resp = self._post(endpoint, payload)
+            resp = self._session.post(endpoint, json=payload, timeout=self._timeout)
             if resp.status_code == 424:
                 body = resp.json()
                 raise GliclassAdapterUnavailable(
