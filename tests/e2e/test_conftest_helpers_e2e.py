@@ -110,14 +110,6 @@ def _expected_e2e_sandbox_overrides() -> dict[str, str]:
             "messaging.enabled": "true",
         }
     )
-    for service in (
-        "vllm_llm_teacher",
-        "vllm_omni_embed",
-        "vllm_llm_student",
-        "vllm_asr",
-    ):
-        overrides[f"inference.{service}.livenessProbe.initialDelaySeconds"] = "1200"
-        overrides[f"inference.{service}.livenessProbe.failureThreshold"] = "60"
     return overrides
 
 
@@ -1486,7 +1478,7 @@ class TestSharedClusterOwnership:
             set_overrides={
                 "devMode.enabled": "false",
                 "runtime.backend": "rocm",
-                "inference.vllm_asr.livenessProbe.failureThreshold": "60",
+                "inference.vllm_asr.startupSeconds": "900",
             }
         )
         deployed_stamp = dict(deployed_identity)

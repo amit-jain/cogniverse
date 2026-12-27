@@ -981,6 +981,7 @@ def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_ar
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         *serving_args,
     ]
 
@@ -2278,8 +2279,9 @@ def _runtime_startup_budget(docs: list[dict]) -> int:
 
 def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
     """On the ROCm image the pod answers /health 10 minutes after it starts
-    and peaks at 5.7 GiB on the way. Liveness must not act before then (a
-    restart begins the graph capture again) and the limit must hold the peak."""
+    and peaks at 5.7 GiB on the way. The startup probe must not act before
+    then (a restart begins the graph capture again) and the limit must hold
+    the peak."""
     docs = _render("inference.pplx_embed.enabled=true", values="values.rocm.yaml")
     (pod,) = [
         d
@@ -2289,12 +2291,11 @@ def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
     ]
     (container,) = pod["spec"]["template"]["spec"]["containers"]
 
-    assert container["livenessProbe"] == {
-        "httpGet": {"path": "/health", "port": 8000},
-        "initialDelaySeconds": 900,
-        "periodSeconds": 30,
+    assert container["startupProbe"] == {
+        "httpGet": {"path": "/health", "port": "http"},
+        "periodSeconds": 10,
         "timeoutSeconds": 5,
-        "failureThreshold": 10,
+        "failureThreshold": 120,
     }
     assert container["resources"] == {
         "limits": {"cpu": "2", "memory": "7Gi"},
@@ -2911,6 +2912,7 @@ def test_vllm_embed_serve_args_pin_the_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
     ]
 
 
@@ -2929,6 +2931,7 @@ def test_vllm_transcription_serve_args_pin_the_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "generate",
         "--max-model-len",
@@ -3001,7 +3004,14 @@ def test_the_teacher_is_served_text_only_with_its_overlay_arguments(
         "containers"
     ][0]
 
-    assert c["args"][4:] == ["--host", "0.0.0.0", "--port", "8000", *serving_args]
+    assert c["args"][4:] == [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--enable-server-load-tracking",
+        *serving_args,
+    ]
     assert c["resources"]["limits"]["memory"] == memory
     assert c["resources"]["requests"]["memory"] == (
         "20Gi" if values is None else memory
@@ -3023,6 +3033,7 @@ def test_cpu_overlay_swaps_whisper_without_inheriting_the_turbo_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "generate",
         "--max-model-len",
@@ -3540,6 +3551,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--max-model-len",
         "16384",
         "--gpu-memory-utilization",
@@ -3701,6 +3713,7 @@ def test_rocm_omni_embed_serves_the_pinned_model_at_one_frame_per_second():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "pooling",
         "--max-model-len",

@@ -848,6 +848,26 @@ inferenceStartup:
   # deadline, covering image pull plus this pod's own model load.
   progressAllowanceSeconds: 900
 
+# Liveness of every vLLM model pod. The API process answers /health while the
+# engine process is stuck, so liveness runs files/engine-probe/engine_probe.py
+# in the container instead. It fails once requests have arrived, no engine
+# counter has moved for stallSeconds, and a one-token request of its own gets
+# no answer within checkTimeoutSeconds. It also fails when /health, /metrics
+# or /load does not answer 200. The kubelet restarts the container after failureThreshold
+# failures in a row.
+#
+# stallSeconds is three times the longest chat call in ten days of traffic
+# (62 s); the longest transcription took 15 s and a kernel compiled during a
+# request takes 13 s. An idle pod is never sent a request.
+#
+# Each vLLM service also sets ``startupSeconds``: how long its container has
+# to answer /health after it starts before the kubelet restarts it.
+inferenceEngineProbe:
+  stallSeconds: 180
+  checkTimeoutSeconds: 30
+  periodSeconds: 30
+  failureThreshold: 3
+
 # Each entry deploys one in-cluster pod plus one {service_key: url} entry in
 # the INFERENCE_SERVICE_URLS map. A non-empty externalUrl (absolute https URL
 # service root, e.g. a Modal endpoint root without a trailing / or /v1) keeps
@@ -921,14 +941,7 @@ inference:
       requests:
         cpu: "4"
         memory: "16Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 600
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
+    startupSeconds: 1320
     readinessProbe:
       httpGet:
         path: /health
@@ -1089,14 +1102,7 @@ inference:
       requests:
         cpu: "500m"
         memory: "1Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 90
-      periodSeconds: 30
-      timeoutSeconds: 5
-      failureThreshold: 5
+    startupSeconds: 240
     readinessProbe:
       httpGet:
         path: /health
@@ -1153,14 +1159,7 @@ inference:
       requests:
         cpu: "500m"
         memory: "4Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 120
-      periodSeconds: 30
-      timeoutSeconds: 5
-      failureThreshold: 10
+    startupSeconds: 420
     readinessProbe:
       httpGet:
         path: /health
@@ -1232,14 +1231,7 @@ inference:
       requests:
         cpu: "1"
         memory: "8Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 120
-      periodSeconds: 30
-      timeoutSeconds: 5
-      failureThreshold: 10
+    startupSeconds: 420
     readinessProbe:
       httpGet:
         path: /health
@@ -1388,14 +1380,7 @@ inference:
       requests:
         cpu: "4"
         memory: "64Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 600
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
+    startupSeconds: 1320
     readinessProbe:
       httpGet:
         path: /health
@@ -1480,14 +1465,7 @@ inference:
       requests:
         cpu: "2"
         memory: "8Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 600
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
+    startupSeconds: 1320
     readinessProbe:
       httpGet:
         path: /health
@@ -1548,14 +1526,7 @@ inference:
       requests:
         cpu: "4"
         memory: "20Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 900
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
+    startupSeconds: 1620
     readinessProbe:
       httpGet:
         path: /health
@@ -1609,14 +1580,7 @@ inference:
       requests:
         cpu: "4"
         memory: "20Gi"
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 900
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
+    startupSeconds: 1620
     readinessProbe:
       httpGet:
         path: /health

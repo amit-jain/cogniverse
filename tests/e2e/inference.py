@@ -113,7 +113,7 @@ _E2E_ENABLED_INFERENCE_SERVICES = frozenset({"face_embed"})
 def _e2e_deployment_overrides() -> dict[str, str]:
     from cogniverse_cli.sandbox import pod_gateway_endpoint
 
-    overrides = {
+    return {
         **{
             f"inference.{service}.enabled": "true"
             for service in sorted(_E2E_ENABLED_INFERENCE_SERVICES)
@@ -126,15 +126,6 @@ def _e2e_deployment_overrides() -> dict[str, str]:
         # test_messaging_e2e.py checks the gateway pod the cluster runs.
         "messaging.enabled": "true",
     }
-    for service in (
-        "vllm_omni_embed",
-        "vllm_asr",
-        "vllm_llm_student",
-        "vllm_llm_teacher",
-    ):
-        overrides[f"inference.{service}.livenessProbe.initialDelaySeconds"] = "1200"
-        overrides[f"inference.{service}.livenessProbe.failureThreshold"] = "60"
-    return overrides
 
 
 def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:

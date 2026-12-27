@@ -951,10 +951,32 @@ spec:
     {{- include "cogniverse.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: phoenix
 {{- end }}
+{{- /* The request the liveness check sends each vLLM engine. */ -}}
+{{- $engineChecks := dict "vllm" "pooling" "vllm_embed" "pooling" "vllm_token_embed" "pooling" "vllm_chat" "completion" "vllm_transcription" "transcription" }}
+{{- $engineProbed := false }}
+{{- range $name, $cfg := .Values.inference }}
+{{- if and $cfg.enabled (not $cfg.externalUrl) (hasKey $engineChecks (default "vllm" $cfg.engine)) }}{{ $engineProbed = true }}{{ end }}
+{{- end }}
+{{- if $engineProbed }}
+---
+# Liveness check of the vLLM model pods. Mounted, not baked into an image, and
+# carried by no pod annotation: an edit reaches running pods through the
+# volume without restarting them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullName }}-engine-probe
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+data:
+  engine_probe.py: |-
+{{ .Files.Get "files/engine-probe/engine_probe.py" | indent 4 }}
+{{- end }}
 {{- range $name, $cfg := .Values.inference }}
 {{- if and $cfg.enabled (not $cfg.externalUrl) }}
 {{- $engine := default "vllm" $cfg.engine }}
 {{- $device := default "cpu" $cfg.device }}
+{{- $engineCheck := get $engineChecks $engine }}
 {{- /*
      Resolve the container image, allowing per-device overrides via
      ``imagesByDevice.<device>``. Falls back to the engine-default image
@@ -1349,6 +1371,9 @@ spec:
           - "0.0.0.0"
           - "--port"
           - "8000"
+          # GET /load counts the requests in flight, which the liveness
+          # check reads.
+          - "--enable-server-load-tracking"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
@@ -1408,6 +1433,9 @@ spec:
           - "0.0.0.0"
           - "--port"
           - "8000"
+          # GET /load counts the requests in flight, which the liveness
+          # check reads.
+          - "--enable-server-load-tracking"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
@@ -1468,6 +1496,9 @@ spec:
           - "0.0.0.0"
           - "--port"
           - "8000"
+          # GET /load counts the requests in flight, which the liveness
+          # check reads.
+          - "--enable-server-load-tracking"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
@@ -1607,6 +1638,9 @@ spec:
           - "0.0.0.0"
           - "--port"
           - "8000"
+          # GET /load counts the requests in flight, which the liveness
+          # check reads.
+          - "--enable-server-load-tracking"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
@@ -1643,14 +1677,49 @@ spec:
           - "0.0.0.0"
           - "--port"
           - "8000"
+          # GET /load counts the requests in flight, which the liveness
+          # check reads.
+          - "--enable-server-load-tracking"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
       {{- else }}
       {{- fail (printf "inference.%s.engine=%s: no such engine. Supported: fastapi, gliner, pylate, vllm, vllm_chat, vllm_embed, vllm_token_embed, vllm_transcription" $name $engine) }}
       {{- end }}
+        {{- if $engineCheck }}
+        {{- $engineProbe := $.Values.inferenceEngineProbe }}
+        {{- $startupSeconds := required (printf "inference.%s.startupSeconds is required for engine %s" $name $engine) $cfg.startupSeconds | int }}
+        # The server listens once the engine holds its model on the device, so
+        # a container that cannot get there is restarted at startupSeconds.
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: {{ div (add $startupSeconds 9) 10 }}
+        # /health is answered by the API process and stays 200 while the
+        # engine process is stuck, so liveness reads the engine's counters.
+        livenessProbe:
+          exec:
+            command:
+            - python3
+            - "-S"
+            - /opt/engine-probe/engine_probe.py
+            - "--check"
+            - {{ $engineCheck | quote }}
+            - "--stall-seconds"
+            - {{ $engineProbe.stallSeconds | int | quote }}
+            - "--check-timeout-seconds"
+            - {{ $engineProbe.checkTimeoutSeconds | int | quote }}
+          periodSeconds: {{ $engineProbe.periodSeconds | int }}
+          # Three reads and the model listing at 5 s each, then the check request.
+          timeoutSeconds: {{ add ($engineProbe.checkTimeoutSeconds | int) 25 }}
+          failureThreshold: {{ $engineProbe.failureThreshold | int }}
+        {{- else }}
         livenessProbe:
           {{- toYaml $cfg.livenessProbe | nindent 10 }}
+        {{- end }}
         readinessProbe:
           {{- toYaml $cfg.readinessProbe | nindent 10 }}
         resources:
@@ -1676,6 +1745,11 @@ spec:
         volumeMounts:
         - name: model-cache
           mountPath: /root/.cache/huggingface
+        {{- if $engineCheck }}
+        - name: engine-probe
+          mountPath: /opt/engine-probe
+          readOnly: true
+        {{- end }}
         {{- if eq $device "rocm" }}
         # ROCm device passthrough. The k3d cluster bind-mounts
         # /dev/kfd and /dev/dri from the host (cluster.py
@@ -1720,6 +1794,11 @@ spec:
       volumes:
       - name: model-cache
         {{- include "cogniverse.modelCacheVolumeSource" (dict "root" $ "name" $name) | nindent 8 }}
+      {{- if $engineCheck }}
+      - name: engine-probe
+        configMap:
+          name: {{ $fullName }}-engine-probe
+      {{- end }}
       {{- if eq $device "rocm" }}
       - name: kfd
         hostPath:
