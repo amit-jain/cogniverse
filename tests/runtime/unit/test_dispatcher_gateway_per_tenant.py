@@ -305,3 +305,330 @@ async def test_each_tenants_gateway_names_the_planner_the_registry_resolves_for_
         for source in ("document", "video")
     ] == ["document_agent", "search_agent"] * 2
     assert await d._planner_name("acme:acme") is None
+
+
+def _counted_builds(d) -> list[str]:
+    """The tenants whose gateway ``d`` builds from here on, in build order."""
+    built: list[str] = []
+    real_build = d._build_gateway_agent
+
+    async def build(tenant_id):
+        built.append(tenant_id)
+        return await real_build(tenant_id)
+
+    d._build_gateway_agent = build
+    return built
+
+
+@pytest.mark.asyncio
+async def test_a_prepared_gateway_is_the_one_the_tenants_requests_get(dispatcher):
+    d, _ = dispatcher
+    built = _counted_builds(d)
+
+    prepared = await d.prepare_gateways(["acme:acme", "globex:globex"])
+    held = [d._gateway_agents.get(t).agent for t in ("acme:acme", "globex:globex")]
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    globex = await d._get_or_build_gateway_agent("globex:globex")
+
+    assert prepared == ["acme:acme", "globex:globex"]
+    assert built == ["acme:acme", "globex:globex"]
+    assert [id(agent) for agent in held] == [id(acme), id(globex)]
+    assert (
+        acme.deps.fast_path_confidence_threshold,
+        globex.deps.fast_path_confidence_threshold,
+    ) == (0.11, 0.87)
+
+
+@pytest.mark.asyncio
+async def test_requests_arriving_during_the_preparation_join_its_build(dispatcher):
+    import asyncio
+
+    d, _ = dispatcher
+    built: list[str] = []
+    real_build = d._build_gateway_agent
+    building, release = asyncio.Event(), asyncio.Event()
+
+    async def held_build(tenant_id):
+        built.append(tenant_id)
+        building.set()
+        await release.wait()
+        return await real_build(tenant_id)
+
+    d._build_gateway_agent = held_build
+    preparing = asyncio.create_task(d.prepare_gateways(["acme:acme"]))
+    await building.wait()
+    requests = [
+        asyncio.create_task(d._get_or_build_gateway_agent("acme:acme"))
+        for _ in range(8)
+    ]
+    await asyncio.sleep(0)
+    assert [task.done() for task in [preparing, *requests]] == [False] * 9
+    release.set()
+    agents = await asyncio.gather(*requests)
+
+    assert await preparing == ["acme:acme"]
+    assert built == ["acme:acme"]
+    assert {id(agent) for agent in agents} == {
+        id(d._gateway_agents.get("acme:acme").agent)
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_cannot_be_prepared_is_left_to_its_first_request(
+    dispatcher, caplog
+):
+    import logging
+
+    d, _ = dispatcher
+    built = _counted_builds(d)
+
+    with caplog.at_level(logging.INFO, logger="cogniverse_runtime.agent_dispatcher"):
+        prepared = await d.prepare_gateways(
+            ["acme:acme", "initech:initech", "globex:globex"]
+        )
+    with pytest.raises(KeyError) as refused:
+        await d._get_or_build_gateway_agent("initech:initech")
+
+    assert prepared == ["acme:acme", "globex:globex"]
+    assert refused.value.args == ("initech:initech",)
+    assert built == ["acme:acme", "initech:initech", "globex:globex", "initech:initech"]
+    assert [
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if "ateway of tenant" in record.getMessage()
+    ] == [
+        ("INFO", "Prepared the gateway of tenant acme:acme"),
+        (
+            "ERROR",
+            "Gateway of tenant initech:initech was not prepared; its first "
+            "request builds it",
+        ),
+        ("INFO", "Prepared the gateway of tenant globex:globex"),
+    ]
+    assert sorted(d._gateway_agents.keys()) == ["acme:acme", "globex:globex"]
+
+
+@pytest.mark.asyncio
+async def test_startup_prepares_the_listed_tenants_up_to_what_the_dispatcher_holds(
+    dispatcher, caplog
+):
+    import logging
+    import re
+
+    from cogniverse_runtime.agent_dispatcher import GATEWAY_AGENT_CACHE_CAPACITY
+    from cogniverse_runtime.main import prepare_tenant_gateways
+
+    d, _ = dispatcher
+    built = _counted_builds(d)
+
+    async def listed():
+        return ["globex:globex", "acme:acme", "initech:initech"]
+
+    assert GATEWAY_AGENT_CACHE_CAPACITY == 64
+    with caplog.at_level(logging.INFO, logger="cogniverse_runtime.main"):
+        await prepare_tenant_gateways(d, listed, limit=2)
+
+    assert built == ["globex:globex", "acme:acme"]
+    assert [
+        re.sub(r"in [0-9.]+ ms", "in N ms", record.getMessage())
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.main"
+    ] == ["Prepared the gateways of 2 of 3 tenants in N ms"]
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_listing_that_fails_prepares_nothing_and_says_so(
+    dispatcher, caplog
+):
+    import logging
+
+    from cogniverse_runtime.main import prepare_tenant_gateways
+
+    d, _ = dispatcher
+    built = _counted_builds(d)
+
+    async def unavailable():
+        raise ConnectionError("tenant registry down")
+
+    with caplog.at_level(logging.INFO, logger="cogniverse_runtime.main"):
+        await prepare_tenant_gateways(d, unavailable)
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+
+    assert [
+        (record.levelname, record.getMessage(), str(record.exc_info[1]))
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.main"
+    ] == [
+        (
+            "ERROR",
+            "Tenants could not be listed; each tenant's first request builds "
+            "its gateway",
+            "tenant registry down",
+        )
+    ]
+    assert built == ["acme:acme"]
+    assert acme.deps.fast_path_confidence_threshold == 0.11
+
+
+def _counted_loads(monkeypatch, gate=None) -> list[str]:
+    """The tenants whose artifact is read from here on; each read waits for
+    ``gate`` when one is given."""
+    import cogniverse_agents.gateway_agent as gw
+
+    loads: list[str] = []
+    load = gw.GatewayAgent._load_artifact
+
+    def counted(self):
+        loads.append(self._artifact_tenant_id)
+        if gate is not None:
+            assert gate.wait(timeout=20)
+        load(self)
+
+    monkeypatch.setattr(gw.GatewayAgent, "_load_artifact", counted)
+    return loads
+
+
+def _aged(d, tenant_id: str, seconds_before_the_interval_ends: float):
+    import time
+
+    entry = d._gateway_agents.get(tenant_id)
+    entry.loaded_at = time.monotonic() - (
+        d._gateway_artifact_ttl_s - seconds_before_the_interval_ends
+    )
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_a_held_gateway_is_reread_before_its_interval_ends(
+    dispatcher, monkeypatch
+):
+    import time
+
+    from cogniverse_runtime.agent_dispatcher import (
+        GATEWAY_REFRESH_INTERVAL_S,
+        GATEWAY_REFRESH_LEAD_S,
+        RELOAD_RETRY_COOLDOWN_S,
+    )
+
+    assert (GATEWAY_REFRESH_INTERVAL_S, GATEWAY_REFRESH_LEAD_S) == (10.0, 20.0)
+    assert GATEWAY_REFRESH_INTERVAL_S == RELOAD_RETRY_COOLDOWN_S
+    d, _ = dispatcher
+    d._gateway_artifact_ttl_s = 300.0
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    await d._get_or_build_gateway_agent("globex:globex")
+    loads = _counted_loads(monkeypatch)
+    due = _aged(d, "acme:acme", GATEWAY_REFRESH_LEAD_S - 1.0)
+    not_due = _aged(d, "globex:globex", GATEWAY_REFRESH_LEAD_S + 5.0)
+    stamped = not_due.loaded_at
+
+    monkeypatch.setitem(_TENANT_THRESHOLD, "acme:acme", 0.44)
+    reread = await d.refresh_due_gateways()
+    served = await d._get_or_build_gateway_agent("acme:acme")
+
+    assert reread == ["acme:acme"]
+    assert loads == ["acme:acme"]
+    assert served is acme
+    assert served.deps.fast_path_confidence_threshold == 0.44
+    assert 0.0 <= time.monotonic() - due.loaded_at < 5.0
+    assert not_due.loaded_at == stamped
+
+
+@pytest.mark.asyncio
+async def test_requests_during_a_background_reread_are_served_what_is_held(
+    dispatcher, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from cogniverse_runtime.agent_dispatcher import GATEWAY_REFRESH_LEAD_S
+
+    d, _ = dispatcher
+    d._gateway_artifact_ttl_s = 300.0
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    gate = threading.Event()
+    loads = _counted_loads(monkeypatch, gate)
+    _aged(d, "acme:acme", GATEWAY_REFRESH_LEAD_S - 1.0)
+    monkeypatch.setitem(_TENANT_THRESHOLD, "acme:acme", 0.44)
+
+    rereading = asyncio.create_task(d.refresh_due_gateways())
+    while loads != ["acme:acme"]:
+        await asyncio.sleep(0.005)
+    during = await asyncio.wait_for(
+        asyncio.gather(*(d._get_or_build_gateway_agent("acme:acme") for _ in range(8))),
+        timeout=5,
+    )
+    held = [agent.deps.fast_path_confidence_threshold for agent in during]
+    also = await d.refresh_due_gateways()
+    gate.set()
+
+    assert await rereading == ["acme:acme"]
+    assert {id(agent) for agent in during} == {id(acme)}
+    assert held == [0.11] * 8
+    assert also == []
+    assert loads == ["acme:acme"]
+    assert acme.deps.fast_path_confidence_threshold == 0.44
+
+
+@pytest.mark.asyncio
+async def test_a_background_reread_that_fails_keeps_what_is_held_and_is_due_again(
+    dispatcher, monkeypatch
+):
+    import time
+
+    import cogniverse_agents.gateway_agent as gw
+    from cogniverse_runtime.agent_dispatcher import (
+        GATEWAY_REFRESH_LEAD_S,
+        RELOAD_RETRY_COOLDOWN_S,
+    )
+
+    d, _ = dispatcher
+    d._gateway_artifact_ttl_s = 300.0
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    entry = _aged(d, "acme:acme", GATEWAY_REFRESH_LEAD_S - 1.0)
+    attempts: list[str] = []
+
+    def down(self):
+        attempts.append(self._artifact_tenant_id)
+        raise ConnectionError("artifact store down")
+
+    monkeypatch.setattr(gw.GatewayAgent, "_load_artifact", down)
+
+    first = await d.refresh_due_gateways()
+    age = time.monotonic() - entry.loaded_at
+    served = await d._get_or_build_gateway_agent("acme:acme")
+    second = await d.refresh_due_gateways()
+
+    assert (first, second) == (["acme:acme"], ["acme:acme"])
+    assert attempts == ["acme:acme", "acme:acme"]
+    assert (
+        300.0 - RELOAD_RETRY_COOLDOWN_S <= age < 300.0 - RELOAD_RETRY_COOLDOWN_S + 5.0
+    )
+    assert served is acme
+    assert served.deps.fast_path_confidence_threshold == 0.11
+
+
+@pytest.mark.asyncio
+async def test_held_gateways_are_checked_until_the_task_is_cancelled(
+    dispatcher, monkeypatch
+):
+    import asyncio
+
+    from cogniverse_runtime.agent_dispatcher import GATEWAY_REFRESH_LEAD_S
+
+    d, _ = dispatcher
+    assert await d.refresh_due_gateways() == []
+    d._gateway_artifact_ttl_s = 300.0
+    acme = await d._get_or_build_gateway_agent("acme:acme")
+    loads = _counted_loads(monkeypatch)
+    _aged(d, "acme:acme", GATEWAY_REFRESH_LEAD_S - 1.0)
+    monkeypatch.setitem(_TENANT_THRESHOLD, "acme:acme", 0.44)
+
+    keeping = asyncio.create_task(d.keep_gateways_fresh(interval_s=0.01))
+    while acme.deps.fast_path_confidence_threshold != 0.44:
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.05)
+    keeping.cancel()
+    ended = await asyncio.gather(keeping, return_exceptions=True)
+
+    assert [type(result) for result in ended] == [asyncio.CancelledError]
+    assert loads == ["acme:acme"]

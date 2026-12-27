@@ -249,6 +249,12 @@ RAIL_CHAINS_CACHE_CAPACITY = 64
 # every subsequent request.
 RELOAD_RETRY_COOLDOWN_S = 10.0
 
+# How often the held gateways are checked, and how long before its reload
+# interval ends a held gateway is re-read, so the reload is never left to a
+# request. One check after a failed reload is the retry cooldown.
+GATEWAY_REFRESH_INTERVAL_S = RELOAD_RETRY_COOLDOWN_S
+GATEWAY_REFRESH_LEAD_S = 2 * GATEWAY_REFRESH_INTERVAL_S
+
 
 CONVERSATION_HISTORY_LOADED = "loaded"
 CONVERSATION_HISTORY_INCOMPLETE = "incomplete"
@@ -1733,6 +1739,55 @@ class AgentDispatcher:
             return agent
 
         return await _shared_agent_build(inflight, tenant_id, build)
+
+    async def refresh_due_gateways(self) -> List[str]:
+        """Re-read the artifact and router binding of every held gateway
+        whose reload interval ends within ``GATEWAY_REFRESH_LEAD_S``, in
+        turn. Requests meanwhile are served the values held. A reload that
+        fails keeps the held values and is due again after
+        ``RELOAD_RETRY_COOLDOWN_S`` (``_reload_entry_artifact``). Returns the
+        tenants re-read."""
+        cache = getattr(self, "_gateway_agents", None)
+        if cache is None:
+            return []
+        ttl = getattr(self, "_gateway_artifact_ttl_s", GATEWAY_ARTIFACT_TTL_S)
+        reread: List[str] = []
+        for entry in cache.values():
+            if time.monotonic() - entry.loaded_at >= ttl - GATEWAY_REFRESH_LEAD_S:
+                await self._reload_entry_artifact(entry, ttl)
+                reread.append(entry.agent._artifact_tenant_id)
+        return reread
+
+    async def keep_gateways_fresh(
+        self, interval_s: float = GATEWAY_REFRESH_INTERVAL_S
+    ) -> None:
+        """Run ``refresh_due_gateways`` every ``interval_s`` until cancelled,
+        so no request waits for a held gateway's reload."""
+        while True:
+            await asyncio.sleep(interval_s)
+            await self.refresh_due_gateways()
+
+    async def prepare_gateways(self, tenant_ids: Sequence[str]) -> List[str]:
+        """Build the gateway of each of ``tenant_ids`` in turn, so this
+        worker's first request for one does not wait for the build. A request
+        that arrives meanwhile joins the build under way. A tenant whose
+        gateway cannot be built is logged as an error and left to its first
+        request, which builds it and raises if it still cannot. Returns the
+        tenants prepared."""
+        prepared: List[str] = []
+        for tenant_id in tenant_ids:
+            try:
+                await self._get_or_build_gateway_agent(tenant_id)
+            except Exception:
+                logger.exception(
+                    "Gateway of tenant %s was not prepared; its first request "
+                    "builds it",
+                    tenant_id,
+                )
+                continue
+            logger.info("Prepared the gateway of tenant %s", tenant_id)
+            prepared.append(tenant_id)
+        return prepared
 
     def _count_sources(self, profile: str, tenant_id: str) -> int:
         """Distinct sources ``tenant_id`` holds in ``profile``, through the

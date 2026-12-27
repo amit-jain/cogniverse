@@ -39,7 +39,15 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    TypeVar,
+)
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -75,6 +83,7 @@ from cogniverse_foundation.telemetry.manager import (
 
 # Import routers
 from cogniverse_runtime.admin import tenant_manager
+from cogniverse_runtime.agent_dispatcher import GATEWAY_AGENT_CACHE_CAPACITY
 from cogniverse_runtime.backend_startup import _bootstrap_metadata_schemas
 from cogniverse_runtime.config_loader import get_config_loader
 from cogniverse_runtime.entrypoint_env import (
@@ -1140,6 +1149,38 @@ def preload_served_context_windows(
             )
 
 
+async def prepare_tenant_gateways(
+    dispatcher: Any,
+    list_tenant_ids: Callable[[], Awaitable[list[str]]],
+    *,
+    limit: int = GATEWAY_AGENT_CACHE_CAPACITY,
+) -> None:
+    """Build the gateway of the first ``limit`` tenants listed (as many as the
+    dispatcher holds), so this worker's first request for one of them does
+    not wait for the build.
+
+    Runs in the background once startup completes. A tenant listing that
+    fails is logged as an error and no gateway is prepared: each tenant's
+    first request builds its own, as it does for a tenant past ``limit``.
+    """
+    try:
+        tenant_ids = await list_tenant_ids()
+    except Exception:
+        logger.exception(
+            "Tenants could not be listed; each tenant's first request builds "
+            "its gateway"
+        )
+        return
+    started = time.perf_counter()
+    prepared = await dispatcher.prepare_gateways(tenant_ids[:limit])
+    logger.info(
+        "Prepared the gateways of %d of %d tenants in %.1f ms",
+        len(prepared),
+        len(tenant_ids),
+        (time.perf_counter() - started) * 1000,
+    )
+
+
 def preload_search_backend(
     resolve: Callable[[], Any],
     *,
@@ -1972,10 +2013,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         name="schema-migration",
     )
 
+    tenant_gateways = asyncio.create_task(
+        prepare_tenant_gateways(dispatcher, tenant_manager.list_active_tenant_ids),
+        name="tenant-gateways",
+    )
+    gateway_refresh = asyncio.create_task(
+        dispatcher.keep_gateways_fresh(), name="gateway-refresh"
+    )
+
     yield
 
     # Shutdown
     logger.info("Shutting down Cogniverse Runtime...")
+    for gateways in (tenant_gateways, gateway_refresh):
+        gateways.cancel()
+    await asyncio.gather(tenant_gateways, gateway_refresh, return_exceptions=True)
     # No background deploy starts once shutdown has: the migration is told to
     # stop before its next tenant, and a deploy already running in a worker
     # thread runs to its end, bounded by its own lease and requests.

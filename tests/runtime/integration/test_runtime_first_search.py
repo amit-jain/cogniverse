@@ -46,6 +46,7 @@ from tests.runtime.integration.test_runtime_worker_processes import (
     _records,
     _runtime,
     _serving,
+    _settled,
 )
 from tests.utils.docker_utils import generate_unique_ports
 from tests.utils.http_fault_proxy import InterceptFaultProxy
@@ -58,6 +59,9 @@ SCHEMA = SHIPPED_PROFILES[PROFILE]["schema_name"]
 CONFIG_VISIT = "/document/v1/config_metadata/config_metadata/docid/"
 CONFIG_READS = ("/document/v1/config_metadata/", "/document/v1/config_version_counter/")
 BACKEND_LOGGER = "cogniverse_vespa.backend"
+DISPATCHER_LOGGER = "cogniverse_runtime.agent_dispatcher"
+# Every worker lists the tenants and builds each one's gateway in turn.
+GATEWAYS_TIMEOUT_S = 120
 SEARCH_LOGGER = "cogniverse_vespa.search_backend"
 CLIENT_BUILT = "VespaSearchBackend initialized with all profiles"
 STRATEGIES_LOADED = (
@@ -244,6 +248,63 @@ def test_each_workers_first_search_builds_nothing_shared_and_holds_no_loop(
             for line in _records(log, MAIN_LOGGER, "INFO")
             if line.startswith("Prepared the search backend")
         ] == ["Prepared the search backend"] * WORKERS
+
+
+@pytest.fixture
+def listed_tenant(shared_vespa, searchable_tenant):
+    """``searchable_tenant`` under a stored organization, so the tenant
+    listing each worker reads after startup holds it."""
+    name = searchable_tenant.split(":")[0]
+    backend = BackendRegistry.get_instance().get_metadata_backend(
+        make_config_manager(shared_vespa),
+        FilesystemSchemaLoader(ROOT / "configs/schemas"),
+    )
+    assert (
+        backend.create_metadata_document(
+            schema="organization_metadata",
+            doc_id=name,
+            fields={
+                "org_id": name,
+                "org_name": name,
+                "created_at": int(time.time() * 1000),
+                "created_by": "first-search-test",
+                "status": "active",
+                "tenant_count": 1,
+            },
+        )
+        is True
+    )
+    return searchable_tenant
+
+
+def test_each_worker_builds_a_listed_tenants_gateway_after_startup(
+    tmp_path,
+    workflow_state_redis_url,
+    vespa_instance,
+    listed_tenant,
+    semantic_embedder_env,
+):
+    built = sorted(
+        [
+            f"No gliclass inference service; GLiNER routes {listed_tenant}",
+            f"Prepared the gateway of tenant {listed_tenant}",
+        ]
+        * WORKERS
+    )
+    with _runtime(
+        tmp_path, workflow_state_redis_url, embedder_env=semantic_embedder_env
+    ) as (process, log, _port):
+        _serving(process, log)
+
+        def said(level: str) -> list[str]:
+            return sorted(
+                message
+                for message in _records(log, DISPATCHER_LOGGER, level)
+                if listed_tenant in message
+            )
+
+        assert _settled(lambda: said("INFO"), built, GATEWAYS_TIMEOUT_S) == built
+        assert said("ERROR") == []
 
 
 @pytest.fixture

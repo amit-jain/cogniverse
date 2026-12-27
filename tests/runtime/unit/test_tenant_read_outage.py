@@ -645,3 +645,58 @@ def test_injected_backend_is_returned_without_registry_or_schema_loader(monkeypa
     tm.set_backend(None)
     with pytest.raises(RuntimeError, match="SchemaLoader not initialized"):
         tm.get_backend()
+
+
+@pytest.mark.asyncio
+async def test_active_tenants_are_listed_across_organizations(monkeypatch):
+    from cogniverse_runtime.admin import tenant_manager as tm
+
+    stored = {
+        "organization_metadata": [{"org_id": "acme"}, {"org_id": "globex"}],
+        "org_id:acme": [
+            {"tenant_full_id": "acme:prod", "org_id": "acme", "tenant_name": "prod"},
+            {
+                "tenant_full_id": "acme:old",
+                "org_id": "acme",
+                "tenant_name": "old",
+                "status": "deleted",
+            },
+        ],
+        "org_id:globex": [
+            {
+                "tenant_full_id": "globex:lab",
+                "org_id": "globex",
+                "tenant_name": "lab",
+                "status": "suspended",
+            },
+            {
+                "tenant_full_id": "globex:main",
+                "org_id": "globex",
+                "tenant_name": "main",
+                "status": "active",
+            },
+        ],
+    }
+    backend = MagicMock()
+    backend.query_metadata_documents.side_effect = lambda schema, **asked: stored[
+        asked.get("query", schema)
+    ]
+    monkeypatch.setattr(tm, "get_backend", lambda: backend)
+
+    assert await tm.list_active_tenant_ids() == ["acme:prod", "globex:main"]
+
+
+@pytest.mark.asyncio
+async def test_listing_active_tenants_raises_on_outage(monkeypatch):
+    from cogniverse_runtime.admin import tenant_manager as tm
+
+    backend = MagicMock()
+    backend.query_metadata_documents.side_effect = RuntimeError("Vespa 503")
+    monkeypatch.setattr(tm, "get_backend", lambda: backend)
+
+    with pytest.raises(HTTPException) as exc:
+        await tm.list_active_tenant_ids()
+    assert (exc.value.status_code, exc.value.detail) == (
+        503,
+        "Organization registry temporarily unavailable",
+    )
