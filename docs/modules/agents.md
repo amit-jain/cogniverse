@@ -2328,8 +2328,11 @@ class MemoryAwareMixin:
         """
         ...  # Implementation in cogniverse_agents.memory_aware_mixin
 
-    def get_relevant_context(self, query: str, top_k: Optional[int] = 5) -> Optional[str]:
-        """Retrieve relevant memories for query. Returns None if memory is not
+    def get_relevant_context(
+        self, query: str, top_k: Optional[int] = 5, min_score: Optional[float] = None
+    ) -> Optional[str]:
+        """Retrieve relevant memories for query, those scoring at least
+        min_score when it is given. Returns None if memory is not
         initialized or nothing matches; a failed search raises."""
         ...
 

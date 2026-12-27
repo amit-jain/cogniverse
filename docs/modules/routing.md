@@ -446,7 +446,8 @@ The planner's task and reply (`registered_plan_agents.plan_task`, `PlanReply`):
 ```
 
 `found` holds the items found so far, `sources` the sources the plan may name, `searched` each
-`[source, query]` already run, `past_outcomes` how similar requests of the tenant went and
+`[source, query]` already run, `past_outcomes` how similar requests of the tenant went (what its memory holds at least
+`PAST_OUTCOME_MIN_CLOSENESS`, 0.58, close to the request; nothing for a request unlike any remembered) and
 `missing` what an answer written from the items lacked. `wants` is `list` or `written`; each
 search names a router source. The runtime keeps and refuses the searches as it does its own
 planner's (`planned_output` → `kept_searches`: at most `MAX_PLANNED_SEARCHES`, none in a source

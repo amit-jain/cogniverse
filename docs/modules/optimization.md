@@ -662,7 +662,7 @@ it: `planning_agents`, each configured agent declaring `search_planning` and the
 they searched, the other steps they ran, the share that completed and the mean seconds, as in
 `LEARNED PLAN - Requests like 'compare the crane notes with the crane clips' searched video, document, code: 100% completed, 4.2 s on average.`
 (`learned_plan_statement`). The planner recalls these with the outcomes of its own requests
-(`SearchPlanAgent.past_outcomes`) and reads them as its `past_outcomes` input, so a planned request's record
+(`SearchPlanAgent.past_outcomes`, for a request at least `PAST_OUTCOME_MIN_CLOSENESS` close to the statement) and reads them as its `past_outcomes` input, so a planned request's record
 reaches the planner twice: at once as that request's outcome, and after the next run as the share of requests
 like it that completed. A statement the memory already holds stays; the others learned earlier are deleted once
 every new one is stored, so a failed write leaves what was learned before, and runs that overlap leave copies of

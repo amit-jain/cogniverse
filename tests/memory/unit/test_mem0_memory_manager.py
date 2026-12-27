@@ -255,6 +255,30 @@ class TestMem0MemoryManager:
             agent_id="test_agent",
             limit=5,
             filters=None,
+            threshold=None,
+        )
+
+    def test_search_memory_asks_the_store_for_the_least_score(self, manager):
+        """``min_score`` is the threshold the store keeps memories by."""
+        manager.memory = MagicMock()
+        manager.memory.search.return_value = [{"memory": "Near", "score": 0.61}]
+
+        results = manager.search_memory(
+            query="test query",
+            tenant_id="tenant1",
+            agent_name="test_agent",
+            top_k=3,
+            min_score=0.6,
+        )
+
+        assert results == [{"memory": "Near", "score": 0.61}]
+        manager.memory.search.assert_called_once_with(
+            "test query",
+            user_id=canonical_tenant_id("tenant1"),
+            agent_id="test_agent",
+            limit=3,
+            filters=None,
+            threshold=0.6,
         )
 
     def test_search_memory_not_initialized(self):

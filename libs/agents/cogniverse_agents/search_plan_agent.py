@@ -45,6 +45,13 @@ FOUND_ITEM_TEXT_CHARS = 200
 # Characters of past outcomes the planner reads.
 PAST_OUTCOMES_CHARS = 1500
 
+# The least closeness to the request (the memory store's score, 1 / (1 +
+# distance) between unit vectors) at which a remembered outcome is read.
+# On EmbeddingGemma 2 an outcome scores 0.60 to 0.77 for its own request and
+# 0.64 to 0.70 for a rewording of it; 99.5% of outcomes of other requests
+# score lower than this.
+PAST_OUTCOME_MIN_CLOSENESS = 0.58
+
 # What the planner reads as ``found`` when the first search returned no item.
 NOTHING_FOUND = "The first search found nothing."
 
@@ -429,10 +436,18 @@ class SearchPlanAgent(
         return output
 
     async def past_outcomes(self, query: str, tenant_id: str) -> str:
-        """What the tenant's memory holds about requests like ``query``;
-        empty when it holds nothing. Raises when the memory cannot be read."""
+        """What the tenant's memory holds about requests like ``query``: the
+        outcomes at least ``PAST_OUTCOME_MIN_CLOSENESS`` close to it. Empty
+        when it holds none. Raises when the memory cannot be read."""
         self.set_tenant_for_context(tenant_id)
-        return await asyncio.to_thread(self.get_relevant_context, query) or ""
+        return (
+            await asyncio.to_thread(
+                self.get_relevant_context,
+                query,
+                min_score=PAST_OUTCOME_MIN_CLOSENESS,
+            )
+            or ""
+        )
 
     def remember_plan(
         self,

@@ -2,7 +2,7 @@
 Unit tests for MemoryAwareMixin
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -211,6 +211,44 @@ class TestMemoryAwareMixin:
             agent.get_relevant_context("test query")
 
         mock_manager.search_memory.assert_called_once()
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_get_relevant_context_reads_only_memories_at_the_least_score(
+        self, mock_manager_class, agent
+    ):
+        """``min_score`` is asked of the store, which returns what reaches it."""
+        mock_manager = MagicMock()
+        mock_manager.memory = MagicMock()
+        mock_manager.search_memory.return_value = [{"memory": "Near", "score": 0.7}]
+        mock_manager_class.return_value = mock_manager
+
+        agent.initialize_memory("test_agent", "test_tenant", **MEMORY_INIT_DEFAULTS)
+
+        assert agent.get_relevant_context("test query", min_score=0.58) == "1. Near"
+        assert mock_manager.search_memory.call_args_list == [
+            call(
+                query="test query",
+                tenant_id="test_tenant",
+                agent_name="test_agent",
+                top_k=5,
+                min_score=0.58,
+            )
+        ]
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_get_relevant_context_with_a_least_score_raises_on_search_failure(
+        self, mock_manager_class, agent
+    ):
+        """A store that cannot be searched is not read as nothing close enough."""
+        mock_manager = MagicMock()
+        mock_manager.memory = MagicMock()
+        mock_manager.search_memory.side_effect = RuntimeError("memory backend down")
+        mock_manager_class.return_value = mock_manager
+
+        agent.initialize_memory("test_agent", "test_tenant", **MEMORY_INIT_DEFAULTS)
+
+        with pytest.raises(RuntimeError, match="memory backend down"):
+            agent.get_relevant_context("test query", min_score=0.58)
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_get_relevant_context_raises_on_federated_trunk_failure(

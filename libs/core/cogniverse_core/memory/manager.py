@@ -1241,6 +1241,7 @@ class Mem0MemoryManager:
         top_k: int = 5,
         filters: Optional[Dict[str, Any]] = None,
         include_archived: bool = False,
+        min_score: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search agent's memory for relevant content.
@@ -1256,6 +1257,9 @@ class Mem0MemoryManager:
             include_archived: when False (default), soft-deleted memories
                 (``metadata.archived=true``) are filtered out post-fetch. Set
                 True for admin / restore tooling that needs to surface them.
+            min_score: the least score a memory is returned with (the store's
+                closeness to the query); None returns the nearest ``top_k``
+                whatever their score.
 
         Returns:
             List of matching memories with scores
@@ -1272,6 +1276,7 @@ class Mem0MemoryManager:
                 agent_id=agent_name,
                 limit=top_k,
                 filters=filters,
+                threshold=min_score,
             )
 
             # Mem0 search might return dict with "results" key

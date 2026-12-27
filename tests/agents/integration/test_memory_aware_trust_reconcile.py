@@ -63,7 +63,7 @@ class _MM:
         self._results = results
         self._knowledge_registry = registry
 
-    def search_memory(self, *, query, tenant_id, agent_name, top_k):
+    def search_memory(self, *, query, tenant_id, agent_name, top_k, min_score):
         return list(self._results)
 
 

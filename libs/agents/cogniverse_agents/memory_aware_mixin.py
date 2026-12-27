@@ -447,7 +447,10 @@ class MemoryAwareMixin(ConfigManagerAware):
         return None
 
     def get_relevant_context(
-        self, query: str, top_k: Optional[int] = 5
+        self,
+        query: str,
+        top_k: Optional[int] = 5,
+        min_score: Optional[float] = None,
     ) -> Optional[str]:
         """
         Get relevant context from memory for a query.
@@ -466,6 +469,8 @@ class MemoryAwareMixin(ConfigManagerAware):
         Args:
             query: Query to search memory for
             top_k: Number of results to retrieve
+            min_score: The least score a memory is read with
+                (``Mem0MemoryManager.search_memory``)
 
         Returns:
             Formatted context string or None
@@ -483,6 +488,7 @@ class MemoryAwareMixin(ConfigManagerAware):
                 tenant_id=binding.tenant_id,
                 agent_name=binding.agent_name,
                 top_k=top_k,
+                min_score=min_score,
             )
 
             # federate across tenant + org trunk when enabled. Both sides
@@ -493,7 +499,7 @@ class MemoryAwareMixin(ConfigManagerAware):
             # let _apply_trust_and_reconcile do its thing on the union.
             if getattr(self, "_memory_federation_enabled", False):
                 results = self._federate_with_org_trunk(
-                    query, results, top_k or 5, binding
+                    query, results, top_k or 5, binding, min_score
                 )
 
             if not results:
@@ -526,6 +532,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         tenant_results: List[Dict[str, Any]],
         top_k: int,
         binding: Optional[MemoryBinding] = None,
+        min_score: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Merge tenant search hits with org-trunk memories, tenant wins on subject.
 
@@ -563,6 +570,7 @@ class MemoryAwareMixin(ConfigManagerAware):
             tenant_id=trunk_tenant,
             agent_name=binding.agent_name,
             top_k=top_k,
+            min_score=min_score,
         )
 
         # Tag origin so downstream consumers can
