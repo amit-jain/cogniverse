@@ -884,6 +884,10 @@ inferenceEngineProbe:
 # vllm_llm_student — override the student LLM endpoint via runtime.primaryLLM
 # instead. The teacher keeps its key in INFERENCE_SERVICE_URLS and can point at
 # Modal through externalUrl.
+#
+# A vLLM service also takes ``gpuRuntimeEnv``, a map of extra environment for
+# the GPU runtime in its container (for example HSA_ENABLE_INTERRUPT: "0").
+# A variable the chart sets itself keeps the chart's value.
 inference:
   # vLLM-served visual multi-vector retrieval (ColPali family). Uses vLLM's
   # token-embed pooling runner to serve TomoroAI/tomoro-colqwen3-embed-4b

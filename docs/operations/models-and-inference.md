@@ -1025,6 +1025,23 @@ the script against `/metrics` pages recorded from vLLM 0.35.0 in
 `tests/charts/recordings/`. Record the pages again when the vLLM image
 changes: `curl http://<pod>:8000/metrics`.
 
+### Extra GPU runtime environment (`gpuRuntimeEnv`)
+
+`inference.<service>.gpuRuntimeEnv` is a map of environment variables added
+to that service's vLLM container, so a GPU runtime setting can change without
+a new image. No shipped values file sets it. A variable the chart sets itself
+keeps the chart's value, and the key on a service whose engine is not vLLM
+fails the render.
+
+```yaml
+inference:
+  vllm_llm_student:
+    gpuRuntimeEnv:
+      HSA_ENABLE_INTERRUPT: "0"
+```
+
+Changing the map restarts the pod.
+
 ### GEMM auto-tuning on ROCm (`runtime.tunableOp`)
 
 `runtime.tunableOp` (`false` in `values.yaml`, `true` in
