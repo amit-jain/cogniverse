@@ -27,7 +27,11 @@ from pydantic import ValidationError
 
 from cogniverse_agents import _rlm_promotion, deep_synthesis_workflow
 from cogniverse_agents._rlm_promotion import promoted_context
-from cogniverse_agents.cited_answer_agent import CitedAnswerAgent, CitedAnswerDeps
+from cogniverse_agents.cited_answer_agent import (
+    CitedAnswerAgent,
+    CitedAnswerDeps,
+    CitedAnswerModule,
+)
 from cogniverse_agents.coding_agent import CodingInput
 from cogniverse_agents.deep_research_agent import DeepResearchInput
 from cogniverse_agents.deep_synthesis_workflow import SUBMIT_TOKEN
@@ -36,6 +40,10 @@ from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_agents.inference.rlm_inference import RLMResult
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
+from cogniverse_core.agents.base import (
+    COMPILED_MODULE_PROMPT_KEY,
+    serialize_compiled_module,
+)
 from cogniverse_core.agents.rails import RailsConfig
 from cogniverse_core.agents.rlm_options import RLMOptions
 from cogniverse_core.common.agent_models import AgentEndpoint
@@ -81,6 +89,7 @@ from cogniverse_runtime.agent_dispatcher import (
     NO_WRITER_REASON,
     ORCHESTRATION_STEP_CONTEXT_KEY,
     AgentDispatcher,
+    hits_since_answer,
     step_context,
     typed_input_from_context,
 )
@@ -150,8 +159,20 @@ CODE_SOURCE = {
 }
 
 
+CODE_ADDED = {"text": "The code binds it too.", "cites": [1]}
+CODE_SENTENCE = {"text": "The code binds it too.", "cites": [2]}
+
+
 def _answer(*sentences: dict, missing: str = "") -> str:
     return json.dumps({"sentences": list(sentences), "missing": missing})
+
+
+def _addition(*sentences: dict, missing: str = "", so_far: str = "stands") -> str:
+    """What a writer adds to an answer: ``sentences`` cite the hits it was
+    sent, which are the ones it had not read."""
+    return json.dumps(
+        {"so_far": so_far, "sentences": list(sentences), "missing": missing}
+    )
 
 
 def _plan(wants: str, *searches: tuple) -> str:
@@ -478,12 +499,12 @@ async def test_a_request_nobody_watches_is_not_streamed_from_the_writer(served):
 
 
 async def test_a_second_round_is_announced_and_replaces_the_first(served):
-    code = {"text": "The code binds it too.", "cites": [2]}
+    code = CODE_SENTENCE
 
     def lanes():
         return _lanes(
             [_plan("written", ("serve port", "code"))],
-            [_answer(PORT, missing=MISSING), _answer(PORT, code)],
+            [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)],
         )
 
     with recorded_completion_lm(lanes()) as lm, dspy.context(lm=lm):
@@ -510,10 +531,7 @@ async def test_a_second_round_is_announced_and_replaces_the_first(served):
     assert events[5]["data"]["sources"] == [CODE_SOURCE]
     assert events[-1]["data"] == dispatched
     assert [hit["document_id"] for hit in dispatched["results"]] == again
-    assert [s["text"] for s in dispatched["written"]["sentences"]] == [
-        PORT["text"],
-        code["text"],
-    ]
+    assert dispatched["written"]["sentences"] == [PORT, code]
 
 
 async def test_a_second_round_that_is_no_better_is_taken_back(served):
@@ -522,7 +540,7 @@ async def test_a_second_round_that_is_no_better_is_taken_back(served):
     def lanes():
         return _lanes(
             [_plan("written", ("serve port", "code"))],
-            [_answer(PORT, missing=MISSING), _answer(PORT, uncited)],
+            [_answer(PORT, missing=MISSING), _addition(CODE_ADDED, uncited)],
         )
 
     with recorded_completion_lm(lanes()) as lm, dspy.context(lm=lm):
@@ -537,6 +555,7 @@ async def test_a_second_round_that_is_no_better_is_taken_back(served):
         ("searching_again", 2, MISSING),
         ("results", 2, 1, ["document-port", "code-serve", "document-heap"]),
         ("sentence", 2, 0, PORT["text"]),
+        ("sentence", 2, 1, CODE_SENTENCE["text"]),
         ("withdrawn", 2, 1),
         ("final", "written"),
     ]
@@ -1805,7 +1824,7 @@ class TestAPlannedRequestIsRecordedAsAWorkflow:
 
         lanes = _lanes(
             [_plan("written", ("serve port", "code"))],
-            [_answer(PORT, missing=MISSING), _answer(PORT, {**HEAP, "cites": [2]})],
+            [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)],
         )
         with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
             await _dispatched(served())
@@ -3272,8 +3291,8 @@ class TestARunningRequestIsSteered:
     ):
         loop = asyncio.get_running_loop()
         requests: list = []
-        code = {"text": "The code binds port 8090.", "cites": [2]}
-        answers = iter([_answer(PORT, missing=MISSING), _answer(PORT, code)])
+        code = {"text": "The code binds port 8090.", "cites": [1]}
+        answers = iter([_answer(PORT, missing=MISSING), _addition(code)])
         plans = iter([_plan("written"), _plan("written", ("serve port", "code"))])
 
         def lanes(request):
@@ -3295,7 +3314,10 @@ class TestARunningRequestIsSteered:
             _missing_read(request) for request in planned if not _is_writer(request)
         ] == ["", f"prefer the code; {MISSING}"]
         assert reply["steering"] == {"applied": ["prefer the code"]}
-        assert reply["written"]["status"] == "written"
+        assert [s["text"] for s in reply["written"]["sentences"]] == [
+            PORT["text"],
+            code["text"],
+        ]
 
     async def test_a_message_for_one_session_never_reaches_another(
         self, served, sessions
@@ -4162,6 +4184,8 @@ class TestAWriterAnotherProcessServes:
                     "tenant_id": TENANT,
                     "items": NOTES_FOUND,
                     "budget_s": 30.0,
+                    "answer_so_far": [],
+                    "lacking": "",
                 },
             },
         )
@@ -4521,3 +4545,595 @@ class TestAPlannedRequestIsLabelledWithWhoPlannedIt:
         assert reply["answer"] == "The server listens on port 8090."
         assert collected == degraded
         assert len(received) == (1 if planner == "outside" else 0)
+
+
+AGAIN_IDS = ["document-port", "code-serve", "document-heap"]
+SERVE_PORT = _plan("written", ("serve port", "code"))
+
+
+def _adds(request: dict) -> bool:
+    """Whether a writer call asks for sentences to add to an answer."""
+    return "[[ ## answer_so_far ## ]]" in request["messages"][-1]["content"]
+
+
+def _writer_calls(requests: list) -> list:
+    return [
+        "adds" if _adds(request) else "whole"
+        for request in requests
+        if _is_writer(request)
+    ]
+
+
+class TestASecondRoundAddsToTheAnswer:
+    async def test_the_writer_is_given_the_answer_so_far_and_only_the_hits_it_has_not_read(
+        self, served
+    ):
+        requests: list = []
+        lanes = _lanes(
+            [SERVE_PORT], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)]
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served())
+
+        first, _, added = requests
+        assert _writer_calls(requests) == ["whole", "adds"]
+        assert added["messages"][-1]["content"].startswith(
+            f"[[ ## request ## ]]\n{QUESTION}\n\n"
+            f"[[ ## answer_so_far ## ]]\n{PORT['text']}\n\n"
+            f"[[ ## lacking ## ]]\n{MISSING}\n\n"
+            "[[ ## items ## ]]\n[1] code: serve code - def serve(port=8090): ...\n\n"
+            "Respond with a JSON object"
+        )
+        assert first["messages"][-1]["content"].startswith(
+            f"[[ ## request ## ]]\n{QUESTION}\n\n"
+            "[[ ## items ## ]]\n"
+            "[1] document: port document - The server listens on port 8090.\n"
+            "[2] document: heap document - Vespa gets a two gigabyte heap.\n\n"
+        )
+        assert [hit["document_id"] for hit in reply["results"]] == AGAIN_IDS
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1] {CODE_SENTENCE['text']} [2]",
+            "sentences": [PORT, CODE_SENTENCE],
+            "sources": [PORT_SOURCE, CODE_SOURCE],
+            "missing": "",
+        }
+
+    async def test_a_kept_sentence_cites_its_hit_where_it_stands_among_the_new_hits(
+        self, served
+    ):
+        """The heap note is hit 2 of the first round and hit 3 once the code
+        is fused in ahead of it."""
+        lanes = _lanes(
+            [SERVE_PORT],
+            [_answer(PORT, HEAP, missing=MISSING), _addition(CODE_ADDED)],
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            events = await _streamed(served())
+
+        heap = {"text": HEAP["text"], "cites": [3]}
+        reply = events[-1]["data"]
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1] {HEAP['text']} [3] {CODE_SENTENCE['text']} [2]",
+            "sentences": [PORT, heap, CODE_SENTENCE],
+            "sources": [PORT_SOURCE, CODE_SOURCE, {**HEAP_SOURCE, "n": 3}],
+            "missing": "",
+        }
+        assert [
+            (
+                event["data"]["index"],
+                event["data"]["sentence"],
+                event["data"]["sources"],
+            )
+            for event in events
+            if event.get("phase") == "answer_sentence" and event["data"]["round"] == 2
+        ] == [
+            (0, PORT, [PORT_SOURCE]),
+            (1, heap, [{**HEAP_SOURCE, "n": 3}]),
+            (2, CODE_SENTENCE, [CODE_SOURCE]),
+        ]
+
+    async def test_a_cited_hit_the_fused_hits_leave_out_stays_in_the_results(
+        self, served
+    ):
+        """Two hits are kept of the three: the heap note the first answer
+        cites is ranked out, and stays as its last hit."""
+        lanes = _lanes(
+            [SERVE_PORT],
+            [_answer(PORT, HEAP, missing=MISSING), _addition(CODE_ADDED)],
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served(), top_k=2)
+
+        assert [hit["document_id"] for hit in reply["results"]] == AGAIN_IDS
+        assert reply["results_count"] == 3
+        assert reply["written"]["sentences"] == [
+            PORT,
+            {"text": HEAP["text"], "cites": [3]},
+            CODE_SENTENCE,
+        ]
+
+    async def test_searches_that_find_nothing_the_writer_has_not_read_leave_the_answer(
+        self, served
+    ):
+        requests: list = []
+        lanes = _lanes(
+            [_plan("written", ("listen port", "document"))],
+            [_answer(PORT, missing=MISSING)],
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            events = await _streamed(served())
+
+        reply = events[-1]["data"]
+        assert _writer_calls(requests) == ["whole"]
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("final", "written"),
+        ]
+        assert reply["results"] == events[0]["data"]["reply"]["results"]
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": MISSING,
+        }
+        assert reply["plan"]["searches"] == [
+            {"query": "listen port", "source": "document", "results_count": 2}
+        ]
+
+    async def test_new_hits_that_add_nothing_leave_the_sentences_on_the_new_hits(
+        self, served
+    ):
+        still = "the address the code binds"
+        lanes = _lanes(
+            [SERVE_PORT], [_answer(PORT, missing=MISSING), _addition(missing=still)]
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            events = await _streamed(served())
+
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("sentence", 2, 0, PORT["text"]),
+            ("final", "written"),
+        ]
+        assert events[-1]["data"]["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": still,
+        }
+
+    async def test_new_hits_that_contradict_the_answer_have_it_written_again_from_every_hit(
+        self, served
+    ):
+        requests: list = []
+        binds = {"text": "The code binds port 8090.", "cites": [2]}
+        lanes = _lanes(
+            [SERVE_PORT],
+            [
+                _answer(PORT, missing=MISSING),
+                _addition(CODE_ADDED, so_far="contradicted"),
+                _answer(binds, HEAP | {"cites": [3]}),
+            ],
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            events = await _streamed(served())
+
+        assert _writer_calls(requests) == ["whole", "adds", "whole"]
+        assert requests[-1]["messages"][-1]["content"].startswith(
+            f"[[ ## request ## ]]\n{QUESTION}\n\n"
+            "[[ ## items ## ]]\n"
+            "[1] document: port document - The server listens on port 8090.\n"
+            "[2] code: serve code - def serve(port=8090): ...\n"
+            "[3] document: heap document - Vespa gets a two gigabyte heap.\n\n"
+        )
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("sentence", 2, 0, binds["text"]),
+            ("sentence", 2, 1, HEAP["text"]),
+            ("final", "written"),
+        ]
+        assert events[-1]["data"]["written"] == {
+            "status": "written",
+            "text": f"{binds['text']} [2] {HEAP['text']} [3]",
+            "sentences": [binds, HEAP | {"cites": [3]}],
+            "sources": [CODE_SOURCE, {**HEAP_SOURCE, "n": 3}],
+            "missing": "",
+        }
+
+    @pytest.mark.parametrize(
+        "second, reason",
+        [
+            (RECORDED_REFUSAL, "the writer answered outside its schema"),
+            (
+                lambda: _addition({"text": "It rains.", "cites": [2]}),
+                "the answer was not cited: a sentence cites [2] outside the 1 "
+                "items given: 'It rains.'",
+            ),
+            (
+                lambda: _addition(),
+                "the answer was not cited: the answer has no sentence and names "
+                "nothing missing",
+            ),
+        ],
+        ids=["outside its schema", "cites a hit it was not sent", "adds nothing"],
+    )
+    async def test_a_writer_that_fails_to_add_leaves_the_first_answer_and_its_hits(
+        self, served, second, reason
+    ):
+        """Hit 2 of the first round is not one the writer was sent to add
+        from."""
+        second = second if isinstance(second, str) else second()
+        lanes = _lanes([SERVE_PORT], [_answer(PORT, missing=MISSING), second])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                events = await _streamed(served())
+
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("withdrawn", 2, 1),
+            ("final", "written"),
+        ]
+        reply = events[-1]["data"]
+        assert events[-2]["data"] == {"round": 2, "reason": reason, "restores": 1}
+        assert collected == [Degradation("written_answer_unavailable", reason)]
+        assert reply["results"] == events[0]["data"]["reply"]["results"]
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": MISSING,
+        }
+
+    async def test_an_answer_with_no_sentence_is_written_from_every_hit(self, served):
+        requests: list = []
+        lanes = _lanes(
+            [SERVE_PORT],
+            [_answer(missing=MISSING), _answer(PORT, CODE_SENTENCE)],
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served())
+
+        assert _writer_calls(requests) == ["whole", "whole"]
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
+
+    async def test_sentences_are_added_without_the_writers_trained_artefact(
+        self, served
+    ):
+        """The artefact is a compiled whole-answer module: it shapes both
+        whole answers and is no part of the addition's call."""
+        compiled = CitedAnswerModule()
+        compiled.writer.signature = compiled.writer.signature.with_instructions(
+            "Answer as a ledger clerk would."
+        )
+        overlay = {
+            "prompts": {COMPILED_MODULE_PROMPT_KEY: serialize_compiled_module(compiled)}
+        }
+        requests: list = []
+        dispatcher = served()
+
+        async def request_overlay(agent_name, tenant_id, request_seed):
+            return overlay if agent_name == "cited_answer_agent" else None
+
+        dispatcher._request_overlay = request_overlay
+        lanes = _lanes(
+            [SERVE_PORT],
+            [
+                _answer(PORT, missing=MISSING),
+                _addition(CODE_ADDED, so_far="contradicted"),
+                _answer(PORT, CODE_SENTENCE),
+            ],
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
+        assert [
+            (
+                "adds" if _adds(request) else "whole",
+                "Answer as a ledger clerk would." in request["messages"][0]["content"],
+            )
+            for request in requests
+            if _is_writer(request)
+        ] == [("whole", True), ("adds", False), ("whole", True)]
+
+    async def test_concurrent_second_rounds_each_add_to_their_own_answer(self, served):
+        """Eight requests of two tenants on one dispatcher, every addition
+        asked for before any is answered."""
+        count = 8
+        asked_to_add = threading.Barrier(count)
+
+        def answer(request):
+            prompt = request["messages"][-1]["content"]
+            asked = prompt.split("[[ ## request ## ]]\n")[1].split("\n")[0]
+            if not _is_writer(request):
+                return SERVE_PORT
+            if not _adds(request):
+                return _answer(
+                    {"text": f"{asked} so far", "cites": [2]}, missing=f"{asked} rest"
+                )
+            asked_to_add.wait(timeout=20)
+            so_far = prompt.split("[[ ## answer_so_far ## ]]\n")[1].split("\n")[0]
+            lacking = prompt.split("[[ ## lacking ## ]]\n")[1].split("\n")[0]
+            assert (so_far, lacking) == (f"{asked} so far", f"{asked} rest")
+            return _addition({"text": f"{asked} added", "cites": [1]})
+
+        dispatcher = served()
+        asked = [(f"question {n}", f"acme:t{n % 2}") for n in range(count)]
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(
+                    _dispatched(dispatcher, query, tenant_id=tenant)
+                    for query, tenant in asked
+                )
+            )
+
+        assert [
+            (
+                reply["written"]["text"],
+                [source["id"] for source in reply["written"]["sources"]],
+                {hit["tenant"] for hit in reply["results"]},
+            )
+            for reply in replies
+        ] == [
+            (
+                f"{query} so far [3] {query} added [2]",
+                ["code-serve", "document-heap"],
+                {query, "serve port"},
+            )
+            for query, _ in asked
+        ]
+
+
+class TestTheHitsSinceAnAnswer:
+    """``hits_since_answer``: what stands and what the writer has not read."""
+
+    def _hit(self, source: str, name: str, text: str, **more) -> dict:
+        return {"source": source, **_hit(source, name, text), **more}
+
+    def test_a_hit_the_writer_has_not_read_is_new_and_the_rest_stand(self):
+        port = self._hit("document", "port", "port 8090")
+        heap = self._hit("document", "heap", "two gigabytes")
+        serve = self._hit("code", "serve", "def serve")
+        standing, new = hits_since_answer(
+            [port, heap], [{"text": "x", "cites": [1]}], [serve, port, heap]
+        )
+        assert (standing, new) == ([serve, port, heap], [serve])
+
+    def test_a_hit_found_at_a_text_it_was_not_read_at_is_new_at_that_text(self):
+        port = self._hit("document", "port", "port 8090")
+        again = {**port, "passages": ["port 8090", "bound in serve()"]}
+        same = {**port, "score": 0.1}
+        heap = self._hit("document", "heap", "two gigabytes")
+        assert hits_since_answer([port, heap], [], [again, heap]) == (
+            [again, heap],
+            [{**again, "passages": ["bound in serve()"]}],
+        )
+        assert hits_since_answer([port, heap], [], [same, heap])[1] == []
+        assert hits_since_answer([again], [], [port])[1] == []
+
+    def test_each_cited_hit_the_found_hits_leave_out_follows_them_once(self):
+        port = self._hit("document", "port", "port 8090")
+        heap = self._hit("document", "heap", "two gigabytes")
+        demo = self._hit("video", "demo", "a demo")
+        serve = self._hit("code", "serve", "def serve")
+        sentences = [
+            {"text": "x", "cites": [3, 2]},
+            {"text": "y", "cites": [2]},
+        ]
+        standing, new = hits_since_answer([port, heap, demo], sentences, [serve])
+        assert (standing, new) == ([serve, heap, demo], [serve])
+
+    def test_hits_without_an_id_are_the_same_by_source_title_and_text(self):
+        note = {"source": "wiki", "title": "Ports", "content_preview": "port 8090"}
+        other = {"source": "wiki", "title": "Ports", "content_preview": "port 9000"}
+        standing, new = hits_since_answer(
+            [note], [{"text": "x", "cites": [1]}], [dict(note), other]
+        )
+        assert (standing, new) == ([note, other], [other])
+
+
+class TestAStopBeforeSentencesAreAdded:
+    async def test_the_first_answer_and_its_hits_stand(self, served, sessions):
+        loop = asyncio.get_running_loop()
+        asked: list = []
+
+        def lanes(request):
+            asked.append("writer" if _is_writer(request) else "planner")
+            if _is_writer(request):
+                return _answer(PORT, missing=MISSING)
+            told = asyncio.run_coroutine_threadsafe(_tell(SESSION, "stop"), loop)
+            assert told.result(timeout=20) == 202
+            return SERVE_PORT
+
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            events = await _streamed(served(), session_id=SESSION)
+
+        reply = events[-1]["data"]
+        assert asked == ["writer", "planner"]
+        assert reply["steering"] == {**STOPPED, "stopped_before": "written_answer"}
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("final", "written"),
+        ]
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": MISSING,
+        }
+        assert reply["plan"]["searches"] == [
+            {"query": "serve port", "source": "code", "results_count": 1}
+        ]
+
+
+def _answer_task(items: list, so_far: list, lacking: str) -> dict:
+    """The task a writer another process serves is sent."""
+    return {
+        "agent_name": OUTSIDE_WRITER,
+        "query": QUESTION,
+        "context": {
+            "tenant_id": TENANT,
+            "items": items,
+            "budget_s": 30.0,
+            "answer_so_far": so_far,
+            "lacking": lacking,
+        },
+    }
+
+
+class TestAWriterAnotherProcessServesAddsToAnAnswer:
+    """The answer writer is a real HTTP service on a port of its own."""
+
+    async def _asked(self, served, answer) -> tuple:
+        requests: list = []
+        with registered_agent_service(answer) as (url, received):
+            dispatcher = _outside(
+                served(without=(WRITER,)), OUTSIDE_WRITER, "cited_answer", url
+            )
+            with recorded_completion_lm(SERVE_PORT, requests) as lm:
+                with dspy.context(lm=lm), collecting_degradations() as collected:
+                    events = await _streamed(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+        assert [_is_writer(request) for request in requests] == [False]
+        return events, [request["body"] for request in received], collected
+
+    async def test_it_is_sent_the_answer_so_far_and_only_the_items_found_since(
+        self, served
+    ):
+        def answer(request):
+            if request["body"]["context"]["answer_so_far"]:
+                return _json({"sentences": [CODE_ADDED], "missing": ""})
+            return _json({"sentences": [PORT], "missing": MISSING})
+
+        events, received, collected = await self._asked(served, answer)
+
+        assert received == [
+            _answer_task(NOTES_FOUND, [], ""),
+            _answer_task([CODE_FOUND], [PORT["text"]], MISSING),
+        ]
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("sentence", 2, 0, PORT["text"]),
+            ("sentence", 2, 1, CODE_SENTENCE["text"]),
+            ("final", "written"),
+        ]
+        assert events[-1]["data"]["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1] {CODE_SENTENCE['text']} [2]",
+            "sentences": [PORT, CODE_SENTENCE],
+            "sources": [PORT_SOURCE, CODE_SOURCE],
+            "missing": "",
+        }
+        assert collected == []
+
+    async def test_its_contradicted_has_it_sent_every_hit_for_a_whole_answer(
+        self, served
+    ):
+        binds = {"text": "The code binds port 8090.", "cites": [2]}
+        replies = iter(
+            [
+                {"sentences": [PORT], "missing": MISSING},
+                {"so_far": "contradicted", "sentences": [CODE_ADDED]},
+                {"so_far": "contradicted", "sentences": [binds], "missing": ""},
+            ]
+        )
+        events, received, collected = await self._asked(
+            served, lambda request: _json(next(replies))
+        )
+
+        assert received == [
+            _answer_task(NOTES_FOUND, [], ""),
+            _answer_task([CODE_FOUND], [PORT["text"]], MISSING),
+            _answer_task([NOTES_FOUND[0], CODE_FOUND, NOTES_FOUND[1]], [], ""),
+        ]
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("sentence", 2, 0, binds["text"]),
+            ("final", "written"),
+        ]
+        assert events[-1]["data"]["written"] == {
+            "status": "written",
+            "text": f"{binds['text']} [2]",
+            "sentences": [binds],
+            "sources": [CODE_SOURCE],
+            "missing": "",
+        }
+        assert collected == []
+
+    @pytest.mark.parametrize(
+        "second, reason",
+        [
+            ((500, b"writer down"), "{agent}: HTTP 500"),
+            (
+                _json({"so_far": "unsure", "sentences": [CODE_ADDED]}),
+                "{agent}: the answer is outside its schema: so_far: Input should "
+                "be 'stands' or 'contradicted'",
+            ),
+            (
+                _json({"sentences": [{"text": "It rains.", "cites": [2]}]}),
+                "the answer was not cited: a sentence cites [2] outside the 1 "
+                "items given: 'It rains.'",
+            ),
+        ],
+        ids=["answers 500", "a so_far outside its two", "cites a hit it was not sent"],
+    )
+    async def test_an_addition_it_does_not_give_leaves_the_first_answer_and_its_hits(
+        self, served, second, reason
+    ):
+        replies = iter([_json({"sentences": [PORT], "missing": MISSING}), second])
+        with registered_agent_service(lambda request: next(replies)) as (url, _):
+            dispatcher = _outside(
+                served(without=(WRITER,)), OUTSIDE_WRITER, "cited_answer", url
+            )
+            with recorded_completion_lm(SERVE_PORT) as lm, dspy.context(lm=lm):
+                with collecting_degradations() as collected:
+                    events = await _streamed(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        address = url.removeprefix("http://")
+        reason = reason.format(agent=f"{OUTSIDE_WRITER} at {address}")
+        reply = events[-1]["data"]
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("sentence", 1, 0, PORT["text"]),
+            ("searching_again", 2, MISSING),
+            ("results", 2, 1, AGAIN_IDS),
+            ("withdrawn", 2, 1),
+            ("final", "written"),
+        ]
+        assert events[-2]["data"] == {"round": 2, "reason": reason, "restores": 1}
+        assert collected == [Degradation("written_answer_unavailable", reason)]
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert reply["written"] == {
+            "status": "written",
+            "text": f"{PORT['text']} [1]",
+            "sentences": [PORT],
+            "sources": [PORT_SOURCE],
+            "missing": MISSING,
+        }

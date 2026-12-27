@@ -15,11 +15,14 @@ from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
 from cogniverse_agents.cited_answer_agent import (
     ANSWER_ITEM_TEXT_CHARS,
+    AnswerAdditionModule,
     CitedAnswerAgent,
     CitedAnswerDeps,
     CitedAnswerInput,
+    CitedAnswerModule,
     CitedAnswerOutput,
     CitedSentence,
+    SentenceReader,
     UncitedAnswerError,
     answer_text,
     checked_sentences,
@@ -31,9 +34,13 @@ from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
     SemanticRouterConfig,
 )
-from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
+from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ANSWER_ADDITION,
+    SPAN_NAME_CITED_ANSWER,
+)
 from cogniverse_foundation.telemetry.span_contract import (
     CITED_ANSWER_CHECK_ACCEPTED,
+    OP_ANSWER_ADDITION,
     OP_CITED_ANSWER,
 )
 from tests.agents.unit._recording_telemetry import (
@@ -675,14 +682,384 @@ class TestSentencesAreHandedOverWhileTheRestIsWritten:
 
     def test_the_listener_is_no_part_of_the_input_s_schema_or_record(self):
         assert sorted(CitedAnswerInput.model_json_schema()["properties"]) == [
+            "answer_so_far",
             "budget_s",
             "items",
+            "lacking",
             "query",
             "tenant_id",
         ]
         assert sorted(_input(on_sentence=print).model_dump()) == [
+            "answer_so_far",
             "budget_s",
             "items",
+            "lacking",
             "query",
             "tenant_id",
         ]
+
+
+SO_FAR = ["A man shovels a driveway by day.", "The other clip is a blizzard."]
+LACKING = "who filmed the clips"
+FOUND_SINCE = [
+    FoundItem(
+        source="document",
+        title="Credits",
+        text="Both snow clips were  filmed by Ana Ruiz.",
+    ),
+    FoundItem(source="wiki", title="Reel notes", text="The reel opens at night."),
+]
+FOUND_SINCE_TEXT = (
+    "[1] document: Credits - Both snow clips were filmed by Ana Ruiz.\n"
+    "[2] wiki: Reel notes - The reel opens at night."
+)
+FILMED = _sentence("Ana Ruiz filmed both clips.", 1)
+FILMED_JSON = '"sentences": [{"text": "Ana Ruiz filmed both clips.", "cites": [1]}]'
+
+
+def _addition(*sentences: tuple, missing: str = "", so_far: str = "stands") -> str:
+    return json.dumps(
+        {
+            "so_far": so_far,
+            "sentences": [
+                {"text": text, "cites": list(cites)} for text, cites in sentences
+            ],
+            "missing": missing,
+        }
+    )
+
+
+def _adding(**overrides) -> CitedAnswerInput:
+    return _input(
+        **{
+            "items": FOUND_SINCE,
+            "answer_so_far": SO_FAR,
+            "lacking": LACKING,
+            **overrides,
+        }
+    )
+
+
+def _recorded_addition(telemetry: RecordingTelemetryManager) -> dict:
+    """The one addition ``telemetry`` recorded, with its span input."""
+    [index] = [
+        i
+        for i, call in enumerate(telemetry.calls)
+        if call["name"] == SPAN_NAME_ANSWER_ADDITION
+    ]
+    attributes = telemetry.spans[index].attributes
+    return {
+        "input": attributes["input.value"],
+        "operation": attributes["operation"],
+        "output": json.loads(attributes["output.value"]),
+    }
+
+
+class TestSentencesAreAddedToAnAnswer:
+    async def test_the_writer_reads_the_answer_so_far_what_it_lacks_and_the_new_items(
+        self,
+    ):
+        requests: list = []
+        telemetry = RecordingTelemetryManager()
+        answer = _addition(
+            ("Ana Ruiz  filmed both clips.", (1, 1)), missing=" when  they were shot "
+        )
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await _agent(telemetry).process(_adding())
+
+        assert out == CitedAnswerOutput(
+            sentences=[FILMED],
+            text="Ana Ruiz filmed both clips. [1]",
+            missing="when they were shot",
+            so_far="stands",
+        )
+        [request] = requests
+        assert request["messages"][1]["content"] == (
+            f"[[ ## request ## ]]\n{QUERY}\n\n"
+            f"[[ ## answer_so_far ## ]]\n{SO_FAR[0]}\n{SO_FAR[1]}\n\n"
+            f"[[ ## lacking ## ]]\n{LACKING}\n\n"
+            f"[[ ## items ## ]]\n{FOUND_SINCE_TEXT}\n\n"
+            "Respond with a JSON object in the following order of fields: "
+            "`so_far` (must be formatted as a valid Python Literal['stands', "
+            "'contradicted']), then `sentences` (must be formatted as a valid "
+            "Python list[CitedSentence]), then `missing`."
+        )
+        schema = request["response_format"]["json_schema"]["schema"]
+        assert schema["required"] == ["so_far", "sentences", "missing"]
+        assert schema["properties"]["so_far"]["enum"] == ["stands", "contradicted"]
+        assert schema["$defs"]["CitedSentence"]["properties"]["cites"]["minItems"] == 1
+        assert [call["name"] for call in telemetry.calls] == [
+            "CitedAnswerAgent.process",
+            SPAN_NAME_ANSWER_ADDITION,
+        ]
+        assert _recorded_addition(telemetry) == {
+            "input": QUERY,
+            "operation": OP_ANSWER_ADDITION,
+            "output": {
+                "answer_so_far": SO_FAR,
+                "lacking": LACKING,
+                "items": FOUND_SINCE_TEXT.split("\n"),
+                "sentences": [FILMED.model_dump()],
+                "text": "Ana Ruiz filmed both clips. [1]",
+                "missing": "when they were shot",
+                "so_far": "stands",
+                "check": CITED_ANSWER_CHECK_ACCEPTED,
+            },
+        }
+
+    async def test_an_answer_with_nothing_so_far_is_a_whole_answer(self):
+        """The whole-answer prompt and span, whatever ``lacking`` says."""
+        requests: list = []
+        telemetry = RecordingTelemetryManager()
+        answer = _answer(("Day clip.", (1,)))
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await _agent(telemetry).process(_input(lacking=LACKING))
+
+        assert out == CitedAnswerOutput(
+            sentences=[DAY], text="Day clip. [1]", missing="", so_far="stands"
+        )
+        assert requests[0]["messages"][1]["content"].startswith(
+            f"[[ ## request ## ]]\n{QUERY}\n\n[[ ## items ## ]]\n{ITEMS_TEXT}\n\n"
+        )
+        assert [call["name"] for call in telemetry.calls] == [
+            "CitedAnswerAgent.process",
+            SPAN_NAME_CITED_ANSWER,
+        ]
+        assert sorted(_recorded_reply(telemetry)["output"]) == [
+            "check",
+            "items",
+            "missing",
+            "sentences",
+            "text",
+        ]
+
+    async def test_items_that_contradict_the_answer_so_far_add_no_sentence(self):
+        telemetry = RecordingTelemetryManager()
+        answer = _addition(
+            ("The first clip was shot at night.", (2,)),
+            missing="who filmed the clips",
+            so_far="contradicted",
+        )
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            out = await _agent(telemetry).process(_adding())
+
+        assert out == CitedAnswerOutput(
+            sentences=[],
+            text="",
+            missing="who filmed the clips",
+            so_far="contradicted",
+        )
+        assert _recorded_addition(telemetry)["output"] == {
+            "answer_so_far": SO_FAR,
+            "lacking": LACKING,
+            "items": FOUND_SINCE_TEXT.split("\n"),
+            "sentences": [{"text": "The first clip was shot at night.", "cites": [2]}],
+            "text": "The first clip was shot at night. [2]",
+            "missing": "who filmed the clips",
+            "so_far": "contradicted",
+            "check": CITED_ANSWER_CHECK_ACCEPTED,
+        }
+
+    async def test_new_items_that_add_nothing_give_no_sentence_and_what_is_missing(
+        self,
+    ):
+        answer = _addition(missing="who filmed the clips")
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            out = await _agent().process(_adding())
+
+        assert out == CitedAnswerOutput(
+            sentences=[], text="", missing="who filmed the clips", so_far="stands"
+        )
+
+    @pytest.mark.parametrize(
+        "written, check",
+        [
+            (
+                [("Ana Ruiz filmed both.", (1,)), ("It was cold.", (3,))],
+                "a sentence cites [3] outside the 2 items given: 'It was cold.'",
+            ),
+            ([], "the answer has no sentence and names nothing missing"),
+        ],
+    )
+    async def test_an_addition_that_fails_the_check_raises_and_is_recorded(
+        self, written, check
+    ):
+        """Item 3 would be one the answer so far was written from, not one
+        of the two sent."""
+        telemetry = RecordingTelemetryManager()
+        with recorded_completion_lm(_addition(*written)) as lm, dspy.context(lm=lm):
+            with pytest.raises(UncitedAnswerError) as raised:
+                await _agent(telemetry).process(_adding())
+
+        assert str(raised.value) == check
+        sentences = [_sentence(text, *cites) for text, cites in written]
+        assert _recorded_addition(telemetry)["output"] == {
+            "answer_so_far": SO_FAR,
+            "lacking": LACKING,
+            "items": FOUND_SINCE_TEXT.split("\n"),
+            "sentences": [sentence.model_dump() for sentence in sentences],
+            "text": answer_text(sentences),
+            "missing": "",
+            "so_far": "stands",
+            "check": check,
+        }
+
+    async def test_a_value_of_so_far_outside_its_two_raises(self):
+        answer = _addition(("Ana Ruiz filmed both.", (1,)), so_far="unsure")
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            with pytest.raises(AdapterParseError):
+                await _agent().process(_adding())
+
+    async def test_an_lm_that_is_down_raises(self):
+        lm = dspy.LM(
+            model="openai/dead",
+            api_base="http://127.0.0.1:9/v1",
+            api_key="not-required",
+            cache=False,
+            num_retries=0,
+            timeout=3,
+        )
+        telemetry = RecordingTelemetryManager()
+        with dspy.context(lm=lm):
+            with pytest.raises(LMTransportError) as raised:
+                await _agent(telemetry).process(_adding())
+
+        assert str(raised.value) == (
+            "[openai/dead] failed to connect to 127.0.0.1:9: "
+            "[Errno 111] Connection refused"
+        )
+        assert [call["name"] for call in telemetry.calls] == [
+            "CitedAnswerAgent.process"
+        ]
+
+    async def test_an_added_sentence_is_handed_over_once_the_answer_so_far_stands(
+        self,
+    ):
+        """The writer goes on only when the sentence before it was handed
+        over; nothing is handed over before it has said ``stands``."""
+        handed: list = []
+        arrived = threading.Event()
+        seen_by_writer: list = []
+
+        def answer(_request):
+            yield '{"so_far": "sta'
+            seen_by_writer.append(list(handed))
+            yield 'nds", "sentences": [{"text": "Ana Ruiz filmed both clips.", '
+            yield '"cites": [1]}'
+            assert arrived.wait(10)
+            seen_by_writer.append(list(handed))
+            yield '], "missing": ""}'
+
+        def on_sentence(sentence):
+            handed.append(sentence)
+            arrived.set()
+
+        requests: list = []
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await _agent().process(_adding(on_sentence=on_sentence))
+
+        assert seen_by_writer == [[], [FILMED]]
+        assert handed == [FILMED]
+        assert out.sentences == [FILMED]
+        assert [
+            (
+                request.get("stream"),
+                request["response_format"]["json_schema"]["schema"]["required"],
+            )
+            for request in requests
+        ] == [(True, ["so_far", "sentences", "missing"])]
+
+    async def test_no_sentence_of_a_contradicted_answer_is_handed_over(self):
+        handed: list = []
+        answer = _addition(
+            ("The first clip was shot at night.", (2,)), so_far="contradicted"
+        )
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            out = await _agent().process(_adding(on_sentence=handed.append))
+
+        assert handed == []
+        assert (out.sentences, out.so_far) == ([], "contradicted")
+
+    async def test_concurrent_additions_and_whole_answers_each_get_their_own(self):
+        """Eight requests on one agent, all at the LM together, half of them
+        additions: each is answered from the prompt its kind sends."""
+        count = 8
+        barrier = asyncio.Barrier(count)
+        loop = asyncio.get_running_loop()
+
+        def answer(request):
+            asyncio.run_coroutine_threadsafe(barrier.wait(), loop).result(timeout=20)
+            user = request["messages"][1]["content"]
+            number = user.split("[1] video: clip ")[1].split(" ")[0]
+            assert f"[[ ## request ## ]]\nrequest {number}\n" in user
+            if "[[ ## answer_so_far ## ]]" in user:
+                assert f"[[ ## answer_so_far ## ]]\nso far {number}\n" in user
+                return _addition((f"Clip {number} adds snow.", (1,)))
+            return _answer((f"Clip {number} shows snow.", (1,)))
+
+        def task(n: int) -> CitedAnswerInput:
+            adds = (
+                {"answer_so_far": [f"so far {n}"], "lacking": "more"} if n % 2 else {}
+            )
+            return _input(
+                query=f"request {n}",
+                items=[FoundItem(source="video", title=f"clip {n} x")],
+                **adds,
+            )
+
+        agent = _agent()
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            outs = await asyncio.gather(*(agent.process(task(n)) for n in range(count)))
+
+        assert [out.text for out in outs] == [
+            f"Clip {n} adds snow. [1]" if n % 2 else f"Clip {n} shows snow. [1]"
+            for n in range(count)
+        ]
+
+    def test_the_agent_keeps_a_module_for_each_kind_of_answer(self):
+        """The trained artefact is compiled for the whole-answer module, so
+        the addition is a module of its own."""
+        agent = _agent()
+        assert (type(agent.answer_module), type(agent.addition_module)) == (
+            CitedAnswerModule,
+            AnswerAdditionModule,
+        )
+        assert [name for name, _ in agent.answer_module.named_predictors()] == [
+            "writer"
+        ]
+        assert [name for name, _ in agent.addition_module.named_predictors()] == [
+            "adder"
+        ]
+
+
+class TestAReaderOfAddedSentences:
+    """``SentenceReader(adds=True)`` on a reply as far as it is written."""
+
+    def _read(self, *responses: str) -> list:
+        handed: list = []
+        reader = SentenceReader(2, handed.append, adds=True)
+        steps = []
+        for response in responses:
+            reader.read(response)
+            steps.append(list(handed))
+        return steps
+
+    def test_a_sentence_waits_for_so_far_to_be_written_whole(self):
+        assert self._read(
+            '{"so_far": "stan',
+            '{"so_far": "stands", ' + FILMED_JSON,
+        ) == [[], [FILMED]]
+
+    def test_sentences_written_before_so_far_wait_for_it(self):
+        assert self._read(
+            "{" + FILMED_JSON,
+            "{" + FILMED_JSON + ', "missing": "", "so_far": "stands"}',
+        ) == [[], [FILMED]]
+
+    def test_a_contradicted_answer_hands_over_nothing(self):
+        assert self._read('{"so_far": "contradicted", ' + FILMED_JSON + "}") == [[]]
+
+    def test_a_whole_answer_is_handed_over_without_so_far(self):
+        handed: list = []
+        SentenceReader(2, handed.append).read("{" + FILMED_JSON)
+        assert handed == [FILMED]

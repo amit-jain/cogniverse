@@ -461,7 +461,9 @@ The writer's task and reply (`registered_plan_agents.answer_task`, `AnswerReply`
    "tenant_id": "acme:prod",
    "items": [{"source": "document", "title": "port document",
               "text": "The server listens on port 8090.", "passages": []}],
-   "budget_s": 30.0}}
+   "budget_s": 30.0,
+   "answer_so_far": [],
+   "lacking": ""}}
 ```
 
 ```json
@@ -475,8 +477,36 @@ answer passes (`checked_answer` → `checked_reply`) or the answer is not used. 
 shown as `answer_sentence` events once the reply arrives and has passed, in order, so the events
 of a request and their shapes are those of an answer written here; nothing is withdrawn.
 
+After further searches for what an answer lacks, the writer is sent that answer and only the
+items found since. `answer_so_far` (default `[]`) holds its sentences and `lacking` (default
+`""`) what they do not answer:
+
+```json
+{"agent_name": "notes_writer",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "items": [{"source": "code", "title": "serve code",
+              "text": "def serve(port=8090): ...", "passages": []}],
+   "budget_s": 30.0,
+   "answer_so_far": ["The notes give port 8090."],
+   "lacking": "the port the code binds"}}
+```
+
+```json
+{"so_far": "stands",
+ "sentences": [{"text": "The code binds it too.", "cites": [1]}],
+ "missing": ""}
+```
+
+A task with a non-empty `answer_so_far` asks only for the sentences `items` add; the runtime
+keeps the sentences so far and numbers every citation against the reply's hits. `so_far`
+(default `stands`) is `contradicted` when an item states the opposite of the answer so far: the
+reply's sentences are then not used and the writer is sent a task for the whole answer, with
+every hit and an empty `answer_so_far`.
+
 Both record the span the runtime's own agent records (`cogniverse.search_plan`,
-`cogniverse.cited_answer`). A reply with keys beyond these is accepted; one outside the schema,
+`cogniverse.cited_answer`, or `cogniverse.answer_addition` for sentences added to an answer). A reply with keys beyond these is accepted; one outside the schema,
 an address the egress policy does not list, an error status, a reply that is not a JSON object
 or none in time degrades the request as a failed plan or answer does, with a reason naming the
 agent and its address:

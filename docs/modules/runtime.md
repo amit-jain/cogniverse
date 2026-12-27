@@ -1211,9 +1211,9 @@ progress events, each with a `phase`, a `message` and this `data`:
 
 | `phase` | `data` | Meaning |
 |---|---|---|
-| `results` | `{round, replaces, reply}` | The merged hits of a round, before the planner or the writer is called. `reply` is the reply so far, without `downstream_result`. `replaces` is `null` for the first round, else the round whose hits and answer these replace |
+| `results` | `{round, replaces, reply}` | The merged hits of a round, before the planner or the writer is called. `reply` is the reply so far, without `downstream_result`. `replaces` is `null` for the first round, else the round whose hits and answer these replace. A round after an answer with sentences shows those sentences again, numbered against its own hits, once its writer has said they stand, then each sentence it adds |
 | `answer_sentence` | `{round, index, sentence: {text, cites}, sources: [{n, source, id, title}]}` | One more sentence of the round's answer, complete and past the citation check; it is appended |
-| `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results` |
+| `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results`, and to the end when its searches find nothing the writer has not read |
 | `answer_withdrawn` | `{round, reason, restores}` | The round's answer does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
 
 A request that asks for deep synthesis also emits a `status` event with phase
