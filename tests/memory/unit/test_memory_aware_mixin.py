@@ -236,6 +236,93 @@ class TestMemoryAwareMixin:
         ]
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_the_planner_reads_close_outcomes_then_the_nearest_learned_plans(
+        self, mock_manager_class
+    ):
+        """Two reads of the tenant's memory, together: the planner's own name
+        with the least closeness, the learned plans' name with none."""
+        import asyncio
+
+        from cogniverse_agents.search_plan_agent import (
+            LEARNED_PLANS_MEMORY,
+            PAST_OUTCOME_MIN_CLOSENESS,
+            SEARCH_PLAN_AGENT,
+            SearchPlanAgent,
+            SearchPlanDeps,
+        )
+
+        held = {
+            SEARCH_PLAN_AGENT: [{"memory": "SUCCESS - pier"}],
+            LEARNED_PLANS_MEMORY: [
+                {"memory": "LEARNED PLAN - a"},
+                {"memory": "LEARNED PLAN - b"},
+            ],
+        }
+        mock_manager = MagicMock()
+        mock_manager.memory = MagicMock()
+        mock_manager.search_memory.side_effect = lambda **asked: held[
+            asked["agent_name"]
+        ]
+        mock_manager_class.return_value = mock_manager
+        planner = SearchPlanAgent(deps=SearchPlanDeps())
+        planner.initialize_memory(
+            SEARCH_PLAN_AGENT, "test_tenant", **MEMORY_INIT_DEFAULTS
+        )
+
+        async def asked_together():
+            return await asyncio.gather(
+                *(planner.past_outcomes("pier notes", "test_tenant") for _ in range(8))
+            )
+
+        assert (
+            asyncio.run(asked_together())
+            == ["1. SUCCESS - pier\n\n2. LEARNED PLAN - a\n\n3. LEARNED PLAN - b"] * 8
+        )
+        asked = [c.kwargs for c in mock_manager.search_memory.call_args_list]
+        outcomes = {
+            "query": "pier notes",
+            "tenant_id": "test_tenant",
+            "agent_name": SEARCH_PLAN_AGENT,
+            "top_k": 5,
+            "min_score": PAST_OUTCOME_MIN_CLOSENESS,
+        }
+        learned = {**outcomes, "agent_name": LEARNED_PLANS_MEMORY, "min_score": None}
+        assert sorted(asked, key=lambda kwargs: kwargs["agent_name"]) == (
+            [outcomes] * 8 + [learned] * 8
+        )
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_learned_plans_that_cannot_be_read_fail_the_planners_recall(
+        self, mock_manager_class
+    ):
+        """An unreadable learned-plan memory is not read as no learned plan."""
+        import asyncio
+
+        from cogniverse_agents.search_plan_agent import (
+            LEARNED_PLANS_MEMORY,
+            SEARCH_PLAN_AGENT,
+            SearchPlanAgent,
+            SearchPlanDeps,
+        )
+
+        def search(**asked):
+            if asked["agent_name"] == LEARNED_PLANS_MEMORY:
+                raise RuntimeError("memory backend down")
+            return [{"memory": "SUCCESS - pier"}]
+
+        mock_manager = MagicMock()
+        mock_manager.memory = MagicMock()
+        mock_manager.search_memory.side_effect = search
+        mock_manager_class.return_value = mock_manager
+        planner = SearchPlanAgent(deps=SearchPlanDeps())
+        planner.initialize_memory(
+            SEARCH_PLAN_AGENT, "test_tenant", **MEMORY_INIT_DEFAULTS
+        )
+
+        with pytest.raises(RuntimeError, match="memory backend down"):
+            asyncio.run(planner.past_outcomes("pier notes", "test_tenant"))
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_get_relevant_context_with_a_least_score_raises_on_search_failure(
         self, mock_manager_class, agent
     ):

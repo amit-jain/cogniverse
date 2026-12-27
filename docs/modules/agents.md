@@ -2336,6 +2336,17 @@ class MemoryAwareMixin:
         initialized or nothing matches; a failed search raises."""
         ...
 
+    def relevant_memories(
+        self,
+        query: str,
+        top_k: Optional[int] = 5,
+        min_score: Optional[float] = None,
+        memory_name: Optional[str] = None,
+    ) -> List[str]:
+        """The memories get_relevant_context numbers, as a list; memory_name
+        reads another memory of the tenant than the agent's own."""
+        ...
+
     def inject_context_into_prompt(self, prompt: str, query: str) -> str:
         """Enrich a prompt with tenant instructions, strategies, and memory context.
 

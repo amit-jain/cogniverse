@@ -58,6 +58,10 @@ NOTHING_FOUND = "The first search found nothing."
 # How a learned plan's statement opens in the planner's memory.
 LEARNED_PLAN_PREFIX = "LEARNED PLAN - "
 
+# The name a tenant's memory keeps learned plans under, apart from the
+# outcomes of its requests (``SEARCH_PLAN_AGENT``).
+LEARNED_PLANS_MEMORY = "search_plan_learned"
+
 # Requests one learned plan names, and the characters of each it keeps.
 LEARNED_PLAN_REQUESTS = 3
 LEARNED_PLAN_REQUEST_CHARS = 200
@@ -338,13 +342,13 @@ def remember_learned_plans(
     source_of_agent: Mapping[str, str],
     planners: Collection[str],
 ) -> int:
-    """Have the planner's memory for ``tenant_id`` hold one statement
-    (``learned_plan_statement``) for each of ``templates`` that a planned
-    search produced (one of ``planners``, the agents that plan the tenant's
-    searches, ``planning_agents``, took a step of it), and none learned
-    before: a statement it already holds
-    stays, a new one is written, and the earlier ones are deleted once every
-    new one is stored. Returns how many statements the templates make.
+    """Have the memory of ``tenant_id`` hold, under ``LEARNED_PLANS_MEMORY``,
+    one statement (``learned_plan_statement``) for each of ``templates`` that
+    a planned search produced (one of ``planners``, the agents that plan the
+    tenant's searches, ``planning_agents``, took a step of it), and none
+    learned before: a statement it already holds stays, a new one is written,
+    and the earlier ones are deleted once every new one is stored. Returns
+    how many statements the templates make.
 
     ``memory`` is the tenant's ``Mem0MemoryManager``. Raises when it cannot
     be read or written, with every statement it held before still there."""
@@ -355,13 +359,9 @@ def remember_learned_plans(
             if any(task["agent"] in planners for task in template.task_sequence)
         )
     )
-    earlier = [
-        row
-        for row in memory.get_all_memories(
-            tenant_id=tenant_id, agent_name=SEARCH_PLAN_AGENT, limit=None
-        )
-        if str(row.get("memory", "")).startswith(LEARNED_PLAN_PREFIX)
-    ]
+    earlier = memory.get_all_memories(
+        tenant_id=tenant_id, agent_name=LEARNED_PLANS_MEMORY, limit=None
+    )
     held: dict[str, str] = {}
     for row in earlier:
         held.setdefault(row["memory"], row["id"])
@@ -371,7 +371,7 @@ def remember_learned_plans(
         stored = memory.add_memory(
             content=statement,
             tenant_id=tenant_id,
-            agent_name=SEARCH_PLAN_AGENT,
+            agent_name=LEARNED_PLANS_MEMORY,
             infer=False,
         )
         if stored is None:
@@ -382,7 +382,7 @@ def remember_learned_plans(
     kept = {held[statement] for statement in statements if statement in held}
     for row in earlier:
         if row["id"] not in kept:
-            memory.delete_memory(row["id"], tenant_id, SEARCH_PLAN_AGENT)
+            memory.delete_memory(row["id"], tenant_id, LEARNED_PLANS_MEMORY)
     return len(statements)
 
 
@@ -436,17 +436,22 @@ class SearchPlanAgent(
         return output
 
     async def past_outcomes(self, query: str, tenant_id: str) -> str:
-        """What the tenant's memory holds about requests like ``query``: the
-        outcomes at least ``PAST_OUTCOME_MIN_CLOSENESS`` close to it. Empty
-        when it holds none. Raises when the memory cannot be read."""
+        """What the tenant's memory holds about requests like ``query``, as
+        one numbered text: the outcomes of its requests at least
+        ``PAST_OUTCOME_MIN_CLOSENESS`` close to it, then the learned plans
+        nearest it (``LEARNED_PLANS_MEMORY``). Empty when it holds neither.
+        Raises when the memory cannot be read."""
         self.set_tenant_for_context(tenant_id)
-        return (
-            await asyncio.to_thread(
-                self.get_relevant_context,
-                query,
-                min_score=PAST_OUTCOME_MIN_CLOSENESS,
-            )
-            or ""
+        outcomes, learned = await asyncio.gather(
+            asyncio.to_thread(
+                self.relevant_memories, query, min_score=PAST_OUTCOME_MIN_CLOSENESS
+            ),
+            asyncio.to_thread(
+                self.relevant_memories, query, memory_name=LEARNED_PLANS_MEMORY
+            ),
+        )
+        return "\n\n".join(
+            f"{i}. {text}" for i, text in enumerate([*outcomes, *learned], 1)
         )
 
     def remember_plan(

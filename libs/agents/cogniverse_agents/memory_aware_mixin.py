@@ -453,7 +453,27 @@ class MemoryAwareMixin(ConfigManagerAware):
         min_score: Optional[float] = None,
     ) -> Optional[str]:
         """
-        Get relevant context from memory for a query.
+        Get relevant context from memory for a query: ``relevant_memories``
+        as one numbered text.
+
+        Returns:
+            Formatted context string or None
+        """
+        memories = self.relevant_memories(query, top_k, min_score)
+        if not memories:
+            return None
+        return "\n\n".join(f"{i}. {text}" for i, text in enumerate(memories, 1))
+
+    def relevant_memories(
+        self,
+        query: str,
+        top_k: Optional[int] = 5,
+        min_score: Optional[float] = None,
+        memory_name: Optional[str] = None,
+    ) -> List[str]:
+        """
+        The memories nearest a query, nearest first; none when memory is not
+        initialized or nothing matches. A failed search raises.
 
         When ``self._memory_federation_enabled`` is True (and a
         knowledge_registry is wired on the underlying manager), the
@@ -471,16 +491,17 @@ class MemoryAwareMixin(ConfigManagerAware):
             top_k: Number of results to retrieve
             min_score: The least score a memory is read with
                 (``Mem0MemoryManager.search_memory``)
-
-        Returns:
-            Formatted context string or None
+            memory_name: The memory of the tenant to read when it is not the
+                agent's own
         """
         if not self.is_memory_enabled():
-            return None
+            return []
 
         binding = self._request_memory_binding()
         if not binding.agent_name or not binding.memory_manager:
-            return None
+            return []
+        if memory_name is not None:
+            binding = binding._replace(agent_name=memory_name)
 
         try:
             results = binding.memory_manager.search_memory(
@@ -503,7 +524,7 @@ class MemoryAwareMixin(ConfigManagerAware):
                 )
 
             if not results:
-                return None
+                return []
 
             # apply trust ranking and per-schema reconciliation when
             # a knowledge registry is wired into the manager. Code
@@ -511,16 +532,12 @@ class MemoryAwareMixin(ConfigManagerAware):
             # change (the helpers no-op on missing trust/contradiction).
             results = self._apply_trust_and_reconcile(results, binding)
 
-            context_parts = []
-            for i, result in enumerate(results, 1):
-                memory_text = result.get("memory", result.get("text", str(result)))
-                context_parts.append(f"{i}. {memory_text}")
-
-            context = "\n\n".join(context_parts)
-
             logger.info(f"Retrieved {len(results)} memories for {binding.agent_name}")
 
-            return context
+            return [
+                result.get("memory", result.get("text", str(result)))
+                for result in results
+            ]
 
         except Exception as e:
             logger.error(f"Failed to get relevant context: {e}")

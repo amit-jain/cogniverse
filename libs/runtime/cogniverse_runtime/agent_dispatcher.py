@@ -5150,8 +5150,8 @@ class AgentDispatcher:
         routes = await self._tenant_routes(tenant_id)
         planner = routes.declaring(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
         writer = routes.declaring(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
-        # The tenant's learned plans are read and written under the shipped
-        # planner's name, whichever registered agent plans.
+        # The tenant's outcomes and learned plans are read through the shipped
+        # planner, whichever registered agent plans.
         plans_memory = (
             None
             if planner is None

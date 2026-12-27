@@ -26,6 +26,7 @@ import pytest
 import tests.runtime.unit.test_reply_while_it_is_made as planned_search
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
 from cogniverse_agents.search_plan_agent import (
+    LEARNED_PLANS_MEMORY,
     SEARCH_PLAN_AGENT,
     SearchPlanAgent,
     SearchPlanDeps,
@@ -134,7 +135,8 @@ def memory(shared_memory_vespa, text_embedder_url, config_manager):
         started = _started_memory(
             shared_memory_vespa, text_embedder_url, config_manager, tenant_id
         )
-        started.clear_agent_memory(tenant_id=tenant_id, agent_name=SEARCH_PLAN_AGENT)
+        for name in (SEARCH_PLAN_AGENT, LEARNED_PLANS_MEMORY):
+            started.clear_agent_memory(tenant_id=tenant_id, agent_name=name)
         return started
 
     emptied(OTHER_TENANT)
@@ -191,12 +193,20 @@ def _template(template_id: str, agents: list, query: str) -> WorkflowTemplate:
     )
 
 
+def _rows(memory, name) -> dict:
+    """The id of every statement the tenant's memory holds under ``name``."""
+    rows = memory.get_all_memories(tenant_id=TENANT, agent_name=name, limit=None)
+    by_statement = {row["memory"]: row["id"] for row in rows}
+    assert len(by_statement) == len(rows), sorted(row["memory"] for row in rows)
+    return by_statement
+
+
 def _held(memory) -> list:
-    """Every statement the planner's memory holds for the tenant, sorted."""
+    """Every learned plan the tenant's memory holds, sorted."""
     return sorted(
         row["memory"]
         for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
+            tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY, limit=None
         )
     )
 
@@ -301,6 +311,61 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
     )
 
 
+@pytest.mark.asyncio
+async def test_a_learned_plan_is_read_whatever_its_distance_and_an_outcome_is_not(
+    shared_memory_vespa, text_embedder_url, config_manager, memory
+):
+    """A learned plan names requests of one kind; a request of another
+    subject still reads it, where the outcome of an unlike request stays
+    out and the outcome of a like one is read before it."""
+    token = uuid.uuid4().hex[:8]
+    crane = f"compare the harbour crane notes with the crane clips {token}"
+    learned = (
+        "LEARNED PLAN - Requests like 'list the tide tables'; 'what do the "
+        f"night shift notes say'; '{crane}' searched video, document: 100% "
+        "completed, 2.0 s on average."
+    )
+    template = _template(
+        "workflow-three", ["search_agent", "document_agent", "search_plan_agent"], crane
+    )
+    template.query_patterns = [
+        "list the tide tables",
+        "what do the night shift notes say",
+        crane,
+    ]
+    assert (
+        learned_plan_statement(template, SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS)
+        == learned
+    )
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [template], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+
+    planner = _started_planner(shared_memory_vespa, text_embedder_url, config_manager)
+    pier = f"find the pier notes {token}"
+    planner.remember_plan(pier, TENANT, [("document", "pier notes", 2)])
+    assert await drain_background_memory_writes(60.0) is True
+    outcome = (
+        f"SUCCESS - Successfully answered: {pier}. The answer was: document for "
+        "'pier notes' found 2"
+    )
+
+    assert [
+        await planner.past_outcomes(asked, TENANT)
+        for asked in (
+            "reranker score ensemble",
+            f"find the notes about the pier {token}",
+        )
+    ] == [f"1. {learned}", f"1. {outcome}\n\n2. {learned}"]
+    assert await planner.past_outcomes("reranker score ensemble", OTHER_TENANT) == ""
+    planner.set_tenant_for_context(TENANT)
+    assert sorted(_rows(planner.memory_manager, SEARCH_PLAN_AGENT)) == [outcome]
+    assert _held(planner.memory_manager) == [learned]
+
+
 def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
     shared_memory_vespa, text_embedder_url, config_manager, memory
 ):
@@ -339,15 +404,11 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 2
     )
-    first = {
-        row["memory"]: row["id"]
-        for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
-        )
-    }
+    outcomes = _rows(memory, SEARCH_PLAN_AGENT)
+    assert sorted(outcomes) == [outcome]
+    first = _rows(memory, LEARNED_PLANS_MEMORY)
     assert sorted(first) == sorted(
         [
-            outcome,
             f"LEARNED PLAN - Requests like 'list the tide clips {token}' searched "
             "video: 100% completed, 2.0 s on average.",
             f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
@@ -361,25 +422,20 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 2
     )
-    second = {
-        row["memory"]: row["id"]
-        for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
-        )
-    }
+    second = _rows(memory, LEARNED_PLANS_MEMORY)
     kept = (
         f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
         "video: 100% completed, 2.0 s on average."
     )
     assert sorted(second) == sorted(
         [
-            outcome,
             kept,
             f"LEARNED PLAN - Requests like 'what do the notes say {token}' searched "
             "document and ran cited_answer_agent: 100% completed, 2.0 s on average.",
         ]
     )
-    assert (second[kept], second[outcome]) == (first[kept], first[outcome])
+    assert second[kept] == first[kept]
+    assert _rows(memory, SEARCH_PLAN_AGENT) == outcomes
 
     assert (
         remember_learned_plans(
@@ -387,7 +443,8 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 0
     )
-    assert _held(memory) == [outcome]
+    assert _held(memory) == []
+    assert _rows(memory, SEARCH_PLAN_AGENT) == outcomes
 
 
 def test_a_plan_is_learned_from_whichever_registered_agent_planned_it(memory):
