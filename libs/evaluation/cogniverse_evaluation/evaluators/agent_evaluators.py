@@ -32,6 +32,7 @@ from cogniverse_evaluation.evaluators.routing_evaluator import (
 )
 from cogniverse_foundation.confidence import parse_confidence
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ANSWER_ADDITION,
     SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_PROFILE_SELECTION,
@@ -349,8 +350,8 @@ CITATION_CHECK = "citation_check"
 
 
 def _eval_citation_check(span_data: Dict[str, Any], io: dict) -> StructuralEvalResult:
-    """1.0 for a written answer the citation check accepted, 0.0 for one it
-    rejected; the explanation is the recorded reason.
+    """1.0 for a written answer, or an addition to one, the citation check
+    accepted, 0.0 for one it rejected; the explanation is the recorded reason.
 
     Raises:
         ValueError: the span records no ``check``.
@@ -510,6 +511,12 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "cited_answer": AgentEvaluator(
         agent_type="cited_answer",
         span_name=SPAN_NAME_CITED_ANSWER,
+        structural={CITATION_CHECK: _eval_citation_check},
+        recorded_score=CITATION_CHECK,
+    ),
+    "answer_addition": AgentEvaluator(
+        agent_type="answer_addition",
+        span_name=SPAN_NAME_ANSWER_ADDITION,
         structural={CITATION_CHECK: _eval_citation_check},
         recorded_score=CITATION_CHECK,
     ),

@@ -1583,6 +1583,7 @@ class TestForceOptimizationCycle:
             "entity_extraction",
             "profile_selection",
             "cited_answer",
+            "answer_addition",
         }
 
     @pytest.mark.asyncio
@@ -1765,6 +1766,7 @@ class TestSpanNameByAgent:
             AgentType.ENTITY_EXTRACTION: "cogniverse.entity_extraction",
             AgentType.PROFILE_SELECTION: "cogniverse.profile_selection",
             AgentType.CITED_ANSWER: "cogniverse.cited_answer",
+            AgentType.ANSWER_ADDITION: "cogniverse.answer_addition",
         }
         assert SPAN_NAME_BY_AGENT == {**process_span_types, **domain_span_types}
 
@@ -1934,16 +1936,22 @@ class TestTheWrittenAnswerFloor:
         assert {agent: thresholds.live_floor(agent) for agent in AgentType} == {
             **{agent: 0.5 for agent in AgentType},
             AgentType.CITED_ANSWER: 0.95,
+            AgentType.ANSWER_ADDITION: 0.95,
         }
 
+    @pytest.mark.parametrize(
+        "agent", [AgentType.CITED_ANSWER, AgentType.ANSWER_ADDITION]
+    )
     @pytest.mark.parametrize(
         "score, verdict",
         [(0.75, Verdict.OPTIMIZE), (0.94, Verdict.OPTIMIZE), (0.95, Verdict.SKIP)],
     )
-    def test_an_accepted_share_below_the_floor_optimizes(self, monitor, score, verdict):
-        assert monitor.check_thresholds(
-            None, self._live(AgentType.CITED_ANSWER, score)
-        ) == {AgentType.CITED_ANSWER: verdict}
+    def test_an_accepted_share_below_the_floor_optimizes(
+        self, monitor, agent, score, verdict
+    ):
+        assert monitor.check_thresholds(None, self._live(agent, score)) == {
+            agent: verdict
+        }
 
     def test_a_judged_agent_at_the_same_score_is_left_alone(self, monitor):
         assert monitor.check_thresholds(None, self._live(AgentType.SUMMARY, 0.75)) == {

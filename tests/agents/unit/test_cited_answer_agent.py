@@ -14,6 +14,7 @@ import pytest
 from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
 from cogniverse_agents.cited_answer_agent import (
+    ANSWER_ADDITION_ARTEFACT,
     ANSWER_ITEM_TEXT_CHARS,
     AnswerAdditionModule,
     CitedAnswerAgent,
@@ -26,8 +27,13 @@ from cogniverse_agents.cited_answer_agent import (
     UncitedAnswerError,
     answer_text,
     checked_sentences,
+    record_answer_added_to,
 )
 from cogniverse_agents.search_plan_agent import FoundItem
+from cogniverse_core.agents.base import (
+    COMPILED_MODULE_PROMPT_KEY,
+    serialize_compiled_module,
+)
 from cogniverse_foundation.config.routed_lm import RoutedLM
 from cogniverse_foundation.config.semantic_router import create_routed_lm
 from cogniverse_foundation.config.unified_config import (
@@ -1063,3 +1069,226 @@ class TestAReaderOfAddedSentences:
         handed: list = []
         SentenceReader(2, handed.append).read("{" + FILMED_JSON)
         assert handed == [FILMED]
+
+
+def _trained_adder() -> AnswerAdditionModule:
+    """An addition module as a compile leaves it: its own instructions and
+    one worked addition."""
+    module = AnswerAdditionModule()
+    module.adder.signature = module.adder.signature.with_instructions(
+        "Add as a ledger clerk would."
+    )
+    module.adder.demos = [
+        dspy.Example(
+            request="who paid the invoice",
+            answer_so_far="The invoice was raised in March.",
+            lacking="who paid it",
+            items="[1] document: Ledger - Paid by Okoro Ltd.",
+            so_far="stands",
+            sentences=[{"text": "Okoro Ltd paid it.", "cites": [1]}],
+            missing="",
+        )
+    ]
+    return module
+
+
+def _dispatched(module: dspy.Module) -> dict:
+    return {"prompts": {COMPILED_MODULE_PROMPT_KEY: serialize_compiled_module(module)}}
+
+
+class TestAnAdditionRunsOnItsTrainedArtefact:
+    def test_the_artefact_is_held_under_a_name_of_its_own(self):
+        assert ANSWER_ADDITION_ARTEFACT == "answer_addition"
+
+    async def test_a_compiled_addition_module_shapes_the_addition(self):
+        requests: list = []
+        agent = _agent()
+        agent.set_dispatched_artefact(_dispatched(_trained_adder()))
+        answer = _addition(("Ana Ruiz filmed both clips.", (1,)))
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await agent.process(_adding())
+
+        assert out.sentences == [FILMED]
+        [request] = requests
+        assert [message["role"] for message in request["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert request["messages"][0]["content"].endswith(
+            "In adhering to this structure, your objective is: \n"
+            "        Add as a ledger clerk would."
+        )
+        assert request["messages"][1]["content"].startswith(
+            "[[ ## request ## ]]\nwho paid the invoice\n\n"
+            "[[ ## answer_so_far ## ]]\nThe invoice was raised in March.\n\n"
+            "[[ ## lacking ## ]]\nwho paid it\n\n"
+            "[[ ## items ## ]]\n[1] document: Ledger - Paid by Okoro Ltd."
+        )
+        assert json.loads(request["messages"][2]["content"]) == {
+            "so_far": "stands",
+            "sentences": [{"text": "Okoro Ltd paid it.", "cites": [1]}],
+            "missing": "",
+        }
+        assert agent.addition_module.adder.demos == []
+
+    async def test_the_writers_artefact_is_refused_by_an_addition(self):
+        """A state compiled for the whole-answer module is no part of an
+        addition: the call fails before any model is asked."""
+        requests: list = []
+        agent = _agent()
+        agent.set_dispatched_artefact(_dispatched(CitedAnswerModule()))
+        with recorded_completion_lm(_addition(), requests) as lm:
+            with dspy.context(lm=lm), pytest.raises(ValueError) as raised:
+                await agent.process(_adding())
+
+        assert str(raised.value) == (
+            "compiled module state was produced for "
+            "cogniverse_agents.cited_answer_agent.CitedAnswerModule, not "
+            "cogniverse_agents.cited_answer_agent.AnswerAdditionModule"
+        )
+        assert requests == []
+
+    async def test_concurrent_additions_each_run_on_their_own_artefact(self):
+        """Eight additions on one agent, half on the trained artefact, every
+        one asked before any is answered."""
+        count = 8
+        asked = threading.Barrier(count)
+        trained: dict = {}
+
+        def answer(request):
+            turn = request["messages"][-1]["content"]
+            number = turn.split("[[ ## request ## ]]\nrequest ")[1][0]
+            trained[number] = "ledger clerk" in request["messages"][0]["content"]
+            asked.wait(timeout=20)
+            return _addition((f"added {number}", (1,)))
+
+        agent = _agent()
+
+        async def add(number: int):
+            agent.set_dispatched_artefact(
+                _dispatched(_trained_adder()) if number % 2 else None
+            )
+            return await agent.process(_adding(query=f"request {number} asks"))
+
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            outs = await asyncio.gather(*(add(number) for number in range(count)))
+
+        assert [out.sentences[0].text for out in outs] == [
+            f"added {number}" for number in range(count)
+        ]
+        assert trained == {str(number): bool(number % 2) for number in range(count)}
+
+
+class TestARecordedAdditionHoldsItsWholeCall:
+    async def test_the_record_asks_the_served_prompt_again(self):
+        """What the span holds is every input the module took: fed back to
+        the module it gives the prompt that was served."""
+        served: list = []
+        replayed: list = []
+        telemetry = RecordingTelemetryManager()
+        answer = _addition(("Ana Ruiz filmed both clips.", (1,)), missing="when")
+        with recorded_completion_lm(answer, served) as lm, dspy.context(lm=lm):
+            await _agent(telemetry).process(_adding(lacking=""))
+        recorded = _recorded_addition(telemetry)
+
+        with recorded_completion_lm(answer, replayed) as lm, dspy.context(lm=lm):
+            again = AnswerAdditionModule()(
+                request=recorded["input"],
+                answer_so_far="\n".join(recorded["output"]["answer_so_far"]),
+                lacking=recorded["output"]["lacking"],
+                items="\n".join(recorded["output"]["items"]),
+            )
+
+        assert recorded["output"]["lacking"] == QUERY
+        assert [request["messages"] for request in replayed] == [
+            request["messages"] for request in served
+        ]
+        assert {
+            "so_far": again.so_far,
+            "sentences": [sentence.model_dump() for sentence in again.sentences],
+            "missing": again.missing,
+        } == {
+            key: recorded["output"][key] for key in ("so_far", "sentences", "missing")
+        }
+
+
+class TestAnAnswerAddedToIsRecorded:
+    KEPT = _sentence("A man shovels a driveway by day.", 1)
+    ADDED = _sentence("A blizzard fills the night clip.", 2, 3)
+
+    def test_the_record_is_a_written_answer_over_every_item(self):
+        telemetry = RecordingTelemetryManager()
+
+        record_answer_added_to(
+            telemetry, "acme:prod", QUERY, ITEMS, [self.KEPT, self.ADDED], "who", 1
+        )
+
+        assert [call["name"] for call in telemetry.calls] == [SPAN_NAME_CITED_ANSWER]
+        assert _recorded_reply(telemetry) == {
+            "tenant_id": "acme:prod",
+            "input": QUERY,
+            "operation": OP_CITED_ANSWER,
+            "output": {
+                "items": ITEMS_TEXT.split("\n"),
+                "sentences": [self.KEPT.model_dump(), self.ADDED.model_dump()],
+                "text": (
+                    "A man shovels a driveway by day. [1] "
+                    "A blizzard fills the night clip. [2][3]"
+                ),
+                "missing": "who",
+                "check": CITED_ANSWER_CHECK_ACCEPTED,
+                "kept": 1,
+            },
+        }
+
+    @pytest.mark.expects_telemetry_loss_warning
+    def test_a_record_that_cannot_be_made_is_logged(self, caplog):
+        record_answer_added_to(
+            _AnswerSpanFails(), "acme:prod", QUERY, ITEMS, [self.KEPT], "", 1
+        )
+
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "cogniverse_agents.cited_answer_agent"
+        ] == [
+            "Failed to emit cited answer telemetry: tenant=acme:prod "
+            "error=collector unreachable"
+        ]
+
+    def test_concurrent_records_each_hold_their_own_answer(self):
+        """Eight tenants recorded at once on one telemetry manager."""
+        telemetry = RecordingTelemetryManager()
+        count = 8
+        together = threading.Barrier(count)
+
+        def record(number: int) -> None:
+            together.wait(timeout=20)
+            record_answer_added_to(
+                telemetry,
+                f"tenant{number}:prod",
+                f"request {number}",
+                ITEMS,
+                [_sentence(f"kept {number}", 1), _sentence(f"added {number}", 2)],
+                "",
+                1,
+            )
+
+        threads = [threading.Thread(target=record, args=(n,)) for n in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert sorted(call["tenant_id"] for call in telemetry.calls) == [
+            f"tenant{n}:prod" for n in range(count)
+        ]
+        assert sorted(
+            (
+                span.attributes["input.value"],
+                json.loads(span.attributes["output.value"])["text"],
+            )
+            for span in telemetry.spans
+        ) == [(f"request {n}", f"kept {n} [1] added {n} [2]") for n in range(count)]

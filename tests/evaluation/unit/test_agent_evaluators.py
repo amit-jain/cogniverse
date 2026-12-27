@@ -51,11 +51,15 @@ ALL_AGENT_TYPES = {
     "entity_extraction",
     "profile_selection",
     "cited_answer",
+    "answer_addition",
 }
 
 # Agent types whose live score is read from the recorded output, by the
 # structural evaluator named; every other type is scored by the judge.
-RECORDED_SCORE_TYPES = {"cited_answer": "citation_check"}
+RECORDED_SCORE_TYPES = {
+    "cited_answer": "citation_check",
+    "answer_addition": "citation_check",
+}
 
 
 def _routing_span(
@@ -467,6 +471,66 @@ def _writer_output(check):
     if check is not None:
         output["check"] = check
     return output
+
+
+def _addition_output(check, so_far: str = "stands") -> dict:
+    """What an answer addition span records."""
+    output = {
+        "answer_so_far": ["Ana Ruiz filmed the day clip."],
+        "lacking": "who filmed the night clip",
+        "items": ["[1] document: Credits - Night clip filmed by Bo Lind."],
+        "sentences": [{"text": "Bo Lind filmed the night clip.", "cites": [1]}],
+        "text": "Bo Lind filmed the night clip. [1]",
+        "missing": "",
+        "so_far": so_far,
+    }
+    if check is not None:
+        output["check"] = check
+    return output
+
+
+class TestAnswerAdditionEvaluator:
+    def test_the_entry_scores_the_addition_span_from_its_recorded_check(self):
+        from cogniverse_foundation.telemetry.config import SPAN_NAME_ANSWER_ADDITION
+
+        entry = get_agent_evaluator("answer_addition")
+        assert (
+            entry.span_name,
+            entry.recorded_score,
+            sorted(entry.structural),
+            entry.judge_prompt,
+        ) == (SPAN_NAME_ANSWER_ADDITION, CITATION_CHECK, [CITATION_CHECK], None)
+        assert SPAN_NAME_ANSWER_ADDITION == "cogniverse.answer_addition"
+
+    @pytest.mark.parametrize("so_far", ["stands", "contradicted"])
+    def test_an_accepted_addition_scores_one(self, so_far):
+        entry = get_agent_evaluator("answer_addition")
+        assert entry.score_recorded_output(
+            _addition_output("accepted", so_far)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=1.0,
+            label="accepted",
+            explanation="accepted",
+        )
+
+    def test_a_rejected_addition_scores_zero_and_keeps_the_reason(self):
+        entry = get_agent_evaluator("answer_addition")
+        assert entry.score_recorded_output(
+            _addition_output(REJECTED)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=0.0,
+            label="rejected",
+            explanation=REJECTED,
+        )
+
+    def test_an_addition_without_a_check_raises(self):
+        entry = get_agent_evaluator("answer_addition")
+        with pytest.raises(ValueError) as raised:
+            entry.score_recorded_output(_addition_output(None))
+
+        assert str(raised.value) == "the cited answer span records no check"
 
 
 class TestCitedAnswerEvaluator:

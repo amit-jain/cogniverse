@@ -6115,8 +6115,13 @@ class AgentDispatcher:
         (``CitedAnswerInput.answer_so_far``), and its additions pass the
         citation check a whole answer passes. Every sentence, kept or added,
         cites ``standing`` by number, and ``missing`` is what the writer
-        still finds unanswered. An added sentence is written without the
-        writer's trained artefact, which is compiled for a whole answer.
+        still finds unanswered. This runtime's own writer adds on the
+        trained artefact held under ``ANSWER_ADDITION_ARTEFACT``; the
+        writer's own is compiled for a whole answer.
+
+        The answer the reply then holds is recorded as a written answer over
+        ``standing`` (``record_answer_added_to``), beside the writer's own
+        record of the call that added to it.
 
         A writer that finds ``new`` to contradict the sentences so far
         (``so_far``) adds nothing to them: the answer is written again from
@@ -6126,11 +6131,15 @@ class AgentDispatcher:
         ``progress`` is shown the sentences so far once the writer has said
         they stand, then each added sentence as it is written."""
         from cogniverse_agents.cited_answer_agent import (
+            ANSWER_ADDITION_ARTEFACT,
             SO_FAR_CONTRADICTED,
+            CitedAnswerAgent,
             CitedAnswerInput,
             CitedSentence,
             answer_text,
+            record_answer_added_to,
         )
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
         place = {_same_item_key(hit): n for n, hit in enumerate(standing, start=1)}
 
@@ -6175,7 +6184,17 @@ class AgentDispatcher:
             on_sentence=show if progress.shown else None,
         )
         try:
-            answer = await self._written_by(writer, task, tenant_id, session_id, None)
+            answer = await self._written_by(
+                writer,
+                task,
+                tenant_id,
+                session_id,
+                await self._request_overlay(
+                    ANSWER_ADDITION_ARTEFACT, tenant_id, request_seed
+                )
+                if runs_here(writer, CitedAnswerAgent)
+                else None,
+            )
         except TaskCancelled:
             raise
         except Exception as exc:
@@ -6190,6 +6209,20 @@ class AgentDispatcher:
             *kept,
             *(placed(added.text, added.cites, new) for added in answer.sentences),
         ]
+        try:
+            record_answer_added_to(
+                get_telemetry_manager(),
+                tenant_id,
+                query,
+                found_items(standing),
+                sentences,
+                answer.missing,
+                len(kept),
+            )
+        except Exception as exc:
+            logger.warning(
+                "No record of the answer added to for tenant %s: %s", tenant_id, exc
+            )
         return {
             "status": "written",
             "text": answer_text(sentences),

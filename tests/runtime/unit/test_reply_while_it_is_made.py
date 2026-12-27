@@ -28,6 +28,7 @@ from pydantic import ValidationError
 from cogniverse_agents import _rlm_promotion, deep_synthesis_workflow
 from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.cited_answer_agent import (
+    AnswerAdditionModule,
     CitedAnswerAgent,
     CitedAnswerDeps,
     CitedAnswerModule,
@@ -70,6 +71,8 @@ from cogniverse_foundation.config.unified_config import (
 from cogniverse_foundation.config.utils import ConfigUtils, get_config
 from cogniverse_foundation.telemetry import manager as telemetry_manager_module
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ANSWER_ADDITION,
+    SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ORCHESTRATION,
     TelemetryConfig,
 )
@@ -79,6 +82,9 @@ from cogniverse_foundation.telemetry.request_degradation import (
     collecting_degradations,
 )
 from cogniverse_foundation.telemetry.span_contract import (
+    CITED_ANSWER_CHECK_ACCEPTED,
+    OP_ANSWER_ADDITION,
+    OP_CITED_ANSWER,
     OP_ORCHESTRATION,
     PLANNED_SEARCH_PATTERN,
 )
@@ -4564,7 +4570,144 @@ def _writer_calls(requests: list) -> list:
     ]
 
 
+STANDING_LINES = [
+    "[1] document: port document - The server listens on port 8090.",
+    "[2] code: serve code - def serve(port=8090): ...",
+    "[3] document: heap document - Vespa gets a two gigabyte heap.",
+]
+
+
+def _answers_recorded(kept) -> list:
+    """Each written answer and each addition among ``kept``'s spans, in the
+    order recorded."""
+    return [
+        {
+            "span": span.name,
+            "tenant": span.tenant_id,
+            "input": span.attributes["input.value"],
+            "operation": span.attributes["operation"],
+            "output": json.loads(span.attributes["output.value"]),
+        }
+        for span in kept.spans
+        if span.name in (SPAN_NAME_CITED_ANSWER, SPAN_NAME_ANSWER_ADDITION)
+    ]
+
+
+def _answer_added_to(sentences: list, missing: str, kept: int, **more) -> dict:
+    """The record of the answer a reply holds once sentences were added."""
+    return {
+        "span": SPAN_NAME_CITED_ANSWER,
+        "tenant": TENANT,
+        "input": QUESTION,
+        "operation": OP_CITED_ANSWER,
+        "output": {
+            "items": STANDING_LINES,
+            "sentences": sentences,
+            "text": " ".join(
+                f"{sentence['text']} {''.join(f'[{n}]' for n in sentence['cites'])}"
+                for sentence in sentences
+            ),
+            "missing": missing,
+            "check": CITED_ANSWER_CHECK_ACCEPTED,
+            "kept": kept,
+        },
+        **more,
+    }
+
+
 class TestASecondRoundAddsToTheAnswer:
+    async def test_the_answer_added_to_is_recorded_as_a_written_answer(
+        self, served, kept
+    ):
+        """Over every hit the reply holds, numbered as the reply numbers
+        them; the house writer of these tests records nothing itself."""
+        lanes = _lanes(
+            [SERVE_PORT],
+            [
+                _answer(PORT, HEAP, missing=MISSING),
+                _addition(CODE_ADDED, missing="the heap flag"),
+            ],
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served())
+
+        sentences = [PORT, {"text": HEAP["text"], "cites": [3]}, CODE_SENTENCE]
+        assert _answers_recorded(kept) == [
+            _answer_added_to(sentences, "the heap flag", 2)
+        ]
+        assert (reply["written"]["sentences"], reply["written"]["missing"]) == (
+            sentences,
+            "the heap flag",
+        )
+
+    async def test_an_addition_of_no_sentence_records_the_answer_over_every_hit(
+        self, served, kept
+    ):
+        """The code hit added nothing: the kept sentence over all three hits,
+        with what the writer still finds missing."""
+        lanes = _lanes(
+            [SERVE_PORT],
+            [_answer(PORT, missing=MISSING), _addition(missing="the bind call")],
+        )
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served())
+
+        assert _answers_recorded(kept) == [_answer_added_to([PORT], "the bind call", 1)]
+        assert (reply["written"]["sentences"], reply["written"]["missing"]) == (
+            [PORT],
+            "the bind call",
+        )
+
+    @pytest.mark.parametrize(
+        "second, written",
+        [
+            (
+                [
+                    _addition(CODE_ADDED, so_far="contradicted"),
+                    _answer(PORT, CODE_SENTENCE),
+                ],
+                "written",
+            ),
+            ([_addition({"text": "The code binds it too.", "cites": []})], "written"),
+            (["no answer here"], "written"),
+        ],
+        ids=["contradicted", "an uncited addition", "outside the schema"],
+    )
+    async def test_an_answer_nothing_was_added_to_gets_no_such_record(
+        self, served, kept, second, written
+    ):
+        lanes = _lanes([SERVE_PORT], [_answer(PORT, missing=MISSING), *second])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(served())
+
+        assert reply["written"]["status"] == written
+        assert _answers_recorded(kept) == []
+
+    @pytest.mark.expects_telemetry_loss_warning
+    async def test_a_record_that_cannot_be_made_leaves_the_answer_added_to(
+        self, served, monkeypatch, caplog
+    ):
+        def gone():
+            raise ConnectionError("no telemetry manager")
+
+        monkeypatch.setattr(telemetry_manager_module, "get_telemetry_manager", gone)
+        lanes = _lanes(
+            [SERVE_PORT], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)]
+        )
+        with caplog.at_level("WARNING", logger="cogniverse_runtime.agent_dispatcher"):
+            with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+                reply = await _dispatched(served())
+
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if "answer added to" in record.getMessage()
+        ] == [
+            f"No record of the answer added to for tenant {TENANT}: "
+            "no telemetry manager"
+        ]
+
     async def test_the_writer_is_given_the_answer_so_far_and_only_the_hits_it_has_not_read(
         self, served
     ):
@@ -4812,23 +4955,37 @@ class TestASecondRoundAddsToTheAnswer:
         assert _writer_calls(requests) == ["whole", "whole"]
         assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
 
-    async def test_sentences_are_added_without_the_writers_trained_artefact(
+    async def test_sentences_are_added_on_the_additions_own_trained_artefact(
         self, served
     ):
-        """The artefact is a compiled whole-answer module: it shapes both
-        whole answers and is no part of the addition's call."""
-        compiled = CitedAnswerModule()
-        compiled.writer.signature = compiled.writer.signature.with_instructions(
+        """Each artefact is asked for under its own name and shapes only the
+        call it was compiled for: the writer's both whole answers, the
+        addition's the sentences added."""
+        whole = CitedAnswerModule()
+        whole.writer.signature = whole.writer.signature.with_instructions(
             "Answer as a ledger clerk would."
         )
-        overlay = {
-            "prompts": {COMPILED_MODULE_PROMPT_KEY: serialize_compiled_module(compiled)}
+        adds = AnswerAdditionModule()
+        adds.adder.signature = adds.adder.signature.with_instructions(
+            "Add as a surveyor would."
+        )
+        overlays = {
+            "cited_answer_agent": {
+                "prompts": {
+                    COMPILED_MODULE_PROMPT_KEY: serialize_compiled_module(whole)
+                }
+            },
+            "answer_addition": {
+                "prompts": {COMPILED_MODULE_PROMPT_KEY: serialize_compiled_module(adds)}
+            },
         }
         requests: list = []
+        asked: list = []
         dispatcher = served()
 
         async def request_overlay(agent_name, tenant_id, request_seed):
-            return overlay if agent_name == "cited_answer_agent" else None
+            asked.append((agent_name, tenant_id))
+            return overlays.get(agent_name)
 
         dispatcher._request_overlay = request_overlay
         lanes = _lanes(
@@ -4847,10 +5004,50 @@ class TestASecondRoundAddsToTheAnswer:
             (
                 "adds" if _adds(request) else "whole",
                 "Answer as a ledger clerk would." in request["messages"][0]["content"],
+                "Add as a surveyor would." in request["messages"][0]["content"],
             )
             for request in requests
             if _is_writer(request)
-        ] == [("whole", True), ("adds", False), ("whole", True)]
+        ] == [("whole", True, False), ("adds", False, True), ("whole", True, False)]
+        assert [name for name, _ in asked if name != "search_plan_agent"] == [
+            "cited_answer_agent",
+            "answer_addition",
+            "cited_answer_agent",
+        ]
+        assert {tenant for _, tenant in asked} == {TENANT}
+
+    async def test_an_artefact_store_that_is_down_adds_on_the_stock_prompt(
+        self, served
+    ):
+        """The store fails for every artefact: both calls are served on
+        their stock prompts and each failure is recorded as degraded."""
+
+        def no_store(tenant_id):
+            raise ConnectionError("artefact store down")
+
+        requests: list = []
+        dispatcher = served()
+        dispatcher._artifact_manager_factory = no_store
+        lanes = _lanes(
+            [SERVE_PORT], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)]
+        )
+        with recorded_completion_lm(lanes, requests) as lm:
+            with dspy.context(lm=lm), collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher, request_seed="seed-1")
+
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
+        assert _writer_calls(requests) == ["whole", "adds"]
+        assert collected == [
+            Degradation(
+                "artefact_error", f"{name}: ConnectionError: artefact store down"
+            )
+            for name in (
+                "gateway_agent",
+                "cited_answer_agent",
+                "search_plan_agent",
+                "answer_addition",
+            )
+        ]
 
     async def test_concurrent_second_rounds_each_add_to_their_own_answer(self, served):
         """Eight requests of two tenants on one dispatcher, every addition
@@ -5048,6 +5245,70 @@ class TestAWriterAnotherProcessServesAddsToAnAnswer:
             "missing": "",
         }
         assert collected == []
+
+    async def test_the_runtime_records_its_answer_the_addition_and_the_answer_added_to(
+        self, served, kept
+    ):
+        """Three records of one request: what the writer first wrote, the
+        whole call that added to it, and the answer the reply then holds.
+        No trained artefact is asked for on a writer's behalf."""
+        asked: list = []
+
+        def answer(request):
+            if request["body"]["context"]["answer_so_far"]:
+                return _json({"sentences": [CODE_ADDED], "missing": "the flag"})
+            return _json({"sentences": [PORT], "missing": MISSING})
+
+        async def request_overlay(agent_name, tenant_id, request_seed):
+            asked.append(agent_name)
+
+        requests: list = []
+        with registered_agent_service(answer) as (url, _):
+            dispatcher = _outside(
+                served(without=(WRITER,)), OUTSIDE_WRITER, "cited_answer", url
+            )
+            dispatcher._request_overlay = request_overlay
+            with recorded_completion_lm(SERVE_PORT, requests) as lm:
+                with dspy.context(lm=lm):
+                    await _dispatched(dispatcher)
+            await dispatcher.close_registered_agent_calls()
+
+        assert asked == ["search_plan_agent"]
+        assert _answers_recorded(kept) == [
+            {
+                "span": SPAN_NAME_CITED_ANSWER,
+                "tenant": TENANT,
+                "input": QUESTION,
+                "operation": OP_CITED_ANSWER,
+                "output": {
+                    "items": [
+                        STANDING_LINES[0],
+                        STANDING_LINES[2].replace("[3]", "[2]"),
+                    ],
+                    "sentences": [PORT],
+                    "text": f"{PORT['text']} [1]",
+                    "missing": MISSING,
+                    "check": CITED_ANSWER_CHECK_ACCEPTED,
+                },
+            },
+            {
+                "span": SPAN_NAME_ANSWER_ADDITION,
+                "tenant": TENANT,
+                "input": QUESTION,
+                "operation": OP_ANSWER_ADDITION,
+                "output": {
+                    "answer_so_far": [PORT["text"]],
+                    "lacking": MISSING,
+                    "items": [STANDING_LINES[1].replace("[2]", "[1]")],
+                    "sentences": [CODE_ADDED],
+                    "text": f"{CODE_ADDED['text']} [1]",
+                    "missing": "the flag",
+                    "so_far": "stands",
+                    "check": CITED_ANSWER_CHECK_ACCEPTED,
+                },
+            },
+            _answer_added_to([PORT, CODE_SENTENCE], "the flag", 1),
+        ]
 
     async def test_its_contradicted_has_it_sent_every_hit_for_a_whole_answer(
         self, served

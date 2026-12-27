@@ -506,7 +506,7 @@ reply's sentences are then not used and the writer is sent a task for the whole 
 every hit and an empty `answer_so_far`.
 
 Both record the span the runtime's own agent records (`cogniverse.search_plan`,
-`cogniverse.cited_answer`, or `cogniverse.answer_addition` for sentences added to an answer). A reply with keys beyond these is accepted; one outside the schema,
+`cogniverse.cited_answer`, or `cogniverse.answer_addition` for sentences added to an answer, followed by a `cogniverse.cited_answer` span for the answer those sentences were added to). A reply with keys beyond these is accepted; one outside the schema,
 an address the egress policy does not list, an error status, a reply that is not a JSON object
 or none in time degrades the request as a failed plan or answer does, with a reason naming the
 agent and its address:

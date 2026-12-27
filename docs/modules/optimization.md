@@ -754,7 +754,9 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
 answers the citation check accepted falls below `cited_answer_accept_floor`; the trigger dataset's
 high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
 holding the request, the numbered items the writer read, what it wrote and the check's outcome
-(`recorded_answer`). With `--compare-answers-with-teacher` the monitor also has the teacher answer
+(`recorded_answer`). An answer that got sentences added after further searches is a row of its
+own, read the same way: the reply's hits as its items, the kept and the added sentences, and what
+was still missing. With `--compare-answers-with-teacher` the monitor also has the teacher answer
 a sample of the accepted answers' requests from the same items and then judge the request part by
 part (`judged_parts`, one more teacher call): for each thing the request asks for, whether the
 items hold it and whether the answer and the teacher's reply each state it. The two answers reach
@@ -796,6 +798,12 @@ come from the tenant's teacher endpoint:
 5. The writer carrying the examples is scored on the same probes and published through the same
    [promotion gate](#promotion-gate) as step 4 above, under `cited_answer_agent`. The result adds
    `"examples": {"picked": {<shape>: n}, "kept": n}`.
+
+The sentences a writer adds to an answer come from a module of their own (`AnswerAdditionModule`,
+predictor `adder`), served on the artefact published under `answer_addition`
+(`ANSWER_ADDITION_ARTEFACT`). No optimizer compiles one: the quality monitor scores the additions
+as agent type `answer_addition` and stores each scored call in the trigger dataset, and a
+triggered run reports `{"status": "skipped", "reason": "no_signature_for_answer_addition"}`.
 
 A published run returns `{"status": "success", "training_examples", "holdout_examples",
 "negative_probes", "examples", "served"}`. The skips are `served_score_at_ceiling`

@@ -49,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 CITED_ANSWER_AGENT = "cited_answer_agent"
 
+# The name the trained artefact of ``AnswerAdditionModule`` is stored and
+# selected under; the writer's own is held under its registered agent name.
+ANSWER_ADDITION_ARTEFACT = "answer_addition"
+
 # Characters of each passage of an item the writer reads: a document window
 # of 300 encoder tokens fits whole.
 ANSWER_ITEM_TEXT_CHARS = 1500
@@ -431,34 +435,84 @@ def record_answer(
     """One span carrying what the writer read, what it wrote and the outcome
     of the citation check: ``cogniverse.cited_answer`` for a whole answer,
     ``cogniverse.answer_addition`` for sentences added to an answer so far,
-    which also carries that answer and what it lacked."""
+    which also carries that answer and what the writer was told it lacks."""
+    output = {"items": lines, **reply}
+    if input.answer_so_far:
+        _record(
+            telemetry_manager,
+            input.tenant_id,
+            input.query,
+            name=SPAN_NAME_ANSWER_ADDITION,
+            operation=OP_ANSWER_ADDITION,
+            output={
+                "answer_so_far": list(input.answer_so_far),
+                "lacking": input.lacking or input.query,
+                **output,
+            },
+        )
+        return
+    output.pop("so_far", None)
+    _record(
+        telemetry_manager,
+        input.tenant_id,
+        input.query,
+        name=SPAN_NAME_CITED_ANSWER,
+        operation=OP_CITED_ANSWER,
+        output=output,
+    )
+
+
+def record_answer_added_to(
+    telemetry_manager: Any,
+    tenant_id: str,
+    request: str,
+    items: List[FoundItem],
+    sentences: List[CitedSentence],
+    missing: str,
+    kept: int,
+) -> None:
+    """One ``cogniverse.cited_answer`` span for the answer ``request`` holds
+    once sentences were added to it: every item it may cite, its first
+    ``kept`` sentences as first written and the added ones after them, each
+    citing ``items`` by number, and what is still missing. Every sentence
+    passed the citation check where it was written."""
+    _record(
+        telemetry_manager,
+        tenant_id,
+        request,
+        name=SPAN_NAME_CITED_ANSWER,
+        operation=OP_CITED_ANSWER,
+        output={
+            "items": found_lines(items, ANSWER_ITEM_TEXT_CHARS),
+            "sentences": [sentence.model_dump() for sentence in sentences],
+            "text": answer_text(sentences),
+            "missing": missing,
+            "check": CITED_ANSWER_CHECK_ACCEPTED,
+            "kept": kept,
+        },
+    )
+
+
+def _record(
+    telemetry_manager: Any,
+    tenant_id: str,
+    request: str,
+    *,
+    name: str,
+    operation: str,
+    output: dict,
+) -> None:
     if telemetry_manager is None:
         return
-    adds = bool(input.answer_so_far)
-    output = {"items": lines, **reply}
-    if adds:
-        output = {
-            "answer_so_far": list(input.answer_so_far),
-            "lacking": input.lacking,
-            **output,
-        }
-    else:
-        output.pop("so_far", None)
     try:
-        with telemetry_manager.span(
-            name=SPAN_NAME_ANSWER_ADDITION if adds else SPAN_NAME_CITED_ANSWER,
-            tenant_id=input.tenant_id,
-        ) as span:
+        with telemetry_manager.span(name=name, tenant_id=tenant_id) as span:
             record_span_io(
-                span,
-                input_value=input.query,
-                output=output,
-                operation=OP_ANSWER_ADDITION if adds else OP_CITED_ANSWER,
+                span, input_value=request, output=output, operation=operation
             )
     except Exception as exc:
         logger.warning(
             "Failed to emit cited answer telemetry: tenant=%s error=%s",
-            input.tenant_id,
+            tenant_id,
             exc,
         )
 
