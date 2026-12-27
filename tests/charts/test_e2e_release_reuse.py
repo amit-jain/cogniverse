@@ -320,15 +320,15 @@ class TestReuseDecision:
             _await_settled(kubeconfig)
 
     def test_a_session_override_the_release_lacks_is_named(self, operator_release):
-        def with_another_probe_delay(recorded):
+        def with_another_startup_bound(recorded):
             return {
                 **operator_release["set_overrides"](recorded),
-                "inference.vllm_asr.livenessProbe.initialDelaySeconds": "1777",
+                "inference.vllm_asr.startupSeconds": "1777",
             }
 
-        assert _problems(operator_release, with_another_probe_delay) == [
+        assert _problems(operator_release, with_another_startup_bound) == [
             "Deployment cogniverse-vllm-asr differs at "
-            "spec.template.spec.containers[0].livenessProbe.initialDelaySeconds"
+            "spec.template.spec.containers[0].startupProbe.failureThreshold"
         ]
 
     def test_another_checkouts_image_is_named(self, operator_release):
