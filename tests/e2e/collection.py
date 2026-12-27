@@ -58,3 +58,18 @@ def _require_modal_inference_endpoints(items, endpoints) -> None:
                     f"resolved {provider!r}",
                     pytrace=False,
                 )
+
+
+def tests_needing_shipped_settings(items) -> tuple[str, ...]:
+    """Selected tests whose expectations hold only on the shipped settings."""
+    needing = []
+    for item in items:
+        markers = list(item.iter_markers(name="needs_shipped_settings"))
+        for marker in markers:
+            if len(marker.args) != 1 or not isinstance(marker.args[0], str):
+                raise pytest.UsageError(
+                    "needs_shipped_settings must name what the test needs of them"
+                )
+        if markers:
+            needing.append(item.nodeid)
+    return tuple(needing)

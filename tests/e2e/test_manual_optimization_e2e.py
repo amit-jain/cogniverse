@@ -33,7 +33,12 @@ from tests.e2e.cluster import (
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import _deploy_profile_for_tenant
 
-pytestmark = pytest.mark.slow
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.needs_shipped_settings(
+        "the shipped optimization workflows and the in-cluster teacher"
+    ),
+]
 
 NAMESPACE = "cogniverse"
 RUNTIME = "http://localhost:33000"

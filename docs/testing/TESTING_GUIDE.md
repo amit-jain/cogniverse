@@ -225,10 +225,38 @@ it running between commands because a complete verification campaign can span
 multiple packages and several days.
 
 If the cluster exists but is stopped, the fixture starts it through the
-Cogniverse cluster lifecycle and inspects its health and deployed-content
-fingerprint again before reuse. A healthy, current cluster is reused as-is. A
-stale or unhealthy cluster fails the test session without deleting or replacing
-shared state; repair it, or perform the explicit reset below.
+Cogniverse cluster lifecycle and inspects it again before reuse. A healthy,
+current cluster is reused as-is. A stale cluster is repaired in place: the
+changed images are rebuilt and the release is upgraded with the shipped
+settings, which needs a clean working tree. An unhealthy cluster fails the
+session without deleting or replacing shared state; repair it, or perform the
+explicit reset below.
+
+A cluster is current when either holds:
+
+- The `e2e-deploy-state` ConfigMap, written after each fixture deploy, matches
+  this checkout's backend, overlays, `--set` overrides, image tags and chart
+  digest.
+- The Helm release already is what the session would deploy
+  (`tests/e2e/release.py`). The release must be `deployed`; each overlay the
+  session composes (`values.k3s.yaml`, the device overlay, the serving
+  overlay) must be unchanged since the release was installed; rendering this
+  checkout's chart with those overlays, the release's own supplied values and
+  the session's overrides on top must equal the release's manifest and hooks
+  object for object; and every Deployment and StatefulSet must run the
+  rendered images with no rollout in progress. This is how a cluster deployed
+  outside the fixture is reused: values the operator added, and workloads the
+  operator scaled to zero, stay as they are.
+
+When the release differs, the session's message names each difference by
+object and field path (never by value), and the repair replaces the
+operator's values with the shipped ones. When the release cannot be read, the
+session fails instead of deploying.
+
+A test whose expectations hold only on the shipped settings carries
+`@pytest.mark.needs_shipped_settings("<what it needs>")`. Selecting one makes
+the session deploy the shipped settings over a release that only the second
+rule would accept.
 
 k3d fixes the loadbalancer's published ports when the cluster is created, so a
 cluster created before a host-port mapping was added is unhealthy until it
@@ -370,6 +398,9 @@ inference markers are registered by
   lease itself: it gets no LM role and runs first in the session
 - `requires_optimizer_data` — exercises non-router optimizers end-to-end
   against the live cluster (off by default)
+- `needs_shipped_settings("<need>")` — expectations hold only on the shipped
+  chart settings; selecting one makes the e2e session deploy them over a
+  release an operator configured (see "Shared e2e cluster lifecycle")
 - `phoenix`, `inspect`, `ragas` — evaluation-framework dependencies
 - `timeout` — tests with custom timeout values
 

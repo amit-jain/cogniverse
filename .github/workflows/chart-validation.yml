@@ -36,6 +36,14 @@ on:
       - 'deploy/vllm_audio/Dockerfile'
       # test_teacher_run_chart.py runs the optimization CLI.
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
+      # test_e2e_release_reuse.py installs the chart with the live-test
+      # session's inputs and reads the release back.
+      - 'tests/e2e/release.py'
+      - 'tests/e2e/collection.py'
+      - 'tests/e2e/inference.py'
+      - 'tests/e2e/deployment/conftest.py'
+      - 'tests/utils/k8s_api_server.py'
+      - 'libs/cli/cogniverse_cli/config.py'
   pull_request:
     branches: [main]
     paths:
@@ -72,6 +80,14 @@ on:
       - 'deploy/vllm_audio/Dockerfile'
       # test_teacher_run_chart.py runs the optimization CLI.
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
+      # test_e2e_release_reuse.py installs the chart with the live-test
+      # session's inputs and reads the release back.
+      - 'tests/e2e/release.py'
+      - 'tests/e2e/collection.py'
+      - 'tests/e2e/inference.py'
+      - 'tests/e2e/deployment/conftest.py'
+      - 'tests/utils/k8s_api_server.py'
+      - 'libs/cli/cogniverse_cli/config.py'
 
 jobs:
   chart-validation:
