@@ -301,13 +301,14 @@ def _gliclass_handler(
                 answers = []
                 for question in request["questions"]:
                     labels = list(question["labels"])
+                    texts = question.get("queries") or request["queries"]
                     if labels == list(STEPS_CRITERIA):
                         predictions = [
                             {
                                 "one": 1.0 - several.get(text, 0.0),
                                 "several": several.get(text, 0.0),
                             }
-                            for text in request["queries"]
+                            for text in texts
                         ]
                     elif labels == list(WANTS_CRITERIA):
                         predictions = [
@@ -315,14 +316,14 @@ def _gliclass_handler(
                                 "answer": wants.get(text, 0.0),
                                 "items": 1.0 - wants.get(text, 0.0),
                             }
-                            for text in request["queries"]
+                            for text in texts
                         ]
                     elif labels == list(FORM_CRITERIA):
-                        predictions = [form_answer(text) for text in request["queries"]]
+                        predictions = [form_answer(text) for text in texts]
                     else:
                         predictions = [
                             {label: answers_by_text[text][label] for label in labels}
-                            for text in request["queries"]
+                            for text in texts
                         ]
                     adapter = question["adapter"]
                     answers.append(
@@ -364,9 +365,11 @@ def recorded_gliclass_router(
 ):
     """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
     over a router service answering every question of a request, and the
-    list of request bodies the service received. A source question is
-    answered per text with ``answers[text]`` (label probabilities, returned
-    for the labels the question names, in its order); the one-search or
+    list of request bodies the service received. A question is asked about
+    its own ``queries`` when it carries them, else about the request's. A
+    source or step-agent question is answered per text with ``answers[text]``
+    (label probabilities, returned for the labels the question names, in its
+    order); the one-search or
     several-steps question with ``several[text]`` as the probability of
     several steps, 0.0 for a text it does not name; the answer-or-items
     question with ``wants[text]`` as the probability of a question to answer,

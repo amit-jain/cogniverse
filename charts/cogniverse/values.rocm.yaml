@@ -250,7 +250,7 @@ inference:
     # file may lack; tuning one would stall the queued requests.
     tunableOpTuning: false
 
-  # The router's three questions run on the GPU, in the rocm/pytorch image
+  # The router's questions run on the GPU, in the rocm/pytorch image
   # built for it.
   gliclass:
     device: rocm

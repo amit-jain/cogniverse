@@ -2399,28 +2399,39 @@ class GliclassAdapterUnavailable(RuntimeError):
 class GliclassQuestion(NamedTuple):
     """One question the router service answers about a request's texts:
     the instruction, each label's criterion and the adapter ``(adapter_id,
-    adapter_uri)`` that scores it; None scores with the base model."""
+    adapter_uri)`` that scores it; None scores with the base model.
+    ``texts``, when given, are what this question is asked about in place of
+    the request's texts, one for each of them."""
 
     instruction: str
     labels: Mapping[str, str]
     adapter: Optional[Tuple[str, str]] = None
+    texts: Optional[Sequence[str]] = None
 
 
-def _gliclass_requests(texts: Sequence[str]) -> List[List[str]]:
-    """``texts`` in order, split into the requests the router service takes."""
-    requests_: List[List[str]] = []
-    held = 0
-    for text in texts:
+def _gliclass_requests(columns: Sequence[Sequence[str]]) -> List[range]:
+    """The positions of equally long ``columns`` of texts (the request's and
+    each question's own) in order, split into the requests the router service
+    takes: at most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` positions, holding at
+    most ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters in every column."""
+    starts: List[int] = []
+    held = [0] * len(columns)
+    for position in range(len(columns[0])):
+        sizes = [len(column[position]) for column in columns]
         if (
-            not requests_
-            or len(requests_[-1]) == GLICLASS_MAX_QUERIES_PER_REQUEST
-            or held + len(text) > GLICLASS_MAX_CHARS_PER_REQUEST
+            not starts
+            or position - starts[-1] == GLICLASS_MAX_QUERIES_PER_REQUEST
+            or any(
+                have + size > GLICLASS_MAX_CHARS_PER_REQUEST
+                for have, size in zip(held, sizes)
+            )
         ):
-            requests_.append([])
-            held = 0
-        requests_[-1].append(text)
-        held += len(text)
-    return requests_
+            starts.append(position)
+            held = [0] * len(columns)
+        held = [have + size for have, size in zip(held, sizes)]
+    return [
+        range(start, end) for start, end in zip(starts, [*starts[1:], len(columns[0])])
+    ]
 
 
 class RemoteGliclassClient:
@@ -2465,17 +2476,40 @@ class RemoteGliclassClient:
     def classify_questions(
         self, texts: Sequence[str], questions: Sequence[GliclassQuestion]
     ) -> List[List[Dict[str, float]]]:
-        """Each question's answer about ``texts``, in question order; a
-        request carries every question. Texts go in order, in requests of at
-        most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
-        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters; a longer text goes
-        alone and the service refuses it. Raises
-        ``GliclassAdapterUnavailable`` when the service cannot load an
-        adapter, and the transport error on an outage or a refusal."""
+        """Each question's answer about ``texts`` (about its own ``texts``
+        when it carries them), in question order; a request carries every
+        question. Texts go in order, in requests of at most
+        ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
+        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters, of the request's and
+        of each question's own; a longer text goes alone and the service
+        refuses it. Raises ``ValueError`` for a question whose own texts are
+        not one for each of ``texts``, ``GliclassAdapterUnavailable`` when
+        the service cannot load an adapter, and the transport error on an
+        outage or a refusal."""
+        texts = list(texts)
         questions = list(questions)
+        for position, question in enumerate(questions):
+            if question.texts is not None and len(question.texts) != len(texts):
+                raise ValueError(
+                    f"Question {position} holds {len(question.texts)} texts, "
+                    f"not the request's {len(texts)}"
+                )
         answers: List[List[Dict[str, float]]] = [[] for _ in questions]
-        for request in _gliclass_requests(texts):
-            chunk = self._classify_chunk(request, questions)
+        if not texts:
+            return answers
+        own = [question.texts for question in questions if question.texts is not None]
+        for positions in _gliclass_requests([texts, *own]):
+            chunk = self._classify_chunk(
+                [texts[position] for position in positions],
+                [
+                    question
+                    if question.texts is None
+                    else question._replace(
+                        texts=[question.texts[position] for position in positions]
+                    )
+                    for question in questions
+                ],
+            )
             for answer, predictions in zip(answers, chunk):
                 answer.extend(predictions)
         return answers
@@ -2504,6 +2538,11 @@ class RemoteGliclassClient:
                         {"id": question.adapter[0], "uri": question.adapter[1]}
                         if question.adapter
                         else None
+                    ),
+                    **(
+                        {}
+                        if question.texts is None
+                        else {"queries": list(question.texts)}
                     ),
                 }
                 for question in questions

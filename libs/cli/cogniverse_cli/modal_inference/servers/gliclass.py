@@ -5,15 +5,19 @@ The gateway asks it which index holds a query's answer and whether the query
 needs several steps. One base checkpoint is loaded once; each question of a
 request may name a LoRA adapter (``{"id", "uri"}``) trained by
 ``ClassifierFinetuner``, which is loaded on first use and kept in an LRU of
-``ADAPTER_SLOTS`` adapters. A question without an adapter is answered by the
-base model with every adapter disabled.
+``ADAPTER_SLOTS`` adapters, each on its own copy of the model's modules over
+the one set of base weights. A question without an adapter is answered by the
+base model.
 
-``POST /classify`` answers every question of a request about the same texts,
-one forward pass per question under that question's adapter. It scores each
-text against the labels the way the trainer does: the pipeline's inputs for
-``(texts, criteria, instruction)``, the model's logits over the label slots,
-softmax. The caller sends the texts as the adapters saw them in training
-(the router prefixes its queries).
+``POST /classify`` answers every question of a request about the request's
+texts, or about the question's own ``queries`` when it carries them. Questions
+that share an adapter (or the base model) are scored together, their rows in
+one forward pass of at most ``CLASSIFY_MAX_QUERIES`` rows, so a request costs
+one pass per adapter it names, not one per question. It scores each text
+against the labels the way the trainer does: the pipeline's inputs for
+``(text, criteria, instruction)``, the model's logits over the question's
+label slots, softmax. The caller sends the texts as the adapters saw them in
+training (the router prefixes its queries).
 
 ``DEVICE`` (``cpu`` or ``cuda``; ROCm GPUs are ``cuda`` to torch) picks where
 the model runs. A GPU the process cannot see refuses the load.
@@ -25,20 +29,20 @@ read from the object store named by ``MINIO_ENDPOINT`` with
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import os
 import shutil
 import threading
 from collections import OrderedDict
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger("gliclass_server")
 logging.basicConfig(
@@ -48,15 +52,16 @@ logging.basicConfig(
 MODEL_ID = "knowledgator/gliclass-v4-edge"
 MODEL_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 ADAPTER_SLOTS = 16
-# Queries in one request, scored in one pass per question under the model
-# lock. Measured on CPU: 16 add ~460 MiB to the pod's 3.14 GiB peak, inside
-# its 4224Mi limit, and hold the lock ~5 s a pass; 32 add 0.9 GiB, and 600 add
+# Queries in one request, and rows scored in one pass under the model lock.
+# Measured on CPU: 16 add ~460 MiB to the pod's 3.14 GiB peak, inside its
+# 4224Mi limit, and hold the lock ~5 s a pass; 32 add 0.9 GiB, and 600 add
 # 14.5 GiB.
 CLASSIFY_MAX_QUERIES = 16
-# Characters of all queries in one request. A pass's memory grows with them;
-# measured on CPU: 3,000 add ~260 MiB, 12,000 add 1.2 GiB, 48,000 add 3.8 GiB.
+# Characters of all queries in one request, and of the rows of one pass. A
+# pass's memory grows with them; measured on CPU: 3,000 add ~260 MiB, 12,000
+# add 1.2 GiB, 48,000 add 3.8 GiB.
 CLASSIFY_MAX_CHARS = 4000
-CLASSIFY_MAX_QUESTIONS = 4
+CLASSIFY_MAX_QUESTIONS = 5
 
 if configured_model := os.environ.get("MODEL_NAME"):
     if configured_model != MODEL_ID:
@@ -85,10 +90,32 @@ class AdapterRef(BaseModel):
     uri: str = Field(..., min_length=1)
 
 
+def _scoreable_queries(queries: list[str]) -> list[str]:
+    if any(not q.strip() for q in queries):
+        raise ValueError("every query must be non-empty")
+    total = sum(len(q) for q in queries)
+    if total > CLASSIFY_MAX_CHARS:
+        raise ValueError(
+            f"queries hold {total} characters, more than {CLASSIFY_MAX_CHARS}"
+        )
+    return queries
+
+
 class Question(BaseModel):
+    """``queries``, when given, are the texts this question is asked about in
+    place of the request's, one for each of the request's."""
+
     instruction: str
     labels: dict[str, str] = Field(..., min_length=2)
     adapter: AdapterRef | None = None
+    queries: list[str] | None = Field(
+        None, min_length=1, max_length=CLASSIFY_MAX_QUERIES
+    )
+
+    @field_validator("queries")
+    @classmethod
+    def scoreable_queries(cls, queries: list[str] | None) -> list[str] | None:
+        return None if queries is None else _scoreable_queries(queries)
 
 
 class ClassifyRequest(BaseModel):
@@ -101,14 +128,19 @@ class ClassifyRequest(BaseModel):
     @field_validator("queries")
     @classmethod
     def non_empty_queries(cls, queries: list[str]) -> list[str]:
-        if any(not q.strip() for q in queries):
-            raise ValueError("every query must be non-empty")
-        total = sum(len(q) for q in queries)
-        if total > CLASSIFY_MAX_CHARS:
-            raise ValueError(
-                f"queries hold {total} characters, more than {CLASSIFY_MAX_CHARS}"
-            )
-        return queries
+        return _scoreable_queries(queries)
+
+    @model_validator(mode="after")
+    def one_text_of_a_question_per_query(self) -> "ClassifyRequest":
+        for position, question in enumerate(self.questions):
+            if question.queries is not None and len(question.queries) != len(
+                self.queries
+            ):
+                raise ValueError(
+                    f"question {position} holds {len(question.queries)} queries, "
+                    f"not the request's {len(self.queries)}"
+                )
+        return self
 
     @field_validator("model")
     @classmethod
@@ -201,12 +233,32 @@ def fetch_adapter(uri: str, cache_dir: Path, adapter_id: str) -> Path:
     return _require_adapter_files(target, uri)
 
 
+def passes(rows: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """``rows`` (question position, text) in order, split into forward passes
+    of at most ``CLASSIFY_MAX_QUERIES`` rows holding at most
+    ``CLASSIFY_MAX_CHARS`` characters."""
+    split: list[list[tuple[int, str]]] = []
+    held = 0
+    for row in rows:
+        if (
+            not split
+            or len(split[-1]) == CLASSIFY_MAX_QUERIES
+            or held + len(row[1]) > CLASSIFY_MAX_CHARS
+        ):
+            split.append([])
+            held = 0
+        split[-1].append(row)
+        held += len(row[1])
+    return split
+
+
 class Classifier:
     """The base model, its tokenizer pipeline, and the adapters loaded on it.
 
-    A request's ``set_adapter`` calls and forward passes run under one lock,
-    so two requests naming different adapters never score with each other's
-    weights.
+    Each adapter is loaded onto its own copy of the model's modules, which
+    share the base weights, so a pass switches no adapter and costs the same
+    however many are loaded. A request's loads and forward passes run under
+    one lock.
     """
 
     def __init__(self, model_dir: str, device: str = "cpu"):
@@ -234,6 +286,7 @@ class Classifier:
         ).pipe
         self.device = device
         self.adapters: OrderedDict[str, str] = OrderedDict()
+        self.adapted: dict[str, Any] = {}
         self.lock = threading.Lock()
 
     def _load_adapter(self, adapter: AdapterRef) -> None:
@@ -241,25 +294,25 @@ class Classifier:
 
         try:
             path = fetch_adapter(adapter.uri, _ADAPTER_CACHE, adapter.id)
-            if isinstance(self.model, PeftModel):
-                self.model.load_adapter(str(path), adapter_name=adapter.id)
-            else:
-                self.model = PeftModel.from_pretrained(
-                    self.model, str(path), adapter_name=adapter.id
-                )
-            self.model.to(self.device).eval()
+            shared = {
+                id(weights): weights
+                for weights in (*self.model.parameters(), *self.model.buffers())
+            }
+            adapted = PeftModel.from_pretrained(
+                copy.deepcopy(self.model, shared), str(path), adapter_name=adapter.id
+            )
+            adapted.to(self.device).eval()
         except Exception as exc:
             raise AdapterUnavailable(adapter, f"{type(exc).__name__}: {exc}") from exc
+        self.adapted[adapter.id] = adapted
         self.adapters[adapter.id] = adapter.uri
         while len(self.adapters) > ADAPTER_SLOTS:
             evicted, _ = self.adapters.popitem(last=False)
-            self.model.delete_adapter(evicted)
+            del self.adapted[evicted]
             logger.info("evicted adapter %s", evicted)
 
-    def _use(self, adapter: AdapterRef | None):
-        """Make ``adapter`` (or the base model) the one the next forward uses."""
-        if adapter is None:
-            return self.model.disable_adapter() if self.adapters else nullcontext()
+    def _ensure_loaded(self, adapter: AdapterRef) -> None:
+        """Load ``adapter`` unless it is, and mark it the most recently used."""
         known = self.adapters.get(adapter.id)
         if known is not None and known != adapter.uri:
             raise AdapterUnavailable(
@@ -268,34 +321,61 @@ class Classifier:
         if known is None:
             self._load_adapter(adapter)
         self.adapters.move_to_end(adapter.id)
-        self.model.set_adapter(adapter.id)
-        return nullcontext()
+
+    def _score(
+        self, rows: list[tuple[int, str]], questions: list[Question]
+    ) -> list[dict[str, float]]:
+        """Each row's probability of every label of its question, from one
+        forward pass of the model the rows' questions share: the copy their
+        adapter is loaded on, or the base model."""
+        import torch
+
+        asked = [questions[position] for position, _ in rows]
+        criteria = [list(question.labels.values()) for question in asked]
+        adapter = asked[0].adapter
+        model = self.adapted[adapter.id] if adapter else self.model
+        with torch.no_grad():
+            inputs = self.pipe.prepare_inputs(
+                [text for _, text in rows],
+                criteria,
+                same_labels=False,
+                prompt=[question.instruction for question in asked],
+            )
+            logits = model(
+                **inputs, max_num_classes=max(len(labels) for labels in criteria)
+            ).logits.float()
+            return [
+                dict(
+                    zip(
+                        question.labels,
+                        torch.softmax(row[: len(question.labels)], dim=-1).tolist(),
+                    )
+                )
+                for question, row in zip(asked, logits)
+            ]
 
     def classify(
         self, queries: list[str], questions: list[Question]
     ) -> list[list[dict[str, float]]]:
-        """Per question, each query's probability of every label of that
-        question, scored under the question's adapter."""
-        import torch
-
-        answers = []
+        """Per question, the probability of every label of that question for
+        each of its texts (its own ``queries``, else ``queries``), scored
+        under the question's adapter. Questions sharing an adapter share
+        their forward passes."""
+        answers: list[list[dict[str, float]]] = [[] for _ in questions]
+        sharing: dict[str | None, list[tuple[int, str]]] = {}
         with self.lock:
-            for question in questions:
-                criteria = list(question.labels.values())
-                with self._use(question.adapter), torch.no_grad():
-                    inputs = self.pipe.prepare_inputs(
-                        queries,
-                        criteria,
-                        same_labels=True,
-                        prompt=question.instruction,
-                    )
-                    logits = (
-                        self.model(**inputs, max_num_classes=len(criteria))
-                        .logits[:, : len(criteria)]
-                        .float()
-                    )
-                    probs = torch.softmax(logits, dim=-1).tolist()
-                answers.append([dict(zip(question.labels, row)) for row in probs])
+            for position, question in enumerate(questions):
+                if question.adapter is not None:
+                    self._ensure_loaded(question.adapter)
+                sharing.setdefault(
+                    question.adapter.id if question.adapter else None, []
+                ).extend((position, text) for text in question.queries or queries)
+            for rows in sharing.values():
+                for scored in passes(rows):
+                    for (position, _), probabilities in zip(
+                        scored, self._score(scored, questions)
+                    ):
+                        answers[position].append(probabilities)
         return answers
 
 

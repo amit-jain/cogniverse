@@ -2213,6 +2213,98 @@ class TestRemoteGliclassClientHTTPContract:
             [{"one": 0.5, "several": i / 100} for i in range(17)],
         ]
 
+    def test_a_questions_own_texts_travel_with_it_and_split_with_the_requests(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassQuestion,
+            RemoteGliclassClient,
+        )
+
+        # The request's texts fit one request; the question's own are 1500
+        # characters each, so the third would make 4500 and starts a second.
+        texts = [f"search: query {i}" for i in range(3)]
+        typed = [f"{i} ".ljust(1500, "x") for i in range(3)]
+        seen = []
+
+        def handler(path, body, authorization):
+            request = json.loads(body)
+            seen.append(request)
+            positions = [int(q.rsplit(" ", 1)[1]) for q in request["queries"]]
+            return 200, _gliclass_answers(
+                [
+                    ([{"video": i / 100, "image": 0.5} for i in positions], None),
+                    ([{"one": 0.5, "several": i / 100} for i in positions], None),
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            answers = RemoteGliclassClient(url, GLICLASS_MODEL).classify_questions(
+                texts,
+                [
+                    GliclassQuestion("Which collection?", ROUTER_LABELS),
+                    GliclassQuestion("One or several?", self.STEPS_LABELS, None, typed),
+                ],
+            )
+        finally:
+            server.shutdown()
+
+        def request(positions):
+            return {
+                "queries": [texts[i] for i in positions],
+                "questions": [
+                    {
+                        "instruction": "Which collection?",
+                        "labels": ROUTER_LABELS,
+                        "adapter": None,
+                    },
+                    {
+                        "instruction": "One or several?",
+                        "labels": self.STEPS_LABELS,
+                        "adapter": None,
+                        "queries": [typed[i] for i in positions],
+                    },
+                ],
+                "model": GLICLASS_MODEL,
+            }
+
+        assert seen == [request([0, 1]), request([2])]
+        assert answers == [
+            [{"video": i / 100, "image": 0.5} for i in range(3)],
+            [{"one": 0.5, "several": i / 100} for i in range(3)],
+        ]
+
+    def test_a_question_without_a_text_for_each_of_the_requests_is_refused(self):
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassQuestion,
+            RemoteGliclassClient,
+        )
+
+        calls = []
+
+        def handler(path, body, authorization):
+            calls.append(body)
+            return 200, _gliclass_answer()
+
+        server, url = _serve_sidecar(handler)
+        try:
+            with pytest.raises(ValueError) as refused:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify_questions(
+                    self.TEXTS,
+                    [
+                        GliclassQuestion("Which collection?", ROUTER_LABELS),
+                        GliclassQuestion(
+                            "One or several?", self.STEPS_LABELS, None, ["man lifting"]
+                        ),
+                    ],
+                )
+        finally:
+            server.shutdown()
+
+        assert str(refused.value) == "Question 1 holds 1 texts, not the request's 2"
+        assert calls == []
+
     def test_long_texts_go_in_requests_under_the_character_limit(self):
         import json
 
