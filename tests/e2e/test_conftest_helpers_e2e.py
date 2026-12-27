@@ -110,6 +110,13 @@ def _expected_e2e_sandbox_overrides() -> dict[str, str]:
             "messaging.enabled": "true",
         }
     )
+    for service in (
+        "vllm_llm_teacher",
+        "vllm_omni_embed",
+        "vllm_llm_student",
+        "vllm_asr",
+    ):
+        overrides[f"inference.{service}.startupSeconds"] = "3000"
     return overrides
 
 

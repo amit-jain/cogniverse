@@ -31,12 +31,20 @@ class TestE2EDeploymentOverrides:
     def test_does_not_disable_the_teacher_service(self):
         assert "inference.vllm_llm_teacher.enabled" not in self._overrides()
 
-    def test_teacher_gets_the_same_cold_load_liveness_grace(self):
+    def test_teacher_gets_the_same_cold_load_startup_grace(self):
         o = self._overrides()
-        assert (
-            o["inference.vllm_llm_teacher.livenessProbe.initialDelaySeconds"] == "1200"
-        )
-        assert o["inference.vllm_llm_teacher.livenessProbe.failureThreshold"] == "60"
+        assert {k: v for k, v in o.items() if "Probe" in k or "Seconds" in k} == {
+            "inference.vllm_omni_embed.startupSeconds": "3000",
+            "inference.vllm_asr.startupSeconds": "3000",
+            "inference.vllm_llm_student.startupSeconds": "3000",
+            "inference.vllm_llm_teacher.startupSeconds": "3000",
+        }
+        assert sorted(k for k in o if k.startswith("inference.vllm_")) == [
+            "inference.vllm_asr.startupSeconds",
+            "inference.vllm_llm_student.startupSeconds",
+            "inference.vllm_llm_teacher.startupSeconds",
+            "inference.vllm_omni_embed.startupSeconds",
+        ]
 
     @pytest.mark.parametrize("llm_serving", ["local", "modal"])
     def test_switches_off_no_inference_service(self, llm_serving):

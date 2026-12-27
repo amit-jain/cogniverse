@@ -947,6 +947,10 @@ stuck, so every vLLM pod is probed as follows.
 | Liveness | `engine_probe.py` every 30 s, run in the container from the `cogniverse-engine-probe` ConfigMap | Three failures in a row |
 | Readiness | `engine_probe.py readiness` every 10 s: `GET /health`, and the outcome of the last liveness check request | Never; three failures in a row take the pod out of the Service |
 
+A vLLM service takes no `startupProbe`, `livenessProbe` or `readinessProbe`
+values of its own: the render fails on one. Its probes come from
+`inferenceEngineProbe` and `inference.<svc>.startupSeconds`.
+
 `startupSeconds` per service: 600 for the chat model and Whisper on ROCm
 (measured: `/health` answers 134 s and 102 s after the container starts),
 420 for EmbeddingGemma 2 (measured 71 s), 1,200 for pplx-embed on ROCm

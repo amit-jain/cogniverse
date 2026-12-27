@@ -110,6 +110,15 @@ def _e2e_docker_network_gateway_ip() -> str:
 _E2E_ENABLED_INFERENCE_SERVICES = frozenset({"face_embed"})
 
 
+_E2E_SLOW_STARTING_SERVICES = (
+    "vllm_omni_embed",
+    "vllm_asr",
+    "vllm_llm_student",
+    "vllm_llm_teacher",
+)
+_E2E_MODEL_STARTUP_SECONDS = "3000"
+
+
 def _e2e_deployment_overrides() -> dict[str, str]:
     from cogniverse_cli.sandbox import pod_gateway_endpoint
 
@@ -125,6 +134,12 @@ def _e2e_deployment_overrides() -> dict[str, str]:
         "phoenix.uiUrl": E2E_PHOENIX_UI_URL,
         # test_messaging_e2e.py checks the gateway pod the cluster runs.
         "messaging.enabled": "true",
+        # A first start on a fresh cluster loads every model behind the
+        # others on one device.
+        **{
+            f"inference.{service}.startupSeconds": _E2E_MODEL_STARTUP_SECONDS
+            for service in _E2E_SLOW_STARTING_SERVICES
+        },
     }
 
 

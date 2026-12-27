@@ -977,6 +977,13 @@ data:
 {{- $engine := default "vllm" $cfg.engine }}
 {{- $device := default "cpu" $cfg.device }}
 {{- $engineCheck := get $engineChecks $engine }}
+{{- if $engineCheck }}
+{{- range $probe := list "startupProbe" "livenessProbe" "readinessProbe" }}
+{{- if hasKey $cfg $probe }}
+{{- fail (printf "inference.%s.%s is not read for engine %s: a vLLM pod takes its probes from inferenceEngineProbe and inference.%s.startupSeconds" $name $probe $engine $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and $cfg.gpuRuntimeEnv (not $engineCheck) }}
 {{- fail (printf "inference.%s.gpuRuntimeEnv is read by the vLLM engines only; engine %s does not take it" $name $engine) }}
 {{- end }}

@@ -294,6 +294,69 @@ def test_readiness_pace_comes_from_the_probe_settings():
     }
 
 
+@pytest.mark.parametrize("probe", ["startupProbe", "livenessProbe", "readinessProbe"])
+@pytest.mark.parametrize(
+    ("service", "engine"),
+    [
+        ("vllm_llm_student", "vllm_chat"),
+        ("vllm_omni_embed", "vllm_embed"),
+        ("vllm_asr", "vllm_transcription"),
+        ("vllm_colpali", "vllm_token_embed"),
+    ],
+)
+def test_a_probe_key_on_a_vllm_service_fails_the_render(service, engine, probe):
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "cogniverse",
+            str(CHART_PATH),
+            "--set",
+            "runtime.qualityMonitor.tenantId=test-tenant",
+            "--set",
+            f"inference.{service}.enabled=true",
+            "--set",
+            f"inference.{service}.{probe}.failureThreshold=60",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert (
+        f"inference.{service}.{probe} is not read for engine {engine}: a vLLM "
+        f"pod takes its probes from inferenceEngineProbe and "
+        f"inference.{service}.startupSeconds"
+    ) in result.stderr
+
+
+def test_the_e2e_cluster_overrides_render_with_their_startup_grace():
+    from tests.e2e.inference import (
+        _E2E_MODEL_STARTUP_SECONDS,
+        _E2E_SLOW_STARTING_SERVICES,
+    )
+
+    pods = _model_pods(
+        _rocm(
+            "inference.vllm_llm_teacher.enabled=true",
+            *(
+                f"inference.{service}.startupSeconds={_E2E_MODEL_STARTUP_SECONDS}"
+                for service in _E2E_SLOW_STARTING_SERVICES
+            ),
+        )
+    )
+
+    assert {
+        name: pods[name]["containers"][0]["startupProbe"]["failureThreshold"]
+        for name in sorted(_E2E_SLOW_STARTING_SERVICES)
+    } == {
+        "vllm_asr": 300,
+        "vllm_llm_student": 300,
+        "vllm_llm_teacher": 300,
+        "vllm_omni_embed": 300,
+    }
+
+
 def test_startup_gates_wait_on_the_predecessors_service():
     """A gate reaches its predecessor through the Service, which routes only
     to a ready pod: a healthy busy predecessor passes the gate, a stuck one
