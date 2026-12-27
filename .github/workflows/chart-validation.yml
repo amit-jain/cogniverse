@@ -150,11 +150,30 @@ jobs:
           # --ignore-missing-schemas skips CRDs (CronWorkflow, WorkflowTemplate)
           #   whose schemas aren't in the default registry; the dry-run step
           #   below catches those.
-          kubeconform \
-            --strict \
-            --ignore-missing-schemas \
-            --summary \
-            /tmp/rendered.yaml
+          # A schema the registry fails to serve is retried; the cache keeps
+          # the ones already fetched. An invalid manifest fails at once.
+          mkdir -p /tmp/kubeconform-cache
+          for attempt in 1 2 3 4 5; do
+            status=0
+            kubeconform \
+              --strict \
+              --ignore-missing-schemas \
+              --summary \
+              -cache /tmp/kubeconform-cache \
+              /tmp/rendered.yaml > /tmp/kubeconform.out 2>&1 || status=$?
+            cat /tmp/kubeconform.out
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -q "failed downloading schema" /tmp/kubeconform.out; then
+              exit "$status"
+            fi
+            echo "schema download failed on attempt ${attempt}/5"
+            if [ "$attempt" -lt 5 ]; then
+              sleep $((attempt * 20))
+            fi
+          done
+          exit "$status"
 
       # Server-side dry-run catches things kubeconform can't: NodePort
       # range validation, webhook conflicts, CRD-backed resources
