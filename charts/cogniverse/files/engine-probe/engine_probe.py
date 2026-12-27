@@ -1,10 +1,12 @@
-"""Liveness check for a vLLM model server, run inside its container.
+"""Liveness and readiness checks for a vLLM model server, run in its container.
 
 The API process answers /health 200 while the engine process is stuck in a
-step. This reads the counters the engine feeds and the API process's count of
-requests in flight. Once work has arrived and no counter has moved for
-``--stall-seconds``, it sends one small request of its own; the check fails
-when that request gets no answer.
+step. ``liveness`` reads the counters the engine feeds and the API process's
+count of requests in flight. Once work has arrived and no counter has moved
+for ``--stall-seconds``, it sends one small request of its own; the check
+fails when that request gets no answer. ``readiness`` sends nothing and
+writes nothing: it fails while /health does not answer or while the last
+liveness check request went unanswered.
 """
 
 from __future__ import annotations
@@ -170,6 +172,7 @@ def _load(state_file: str) -> dict | None:
                 if state["stalled_since"] is None
                 else float(state["stalled_since"])
             ),
+            "check_failed": state["check_failed"] is True,
         }
     except (ValueError, KeyError, TypeError) as error:
         raise ProbeFailure(
@@ -193,12 +196,18 @@ def record(
     a counter moves, so a client that gives up on a stuck engine does not
     reset it.
     """
+    fresh = {
+        "started": started,
+        "progress": progress,
+        "stalled_since": None,
+        "check_failed": False,
+    }
     with _locked(state_file):
         state = _load(state_file)
         if state is None or state["started"] != started:
-            state = {"started": started, "progress": progress, "stalled_since": None}
+            state = fresh
         elif progress > state["progress"]:
-            state = {"started": started, "progress": progress, "stalled_since": None}
+            state = fresh
         elif progress < state["progress"]:
             # A run that overlapped this one already kept a later reading.
             return None
@@ -208,19 +217,25 @@ def record(
         return state["stalled_since"]
 
 
-def clear_stall(state_file: str, started: float, stalled_since: float) -> None:
+def record_check(
+    state_file: str, started: float, stalled_since: float, answered: bool
+) -> None:
+    """Keep the outcome of a check request, unless progress came meanwhile."""
     with _locked(state_file):
         state = _load(state_file)
         if (
-            state is not None
-            and state["started"] == started
-            and state["stalled_since"] == stalled_since
+            state is None
+            or state["started"] != started
+            or state["stalled_since"] != stalled_since
         ):
+            return
+        if answered:
             state["stalled_since"] = None
-            _save(state_file, state)
+        state["check_failed"] = not answered
+        _save(state_file, state)
 
 
-def probe(args: argparse.Namespace) -> str:
+def liveness(args: argparse.Namespace) -> str:
     # 503 once the API process has seen its engine process die.
     _read(f"{args.url}/health", args.read_timeout_seconds)
     totals = read_engine(args.url, args.read_timeout_seconds)
@@ -248,26 +263,42 @@ def probe(args: argparse.Namespace) -> str:
             args.url, args.check, args.check_timeout_seconds, args.read_timeout_seconds
         )
     except ProbeFailure as failure:
+        record_check(args.state_file, started, stalled_since, answered=False)
         raise ProbeFailure(
             f"engine stuck: work seen, no progress counter has moved for "
             f"{stalled_for}s (in flight {in_flight}, running {running}, "
             f"waiting {waiting}); {failure}"
         ) from failure
-    clear_stall(args.state_file, started, stalled_since)
+    record_check(args.state_file, started, stalled_since, answered=True)
     return f"engine answered a check request after {stalled_for}s without progress"
+
+
+def readiness(args: argparse.Namespace) -> str:
+    _read(f"{args.url}/health", args.read_timeout_seconds)
+    state = _load(args.state_file)
+    if state is not None and state["check_failed"]:
+        raise ProbeFailure(
+            "engine stuck: the last liveness check request got no answer"
+        )
+    return "ready"
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", required=True, choices=sorted(CHECK_PATHS))
-    parser.add_argument("--stall-seconds", required=True, type=int)
-    parser.add_argument("--check-timeout-seconds", required=True, type=float)
-    parser.add_argument("--read-timeout-seconds", type=float, default=5.0)
-    parser.add_argument("--url", default="http://127.0.0.1:8000")
-    parser.add_argument("--state-file", default="/tmp/engine-probe.json")
+    probes = parser.add_subparsers(dest="probe", required=True)
+    live = probes.add_parser("liveness")
+    live.add_argument("--check", required=True, choices=sorted(CHECK_PATHS))
+    live.add_argument("--stall-seconds", required=True, type=int)
+    live.add_argument("--check-timeout-seconds", required=True, type=float)
+    live.set_defaults(run=liveness)
+    probes.add_parser("readiness").set_defaults(run=readiness)
+    for probe in (live, probes.choices["readiness"]):
+        probe.add_argument("--read-timeout-seconds", type=float, default=5.0)
+        probe.add_argument("--url", default="http://127.0.0.1:8000")
+        probe.add_argument("--state-file", default="/tmp/engine-probe.json")
     args = parser.parse_args(argv)
     try:
-        print(probe(args))
+        print(args.run(args))
     except ProbeFailure as failure:
         print(failure)
         return 1

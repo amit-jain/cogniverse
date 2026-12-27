@@ -860,6 +860,12 @@ inferenceStartup:
 # (62 s); the longest transcription took 15 s and a kernel compiled during a
 # request takes 13 s. An idle pod is never sent a request.
 #
+# Readiness runs the same script: the pod leaves its Service while /health
+# does not answer or while the last liveness check request went unanswered,
+# so callers of a stuck engine are refused at once. Readiness sends the
+# engine nothing. It takes readinessFailureThreshold failures in a row, so
+# one slow /health answer from a busy pod does not empty the Service.
+#
 # Each vLLM service also sets ``startupSeconds``: how long its container has
 # to answer /health after it starts before the kubelet restarts it.
 inferenceEngineProbe:
@@ -867,6 +873,8 @@ inferenceEngineProbe:
   checkTimeoutSeconds: 30
   periodSeconds: 30
   failureThreshold: 3
+  readinessPeriodSeconds: 10
+  readinessFailureThreshold: 3
 
 # Each entry deploys one in-cluster pod plus one {service_key: url} entry in
 # the INFERENCE_SERVICE_URLS map. A non-empty externalUrl (absolute https URL
@@ -942,14 +950,6 @@ inference:
         cpu: "4"
         memory: "16Gi"
     startupSeconds: 1320
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
 
   # ColBERT-family text multi-vector retrieval served by the PyLate
   # sidecar (``pylate`` engine, deploy/pylate image, /pooling endpoint).
@@ -1103,14 +1103,6 @@ inference:
         cpu: "500m"
         memory: "1Gi"
     startupSeconds: 240
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 15
-      timeoutSeconds: 5
-      failureThreshold: 5
 
   # pplx-embed 0.6B: one 1024-dim vector per text from vLLM's pooling
   # runner over /v1/embeddings, stored as the model's own 8-bit values
@@ -1160,14 +1152,6 @@ inference:
         cpu: "500m"
         memory: "4Gi"
     startupSeconds: 420
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 15
-      timeoutSeconds: 5
-      failureThreshold: 5
 
   # EmbeddingGemma 2: one 768-dim vector for text, images, video and audio,
   # or any interleaving of them, from vLLM's pooling runner over
@@ -1232,14 +1216,6 @@ inference:
         cpu: "1"
         memory: "8Gi"
     startupSeconds: 420
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 15
-      timeoutSeconds: 5
-      failureThreshold: 5
 
   # GLiNER zero-shot NER served by the canonical CLI server image.
   # GatewayAgent + EntityExtractionAgent post text + label sets to
@@ -1381,14 +1357,6 @@ inference:
         cpu: "4"
         memory: "64Gi"
     startupSeconds: 1320
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
 
   # vLLM-served ASR via Whisper. Replaces the legacy ``deploy/whisper``
   # FastAPI sidecar. Profiles route audio transcription here via
@@ -1466,14 +1434,6 @@ inference:
         cpu: "2"
         memory: "8Gi"
     startupSeconds: 1320
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 15
-      timeoutSeconds: 5
-      failureThreshold: 8
 
   # On demand (replicaCount: 0 below): an optimization run in a teacher mode
   # starts it for the run (argo.optimization.teacherRun).
@@ -1527,14 +1487,6 @@ inference:
         cpu: "4"
         memory: "20Gi"
     startupSeconds: 1620
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
 
   # A second chat model on its own pod. Enabled, it takes the semantic
   # router's pro-reasoning entry (the pro tier's free-form calls and every
@@ -1581,14 +1533,6 @@ inference:
         cpu: "4"
         memory: "20Gi"
     startupSeconds: 1620
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 0
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 24
 
   # CLAP acoustic and text embeddings served in one shared vector space.
   # CPU-only; /health loads the pinned model before reporting readiness.

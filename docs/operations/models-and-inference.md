@@ -945,7 +945,7 @@ stuck, so every vLLM pod is probed as follows.
 |---|---|---|
 | Startup | `GET /health` every 10 s. The server listens only after the engine holds its model on the device. | `inference.<svc>.startupSeconds` after the container starts without an answer |
 | Liveness | `engine_probe.py` every 30 s, run in the container from the `cogniverse-engine-probe` ConfigMap | Three failures in a row |
-| Readiness | `GET /health` | Never; it only takes the pod out of the Service |
+| Readiness | `engine_probe.py readiness` every 10 s: `GET /health`, and the outcome of the last liveness check request | Never; three failures in a row take the pod out of the Service |
 
 `startupSeconds` per service: 600 for the chat model and Whisper on ROCm
 (measured: `/health` answers 134 s and 102 s after the container starts),
@@ -978,7 +978,24 @@ and a kernel compiled during a request takes 13 s. A stuck engine is restarted
 within about six minutes of stopping: up to 30 s until a probe sees it, 180 s
 of stall, and three failed probes.
 
-The probe also fails when `/health`, `/metrics` or `/load` does not answer 200
+Readiness sends the engine nothing and writes nothing. It fails while
+`/health` does not answer, and from the first unanswered liveness check
+request until a counter moves again. A stall clock past 180 s alone does not
+fail it, so a busy pod stays in its Service and the startup gates that wait on
+it through the Service still pass. A stuck pod leaves its Service about four
+minutes after its engine stops, up to a minute and a half before
+the restart.
+
+With no ready pod behind a Service, a connection is refused at once instead
+of hanging until the caller's timeout:
+
+| Caller | What it raises |
+|---|---|
+| Chat (`RoutedLM`) | `UpstreamUnavailable`, carrying the endpoint, tier and routed model |
+| Embeddings (`RemoteInferenceClient`) | `InferenceServiceUnavailableError` naming the service and endpoint URL after three attempts; `CircuitOpenError` once the breaker opens |
+| Transcription (`RemoteWhisperLoader`) | `requests.ConnectionError` with the endpoint URL |
+
+The liveness probe also fails when `/health`, `/metrics` or `/load` does not answer 200
 within 5 s (`/health` turns 503 when the engine process has died), when the
 metrics page lacks one of the series above, or when its state file
 (`/tmp/engine-probe.json` in the container) cannot be read or written.
@@ -995,6 +1012,7 @@ kubectl -n cogniverse describe pod <pod>  # Events
 | `Startup probe failed: Get "http://<ip>:8000/health": ... connection refused` | The engine has not finished starting. Repeats every 10 s until `/health` answers; `Killing` follows at `startupSeconds`. |
 | `Liveness probe failed: engine stuck: work seen, no progress counter has moved for 213s (in flight 1, running 1, waiting 0); a check request to /v1/completions got no answer: timed out` | The engine stopped working. |
 | `Liveness probe failed: cannot read http://127.0.0.1:8000/metrics: timed out` | The API server stopped answering. |
+| `Readiness probe failed: engine stuck: the last liveness check request got no answer` | The pod is out of its Service until the restart. |
 | `Container vllm-chat failed liveness probe, will be restarted` | The restart. |
 
 A restart clears a stuck engine process. It does not clear a GPU the driver

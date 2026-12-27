@@ -106,6 +106,7 @@ def _liveness(check: str) -> dict:
                 "python3",
                 "-S",
                 MOUNTED_SCRIPT,
+                "liveness",
                 "--check",
                 check,
                 "--stall-seconds",
@@ -118,6 +119,14 @@ def _liveness(check: str) -> dict:
         "timeoutSeconds": 55,
         "failureThreshold": 3,
     }
+
+
+READINESS = {
+    "exec": {"command": ["python3", "-S", MOUNTED_SCRIPT, "readiness"]},
+    "periodSeconds": 10,
+    "timeoutSeconds": 10,
+    "failureThreshold": 3,
+}
 
 
 def _startup(seconds: int) -> dict:
@@ -251,6 +260,57 @@ def test_vllm_pods_mount_the_script_and_count_requests_in_flight():
         and d["metadata"]["name"] == "cogniverse-engine-probe"
     ]
     assert script == {"engine_probe.py": SCRIPT.read_text().rstrip("\n")}
+
+
+def test_readiness_runs_the_script_on_vllm_pods_only():
+    pods = _model_pods(_base(*ALL_VLLM_ON))
+
+    assert {
+        name: spec["containers"][0]["readinessProbe"] for name, spec in pods.items()
+    } == {
+        **dict.fromkeys(VLLM_SERVICES, READINESS),
+        "gliner": {
+            "httpGet": {"path": "/health", "port": 8080},
+            "initialDelaySeconds": 0,
+            "periodSeconds": 15,
+            "timeoutSeconds": 5,
+            "failureThreshold": 30,
+        },
+    }
+
+
+def test_readiness_pace_comes_from_the_probe_settings():
+    pods = _model_pods(
+        _rocm(
+            "inferenceEngineProbe.readinessPeriodSeconds=7",
+            "inferenceEngineProbe.readinessFailureThreshold=5",
+        )
+    )
+
+    assert pods["vllm_asr"]["containers"][0]["readinessProbe"] == {
+        **READINESS,
+        "periodSeconds": 7,
+        "failureThreshold": 5,
+    }
+
+
+def test_startup_gates_wait_on_the_predecessors_service():
+    """A gate reaches its predecessor through the Service, which routes only
+    to a ready pod: a healthy busy predecessor passes the gate, a stuck one
+    holds it until the pacing deadline."""
+    gates = {}
+    for name, spec in _model_pods(_rocm()).items():
+        for init in spec.get("initContainers", []):
+            if init["name"] == "startup-gate":
+                (gates[name],) = [
+                    e["value"] for e in init["env"] if e["name"] == "GATE_URL"
+                ]
+
+    assert gates == {
+        "vllm_omni_embed": "http://cogniverse-vllm-llm-student:8000/health",
+        "vllm_asr": "http://cogniverse-vllm-omni-embed:8000/health",
+        "pplx_page_embed": "http://cogniverse-vllm-asr:8000/health",
+    }
 
 
 def test_a_release_without_vllm_pods_ships_no_probe_script():
@@ -475,6 +535,26 @@ def _command(service: str, url: str, state_file: Path, *extra: str) -> list[str]
     ]
 
 
+def _ready_command(url: str, state_file: Path) -> list[str]:
+    """The readiness command the chart renders, pointed at a stand-in."""
+    rendered = _model_pods(_rocm())["vllm_llm_student"]["containers"][0][
+        "readinessProbe"
+    ]["exec"]["command"]
+    assert rendered[:3] == ["python3", "-S", MOUNTED_SCRIPT]
+    return [
+        sys.executable,
+        "-S",
+        str(SCRIPT),
+        *rendered[3:],
+        "--read-timeout-seconds",
+        "1",
+        "--url",
+        url,
+        "--state-file",
+        str(state_file),
+    ]
+
+
 def _run(command: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(command, capture_output=True, text=True, timeout=60)
 
@@ -491,6 +571,7 @@ def _seed(state_file: Path, progress: float, stalled_for: float | None) -> float
                 "started": CHAT_STARTED,
                 "progress": progress,
                 "stalled_since": stalled_since,
+                "check_failed": False,
             }
         )
     )
@@ -517,6 +598,7 @@ def test_an_idle_engine_passes_and_is_sent_no_request(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": None,
+        "check_failed": False,
     }
     assert engine.requests == [
         ("GET", "/health"),
@@ -541,7 +623,11 @@ def test_a_busy_engine_whose_counters_move_passes(engine, tmp_path):
     assert (first.returncode, first.stdout) == (0, "engine working\n")
     assert (second.returncode, second.stdout) == (0, "engine working\n")
     assert before <= kept.pop("stalled_since") <= after
-    assert kept == {"started": CHAT_STARTED, "progress": CHAT_PROGRESS + 40}
+    assert kept == {
+        "started": CHAT_STARTED,
+        "progress": CHAT_PROGRESS + 40,
+        "check_failed": False,
+    }
     assert (
         engine.requests
         == [("GET", "/health"), ("GET", "/metrics"), ("GET", "/load")] * 2
@@ -568,6 +654,7 @@ def test_counters_frozen_for_less_than_the_stall_time_pass(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": stalled_since,
+        "check_failed": False,
     }
     assert engine.requests == [
         ("GET", "/health"),
@@ -598,6 +685,7 @@ def test_a_stuck_chat_engine_fails_with_what_was_seen(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": stalled_since,
+        "check_failed": True,
     }
     assert engine.requests == [
         ("GET", "/health"),
@@ -627,6 +715,7 @@ def test_a_stuck_embedder_is_caught_though_its_gauges_read_zero(tmp_path):
                     "started": 1798391125.87,
                     "progress": 18714.0 + 783.0 + 663.0,
                     "stalled_since": time.monotonic() - 200,
+                    "check_failed": False,
                 }
             )
         )
@@ -684,6 +773,7 @@ def test_an_engine_that_answers_the_check_request_is_not_restarted(engine, tmp_p
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": None,
+        "check_failed": False,
     }
     assert engine.requests[3:] == [("GET", "/v1/models"), ("POST", "/v1/completions")]
 
@@ -717,6 +807,7 @@ def test_the_speech_check_request_uploads_one_second_of_silence(tmp_path):
                     "started": 1798391202.28,
                     "progress": 0.0,
                     "stalled_since": time.monotonic() - 200,
+                    "check_failed": False,
                 }
             )
         )
@@ -760,6 +851,7 @@ def test_a_restarted_server_starts_a_fresh_stall_clock(engine, tmp_path):
                 "started": CHAT_STARTED - 3600,
                 "progress": 9_000_000.0,
                 "stalled_since": time.monotonic() - 900,
+                "check_failed": False,
             }
         )
     )
@@ -771,6 +863,7 @@ def test_a_restarted_server_starts_a_fresh_stall_clock(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": None,
+        "check_failed": False,
     }
 
 
@@ -881,6 +974,7 @@ def test_overlapping_runs_keep_one_stall_clock(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS,
         "stalled_since": stalled_since,
+        "check_failed": False,
     }
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "state.json",
@@ -915,7 +1009,135 @@ def test_a_reading_older_than_the_kept_one_changes_nothing(engine, tmp_path):
         "started": CHAT_STARTED,
         "progress": CHAT_PROGRESS + 25,
         "stalled_since": None,
+        "check_failed": False,
     }
+
+
+# --- readiness ---------------------------------------------------------------
+
+STUCK = "engine stuck: the last liveness check request got no answer\n"
+
+
+def test_a_serving_pod_is_ready_before_liveness_has_run(engine, tmp_path):
+    state_file = tmp_path / "state.json"
+
+    result = _run(_ready_command(engine.url, state_file))
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "ready\n", "")
+    assert engine.requests == [("GET", "/health")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_a_pod_that_is_still_starting_is_not_ready(tmp_path):
+    url = f"http://127.0.0.1:{_free_port()}"
+
+    result = _run(_ready_command(url, tmp_path / "state.json"))
+
+    assert (result.returncode, result.stdout) == (
+        1,
+        f"cannot read {url}/health: [Errno 111] Connection refused\n",
+    )
+
+
+def test_a_busy_pod_past_the_stall_time_stays_ready_until_a_check_fails(
+    engine, tmp_path
+):
+    """Readiness never judges the engine itself: a stall clock past the stall
+    time with no failed check request leaves the pod in its Service."""
+    state_file = tmp_path / "state.json"
+    engine.in_flight = 1
+    engine.running = 1
+    stalled_since = _seed(state_file, CHAT_PROGRESS, stalled_for=500)
+
+    result = _run(_ready_command(engine.url, state_file))
+
+    assert (result.returncode, result.stdout) == (0, "ready\n")
+    assert engine.requests == [("GET", "/health")]
+    assert _state(state_file) == {
+        "started": CHAT_STARTED,
+        "progress": CHAT_PROGRESS,
+        "stalled_since": stalled_since,
+        "check_failed": False,
+    }
+
+
+def test_a_failed_check_takes_the_pod_out_until_the_engine_works_again(
+    engine, tmp_path
+):
+    state_file = tmp_path / "state.json"
+    engine.in_flight = 1
+    engine.check = "hang"
+    _seed(state_file, CHAT_PROGRESS, stalled_for=200)
+    live = _command("vllm_llm_student", engine.url, state_file)
+    ready = _ready_command(engine.url, state_file)
+
+    stuck = _run(live)
+    out = _run(ready)
+    engine.generated += 12
+    recovered = _run(live)
+    back = _run(ready)
+
+    assert stuck.returncode == 1
+    assert (out.returncode, out.stdout) == (1, STUCK)
+    assert (recovered.returncode, recovered.stdout) == (0, "engine working\n")
+    assert (back.returncode, back.stdout) == (0, "ready\n")
+    assert [request for request in engine.requests if request[0] == "POST"] == [
+        ("POST", "/v1/completions")
+    ]
+
+
+def test_readiness_overlapping_liveness_sends_no_check_and_keeps_the_state(
+    engine, tmp_path
+):
+    """Four liveness runs hold a hung check request while four readiness runs
+    read the state; four more read it once the checks have failed."""
+    state_file = tmp_path / "state.json"
+    engine.in_flight = 1
+    engine.running = 1
+    engine.check = "hang"
+    engine.metrics_barrier = threading.Barrier(4)
+    stalled_since = _seed(state_file, CHAT_PROGRESS, stalled_for=200)
+    live = _command(
+        "vllm_llm_student", engine.url, state_file, "--check-timeout-seconds", "4"
+    )
+    ready = _ready_command(engine.url, state_file)
+
+    def start(command):
+        return subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+
+    def posts():
+        return [request for request in engine.requests if request[0] == "POST"]
+
+    checking = [start(live) for _ in range(4)]
+    deadline = time.monotonic() + 30
+    while len(posts()) < 4:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    during = [start(ready) for _ in range(4)]
+    during_out = [(run.communicate(timeout=60)[0], run.returncode) for run in during]
+    checks_pending = [run.poll() for run in checking]
+    checking_codes = [
+        (run.communicate(timeout=60)[0][:13], run.returncode) for run in checking
+    ]
+    after = [start(ready) for _ in range(4)]
+    after_out = [(run.communicate(timeout=60)[0], run.returncode) for run in after]
+
+    assert checks_pending == [None] * 4
+    assert during_out == [("ready\n", 0)] * 4
+    assert checking_codes == [("engine stuck:", 1)] * 4
+    assert after_out == [(STUCK, 1)] * 4
+    assert posts() == [("POST", "/v1/completions")] * 4
+    assert engine.requests.count(("GET", "/health")) == 12
+    assert _state(state_file) == {
+        "started": CHAT_STARTED,
+        "progress": CHAT_PROGRESS,
+        "stalled_since": stalled_since,
+        "check_failed": True,
+    }
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "state.json",
+        "state.json.lock",
+    ]
 
 
 # --- the recordings ----------------------------------------------------------
@@ -952,6 +1174,7 @@ def test_recorded_pages_carry_every_series_the_script_reads(name, tmp_path):
         "started": started,
         "progress": progress,
         "stalled_since": None,
+        "check_failed": False,
     }
 
 

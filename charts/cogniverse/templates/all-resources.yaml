@@ -1706,6 +1706,7 @@ spec:
             - python3
             - "-S"
             - /opt/engine-probe/engine_probe.py
+            - liveness
             - "--check"
             - {{ $engineCheck | quote }}
             - "--stall-seconds"
@@ -1716,12 +1717,25 @@ spec:
           # Three reads and the model listing at 5 s each, then the check request.
           timeoutSeconds: {{ add ($engineProbe.checkTimeoutSeconds | int) 25 }}
           failureThreshold: {{ $engineProbe.failureThreshold | int }}
+        # Out of the Service while /health does not answer or while the last
+        # liveness check request went unanswered, so callers of a stuck
+        # engine are refused at once. Sends the engine nothing.
+        readinessProbe:
+          exec:
+            command:
+            - python3
+            - "-S"
+            - /opt/engine-probe/engine_probe.py
+            - readiness
+          periodSeconds: {{ $engineProbe.readinessPeriodSeconds | int }}
+          timeoutSeconds: 10
+          failureThreshold: {{ $engineProbe.readinessFailureThreshold | int }}
         {{- else }}
         livenessProbe:
           {{- toYaml $cfg.livenessProbe | nindent 10 }}
-        {{- end }}
         readinessProbe:
           {{- toYaml $cfg.readinessProbe | nindent 10 }}
+        {{- end }}
         resources:
           {{- $baseResources := $cfg.resources | default dict }}
           {{- $baseLimits := dig "limits" dict $baseResources }}

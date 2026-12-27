@@ -845,12 +845,45 @@ def test_inference_readiness_has_no_fixed_cold_start_delay():
     )
     deployments = _inference_deployments(docs)
 
-    assert deployments
-    for name, deployment in deployments.items():
-        container = deployment["spec"]["template"]["spec"]["containers"][0]
-        probe = container["readinessProbe"]
-        assert probe["initialDelaySeconds"] == 0, name
-        assert probe["httpGet"]["path"] == "/health", name
+    probes = {
+        name: deployment["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]
+        for name, deployment in deployments.items()
+    }
+    engine_ready = {
+        "exec": {
+            "command": [
+                "python3",
+                "-S",
+                "/opt/engine-probe/engine_probe.py",
+                "readiness",
+            ]
+        },
+        "periodSeconds": 10,
+        "timeoutSeconds": 10,
+        "failureThreshold": 3,
+    }
+    on_engine = {name: probe for name, probe in probes.items() if "exec" in probe}
+    on_health = {name: probe for name, probe in probes.items() if "httpGet" in probe}
+
+    assert on_engine == dict.fromkeys(
+        [
+            "vllm_colpali",
+            "vllm_llm_student",
+            "vllm_llm_teacher",
+            "vllm_omni_embed",
+            "vllm_asr",
+        ],
+        engine_ready,
+    )
+    assert {name: probe["httpGet"] for name, probe in on_health.items()} == {
+        "code_colbert_pylate": {"path": "/health", "port": 8000},
+        "clap_embed": {"path": "/health", "port": 8000},
+        "face_embed": {"path": "/health", "port": 8000},
+        "gliner": {"path": "/health", "port": 8080},
+    }
+    assert {
+        name: probe["initialDelaySeconds"] for name, probe in on_health.items()
+    } == dict.fromkeys(on_health, 0)
 
 
 def test_vllm_llm_student_allows_keyframe_images():

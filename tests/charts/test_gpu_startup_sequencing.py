@@ -162,7 +162,7 @@ def test_gating_leaves_the_readiness_contract_untouched():
     }
     probes = {
         name: (
-            container["readinessProbe"]["initialDelaySeconds"],
+            container["readinessProbe"].get("initialDelaySeconds"),
             startup_seconds(container),
             container["livenessProbe"].get("initialDelaySeconds"),
         )
@@ -170,9 +170,9 @@ def test_gating_leaves_the_readiness_contract_untouched():
     }
 
     assert probes == {
-        "vllm_omni_embed": (0, 420, None),
-        "vllm_asr": (0, 600, None),
-        "denseon": (0, 240, None),
+        "vllm_omni_embed": (None, 420, None),
+        "vllm_asr": (None, 600, None),
+        "denseon": (None, 240, None),
         "colbert_pylate": (0, None, 120),
         "code_colbert_pylate": (0, None, 60),
         "pplx_page_embed": (0, None, 60),
