@@ -98,12 +98,36 @@ async def served(tmp_path, gliclass_loaded_from_checkpoint):
             instruction=STEPS.instruction, labels=STEPS.criteria
         ),
     }
+    questions["source_base"] = server.Question(
+        instruction=SOURCE.instruction, labels=SOURCE.criteria
+    )
     expected = {
         "source": ClassifierFinetuner.predict(base, source_dir, QUERIES, SOURCE),
         "steps": ClassifierFinetuner.predict(base, steps_dir, QUERIES, STEPS),
         "steps_base": ClassifierFinetuner.predict(base, None, QUERIES, STEPS),
+        "source_base": ClassifierFinetuner.predict(base, None, QUERIES, SOURCE),
     }
     return server.Classifier(base), questions, expected
+
+
+def _pass_sizes(classifier, monkeypatch) -> list[int]:
+    """The rows of every forward pass of an encoder from here on, in order:
+    the base model's and that of every copy an adapter is loaded on."""
+    sizes: list[int] = []
+    (encoder,) = [
+        module
+        for name, module in classifier.model.named_modules()
+        if name.endswith("model.encoder_model")
+    ]
+    forward = type(encoder).forward
+
+    def counted(self, *args, **kwargs):
+        output = forward(self, *args, **kwargs)
+        sizes.append(output[0].shape[0])
+        return output
+
+    monkeypatch.setattr(type(encoder), "forward", counted)
+    return sizes
 
 
 def _assert_answer(answer: list[dict], expected: list[dict]) -> None:
@@ -137,6 +161,127 @@ def test_each_question_is_answered_under_its_own_adapter(served):
     for name, answer in zip(asked, answers):
         _assert_answer(answer, expected[name])
     assert list(classifier.adapters) == ["steps-1", "source-1"]
+
+
+def test_questions_sharing_an_adapter_are_scored_in_one_pass(served, monkeypatch):
+    classifier, questions, expected = served
+    sizes = _pass_sizes(classifier, monkeypatch)
+    asked = ["steps_base", "source", "source_base", "steps", "source"]
+
+    answers = classifier.classify(TEXTS, [questions[name] for name in asked])
+
+    # One pass for the base model's two questions (two and three labels),
+    # one for the source adapter's two, one for the steps adapter's.
+    assert sizes == [6, 6, 3]
+    assert len(answers) == len(asked)
+    for name, answer in zip(asked, answers):
+        _assert_answer(answer, expected[name])
+
+
+def test_a_question_is_scored_on_its_own_texts_in_the_pass_it_shares(
+    served, monkeypatch
+):
+    classifier, questions, expected = served
+    typed = ["forms", "people shoveling yellow reports", "music"]
+    sizes = _pass_sizes(classifier, monkeypatch)
+    prepare = classifier.pipe.prepare_inputs
+    scored: list[tuple[list[str], list[str]]] = []
+
+    def recorded(texts, labels, **kwargs):
+        scored.append((list(texts), list(kwargs["prompt"])))
+        return prepare(texts, labels, **kwargs)
+
+    monkeypatch.setattr(classifier.pipe, "prepare_inputs", recorded)
+    own = questions["source"].model_copy(
+        update={"adapter": questions["steps"].adapter, "queries": typed}
+    )
+    own_alone = classifier.classify(typed, [own.model_copy(update={"queries": None})])
+    del scored[:], sizes[:]
+
+    answers = classifier.classify(TEXTS, [questions["steps"], own])
+
+    assert scored == [
+        (
+            [*TEXTS, *typed],
+            [questions["steps"].instruction] * 3 + [own.instruction] * 3,
+        )
+    ]
+    assert sizes == [6]
+    assert len(answers) == 2
+    _assert_answer(answers[0], expected["steps"])
+    _assert_answer(answers[1], own_alone[0])
+    assert [list(answer) for answer in answers[1]] == [list(own.labels)] * 3
+
+
+def test_a_pass_switches_no_adapter_and_shares_the_base_weights(served, monkeypatch):
+    from peft import PeftModel
+
+    classifier, questions, expected = served
+    asked = ["source", "steps", "steps_base"]
+    classifier.classify(TEXTS, [questions[name] for name in asked])
+    switched: list[str] = []
+    monkeypatch.setattr(
+        PeftModel, "set_adapter", lambda self, name: switched.append(name)
+    )
+    monkeypatch.setattr(
+        PeftModel, "disable_adapter", lambda self: switched.append("base")
+    )
+
+    answers = classifier.classify(TEXTS, [questions[name] for name in asked])
+
+    assert switched == []
+    for name, answer in zip(asked, answers):
+        _assert_answer(answer, expected[name])
+    assert sorted(classifier.adapted) == ["source-1", "steps-1"]
+    base = dict(classifier.model.named_parameters())
+    for adapted in classifier.adapted.values():
+        held = {id(weights) for weights in adapted.parameters()}
+        copied = [name for name, weights in base.items() if id(weights) not in held]
+        assert copied == []
+    assert not isinstance(classifier.model, PeftModel)
+
+
+def test_the_least_recently_asked_adapter_makes_room_and_loads_again(
+    served, monkeypatch
+):
+    classifier, questions, expected = served
+    monkeypatch.setattr(server, "ADAPTER_SLOTS", 1)
+
+    first = classifier.classify(TEXTS, [questions["source"]])
+    held_first = (list(classifier.adapters), sorted(classifier.adapted))
+    second = classifier.classify(TEXTS, [questions["steps"]])
+    held_second = (list(classifier.adapters), sorted(classifier.adapted))
+    again = classifier.classify(TEXTS, [questions["source"]])
+
+    assert held_first == (["source-1"], ["source-1"])
+    assert held_second == (["steps-1"], ["steps-1"])
+    assert (list(classifier.adapters), sorted(classifier.adapted)) == (
+        ["source-1"],
+        ["source-1"],
+    )
+    _assert_answer(first[0], expected["source"])
+    _assert_answer(second[0], expected["steps"])
+    _assert_answer(again[0], expected["source"])
+
+
+def test_more_rows_than_one_pass_takes_are_scored_in_passes_of_sixteen(
+    served, monkeypatch
+):
+    classifier, questions, expected = served
+    texts = (TEXTS * 6)[:16]
+    one = classifier.classify(texts, [questions["steps"]])
+    sizes = _pass_sizes(classifier, monkeypatch)
+
+    answers = classifier.classify(
+        texts, [questions["steps"], questions["steps_base"], questions["steps"]]
+    )
+
+    assert sizes == [16, 16, 16]
+    assert len(answers) == 3
+    _assert_answer(answers[0], one[0])
+    _assert_answer(answers[1], (expected["steps_base"] * 6)[:16])
+    _assert_answer(answers[2], one[0])
+    _assert_answer(one[0], (expected["steps"] * 6)[:16])
 
 
 def test_the_route_returns_one_answer_per_question_with_its_adapter_id(

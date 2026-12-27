@@ -625,6 +625,7 @@ operations:
 |--------|---------|
 | `search(query_dict)` | Tenant-scoped search (delegates to `VespaSearchBackend`) |
 | `prepare_search()` | Build what every tenant's search shares before one needs it: the search client and its connection pool, the system tenant's profiles and the shipped schemas' ranking strategies |
+| `prepare_tenant_search(tenant_id, profile, *, encoder=True)` | Read and build what the tenant's first search on the profile does before it queries: the tenant's profiles, whether the profile's schema is deployed for the tenant (`SchemaNotDeployedError` when not), and the profile's query encoder client (`encoder=False` for a caller that embeds its own queries). Sends no query and encodes nothing |
 | `count_sources(profile, tenant_id)` | Distinct sources the tenant holds in the profile's schema |
 | `ingest_documents(documents, schema_name)` | Batch ingest via a per-tenant `VespaPyClient` |
 | `put_document(document, schema_name, namespace=None, base_schema_name=None)` | Full-put a generic `cogniverse_sdk` `Document`, serialized through the base schema's declared `document_mapping` block; raises `ValueError` when the schema declares no mapping |

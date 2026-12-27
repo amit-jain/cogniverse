@@ -668,7 +668,7 @@ def _validate_threshold(value: Any) -> Optional[float]:
 
 async def _no_router_decisions(
     fixed_source: Optional[str] = None, fixed_form: Optional[str] = None
-) -> Tuple[Optional[RouterDecision], None, None, Optional[FormDecision]]:
+) -> Tuple[Optional[RouterDecision], None, None, Optional[FormDecision], None]:
     """The decisions for a gateway built without a router: none, but the
     source and the form of a request that fixed them."""
     return (
@@ -676,12 +676,8 @@ async def _no_router_decisions(
         None,
         None,
         FIXED_FORM if fixed_form is not None else None,
+        None,
     )
-
-
-async def _no_step_decision() -> None:
-    """The router's step decision for a gateway built without a router."""
-    return None
 
 
 class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
@@ -759,16 +755,22 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         query: str,
         fixed_source: Optional[str] = None,
         fixed_form: Optional[str] = None,
-    ) -> Tuple[RouterDecision, StepsDecision, WantsDecision, FormDecision]:
-        """The router's source, steps, wants and form decisions for ``query``.
-        Blocking: one HTTP call carrying every question the router is asked
-        (the source question when it chooses the tenant's source, the steps
-        and wants questions whenever it is on, the form question unless the
-        request fixed the form). A request that fixed its source
-        (``fixed_source``) or its form (``fixed_form``) has that decision
-        ``fixed`` and the router is not asked for it. A call that fails leaves
-        the rest undecided: GLiNER chooses the source and the form of the
-        reply, and the query is taken as one search for items."""
+    ) -> Tuple[
+        RouterDecision, StepsDecision, WantsDecision, FormDecision, StepAgentDecision
+    ]:
+        """The router's source, steps, wants, form and step-agent decisions
+        for ``query``. Blocking: one HTTP call carrying every question the
+        router is asked (the source question when it chooses the tenant's
+        source, the steps and wants questions whenever it is on, the form
+        question unless the request fixed the form, and which of the tenant's
+        step agents the query as typed asks for when the tenant has one). A
+        request that fixed its source (``fixed_source``) or its form
+        (``fixed_form``) has that decision ``fixed`` and the router is not
+        asked for it. A call that fails leaves the rest undecided: GLiNER
+        chooses the source and the form of the reply, the query is taken as
+        one search for items, and no agent takes a step
+        (``STEP_DECISION_UNAVAILABLE``) unless only an adapter was missing:
+        the step question needs none and is then asked alone."""
         source_adapter = binding.adapter[0] if binding.adapter else None
         steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
         wants_adapter = binding.wants_adapter[0] if binding.wants_adapter else None
@@ -789,6 +791,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 StepsDecision("router_off", None),
                 WantsDecision("router_off", None),
                 fixed or FormDecision("router_off", None, None),
+                StepAgentDecision("router_off"),
             )
         ask_source = fixed_source is None and not single and binding.adapter is not None
         questions = [
@@ -801,6 +804,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             questions.insert(
                 0, GliclassQuestion(ROUTER_INSTRUCTION, binding.labels, binding.adapter)
             )
+        if binding.step_agents:
+            questions.append(self._step_agent_question(binding, query))
         try:
             answers = binding.client.classify_questions(
                 [f"{ROUTER_QUERY_PREFIX}{query}"], questions
@@ -815,6 +820,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 ROUTER_ADAPTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
             )
             failed = "adapter_unavailable"
+            step = self._ask_step_agent(binding, query)
         except Exception as exc:
             logger.error(
                 "Router unavailable; GLiNER decides the source and the form, "
@@ -823,6 +829,14 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
             record_degradation(ROUTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}")
             failed = "router_unavailable"
+            if binding.step_agents:
+                logger.error("Router unavailable; no agent takes a step: %s", exc)
+                record_degradation(
+                    STEP_DECISION_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
+                )
+                step = StepAgentDecision("router_unavailable")
+            else:
+                step = StepAgentDecision("none")
         else:
             failed = None
         if failed is not None:
@@ -833,7 +847,14 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 StepsDecision(failed, None, steps_adapter),
                 WantsDecision(failed, None, wants_adapter),
                 fixed or FormDecision(failed, None, None),
+                step,
             )
+        if binding.step_agents:
+            (asked_for,) = answers[-1]
+            step = decide_step_agent(asked_for)
+            answers = answers[:-1]
+        else:
+            step = StepAgentDecision("none")
         if ask_source:
             (probabilities,) = answers[0]
             decision, modality, detected, confidence = decide_source(
@@ -860,22 +881,31 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 wants_adapter,
             ),
             fixed,
+            step,
+        )
+
+    @staticmethod
+    def _step_agent_question(binding: RouterBinding, query: str) -> GliclassQuestion:
+        """Which of the tenant's step agents, if any, ``query`` asks for:
+        asked of the router's base model about the query as typed."""
+        return GliclassQuestion(
+            STEP_AGENT_INSTRUCTION,
+            {**binding.step_agents, STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION},
+            None,
+            [query],
         )
 
     def _ask_step_agent(self, binding: RouterBinding, query: str) -> StepAgentDecision:
         """Which of the tenant's step agents, if any, ``query`` asks for.
-        Blocking: one HTTP call asking the router's base model about the
-        query as typed. No call when the router is off or the tenant has no
-        step agent. A call that fails names no agent and is recorded as
-        degraded (``STEP_DECISION_UNAVAILABLE``)."""
+        Blocking: one HTTP call carrying that question alone. No call when
+        the router is off or the tenant has no step agent. A call that fails
+        names no agent and is recorded as degraded
+        (``STEP_DECISION_UNAVAILABLE``)."""
         if binding.client is None:
             return StepAgentDecision("router_off")
         if not binding.step_agents:
             return StepAgentDecision("none")
-        question = GliclassQuestion(
-            STEP_AGENT_INSTRUCTION,
-            {**binding.step_agents, STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION},
-        )
+        question = self._step_agent_question(binding, query)._replace(texts=None)
         try:
             ((probabilities,),) = binding.client.classify_questions([query], [question])
         except Exception as exc:
@@ -1378,8 +1408,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         router = self._router
         (
             (entities, entity_extraction_failed),
-            (routed, steps, wants, form),
-            step,
+            (routed, steps, wants, form, step),
         ) = await asyncio.gather(
             asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
             asyncio.to_thread(
@@ -1387,9 +1416,6 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
             if router is not None
             else _no_router_decisions(input.source, input.form),
-            asyncio.to_thread(self._ask_step_agent, router, input.query)
-            if router is not None
-            else _no_step_decision(),
         )
         several_steps = steps is not None and steps.decision == "several"
         step_agent = step.agent if step is not None else None

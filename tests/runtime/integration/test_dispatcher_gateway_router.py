@@ -26,6 +26,9 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
+    STEP_AGENT_INSTRUCTION,
+    STEP_AGENT_NONE,
+    STEP_AGENT_NONE_CRITERION,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
     WANTS_CRITERIA,
@@ -42,6 +45,7 @@ from cogniverse_foundation.config.unified_config import (
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.memory_store import (
+    InMemoryConfigStore,
     register_deployed_schema,
     unregister_deployed_schema,
 )
@@ -50,6 +54,7 @@ from tests.utils.recorded_endpoints import (
     recorded_gliclass_router,
     recorded_gliner_client,
 )
+from tests.utils.shipped_agents import register_shipped_agents
 
 pytestmark = pytest.mark.integration
 
@@ -95,6 +100,38 @@ ANSWERS = {
     },
 }
 _REGISTERED: list[tuple[str, str]] = []
+
+
+def _shipped_step_agents() -> dict:
+    """The agents a tenant on the shipped configuration may have take a step,
+    as its dispatcher derives them."""
+    store = InMemoryConfigStore()
+    store.initialize()
+    manager = ConfigManager(store=store)
+    return AgentDispatcher(
+        agent_registry=register_shipped_agents(
+            AgentRegistry(tenant_id="shipped:steps", config_manager=manager)
+        ),
+        config_manager=manager,
+        schema_loader=None,
+    )._plan_step_agents("shipped:steps")
+
+
+STEP_LABELS = {**_shipped_step_agents(), STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION}
+NO_STEP_AGENT = {**dict.fromkeys(STEP_LABELS, 0.0), STEP_AGENT_NONE: 1.0}
+ANSWERS.update(
+    dict.fromkeys(
+        (
+            "man lifting",
+            CODE_QUERY,
+            WIKI_QUERY,
+            "what memory limit does the router sidecar get",
+            "the wiki page about the reel",
+            "a yellow t",
+        ),
+        NO_STEP_AGENT,
+    )
+)
 
 
 @pytest.fixture(scope="module")
@@ -205,8 +242,8 @@ def _adapter(registry, tenant_id: str, *, calibrated: bool = True) -> str:
 
 def _dispatcher(config_manager, tenant_id: str, registry) -> AgentDispatcher:
     dispatcher = AgentDispatcher(
-        agent_registry=AgentRegistry(
-            tenant_id=tenant_id, config_manager=config_manager
+        agent_registry=register_shipped_agents(
+            AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
         ),
         config_manager=config_manager,
         schema_loader=None,
@@ -289,10 +326,19 @@ def _source_question(sources, adapter) -> dict:
 
 
 def _request(query: str, *questions: dict) -> dict:
-    """The one request the gateway sends the router for ``query``."""
+    """The one request the gateway sends the router for ``query``: the given
+    questions, then which agent takes a step, asked about the query as typed."""
     return {
         "queries": [f"{ROUTER_QUERY_PREFIX}{query}"],
-        "questions": list(questions),
+        "questions": [
+            *questions,
+            {
+                "instruction": STEP_AGENT_INSTRUCTION,
+                "labels": STEP_LABELS,
+                "adapter": None,
+                "queries": [query],
+            },
+        ],
         "model": GLICLASS_MODEL,
     }
 
@@ -397,6 +443,7 @@ async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
                 STEPS_INSTRUCTION,
                 WANTS_INSTRUCTION,
                 FORM_INSTRUCTION,
+                STEP_AGENT_INSTRUCTION,
             ],
         )
     ]
@@ -429,6 +476,7 @@ async def test_code_and_wiki_queries_route_to_their_search_agents(
             dict(STEPS_CRITERIA),
             dict(WANTS_CRITERIA),
             dict(FORM_CRITERIA),
+            STEP_LABELS,
         ]
     ] * 2
     assert (_routed(code), _routed(wiki)) == (
@@ -606,6 +654,7 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
                     ("one", "several"),
                     ("answer", "items"),
                     ("report", "summary", "neither"),
+                    tuple(STEP_LABELS),
                 ],
             )
         ]
@@ -618,6 +667,7 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
                     ("one", "several"),
                     ("answer", "items"),
                     ("report", "summary", "neither"),
+                    tuple(STEP_LABELS),
                 ],
             )
         ]

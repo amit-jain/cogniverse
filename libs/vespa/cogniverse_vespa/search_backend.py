@@ -1270,6 +1270,62 @@ class VespaSearchBackend(SearchBackend):
             )
         return self._search_breaker.call(self._search_retried, query_dict)
 
+    def prepare_tenant_search(
+        self, tenant_id: str, profile: str, *, encoder: bool = True
+    ) -> None:
+        """Read and build what ``tenant_id``'s first search on ``profile``
+        does before it queries: the tenant's profiles, whether the profile's
+        schema is deployed for the tenant, the ranking strategies and, for a
+        profile that declares one, its query encoder (``encoder`` False for a
+        caller that embeds its own queries). Sends no query and encodes
+        nothing.
+
+        Raises:
+            ValueError: neither the tenant nor the deployment has ``profile``.
+            SchemaNotDeployedError: the tenant has not deployed its schema.
+            EncoderNotConfiguredError, EncoderUnavailableError: as a search's
+                own encoder resolution.
+        """
+        from cogniverse_core.query.encoders import (
+            is_dense_profile,
+            profile_query_model,
+        )
+
+        with self._profiles_lock:
+            profiles = dict(self.profiles)
+        profiles.update(self._load_tenant_profiles(tenant_id)[0])
+        if profile not in profiles:
+            raise ValueError(
+                f"Profile '{profile}' not found. Available profiles: {list(profiles)}"
+            )
+        profile_config = profiles[profile]
+        self._deployed_schema(
+            profile_config.get("schema_name", profile), profile, tenant_id
+        )
+        self.ranking_strategies()
+        if encoder and (
+            is_dense_profile(profile_config) or profile_query_model(profile_config)
+        ):
+            self._resolve_encoder_for_profile(profile, profile_config, tenant_id)
+
+    def _deployed_schema(self, base_schema_name, profile_name, tenant_id) -> str:
+        """The name of ``tenant_id``'s deployed ``base_schema_name``.
+
+        Raises:
+            SchemaNotDeployedError: the tenant has not deployed it.
+        """
+        from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
+        safe_tenant_id = canonical_tenant_id(tenant_id).replace(":", "_")
+        schema_name = f"{base_schema_name}_{safe_tenant_id}"
+        if not self._tenant_schema_exists(base_schema_name, tenant_id):
+            raise SchemaNotDeployedError(
+                f"Tenant '{tenant_id}' has no deployed schema '{schema_name}' "
+                f"(base schema '{base_schema_name}', profile '{profile_name}'); "
+                "deploy it before searching this profile"
+            )
+        return schema_name
+
     def _load_tenant_profiles(self, tenant_id):
         """Return a tenant's (profiles, default_profiles, config) for
         per-request resolution. Empty dicts and no config when the tenant or
@@ -1676,17 +1732,7 @@ class VespaSearchBackend(SearchBackend):
         # schema name matches the double-suffix form written by the ingestion/deploy path.
         # Without this, "test_tenant" maps to "..._test_tenant" but the deployed schema
         # is "..._test_tenant_test_tenant".
-        from cogniverse_core.common.tenant_utils import canonical_tenant_id
-
-        safe_tenant_id = canonical_tenant_id(tenant_id).replace(":", "_")
-        schema_name = f"{base_schema_name}_{safe_tenant_id}"
-
-        if not self._tenant_schema_exists(base_schema_name, tenant_id):
-            raise SchemaNotDeployedError(
-                f"Tenant '{tenant_id}' has no deployed schema '{schema_name}' "
-                f"(base schema '{base_schema_name}', profile '{profile_name}'); "
-                "deploy it before searching this profile"
-            )
+        schema_name = self._deployed_schema(base_schema_name, profile_name, tenant_id)
         logger.debug(
             f"[{correlation_id}] Applied tenant scoping: {base_schema_name} → {schema_name}"
         )

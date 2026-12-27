@@ -2788,10 +2788,12 @@ construct the client.
 ### RemoteGliclassClient (model_loaders.py)
 
 `RemoteGliclassClient.classify_questions(texts, questions)` posts every
-`GliclassQuestion(instruction, labels, adapter=None)` about the texts to the
+`GliclassQuestion(instruction, labels, adapter=None, texts=None)` about the texts to the
 GLiClass router service's `/classify` in one request and returns one answer
 per question, in order: per text, each label's probability in label order.
 `adapter` is `(adapter_id, adapter_uri)`; None scores with the base model.
+A question's own `texts`, one for each of the request's (else `ValueError`),
+are what it is asked about in place of them.
 `classify(texts, instruction, labels, adapter=None)` asks one question and
 returns its answer. A reply naming another model or adapter, not holding one
 answer per question, or an answer not holding exactly one
@@ -2799,8 +2801,8 @@ prediction per text over exactly the labels sent, raises `ValueError`; a 424
 raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
 transport or HTTP failure raises as itself. Texts go in requests of at most
 `GLICLASS_MAX_QUERIES_PER_REQUEST` (16) texts holding at most
-`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
-order; a longer text goes alone and the service refuses it. A failed request
+`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters of the request's and of
+each question's own, the service's limits, in order; a longer text goes alone and the service refuses it. A failed request
 raises rather than returning part of the list.
 `GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 

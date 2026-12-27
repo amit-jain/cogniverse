@@ -249,6 +249,12 @@ RAIL_CHAINS_CACHE_CAPACITY = 64
 # every subsequent request.
 RELOAD_RETRY_COOLDOWN_S = 10.0
 
+# How often the held gateways are checked, and how long before its reload
+# interval ends a held gateway is re-read, so the reload is never left to a
+# request. One check after a failed reload is the retry cooldown.
+GATEWAY_REFRESH_INTERVAL_S = RELOAD_RETRY_COOLDOWN_S
+GATEWAY_REFRESH_LEAD_S = 2 * GATEWAY_REFRESH_INTERVAL_S
+
 
 CONVERSATION_HISTORY_LOADED = "loaded"
 CONVERSATION_HISTORY_INCOMPLETE = "incomplete"
@@ -1733,6 +1739,169 @@ class AgentDispatcher:
             return agent
 
         return await _shared_agent_build(inflight, tenant_id, build)
+
+    async def refresh_due_gateways(self) -> List[str]:
+        """Re-read the artifact and router binding of every held gateway
+        whose reload interval ends within ``GATEWAY_REFRESH_LEAD_S``, in
+        turn. Requests meanwhile are served the values held. A reload that
+        fails keeps the held values and is due again after
+        ``RELOAD_RETRY_COOLDOWN_S`` (``_reload_entry_artifact``). Returns the
+        tenants re-read."""
+        cache = getattr(self, "_gateway_agents", None)
+        if cache is None:
+            return []
+        ttl = getattr(self, "_gateway_artifact_ttl_s", GATEWAY_ARTIFACT_TTL_S)
+        reread: List[str] = []
+        for entry in cache.values():
+            if time.monotonic() - entry.loaded_at >= ttl - GATEWAY_REFRESH_LEAD_S:
+                await self._reload_entry_artifact(entry, ttl)
+                reread.append(entry.agent._artifact_tenant_id)
+        return reread
+
+    async def keep_gateways_fresh(
+        self, interval_s: float = GATEWAY_REFRESH_INTERVAL_S
+    ) -> None:
+        """Run ``refresh_due_gateways`` every ``interval_s`` until cancelled,
+        so no request waits for a held gateway's reload."""
+        while True:
+            await asyncio.sleep(interval_s)
+            await self.refresh_due_gateways()
+
+    async def prepare_gateways(self, tenant_ids: Sequence[str]) -> List[str]:
+        """Build the gateway of each of ``tenant_ids`` in turn, so this
+        worker's first request for one does not wait for the build: the
+        gateway, and its entity extraction client when a service serves the
+        model. A request that arrives meanwhile joins the build under way. A
+        tenant whose gateway cannot be built is logged as an error and left
+        to its first request, which builds it and raises if it still cannot.
+        Returns the tenants prepared."""
+        prepared: List[str] = []
+        for tenant_id in tenant_ids:
+            try:
+                gateway = await self._get_or_build_gateway_agent(tenant_id)
+                if gateway.deps.gliner_inference_url:
+                    await asyncio.to_thread(gateway._ensure_model_loaded)
+            except Exception:
+                logger.exception(
+                    "Gateway of tenant %s was not prepared; its first request "
+                    "builds it",
+                    tenant_id,
+                )
+                continue
+            logger.info("Prepared the gateway of tenant %s", tenant_id)
+            prepared.append(tenant_id)
+        return prepared
+
+    async def prepare_searches(self, tenant_ids: Sequence[str]) -> Dict[str, List[str]]:
+        """Build, for each of ``tenant_ids`` in turn, what its first search on
+        this worker would build (``_prepare_search``), so that request builds
+        nothing. A request that arrives meanwhile joins the build under way
+        or finds it done. Returns the sources prepared for each tenant."""
+        return {
+            tenant_id: await self._prepare_search(tenant_id) for tenant_id in tenant_ids
+        }
+
+    def _preparation_endpoints(self) -> str:
+        """The backend and telemetry endpoints a preparation reaches, for the
+        log line of one that failed. Blocking."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        try:
+            system = self._config_manager.get_system_config()
+            backend = f"{system.backend_url}:{system.backend_port}"
+        except Exception as exc:
+            backend = f"unread, {type(exc).__name__}"
+        telemetry = get_telemetry_manager().provider_endpoints()
+        return (
+            f"backend {backend}, telemetry {telemetry['grpc_endpoint']} "
+            f"and {telemetry['http_endpoint']}"
+        )
+
+    async def _prepared(self, what: str, tenant_id: str, build: Awaitable[Any]) -> Any:
+        """What ``build`` returns. When it fails: None, and an error logged
+        naming the tenant, the failure and the endpoints."""
+        try:
+            return await build
+        except Exception as exc:
+            logger.exception(
+                "The %s of tenant %s was not prepared: %s: %s (%s); its first "
+                "request builds it",
+                what,
+                tenant_id,
+                type(exc).__name__,
+                exc,
+                await asyncio.to_thread(self._preparation_endpoints),
+            )
+            return None
+
+    def _prepare_telemetry(self, tenant_id: str) -> None:
+        """Build ``tenant_id``'s artifact manager with its telemetry provider,
+        and the tracer its request spans are recorded with. Blocking."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        if self._artifact_manager_factory is not None:
+            self._artifact_manager_factory(tenant_id)
+        get_telemetry_manager().get_tracer(tenant_id)
+
+    async def _prepare_search(self, tenant_id: str) -> List[str]:
+        """Build what ``tenant_id``'s first search builds: its artifact
+        manager and telemetry, its content rails, its served sources, and for
+        each source the agent of its route with the tenant's profiles,
+        deployed schemas and query encoders (``_prepare_source``). Nothing is
+        searched or encoded. Each part that cannot be built is logged as an
+        error (``_prepared``) and left to the tenant's first request, which
+        builds it and raises if it still cannot. Returns the sources prepared.
+        """
+        started = time.perf_counter()
+        await self._prepared(
+            "telemetry",
+            tenant_id,
+            asyncio.to_thread(self._prepare_telemetry, tenant_id),
+        )
+        await self._prepared(
+            "rails", tenant_id, asyncio.to_thread(self._get_rail_chains, tenant_id)
+        )
+        sources = await self._prepared(
+            "sources", tenant_id, asyncio.to_thread(self._served_sources, tenant_id)
+        )
+        prepared = [
+            source
+            for source in sources or ()
+            if await self._prepared(
+                f"{source} search", tenant_id, self._prepare_source(source, tenant_id)
+            )
+        ]
+        logger.info(
+            "Prepared the search of tenant %s in %s (%.1f ms)",
+            tenant_id,
+            prepared,
+            (time.perf_counter() - started) * 1000,
+        )
+        return prepared
+
+    async def _prepare_source(self, source: str, tenant_id: str) -> bool:
+        """Build what ``tenant_id``'s first search of ``source`` builds, by
+        the builder its route's agent is run with; an agent another process
+        serves builds nothing here. True once done."""
+        name = (await self._tenant_routes(tenant_id)).agent(source)
+        how = await self._how_run(self._registry.get_agent(name), name)
+        if how == SEARCH:
+            profile = await self._resolve_search_profile(None, tenant_id, source)
+            if profile:
+                searcher = await asyncio.to_thread(
+                    self._get_search_agent, profile, tenant_id
+                )
+                await asyncio.to_thread(searcher.prepare, tenant_id)
+            return True
+        build = {
+            IMAGE_SEARCH: self._photo_search_agent,
+            AUDIO_SEARCH: self._audio_search_agent,
+            DOCUMENT_SEARCH: self._document_search_agent,
+        }.get(how)
+        searcher = None if build is None else await build(tenant_id)
+        if searcher is not None:
+            await asyncio.to_thread(searcher.prepare)
+        return True
 
     def _count_sources(self, profile: str, tenant_id: str) -> int:
         """Distinct sources ``tenant_id`` holds in ``profile``, through the

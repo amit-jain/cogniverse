@@ -2646,16 +2646,20 @@ class TestTheRouterNamesAStepAgent:
             agent = _routed_gateway(client, gliner, step_agents=STEP_AGENTS)
             out = await _route(agent, query)
 
-        [step_request] = [r for r in requests if r["queries"] == [query]]
-        assert step_request["questions"] == [
-            {
-                "instruction": STEP_AGENT_INSTRUCTION,
-                "labels": STEP_LABELS,
-                "adapter": None,
-            }
-        ]
-        assert [r["queries"] for r in requests if r is not step_request] == [
-            [_prefixed(query)]
+        assert requests == [
+            _router_request(
+                query,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+                _wants_question(),
+                _form_question(),
+                {
+                    "instruction": STEP_AGENT_INSTRUCTION,
+                    "labels": STEP_LABELS,
+                    "adapter": None,
+                    "queries": [query],
+                },
+            )
         ]
         assert (
             out.complexity,
@@ -2764,7 +2768,9 @@ class TestTheRouterNamesAStepAgent:
         assert [out.routed_to for out in outs] == [
             "search_plan_agent" if name else "search_agent" for name in wanted
         ]
-        assert sorted(r["queries"][0] for r in requests) == sorted(answers)
+        assert sorted(
+            (r["queries"], r["questions"][-1]["queries"]) for r in requests
+        ) == sorted(([_prefixed(query)], [query]) for query in queries)
 
     async def test_a_router_that_is_down_names_no_agent_and_says_so(self):
         from cogniverse_agents.gateway_agent import (
@@ -2809,6 +2815,64 @@ class TestTheRouterNamesAStepAgent:
             STEP_DECISION_UNAVAILABLE,
         ]
         assert {d.detail.split(":")[0] for d in collected} == {"ConnectionError"}
+
+    async def test_a_missing_adapter_leaves_the_step_question_to_the_base_model(self):
+        from cogniverse_agents.gateway_agent import ROUTER_ADAPTER_UNAVAILABLE
+        from cogniverse_core.common.router_vocabulary import STEP_AGENT_INSTRUCTION
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "what is the sentiment of the bridge clips"
+        asked = {"text_analysis_agent": 0.91, "coding_agent": 0.03, "none": 0.06}
+        step_question = {
+            "instruction": STEP_AGENT_INSTRUCTION,
+            "labels": STEP_LABELS,
+            "adapter": None,
+        }
+        with (
+            recorded_gliclass_router(
+                {query: asked},
+                unavailable_adapters={STEPS_ADAPTER[0]: "FileNotFoundError: gone"},
+            ) as (client, requests),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner, step_agents=STEP_AGENTS)
+            with collecting_degradations() as collected:
+                out = await _route(agent, query)
+
+        assert requests == [
+            _router_request(
+                query,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+                _wants_question(),
+                _form_question(),
+                {**step_question, "queries": [query]},
+            ),
+            {"queries": [query], "questions": [step_question], "model": GLICLASS_MODEL},
+        ]
+        assert (
+            out.router_decision,
+            out.steps_decision,
+            out.step_decision,
+            out.step_agent,
+            out.step_agent_probability,
+            out.routed_to,
+        ) == (
+            "adapter_unavailable",
+            "adapter_unavailable",
+            "agent",
+            "text_analysis_agent",
+            0.91,
+            "search_plan_agent",
+        )
+        assert [d.reason for d in collected] == [ROUTER_ADAPTER_UNAVAILABLE]
 
 
 class TestARequestThatFixesItsRoute:
