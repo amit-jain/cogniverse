@@ -160,9 +160,9 @@ class TestThePlan:
         system, user = request["messages"]
         assert (system["role"], user["role"]) == ("system", "user")
         assert user["content"] == (
+            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             f"[[ ## request ## ]]\n{QUERY}\n\n"
             f"[[ ## found ## ]]\n{FOUND_TEXT}\n\n"
-            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             "[[ ## past_outcomes ## ]]\n"
             "1. SUCCESS - a snow comparison searched video twice\n\n"
             "[[ ## missing ## ]]\n\n\n"
@@ -201,6 +201,28 @@ class TestThePlan:
             "refused": [{"query": "sirens", "source": "audio"}],
         }
 
+    async def test_what_every_plan_of_a_tenant_reads_alike_leads_the_prompt(self):
+        """The collections are the same for every plan of a tenant: two plans
+        for different requests read the same text up to the request, so an
+        engine that keeps what it has read reads it once."""
+        requests: list = []
+        with recorded_completion_lm(_answer("list"), requests) as lm:
+            with dspy.context(lm=lm):
+                await _agent().process(_input())
+                await _agent().process(
+                    _input(query="where is the plough", found=[], past_outcomes="")
+                )
+
+        (system, user), (other_system, other_user) = (
+            request["messages"] for request in requests
+        )
+        alike = f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n[[ ## request ## ]]\n"
+        assert system == other_system
+        assert user["content"][: len(alike) + len(QUERY)] == alike + QUERY
+        assert other_user["content"].split("\n\n[[ ## found ## ]]")[0] == (
+            alike + "where is the plough"
+        )
+
     async def test_a_plan_with_no_further_search_is_an_empty_list(self):
         with recorded_completion_lm(_answer("list")) as lm, dspy.context(lm=lm):
             out = await _agent().process(_input())
@@ -217,7 +239,6 @@ class TestThePlan:
         user = requests[0]["messages"][1]["content"]
         assert (
             "[[ ## found ## ]]\nThe first search found nothing.\n\n"
-            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             f"[[ ## past_outcomes ## ]]\n{'o' * PAST_OUTCOMES_CHARS}\n\n"
             "[[ ## missing ## ]]\n\n\n"
             "Respond with"

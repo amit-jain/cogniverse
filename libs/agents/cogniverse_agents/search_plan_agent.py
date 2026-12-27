@@ -112,12 +112,14 @@ class SearchPlanSignature(dspy.Signature):
     when the found items cover the request. When ``missing`` names what an
     answer written from the items lacked, search for that."""
 
+    # The collections are the same for every plan of a tenant, so they lead
+    # the prompt and an engine that keeps what it has read reads them once.
+    collections: str = dspy.InputField(
+        desc="The collections that can be searched and what each holds"
+    )
     request: str = dspy.InputField(desc="What the person asked for")
     found: str = dspy.InputField(
         desc="Items the first search returned, best first; empty when none"
-    )
-    collections: str = dspy.InputField(
-        desc="The collections that can be searched and what each holds"
     )
     past_outcomes: str = dspy.InputField(
         desc="How similar requests went before; empty when none"

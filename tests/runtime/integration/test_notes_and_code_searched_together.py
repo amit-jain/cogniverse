@@ -1418,13 +1418,13 @@ async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
         "missing": "",
     }
     assert request["messages"][1]["content"].startswith(
-        f"[[ ## request ## ]]\n{PORT_COMPARISON}\n\n"
-        f"[[ ## found ## ]]\n{FOUND_NOTES}\n\n"
         "[[ ## collections ## ]]\n"
         "document = Documents: PDFs and scanned pages such as forms, letters, "
         "reports and papers, with text, tables and charts\n"
         "code = Code: a software project's source files, with functions, "
         "classes, settings and comments\n\n"
+        f"[[ ## request ## ]]\n{PORT_COMPARISON}\n\n"
+        f"[[ ## found ## ]]\n{FOUND_NOTES}\n\n"
         "[[ ## past_outcomes ## ]]\n\n\n"
         "[[ ## missing ## ]]\n\n\n"
     )
@@ -1776,7 +1776,7 @@ async def test_the_planner_reads_the_wiki_beside_and_the_wiki_stays_its_own_bloc
         0,
     )
     [plan] = plans
-    found = plan.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    found = plan.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
     assert [line.split(": ")[0] for line in found.split("\n")] == ["[1] document"]
     assert found.split("\n")[0] == (
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
@@ -1889,7 +1889,7 @@ async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_answer(
         (BOTH, "code", "code_search_agent", 10),
     ]
     again = requests[2]["messages"][1]["content"]
-    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
     assert [line.split(": ")[0] for line in found.split("\n")] == [
         "[1] document",
         "[2] code",
@@ -2547,7 +2547,7 @@ async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
         (BOTH, "code", "code_search_agent", 10),
     ]
     planner = requests[1]["messages"][1]["content"]
-    found = planner.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    found = planner.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
     assert [line.split(": ")[0] for line in found.split("\n")] == [
         "[1] document",
         "[2] document",

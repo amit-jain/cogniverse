@@ -289,7 +289,7 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
             )
         )
     [request] = requests
-    assert request["messages"][1]["content"].split("[[ ## collections ## ]]")[1].split(
+    assert request["messages"][1]["content"].split("[[ ## found ## ]]")[1].split(
         "\n\n", 1
     )[1] == (
         f"[[ ## past_outcomes ## ]]\n1. {learned}\n\n"
