@@ -1909,7 +1909,7 @@ async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_sentences
         (BOTH, "code", "code_search_agent", 10),
     ]
     again = requests[2]["messages"][1]["content"]
-    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
     assert found == FOUND_NOTES
     assert "[[ ## missing ## ]]\nthe heap the code sets\n\nRespond with" in again
     # The writer is sent its sentence, what it lacks and the code alone: the
