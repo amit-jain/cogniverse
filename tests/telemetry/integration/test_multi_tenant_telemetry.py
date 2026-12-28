@@ -1154,6 +1154,85 @@ class TestManagerResetRebuildRealPhoenix:
 @pytest.mark.integration
 @pytest.mark.telemetry
 @pytest.mark.ci_fast
+class TestATracerGotBeforeASpanRealPhoenix:
+    """A tenant's tracer got before its first span records in the tenant's
+    project, as its spans do."""
+
+    @pytest.fixture
+    def manager(self, phoenix_container):
+        TelemetryManager.reset()
+        manager_mod._telemetry_manager = None
+        yield get_telemetry_manager(
+            TestManagerResetRebuildRealPhoenix._Cfg(phoenix_container)
+        )
+        TelemetryManager.reset()
+        manager_mod._telemetry_manager = None
+
+    def test_spans_after_it_land_in_the_tenants_project(
+        self, manager, phoenix_container
+    ):
+        from phoenix.client import Client
+
+        run_id = uuid.uuid4().hex[:8]
+        tenant = f"prepared_{run_id}"
+        tenant_project = manager.config.get_project_name(tenant)
+        service_project = manager.config.get_project_name(
+            tenant, manager.config.service_name
+        )
+
+        tracer = manager.get_tracer(tenant)
+        tracer.start_span(f"req_{run_id}_direct").end()
+        for i in range(3):
+            with manager.span(name=f"req_{run_id}_{i}", tenant_id=tenant):
+                pass
+        assert manager.force_flush(timeout_millis=10000)
+
+        client = Client(base_url=phoenix_container["http_endpoint"])
+        assert _names_once_ingested(client, tenant_project, f"req_{run_id}_", 4) == [
+            f"req_{run_id}_0",
+            f"req_{run_id}_1",
+            f"req_{run_id}_2",
+            f"req_{run_id}_direct",
+        ]
+        assert sorted(
+            project["name"]
+            for project in client.projects.list()
+            if project["name"] in (tenant_project, service_project)
+        ) == [tenant_project]
+
+    def test_tracers_got_together_before_spans_build_one_provider(self, manager):
+        import threading
+
+        tenant = f"prepared_{uuid.uuid4().hex[:8]}"
+        tenant_project = manager.config.get_project_name(tenant)
+        barrier = threading.Barrier(8, timeout=30)
+        tracers, errors = [], []
+
+        def get_then_span():
+            barrier.wait()
+            try:
+                tracers.append(manager.get_tracer(tenant))
+                with manager.span(name="together", tenant_id=tenant):
+                    pass
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=get_then_span) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert tracers == [manager._tenant_tracers[f"{tenant}:{tenant_project}"]] * 8
+        assert [key for key in manager._tenant_providers if tenant in key] == [
+            f"{tenant}:{tenant_project}"
+        ]
+
+
+@pytest.mark.integration
+@pytest.mark.telemetry
+@pytest.mark.ci_fast
 class TestRequiredSpanRealBoundary:
     @pytest.mark.asyncio
     async def test_required_span_round_trips_exact_record(self, phoenix_container):

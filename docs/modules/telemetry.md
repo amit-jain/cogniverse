@@ -1071,7 +1071,8 @@ Get or create tracer for a specific tenant. **Note: This is LEGACY - use `span()
 2. If cached, return tracer (cache hit)
 
 3. If not cached:
-   - Create TracerProvider for tenant if needed
+   - Create the TracerProvider of the tenant's project if needed, the one
+     `span()` records with for the same tenant and project
    - Get tracer from provider
    - Cache tracer with LRU eviction
 4. Return tracer or None on error
