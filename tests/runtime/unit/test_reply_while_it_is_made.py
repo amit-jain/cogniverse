@@ -99,6 +99,8 @@ from cogniverse_runtime.agent_dispatcher import (
     NO_WRITER_REASON,
     ORCHESTRATION_STEP_CONTEXT_KEY,
     AgentDispatcher,
+    fuse_hits,
+    fuse_hits_beside,
     hits_since_answer,
     step_context,
     typed_input_from_context,
@@ -264,13 +266,28 @@ REPORT = {**PLANNED, "generation_type": "detailed_report"}
 
 
 class _Gateway:
-    """The router's decision for each tenant's every query, as given."""
+    """The router's decision for each tenant's every query, as given, and
+    what ``picks`` gives for a text it is asked the sources of."""
 
-    def __init__(self, decision: dict) -> None:
+    def __init__(self, decision: dict, picks=None) -> None:
         self.decision = decision
+        self.picks = picks
 
     async def _process_impl(self, input) -> GatewayOutput:
         return _decision(input.query, **self.decision)
+
+    async def sources_of(self, text: str) -> dict | None:
+        return await self.picks(text) if self.picks is not None else None
+
+
+def _picking(ranked: dict, asked: list):
+    """A router that gives ``ranked`` for every text it is asked about."""
+
+    async def picks(text: str) -> dict:
+        asked.append(text)
+        return ranked
+
+    return picks
 
 
 @pytest.fixture(autouse=True)
@@ -296,6 +313,7 @@ def serving(monkeypatch):
         output_rails: list | None = None,
         sandbox_manager=None,
         without: tuple = (),
+        picks=None,
     ):
         store = InMemoryConfigStore()
         store.initialize()
@@ -333,7 +351,7 @@ def serving(monkeypatch):
         rails = RailsConfig(output_rails=output_rails or [])
 
         async def gateway_agent(tenant_id):
-            return _Gateway(decision or {})
+            return _Gateway(decision or {}, picks)
 
         async def generic_agent(name, tenant_id, agent_cls, deps_cls):
             dispatcher.built.append((name, agent_cls.__name__))
@@ -4920,9 +4938,10 @@ def _missing_searches(kept) -> list:
     ]
 
 
-def _missing_search(searches: list, changed: bool) -> dict:
+def _missing_search(searches: list, changed: bool, routed: dict | None = None) -> dict:
     """The record of ``searches`` for what the answer to ``QUESTION`` was
-    missing once it had read the notes."""
+    missing once it had read the notes, with the router's probabilities of where
+    to search for it."""
     return {
         "tenant": TENANT,
         "input": QUESTION,
@@ -4931,6 +4950,7 @@ def _missing_search(searches: list, changed: bool) -> dict:
             "found": NOTES_WITH_TEXT.split("\n"),
             "missing": MISSING,
             "searches": searches,
+            "routed": routed,
             "answer_changed": changed,
         },
     }
@@ -5611,8 +5631,174 @@ class TestWhatAnAnswerIsMissingIsSearchedForWithNoPlan:
             ],
             "missing": MISSING,
             "searches": direct,
+            "routed": None,
             "answer_changed": True,
         }
+
+    async def test_a_source_the_router_picks_that_was_not_searched_is_searched_too(
+        self, served, kept
+    ):
+        """The router reads the answer and what it is missing, and the
+        request's own source is searched as before."""
+        asked: list = []
+        dispatcher = served(picks=_picking({"video": 0.97}, asked))
+        lanes = _lanes([], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        searches = [
+            {"query": MISSING, "source": "document", "results_count": 1},
+            {"query": MISSING, "source": "video", "results_count": 1},
+        ]
+        assert asked == [f"{PORT['text']} {MISSING}"]
+        assert dispatcher.searched == [
+            ("document", QUESTION, 10),
+            ("document", MISSING, 10),
+            ("video", MISSING, 3),
+        ]
+        assert reply["plan"] == {
+            "status": "searched_again",
+            "wants": "written",
+            "searches": searches,
+            "refused": [],
+        }
+        assert sorted(hit["document_id"] for hit in reply["results"]) == [
+            "document-bind",
+            "document-heap",
+            "document-port",
+            "video-demo",
+        ]
+        assert _missing_searches(kept) == [
+            _missing_search(
+                searches,
+                changed=True,
+                routed={"video": 0.97},
+            )
+        ]
+
+    async def test_a_source_the_router_picks_that_was_searched_is_searched_once(
+        self, served, kept
+    ):
+        asked: list = []
+        dispatcher = served(picks=_picking({"document": 0.97}, asked))
+        lanes = _lanes([], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher)
+
+        assert asked == [f"{PORT['text']} {MISSING}"]
+        assert dispatcher.searched == [
+            ("document", QUESTION, 10),
+            ("document", MISSING, 10),
+        ]
+        [round_] = _missing_searches(kept)
+        assert (round_["output"]["searches"], round_["output"]["routed"]) == (
+            [{"query": MISSING, "source": "document", "results_count": 1}],
+            {"document": 0.97},
+        )
+
+    async def test_a_router_that_picks_none_leaves_the_searched_sources(
+        self, served, kept
+    ):
+        dispatcher = served(picks=_picking({}, []))
+        lanes = _lanes([], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert dispatcher.searched == [
+            ("document", QUESTION, 10),
+            ("document", MISSING, 10),
+        ]
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
+        [round_] = _missing_searches(kept)
+        assert round_["output"]["routed"] == {}
+
+    async def test_a_request_that_fixed_its_source_is_searched_there_alone(
+        self, served, kept
+    ):
+        asked: list = []
+        dispatcher = served(
+            {"router_decision": "fixed"}, picks=_picking({"video": 0.97}, asked)
+        )
+        lanes = _lanes([], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            await _dispatched(dispatcher)
+
+        assert asked == []
+        assert dispatcher.searched == [
+            ("document", QUESTION, 10),
+            ("document", MISSING, 10),
+        ]
+        [round_] = _missing_searches(kept)
+        assert round_["output"]["routed"] is None
+
+    async def test_the_searched_sources_are_searched_while_the_router_is_asked(
+        self, served
+    ):
+        """Each waits for the other to have started."""
+        routing, searching = asyncio.Event(), asyncio.Event()
+
+        async def picks(text: str) -> dict:
+            routing.set()
+            await asyncio.wait_for(searching.wait(), 5.0)
+            return {"video": 0.97}
+
+        dispatcher = served(picks=picks)
+        documents = dispatcher._execute_document_search_task
+
+        async def searched(query, tenant_id, top_k):
+            if query == MISSING:
+                searching.set()
+                await asyncio.wait_for(routing.wait(), 5.0)
+            return await documents(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = searched
+        lanes = _lanes([], [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert [search["source"] for search in reply["plan"]["searches"]] == [
+            "document",
+            "video",
+        ]
+
+    async def test_rounds_made_at_once_each_search_the_source_picked_for_them(
+        self, served, monkeypatch, kept
+    ):
+        """Every router question is held until all six are in flight."""
+        count, held, all_held = 6, [], asyncio.Event()
+
+        def answer(request):
+            asked = _request_asked(request)
+            if _adds(request):
+                return _addition(CODE_ADDED)
+            return _answer(PORT, missing=f"{asked} rest")
+
+        async def picks(text: str) -> dict:
+            held.append(text)
+            if len(held) == count:
+                all_held.set()
+            await asyncio.wait_for(all_held.wait(), 10.0)
+            source = "video" if int(text.split()[-2]) % 2 else "code"
+            return {source: 0.97}
+
+        dispatcher = served(picks=picks)
+        asked = [f"question {n}" for n in range(count)]
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(_dispatched(dispatcher, query) for query in asked)
+            )
+
+        assert sorted(held) == sorted(f"{PORT['text']} {query} rest" for query in asked)
+        assert [
+            [
+                (search["query"], search["source"])
+                for search in reply["plan"]["searches"]
+            ]
+            for reply in replies
+        ] == [
+            [(f"{query} rest", "document"), (f"{query} rest", source)]
+            for query, source in zip(asked, ["code", "video"] * 3)
+        ]
 
     async def test_an_answer_that_found_nothing_to_name_is_planned_for(
         self, served, kept, monkeypatch
@@ -5698,6 +5884,61 @@ class TestWhatAnAnswerIsMissingIsSearchedForWithNoPlan:
             f"Failed to emit missing search telemetry: tenant={TENANT} "
             "error=collector gone"
         ]
+
+
+class TestHitsOfASourceTheRouterSentToStandBesideTheRest:
+    """``fuse_hits_beside``: what a round's hits hold once a source was
+    searched only because the router sent what is missing to it."""
+
+    @staticmethod
+    def _found(source: str, count: int, value: float | None = None) -> tuple:
+        hits = [_hit(source, str(n), f"{source} {n}") for n in range(count)]
+        if value is not None:
+            for n, hit in enumerate(hits):
+                hit["similarity"] = {
+                    "model": "one",
+                    "measure": "cosine",
+                    "value": value - n / 100,
+                }
+        return source, {"results": hits}
+
+    @staticmethod
+    def _ids(hits: list) -> list:
+        return [hit["document_id"] for hit in hits]
+
+    @pytest.mark.parametrize("value", [None, 0.5], ids=["ranks", "one scale"])
+    def test_no_hit_of_the_searched_sources_is_displaced(self, value):
+        """Six better-placed clips would leave one note in a list of four."""
+        notes = [self._found("document", 3, value), self._found("wiki", 3, value)]
+        clips = self._found("video", 6, None if value is None else 0.9)
+        alone = self._ids(fuse_hits(notes, 4))
+        beside = self._ids(fuse_hits_beside(notes, [clips], 4))
+        assert alone == ["document-0", "wiki-0", "document-1", "wiki-1"]
+        assert sorted(beside) == sorted([*alone, *(f"video-{n}" for n in range(6))])
+        assert [item for item in beside if not item.startswith("video")] == alone
+        assert beside == [
+            item
+            for item in self._ids(fuse_hits([*notes, clips], 12))
+            if item.startswith("video") or item in alone
+        ]
+        assert len(set(self._ids(fuse_hits([*notes, clips], 4))) & set(alone)) < 4
+
+    def test_with_no_source_sent_to_the_hits_are_the_fused_ones(self):
+        notes = [self._found("document", 3), self._found("wiki", 3)]
+        assert fuse_hits_beside(notes, [], 4) == fuse_hits(notes, 4)
+
+    def test_only_hits_an_answer_may_cite_stand_when_asked_for(self):
+        source, reply = self._found("wiki", 2)
+        reply["results"][0]["page_type"] = "index"
+        assert self._ids(
+            fuse_hits_beside(
+                [self._found("document", 1)], [(source, reply)], 4, citable_only=True
+            )
+        ) == self._ids(
+            fuse_hits(
+                [self._found("document", 1), (source, reply)], 4, citable_only=True
+            )
+        )
 
 
 class TestTheHitsSinceAnAnswer:

@@ -82,6 +82,7 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source and the generation type |
   | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source and the generation type |
   | `step_decision_unavailable` | `GatewayAgent` | the router could not be asked which agent takes a step; none takes one |
+  | `missing_source_unavailable` | `GatewayAgent` | the router could not be asked where to search for what an answer is missing, or gave no answer within `MISSING_SOURCE_BUDGET_S`; only the sources already searched are searched for it |
   | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
   | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
@@ -143,8 +144,9 @@ libs/foundation/cogniverse_foundation/telemetry/
   (`record_missing_search`, operation `missing_search`) records a round of
   searches no plan made: the items the answer had read (`found`), the
   `missing` it reported, each of the `searches` (`{query, source,
-  results_count}` or `{query, source, degraded}`) and `answer_changed`, whether
-  the answer's sentences changed; `cogniverse.cited_answer` (`record_answer`,
+  results_count}` or `{query, source, degraded}`), `routed`, the router's
+  probability of each source for it (null when it was not asked, empty when
+  it gave no answer), and `answer_changed`, whether the answer's sentences changed; `cogniverse.cited_answer` (`record_answer`,
   operation `cited_answer`) records the items read, the sentences written and
   `check`: `accepted`, or why the citation check rejected the reply;
   `cogniverse.answer_addition` (operation `answer_addition`) records the same

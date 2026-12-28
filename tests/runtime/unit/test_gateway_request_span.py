@@ -513,7 +513,7 @@ async def test_a_plan_that_could_not_be_made_is_recorded(recorded):
 
     with collecting_degradations() as collected:
         reply = await dispatcher._execute_planned_search(
-            decision, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5
+            decision, routed.sources_of, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5
         )
 
     assert reply["plan"] == {
@@ -564,7 +564,13 @@ async def test_a_plan_after_an_answer_that_found_nothing_that_could_not_be_made_
 
     with collecting_degradations() as collected:
         reply = await dispatcher._execute_planned_search(
-            decision, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5, answer_first=True
+            decision,
+            routed.sources_of,
+            VIDEO_QUERY,
+            {"tenant_id": TENANT},
+            TENANT,
+            5,
+            answer_first=True,
         )
 
     assert (reply["written"], sorted(reply)) == (

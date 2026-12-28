@@ -29,8 +29,10 @@ from cogniverse_agents.search_plan_agent import (
     found_lines,
     kept_searches,
     learned_plan_statement,
+    missing_text,
     remember_learned_plans,
     searches_for_missing,
+    searches_where_sent,
 )
 from cogniverse_foundation.telemetry.span_contract import (
     OP_SEARCH_PLAN,
@@ -630,3 +632,64 @@ class TestSearchesForWhatAnAnswerIsMissing:
 
     def test_a_request_that_searched_nothing_has_nowhere_to_search(self):
         assert searches_for_missing("the span limit", []) == []
+
+
+class TestWhereTheRouterSendsWhatIsMissing:
+    """``missing_text``, what the router reads, and ``searches_where_sent``,
+    the searches its answer adds to a round."""
+
+    ROUND = [
+        PlannedSearch(query="the lift itself", source="wiki"),
+        PlannedSearch(query="the lift itself", source="audio"),
+    ]
+    SEARCHED = [("wiki", "show me the lift"), ("audio", "show me the lift")]
+
+    def test_the_router_reads_the_answer_then_what_it_is_missing(self):
+        assert (
+            missing_text(
+                {
+                    "sentences": [
+                        {"text": "The coach called it a clean and jerk.", "cites": [3]},
+                        {"text": "The bar is dropped safely.", "cites": [1]},
+                    ],
+                    "missing": "the lift itself",
+                }
+            )
+            == "The coach called it a clean and jerk. The bar is dropped safely. "
+            "the lift itself"
+        )
+
+    @pytest.mark.parametrize("sentences", [[], None])
+    def test_an_answer_of_no_sentence_is_read_as_what_it_is_missing(self, sentences):
+        assert (
+            missing_text({"sentences": sentences, "missing": "the lift itself"})
+            == "the lift itself"
+        )
+
+    @pytest.mark.parametrize(
+        "ranked, sources",
+        [
+            ({"video": 0.9, "image": 0.06, "wiki": 0.04}, ["video"]),
+            ({"audio": 0.79, "video": 0.18, "document": 0.02}, ["video"]),
+            ({"video": 0.5, "document": 0.4, "wiki": 0.1}, ["video", "document"]),
+            ({"audio": 0.4, "wiki": 0.3, "video": 0.3}, []),
+            ({"audio": 0.92, "video": 0.08}, []),
+            ({"audio": 0.9, "video": 0.1}, ["video"]),
+            ({}, []),
+        ],
+        ids=[
+            "the best",
+            "the second",
+            "both",
+            "a third is left out",
+            "below the floor",
+            "at the floor",
+            "no answer",
+        ],
+    )
+    def test_the_two_best_sources_not_searched_get_the_rounds_own_query(
+        self, ranked, sources
+    ):
+        assert searches_where_sent(ranked, self.ROUND, self.SEARCHED) == [
+            PlannedSearch(query="the lift itself", source=source) for source in sources
+        ]

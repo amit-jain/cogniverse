@@ -52,6 +52,12 @@ SEARCH_PLAN_SPAN = "cogniverse.search_plan"
 # Further searches one plan may run.
 MAX_PLANNED_SEARCHES = 4
 
+# Where what an answer is missing is searched for beside the sources already
+# searched: at most this many of the router's best, each of at least this
+# probability.
+MISSING_SOURCES = 2
+MISSING_SOURCE_FLOOR = 0.1
+
 # Characters of an item's text the planner reads.
 FOUND_ITEM_TEXT_CHARS = 200
 
@@ -115,6 +121,35 @@ def searches_for_missing(
         PlannedSearch(query=query, source=source)
         for source in dict.fromkeys(source for source, _ in searched)
         if (source, query.lower()) not in seen
+    ]
+
+
+def missing_text(written: Mapping[str, Any]) -> str:
+    """What the router reads to send a search for what the answer ``written``
+    is missing: the answer's sentences, then its ``missing``, so that words
+    like "the clip itself" stand beside what they are about."""
+    return " ".join(
+        [
+            *(sentence["text"] for sentence in written.get("sentences") or ()),
+            written["missing"],
+        ]
+    )
+
+
+def searches_where_sent(
+    ranked: Mapping[str, float],
+    searches: Sequence[PlannedSearch],
+    searched: Iterable[Tuple[str, str]],
+) -> List[PlannedSearch]:
+    """The searches a round of ``searches`` gains from ``ranked``, the
+    router's probability of each source for it, best first: the round's own
+    query in each of the ``MISSING_SOURCES`` best that reaches
+    ``MISSING_SOURCE_FLOOR`` and that the request has not ``searched``."""
+    done = {source for source, _ in searched}
+    return [
+        PlannedSearch(query=searches[0].query, source=source)
+        for source in list(ranked)[:MISSING_SOURCES]
+        if ranked[source] >= MISSING_SOURCE_FLOOR and source not in done
     ]
 
 
@@ -335,13 +370,16 @@ def record_missing_search(
     found: List[FoundItem],
     missing: str,
     searches: Sequence[Mapping[str, Any]],
+    routed: Optional[Mapping[str, float]],
     answer_changed: bool,
 ) -> None:
     """One ``cogniverse.missing_search`` span for a round of searches made
     with no plan: the items the answer to ``request`` was written from, what
     it was ``missing``, each search made for that (its ``query``, ``source``
-    and ``results_count`` or ``degraded``), and whether the answer's sentences
-    changed. One that cannot be recorded is logged."""
+    and ``results_count`` or ``degraded``), the router's probability of each
+    source for it (``routed``: None when it was not asked, empty when it gave
+    no answer), and whether the
+    answer's sentences changed. One that cannot be recorded is logged."""
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
     try:
@@ -355,6 +393,7 @@ def record_missing_search(
                     "found": found_lines(found),
                     "missing": missing,
                     "searches": [dict(search) for search in searches],
+                    "routed": None if routed is None else dict(routed),
                     "answer_changed": answer_changed,
                 },
                 operation=OP_MISSING_SEARCH,

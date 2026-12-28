@@ -380,6 +380,7 @@ async def test_a_second_round_no_planner_made_is_recorded_and_learned(
                     "results_count": 1,
                 }
             ],
+            "routed": None,
             "answer_changed": True,
         }
     ] * 3

@@ -35,6 +35,9 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.telemetry.request_degradation import (
+    collecting_degradations,
+)
 from cogniverse_runtime.a2a_executor import stream_agent_events
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
@@ -1879,6 +1882,26 @@ ADDS_PROMPT_END = (
 )
 
 
+# Where the router sends what an answer is missing, read after the answer's
+# sentences: the heap to the notes, the start function to the code. It has no
+# answer about the restart time.
+START_MISSING = "the function that starts the web client's server"
+RESTART_MISSING = "how long the web client's server takes to restart"
+ANSWERS.update(
+    {
+        f"{ROUTER_QUERY_PREFIX}{HEAP_MISSING}": {"document": 0.95, "code": 0.05},
+        f"{ROUTER_QUERY_PREFIX}{PORT_ANSWER['sentences'][0]['text']} {HEAP_MISSING}": {
+            "document": 0.95,
+            "code": 0.05,
+        },
+        f"{ROUTER_QUERY_PREFIX}{PORT_ANSWER['sentences'][0]['text']} {START_MISSING}": {
+            "document": 0.04,
+            "code": 0.96,
+        },
+    }
+)
+
+
 def _port_answer(missing: str = HEAP_MISSING, item: int = 1) -> str:
     return _written_answer(
         ("The web client's server listens on port 8090.", (item,)), missing=missing
@@ -2663,6 +2686,88 @@ async def test_a_question_missing_a_piece_gets_a_search_and_sentences_with_no_pl
             [("document", PORT_QUESTION, 1), ("document", HEAP_MISSING, 1)],
         )
     ]
+
+
+async def test_what_a_question_is_missing_is_searched_where_the_router_sends_it_too(
+    stack,
+):
+    """The notes were searched; the router reads the answer and what it is
+    missing and sends it to the code."""
+    import dspy
+
+    starts = "The code starts it with serve_web_client."
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, START_MISSING, BOTH, 1)
+    assert _code_ids(code["results"]) == [WEB_SERVER]
+    again = await _notes_alone(dispatcher, START_MISSING, BOTH, 1)
+    assert _notes_ids(again["results"]) == ["both_port_notes"]
+    dispatcher.searches.clear()
+    answer = _lane_lm([], [_port_answer(START_MISSING), _added_answer((starts, (1,)))])
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH, 1)
+
+    assert collected == []
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 1),
+        (BOTH, "document", "document_agent", 1),
+        (BOTH, "document", "document_agent", 1),
+    ]
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [
+            {"query": START_MISSING, "source": "document", "results_count": 1},
+            {"query": START_MISSING, "source": "code", "results_count": 1},
+        ],
+        "refused": [],
+    }
+    assert sorted(_tagged_ids(reply["results"])) == [
+        ("code", WEB_SERVER),
+        ("document", "both_port_notes"),
+    ]
+    assert [sentence["text"] for sentence in reply["written"]["sentences"]] == [
+        PORT_ANSWER["sentences"][0]["text"],
+        starts,
+    ]
+    cited = {
+        source["n"]: (source["source"], source["id"])
+        for source in reply["written"]["sources"]
+    }
+    assert [
+        cited[n]
+        for sentence in reply["written"]["sentences"]
+        for n in sentence["cites"]
+    ] == [
+        ("document", "both_port_notes"),
+        ("code", code["results"][0]["document_id"]),
+    ]
+
+
+async def test_a_router_that_fails_for_what_is_missing_leaves_the_searched_sources(
+    stack,
+):
+    """The router service answers the request and drops the question about
+    what its answer is missing."""
+    import dspy
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    answer = _lane_lm([], [_port_answer(RESTART_MISSING), _added_answer(missing="")])
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH, 2)
+
+    assert [entry.reason for entry in collected] == ["missing_source_unavailable"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 2)] * 2
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [
+            {"query": RESTART_MISSING, "source": "document", "results_count": 2}
+        ],
+        "refused": [],
+    }
+    assert reply["written"]["sentences"] == PORT_ANSWER["sentences"]
 
 
 async def test_a_description_of_items_calls_neither_the_writer_nor_the_planner(stack):
