@@ -52,6 +52,7 @@ required-assets = [
     "charts/cogniverse/charts/argo-workflows-0.45.28.tgz",
     "charts/cogniverse/charts/openshell/Chart.yaml",
     "charts/cogniverse/files/config.json",
+    "charts/cogniverse/files/engine-probe/engine_probe.py",
     "charts/cogniverse/files/quality-monitor/golden_dataset.json",
     "charts/cogniverse/files/semantic-router/config.yaml",
     "charts/cogniverse/files/semantic-router/envoy.yaml",
