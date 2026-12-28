@@ -509,7 +509,9 @@ digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
 revision, or from the Zenodo record (`ZENODO_FILE_URL`) into
 `<cache_dir>/zenodo/<record>/<file>`, reusing a cached copy with the pinned
 bytes; a Zenodo download lands under a partial name and replaces the file
-only when complete, and an HTTP error or an unreachable Zenodo raises.
+only when complete, and an HTTP error or an unreachable Zenodo raises. The
+request names its client as `cogniverse-finetuning/<package version>`
+(`ZENODO_CLIENT`); Zenodo refuses the HTTP library's default name.
 
 The query sources can be read from a mirror in object storage instead of
 where they are published. `write_open_router_mirror(storage_uri)` uploads

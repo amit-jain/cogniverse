@@ -15,6 +15,7 @@ import string
 import tempfile
 import threading
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
@@ -207,6 +208,7 @@ def file_sha256(path: str) -> str:
 
 
 ZENODO_FILE_URL = "https://zenodo.org/api/records/{record}/files/{file}/content"
+ZENODO_CLIENT = f"cogniverse-finetuning/{version('cogniverse-finetuning')}"
 _ZENODO_FETCH_LOCK = threading.Lock()
 
 
@@ -257,7 +259,11 @@ def _zenodo_fetch(source: OpenRouterSource, cache_dir: str) -> str:
         try:
             with (
                 httpx.stream(
-                    "GET", url, follow_redirects=True, timeout=60.0
+                    "GET",
+                    url,
+                    headers={"User-Agent": ZENODO_CLIENT},
+                    follow_redirects=True,
+                    timeout=60.0,
                 ) as response,
                 partial.open("wb") as handle,
             ):

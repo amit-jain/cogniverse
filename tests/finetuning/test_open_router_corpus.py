@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
+import threading
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version
 
 import pandas as pd
 import pytest
@@ -566,6 +570,59 @@ def test_a_zenodo_record_csv_gives_its_rows_in_file_order(tmp_path):
             "zenodo:4242:captions.csv#1",
         ),
         ("NA", "audio", "sounds:0003.mp3", "zenodo:4242:captions.csv#2"),
+    ]
+
+
+def test_a_zenodo_download_names_this_package_as_its_client(tmp_path, monkeypatch):
+    from cogniverse_finetuning.dataset import open_router_corpus
+
+    served = _captions(tmp_path).read_bytes()
+    requests = []
+
+    class Record(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers["User-Agent"]))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(served)))
+            self.end_headers()
+            self.wfile.write(served)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Record)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(
+        open_router_corpus,
+        "ZENODO_FILE_URL",
+        f"http://127.0.0.1:{server.server_port}"
+        "/records/{record}/files/{file}/content",
+    )
+    path = tmp_path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {"sources": [_zenodo_source(sha256=hashlib.sha256(served).hexdigest())]}
+        )
+    )
+    cache = tmp_path / "cache"
+
+    try:
+        examples = load_open_router_corpus(path, str(cache))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert requests == [
+        (
+            "/records/4242/files/captions.csv/content",
+            f"cogniverse-finetuning/{version('cogniverse-finetuning')}",
+        )
+    ]
+    assert (cache / "zenodo/4242/captions.csv").read_bytes() == served
+    assert [e.query for e in examples] == [
+        "Rain falls on a tin roof, then thunder rolls.",
+        "A kettle whistles on the stove.",
+        "NA",
     ]
 
 
