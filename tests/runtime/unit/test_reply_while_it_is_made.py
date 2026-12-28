@@ -5401,6 +5401,55 @@ class TestASecondRoundAddsToTheAnswer:
             for query, _ in asked
         ]
 
+    async def test_a_step_cut_off_by_the_requests_time_leaves_the_answer_added_to(
+        self, served, monkeypatch
+    ):
+        """The step never answers and ends with the request's time for
+        steps; the second round has added to the first answer by then."""
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 3.0)
+        ended: list = []
+
+        async def analysed(query, context, tenant_id):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        lanes = _lanes(
+            [_plan("written"), SERVE_PORT],
+            [
+                _answer(PORT, HEAP, missing=MISSING),
+                _addition(CODE_ADDED, missing="the heap flag"),
+            ],
+        )
+        asks_for_a_step = {
+            **PLANNED,
+            "step_decision": "agent",
+            "step_agent": ANALYSER,
+            "step_agent_probability": 0.97,
+        }
+        dispatcher = _stepping(served(asks_for_a_step), analysed, timeout=30)
+        reason = "no answer within the request's 3 s"
+        since = time.monotonic()
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+        took = time.monotonic() - since
+
+        assert took < 8.0
+        assert ended == ["cancelled"]
+        assert (reply["written"]["sentences"], reply["written"]["missing"]) == (
+            [PORT, {"text": HEAP["text"], "cites": [3]}, CODE_SENTENCE],
+            "the heap flag",
+        )
+        assert reply["plan"]["steps"] == [
+            {"agent": ANALYSER, "status": "unavailable", "reason": reason}
+        ]
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{ANALYSER}: {reason}")
+        ]
+
 
 class TestTheHitsSinceAnAnswer:
     """``hits_since_answer``: what stands and what the writer has not read."""
