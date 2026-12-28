@@ -940,7 +940,9 @@ added before the stored record is deleted; a failed de-duplication read raises a
 A pass stores all of its strategies or none: when a store fails, the records the pass added are
 deleted, the records they replaced are restored, and `StrategyStoreError` names the strategy that
 failed and any record that could not be withdrawn. The triggered run reports it as a failed
-`strategy_distillation`.
+`strategy_distillation`. The pass holds its memory manager in the registry
+(`held_against_eviction`), so an eviction during the pass takes effect when it ends; a pass on a
+manager already dropped raises before it stores anything.
 
 The `agent` column of a trigger row is a scored agent type. A strategy distilled from its rows is
 held for the agent that serves the type — `serving_agent(agent_type)`, the `served_by` of its

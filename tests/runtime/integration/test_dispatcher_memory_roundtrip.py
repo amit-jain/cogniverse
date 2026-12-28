@@ -20,8 +20,17 @@ import pytest
 
 import cogniverse_runtime.agent_dispatcher as agent_dispatcher
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_agents.optimizer.strategy_learner import (
+    Strategy,
+    StrategyLearner,
+    StrategyStoreError,
+    strategy_namespace,
+)
 from cogniverse_core.memory.federation import FederationService, org_trunk_tenant_id
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 from cogniverse_core.memory.schema import build_default_registry
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
@@ -387,3 +396,125 @@ class TestReadersAfterTheRegistryEvictsTheTenant:
         )
         assert type(raised.value.__cause__) is httpr.ConnectError
         _evict_every_tenant()
+
+
+PASS_AGENTS = ("search_agent", "summarizer_agent", "detailed_report_agent")
+FIRST = "Split a question of two parts into two searches before ranking"
+SECOND = "Name the profile whose content type the request asks about"
+
+
+def _strategy(agent, text):
+    return Strategy(
+        text=text,
+        applies_when="always",
+        agent=agent,
+        level="org",
+        confidence=0.8,
+        source="pattern_extraction",
+        tenant_id=TENANT,
+        trace_count=10,
+    )
+
+
+def _strategy_memory(agent, text):
+    return (
+        f"I prefer the following approach for {agent}: {text} I use this when always."
+    )
+
+
+def _strategies_held(manager, agent, expected):
+    """The strategy memories the tenant holds for ``agent``, sorted, read
+    until they are ``expected`` or a minute has passed."""
+    deadline = time.monotonic() + 60
+    while True:
+        held = sorted(
+            row["memory"]
+            for row in manager.get_all_memories(
+                tenant_id=TENANT, agent_name=strategy_namespace(agent)
+            )
+        )
+        if held == expected or time.monotonic() > deadline:
+            return held
+        time.sleep(1)
+
+
+@pytest.fixture
+def no_strategies_held(real_dispatcher, stored_facts):
+    def clear():
+        manager = real_dispatcher._tenant_memory(TENANT)
+        for agent in PASS_AGENTS:
+            manager.clear_agent_memory(TENANT, strategy_namespace(agent))
+        for agent in PASS_AGENTS:
+            assert _strategies_held(manager, agent, []) == []
+
+    clear()
+    yield
+    clear()
+
+
+@pytest.mark.integration
+class TestAStrategyPassAndAnEvictedManager:
+    def test_passes_under_way_when_the_registry_evicts_store_all_of_theirs(
+        self, real_dispatcher, no_strategies_held, monkeypatch
+    ):
+        manager = real_dispatcher._tenant_memory(TENANT)
+        learner = StrategyLearner(memory_manager=manager, tenant_id=TENANT)
+        first_stored = threading.Barrier(len(PASS_AGENTS) + 1)
+        evicted = threading.Event()
+        add_memory = manager.add_memory
+
+        def add_and_wait_for_the_eviction(**record):
+            memory_id = add_memory(**record)
+            if FIRST in record["content"]:
+                first_stored.wait(timeout=120)
+                assert evicted.wait(timeout=120)
+            return memory_id
+
+        monkeypatch.setattr(manager, "add_memory", add_and_wait_for_the_eviction)
+
+        with ThreadPoolExecutor(len(PASS_AGENTS)) as pool:
+            passes = [
+                pool.submit(
+                    learner._store_pass,
+                    [_strategy(agent, FIRST), _strategy(agent, SECOND)],
+                )
+                for agent in PASS_AGENTS
+            ]
+            first_stored.wait(timeout=120)
+            _evict_every_tenant()
+            evicted.set()
+            for stored in passes:
+                stored.result(timeout=180)
+
+        current = real_dispatcher._tenant_memory(TENANT)
+        assert current is not manager
+        for agent in PASS_AGENTS:
+            both = sorted(
+                [_strategy_memory(agent, FIRST), _strategy_memory(agent, SECOND)]
+            )
+            assert _strategies_held(current, agent, both) == both
+        with pytest.raises(MemoryManagerDroppedError):
+            manager.holds_store()
+
+    def test_a_pass_on_a_manager_the_registry_dropped_raises_and_stores_nothing(
+        self, real_dispatcher, no_strategies_held
+    ):
+        manager = real_dispatcher._tenant_memory(TENANT)
+        learner = StrategyLearner(memory_manager=manager, tenant_id=TENANT)
+        _evict_every_tenant()
+
+        with pytest.raises(StrategyStoreError) as failed:
+            learner._store_pass(
+                [_strategy("search_agent", FIRST), _strategy("search_agent", SECOND)]
+            )
+
+        assert str(failed.value) == (
+            "storing strategy 1 of 2 for search_agent failed: "
+            "MemoryManagerDroppedError: The memory manager of tenant test:unit "
+            "was dropped from its registry and holds no store; withdrew the 0 "
+            "stored before it"
+        )
+        assert type(failed.value.__cause__) is MemoryManagerDroppedError
+        current = real_dispatcher._tenant_memory(TENANT)
+        time.sleep(3)
+        assert _strategies_held(current, "search_agent", []) == []

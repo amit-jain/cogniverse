@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from cogniverse_core.memory.manager import held_against_eviction
 from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
 
 logger = logging.getLogger(__name__)
@@ -190,30 +191,33 @@ class StrategyLearner:
         return all_strategies
 
     def _store_pass(self, strategies: List[Strategy]) -> None:
-        """Store every strategy of one pass, or none of them.
+        """Store every strategy of one pass, or none of them. The manager is
+        held in its registry for the pass, so an eviction during it takes
+        effect when the pass ends.
 
         Raises:
             StrategyStoreError: a store failed. The records the pass had
                 stored are withdrawn; the error names any it could not.
         """
         written: List[_StrategyWrite] = []
-        for position, strategy in enumerate(strategies, start=1):
-            try:
-                write = self._write_strategy(strategy)
-            except Exception as exc:
-                kept = self._withdraw(written)
-                raise StrategyStoreError(
-                    f"storing strategy {position} of {len(strategies)} for "
-                    f"{strategy.agent} failed: {type(exc).__name__}: {exc}; "
-                    + (
-                        f"could not withdraw {len(kept)} of the {len(written)} "
-                        f"stored before it: {kept}"
-                        if kept
-                        else f"withdrew the {len(written)} stored before it"
-                    )
-                ) from exc
-            if write is not None:
-                written.append(write)
+        with held_against_eviction(self.memory_manager):
+            for position, strategy in enumerate(strategies, start=1):
+                try:
+                    write = self._write_strategy(strategy)
+                except Exception as exc:
+                    kept = self._withdraw(written)
+                    raise StrategyStoreError(
+                        f"storing strategy {position} of {len(strategies)} for "
+                        f"{strategy.agent} failed: {type(exc).__name__}: {exc}; "
+                        + (
+                            f"could not withdraw {len(kept)} of the "
+                            f"{len(written)} stored before it: {kept}"
+                            if kept
+                            else f"withdrew the {len(written)} stored before it"
+                        )
+                    ) from exc
+                if write is not None:
+                    written.append(write)
         logger.info("Stored %d of %d strategies", len(written), len(strategies))
 
     def _withdraw(self, written: List["_StrategyWrite"]) -> List[str]:

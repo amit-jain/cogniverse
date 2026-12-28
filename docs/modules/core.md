@@ -1494,6 +1494,10 @@ answer it as nothing to change. A read already past that check when the drop
 happens finishes on the store it started with. `holds_store()` says whether a
 manager is initialized and raises the same error for a dropped one;
 `Mem0MemoryManager(tenant_id)` is always the tenant's current manager.
+`held_against_eviction(manager)` holds a manager in the registry for a block:
+a drop decided inside it takes effect when the last such block on the manager
+ends, so an operation of several store calls finishes on the store it started
+with.
 
 In the runtime, `tenant_memory(tenant_id, config_manager)`
 (`cogniverse_runtime.memory_init`) returns the tenant's current manager with

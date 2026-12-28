@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 
 if TYPE_CHECKING:
     from cogniverse_core.memory.provenance import Provenance
@@ -2197,3 +2197,18 @@ class Mem0MemoryManager:
             "tenant_id": tenant_id,
             "agent_name": agent_name,
         }
+
+
+@contextmanager
+def held_against_eviction(manager: Mem0MemoryManager) -> Iterator[bool]:
+    """Hold ``manager`` in its registry for the block.
+
+    The registry drops a manager on capacity eviction and on clear, and a
+    dropped manager holds no store. An operation of several store calls
+    that must all land runs inside this block: a drop decided meanwhile
+    takes effect when the last such block on the manager ends. Yields
+    False for a manager the registry does not hold, which nothing here
+    keeps from being dropped.
+    """
+    with Mem0MemoryManager._instances.lease_value(manager) as held:
+        yield held

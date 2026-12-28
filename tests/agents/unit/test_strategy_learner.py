@@ -700,7 +700,6 @@ class _RecordStore:
     numbers in ``failing_adds`` raise, as does every call while ``down``."""
 
     def __init__(self):
-        self.memory = object()
         self.records = {}
         self.failing_adds = set()
         self.down = False
@@ -711,6 +710,9 @@ class _RecordStore:
     def _refuse_when_down(self):
         if self.down:
             raise ConnectionError("store unreachable")
+
+    def holds_store(self):
+        return True
 
     def get_all_memories(self, tenant_id, agent_name):
         self._refuse_when_down()
