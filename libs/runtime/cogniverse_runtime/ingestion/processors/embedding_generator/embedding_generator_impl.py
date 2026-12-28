@@ -907,11 +907,16 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         ``extracted_text`` (the chunk source) plus ``chunk_name``/``chunk_type``/
         ``signature``/``line_start``/``line_end``/``language`` — mapped onto the
         ``code_*`` schema fields (code_id, file_path, chunk_name, chunk_type,
-        language, signature, line_start, line_end, source_code).
+        language, signature, line_start, line_end, source_code). ``file_path``
+        is the name the file was uploaded as, or the path it was read from
+        when it was not uploaded.
         """
         content_id = video_data.get("video_id", "unknown")
         encoder = self._text_encoder()
         titled = self.profile_config.get("model_loader") == OMNI_EMBED_LOADER
+        # An uploaded file is read from a cache copy named by its hash; its
+        # chunks are filed under the name it was uploaded as.
+        uploaded_as = self._resolve_title(video_data.get("original_filename"), "")
 
         documents_processed = 0
         errors = SegmentFailures()
@@ -968,7 +973,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         "embedding", embeddings_np, {"type": "float", "raw": True}
                     )
                     doc.add_metadata("code_id", seg.get("document_id", ""))
-                    doc.add_metadata("file_path", seg.get("path", ""))
+                    doc.add_metadata("file_path", uploaded_as or seg.get("path", ""))
                     doc.add_metadata("chunk_name", seg.get("chunk_name", ""))
                     doc.add_metadata("chunk_type", seg.get("chunk_type", ""))
                     doc.add_metadata("language", seg.get("language", ""))
