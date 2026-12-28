@@ -160,6 +160,10 @@ class MemoryAwareMixin(ConfigManagerAware):
     # per-request truth is the span attribute set by inject_context_into_prompt.
     last_tenant_instructions_status: Optional[str] = None
 
+    # Whether ``get_strategies`` reads the strategies learned for this agent.
+    # An agent whose prompt takes none sets it False.
+    reads_strategies: bool = True
+
     def __init__(self, **kwargs):
         """Initialize memory-aware mixin.
 
@@ -850,7 +854,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         Returns:
             Formatted strategy text or None
         """
-        if not self.is_memory_enabled():
+        if not self.reads_strategies or not self.is_memory_enabled():
             return None
 
         from cogniverse_agents.optimizer.strategy_learner import StrategyLearner

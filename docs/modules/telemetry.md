@@ -139,9 +139,17 @@ libs/foundation/cogniverse_foundation/telemetry/
   `cogniverse.search_plan` (`record_plan`, operation `search_plan`) records
   what was found and the plan; `cogniverse.cited_answer` (`record_answer`,
   operation `cited_answer`) records the items read, the sentences written and
-  `check`: `accepted`, or why the citation check rejected the reply. Both are
-  recorded whichever registered agent planned or wrote, the runtime's own or
-  one another process serves.
+  `check`: `accepted`, or why the citation check rejected the reply;
+  `cogniverse.answer_addition` (operation `answer_addition`) records the same
+  for sentences added to an answer, with every input of the call: that answer
+  (`answer_so_far`), what the writer was told it lacks (`lacking`), the items
+  it had not read (`items`), and `so_far`. An answer that got sentences added
+  is then recorded as a `cogniverse.cited_answer` span of its own
+  (`record_answer_added_to`): the reply's hits as `items`, the kept sentences
+  followed by the added ones, each citing those items, the `missing` the
+  addition left, `check: accepted`, and `kept`, the number of sentences kept.
+  All are recorded whichever registered agent planned or wrote, the runtime's
+  own or one another process serves.
   Also holds the annotation constants (`RESULT_RELEVANCE`, `RESULT_CLICK`,
   `RESULT_ID_META_KEY`, `RELEVANCE_POSITIVE_THRESHOLD`,
   `PREFERENCE_CHOSEN_THRESHOLD`) that `TripletExtractor`,
@@ -1536,6 +1544,7 @@ SPAN_NAME_GATEWAY = "cogniverse.gateway"
 SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
 SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
+SPAN_NAME_ANSWER_ADDITION = "cogniverse.answer_addition"
 
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"
 ```

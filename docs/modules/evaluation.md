@@ -118,10 +118,11 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
    - Integration with Phoenix session tracking
 
 7. **Per-Agent Evaluator Registry** (`evaluators/agent_evaluators.py`)
-   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer
+   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer, answer_addition
+   - Each entry names the agent that serves the type (`served_by`, read through `serving_agent(agent_type)`): the name its compiled artefact is served under and its distilled strategies are stored under
    - Each entry carries the agent's LLM-judge prompt builder, its judge-payload extraction (search-result list vs summary/report string vs domain dict), and named no-LLM structural evaluators (e.g. `routing_outcome`, `confidence_calibration`, `enhancement_effect`, `extraction_yield`, `profile_confidence_calibration`)
    - The search judge is shown the query and the first `SEARCH_JUDGE_RESULTS` (5) results, each by its title (or its source's id) and the first `SEARCH_JUDGE_TEXT_CHARS` (1500) characters of its recorded text (`build_search_judge_prompt`)
-   - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation
+   - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation. A request whose answer got sentences added has two such spans, its first answer and the answer added to. `answer_addition` scores each `cogniverse.answer_addition` span, the call that added the sentences, by the same check
    - `QualityMonitor` and `OnlineEvaluator` both dispatch through the registry — adding an agent type to the optimization loop is one registry entry plus an `AgentType` member
    - Structural evaluators read the canonical `output.value` span JSON (`read_span_io`), with legacy attribute fallbacks
 
@@ -1795,7 +1796,9 @@ cited_answer_accept_floor: float = 0.95
 `live_floor(agent)` is the live score below which an agent is optimized:
 `cited_answer_accept_floor` for `CITED_ANSWER` (the share of written answers
 the citation check accepted and, when the monitor compares with the teacher,
-the teacher judged to state every part the items hold and no other), `live_score_floor` for every other agent. The
+the teacher judged to state every part the items hold and no other) and for
+`ANSWER_ADDITION` (the share of additions to an answer the citation check
+accepted), `live_score_floor` for every other agent. The
 monitor CLI sets `cited_answer_accept_floor` from the tenant's
 `automation_rules.optimization_triggers.cited_answer_accept_floor`.
 
@@ -1848,7 +1851,10 @@ branch again at its next scheduled interval so a later upload is visible;
 `_store_trigger_dataset` returns the stored dataset name (or `None` when there
 were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
-dataset that was not created; a span-read outage during `evaluate_live_traffic`
+dataset that was not created; no workflow is submitted when a triggered run
+neither compiles any of the agents due for optimization nor distils strategies
+the agent serving one of them reads (`served_by_triggered_run`), and their
+dataset is stored all the same; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
 
 **Degraded searches:** `run()` starts `_watch_degraded_searches` beside its

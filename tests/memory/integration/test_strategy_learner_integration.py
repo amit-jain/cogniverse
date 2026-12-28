@@ -15,19 +15,22 @@ from cogniverse_agents.optimizer.strategy_learner import (
     StrategyLearner,
     strategy_namespace,
 )
+from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
 from tests.utils.async_polling import wait_for_vespa_indexing
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 logger = logging.getLogger(__name__)
 
-SEARCH_STRATEGY_NAMESPACE = strategy_namespace("search")
+# Trigger rows carry the scored type; its strategies are held for this agent.
+SERVING_AGENT = serving_agent("search")
+SEARCH_STRATEGY_NAMESPACE = strategy_namespace(SERVING_AGENT)
 
 EXPECTED_PATTERN_PROJECTIONS = [
     (
         "High-scoring search queries average 0.88 while low-scoring average "
         "0.15. Focus on improving queries similar to the low-scoring patterns.",
         "Processing search requests",
-        "search",
+        SERVING_AGENT,
         "org",
         0.2,
         "pattern_extraction",
@@ -39,7 +42,7 @@ EXPECTED_PATTERN_PROJECTIONS = [
         "(0% above threshold). Consider alternative search strategy or profile "
         "for these query types.",
         "Query contains temporal keywords",
-        "search",
+        SERVING_AGENT,
         "org",
         0.25,
         "pattern_extraction",
@@ -50,7 +53,7 @@ EXPECTED_PATTERN_PROJECTIONS = [
         "Object queries (what, show, find) perform well with current search "
         "configuration (75% score above threshold).",
         "Query contains object keywords",
-        "search",
+        SERVING_AGENT,
         "org",
         0.2,
         "pattern_extraction",
@@ -61,7 +64,7 @@ EXPECTED_PATTERN_PROJECTIONS = [
         "High-scoring searches return an average of 1 results. Adjust top_k "
         "accordingly.",
         "Configuring search result count",
-        "search",
+        SERVING_AGENT,
         "org",
         0.7,
         "pattern_extraction",
@@ -87,7 +90,7 @@ def _strategy_projection(strategy):
 def _expected_pattern_contents():
     return {
         (
-            f"I prefer the following approach for search: {text} "
+            f"I prefer the following approach for {SERVING_AGENT}: {text} "
             f"I use this when {applies_when}."
         )
         for text, applies_when, *_ in EXPECTED_PATTERN_PROJECTIONS
@@ -97,7 +100,7 @@ def _expected_pattern_contents():
 def _expected_formatted_lines():
     return {
         (
-            "- I prefer the following approach for search: "
+            f"- I prefer the following approach for {SERVING_AGENT}: "
             f"{text} I use this when {applies_when}. "
             f"(confidence: {confidence:.2f}, from {trace_count} traces, user-level)"
         )
@@ -267,7 +270,7 @@ class TestStrategyRoundTrip:
 
         retrieved = learner.get_strategies_for_agent(
             query="find videos of people exercising",
-            agent_name="search",
+            agent_name=SERVING_AGENT,
             top_k=5,
         )
 
@@ -279,7 +282,7 @@ class TestStrategyRoundTrip:
                 (row.get("metadata") or {})["source"],
             )
             for row in retrieved
-        } == {("user", "search", "pattern_extraction")}
+        } == {("user", SERVING_AGENT, "pattern_extraction")}
 
     @pytest.mark.asyncio
     async def test_format_retrieved_strategies(self, memory_manager, trigger_df):
@@ -296,7 +299,7 @@ class TestStrategyRoundTrip:
 
         retrieved = learner.get_strategies_for_agent(
             query="search for objects in video",
-            agent_name="search",
+            agent_name=SERVING_AGENT,
         )
 
         formatted = StrategyLearner.format_strategies_for_context(retrieved)
@@ -318,7 +321,7 @@ class TestStrategyRoundTrip:
 
         mixin = MemoryAwareMixin()
         mixin.memory_manager = memory_manager
-        mixin._memory_agent_name = "search"
+        mixin._memory_agent_name = SERVING_AGENT
         mixin._memory_tenant_id = "test_tenant"
         mixin._memory_initialized = True
 
@@ -345,7 +348,7 @@ class TestStrategyRoundTrip:
         mixin = MemoryAwareMixin()
         mixin.bind_config_manager(shared_memory_vespa["config_manager"])
         mixin.memory_manager = memory_manager
-        mixin._memory_agent_name = "search"
+        mixin._memory_agent_name = SERVING_AGENT
         mixin._memory_tenant_id = "test_tenant"
         mixin._memory_initialized = True
 
@@ -492,7 +495,7 @@ class TestLLMDistillation:
                 strategy.confirmation_count,
             )
             for strategy in llm_strategies
-        } == {("search", "org", 0.6, "llm_distillation", "test_tenant", 2, 1)}
+        } == {(SERVING_AGENT, "org", 0.6, "llm_distillation", "test_tenant", 2, 1)}
         assert all(10 <= len(strategy.text) <= 500 for strategy in llm_strategies)
         assert all(
             5 <= len(strategy.applies_when) <= 200 for strategy in llm_strategies
@@ -510,7 +513,7 @@ class TestLLMDistillation:
         ]
         expected_contents = {
             (
-                f"I prefer the following approach for search: {strategy.text} "
+                f"I prefer the following approach for {SERVING_AGENT}: {strategy.text} "
                 f"I use this when {strategy.applies_when}."
             )
             for strategy in llm_strategies
@@ -518,6 +521,6 @@ class TestLLMDistillation:
         stored_by_content = {memory["memory"]: memory for memory in stored_llm}
         assert set(stored_by_content) == expected_contents
         for memory in stored_by_content.values():
-            assert memory["metadata"]["agent"] == "search"
+            assert memory["metadata"]["agent"] == SERVING_AGENT
             assert memory["metadata"]["source"] == "llm_distillation"
             assert memory["metadata"]["confidence"] == 0.6

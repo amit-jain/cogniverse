@@ -634,7 +634,9 @@ A writer is sent the request and the items, numbered from 1 in order; it answers
    "tenant_id": "acme:prod",
    "items": [{"source": "document", "title": "port document",
               "text": "The server listens on port 8090.", "passages": []}],
-   "budget_s": 30.0}}
+   "budget_s": 30.0,
+   "answer_so_far": [],
+   "lacking": ""}}
 ```
 
 ```json
@@ -642,7 +644,7 @@ A writer is sent the request and the items, numbered from 1 in order; it answers
  "missing": ""}
 ```
 
-A sentence that cites nothing or an item it was not sent fails the answer whole: the reply keeps the hits and says why (`written.reason`). `missing` names the part of the request the items do not answer; with no sentence and a `missing`, the request is searched again. Reply within `budget_s` seconds or the agent's registered `timeout`, whichever is shorter ([routing.md](../modules/routing.md), **The planner and the answer writer**).
+A sentence that cites nothing or an item it was not sent fails the answer whole: the reply keeps the hits and says why (`written.reason`). `missing` names the part of the request the items do not answer; a `missing` has the request searched again. After those searches a writer whose answer has sentences is sent them as `answer_so_far`, what they lack as `lacking`, and only the items found since: it answers with the sentences those items add, each citing them, and `"so_far": "contradicted"` in place of any sentence when an item states the opposite of the answer so far, after which it is sent every item for a whole answer. Reply within `budget_s` seconds or the agent's registered `timeout`, whichever is shorter ([routing.md](../modules/routing.md), **The planner and the answer writer**).
 
 ---
 

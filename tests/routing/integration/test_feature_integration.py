@@ -463,6 +463,114 @@ class TestOnlineEvaluationAllAgentTypes:
         assert row["result.label"] == "no_enhancement"
         assert float(row["result.score"]) == 0.0
 
+    @pytest.mark.asyncio
+    async def test_scores_an_answer_added_to_and_the_call_that_added(
+        self,
+        vespa_instance,
+        telemetry_manager_with_phoenix,
+        real_provider,
+        project_name,
+        test_tenant_id,
+    ):
+        """A request whose answer got a sentence added leaves its first
+        answer, the call that added and the answer added to; each is scored
+        from the check it records."""
+        import json
+
+        import dspy
+
+        from cogniverse_agents.cited_answer_agent import (
+            CitedAnswerAgent,
+            CitedAnswerDeps,
+            CitedAnswerInput,
+            CitedSentence,
+            FoundItem,
+            record_answer_added_to,
+        )
+        from cogniverse_foundation.telemetry.config import (
+            SPAN_NAME_ANSWER_ADDITION,
+            SPAN_NAME_CITED_ANSWER,
+        )
+        from cogniverse_runtime.optimization_cli import run_online_evaluation
+        from tests.utils.recorded_endpoints import recorded_completion_lm
+
+        tm = telemetry_manager_with_phoenix
+        request = "when does the gate open and who holds the key"
+        gate = FoundItem(source="document", title="Gate", text="It opens at nine.")
+        key = FoundItem(source="document", title="Key", text="The porter holds it.")
+        opens = {"text": "The gate opens at nine.", "cites": [1]}
+        holds = {"text": "The porter holds the key.", "cites": [1]}
+        agent = CitedAnswerAgent(deps=CitedAnswerDeps())
+        agent.telemetry_manager = tm
+        asked = {"query": request, "tenant_id": test_tenant_id, "budget_s": 10.0}
+
+        first = json.dumps({"sentences": [opens], "missing": "who holds the key"})
+        with recorded_completion_lm(first, []) as lm, dspy.context(lm=lm):
+            await agent.process(CitedAnswerInput(**asked, items=[gate]))
+        addition = json.dumps({"so_far": "stands", "sentences": [holds], "missing": ""})
+        with recorded_completion_lm(addition, []) as lm, dspy.context(lm=lm):
+            await agent.process(
+                CitedAnswerInput(
+                    **asked,
+                    items=[key],
+                    answer_so_far=[opens["text"]],
+                    lacking="who holds the key",
+                )
+            )
+        record_answer_added_to(
+            tm,
+            test_tenant_id,
+            request,
+            [gate, key],
+            [CitedSentence(**opens), CitedSentence(text=holds["text"], cites=[2])],
+            "",
+            1,
+        )
+        tm.force_flush(timeout_millis=5000)
+        wait_for_phoenix_processing(delay=2)
+
+        result = await run_online_evaluation(
+            tenant_id=test_tenant_id, lookback_hours=1.0
+        )
+
+        assert {
+            agent_type: (scored["spans_found"], scored["scores_persisted"])
+            for agent_type, scored in result["agents"].items()
+            if scored["spans_found"]
+        } == {"cited_answer": (2, 2), "answer_addition": (1, 1)}
+
+        async def checks(span_name: str) -> list:
+            end = datetime.now(timezone.utc)
+            spans = await real_provider.traces.get_spans(
+                project=project_name,
+                start_time=end - timedelta(hours=1),
+                end_time=end,
+                filters={"name": span_name},
+                limit=100,
+            )
+            found: list = []
+            for _ in range(15):  # annotation indexing is eventually consistent
+                annotations = await real_provider.annotations.get_annotations(
+                    spans_df=spans,
+                    project=project_name,
+                    annotation_names=["online_eval.citation_check"],
+                )
+                found = (
+                    []
+                    if annotations is None
+                    else [
+                        (row["result.label"], float(row["result.score"]))
+                        for _, row in annotations.iterrows()
+                    ]
+                )
+                if len(found) == len(spans):
+                    break
+                await asyncio.sleep(1)
+            return found
+
+        assert await checks(SPAN_NAME_CITED_ANSWER) == [("accepted", 1.0)] * 2
+        assert await checks(SPAN_NAME_ANSWER_ADDITION) == [("accepted", 1.0)]
+
 
 class TestAnnotationFeedbackCycleRealServices:
     """The feedback cycle against real services: real human annotations in

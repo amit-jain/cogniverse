@@ -32,6 +32,7 @@ from cogniverse_evaluation.evaluators.routing_evaluator import (
 )
 from cogniverse_foundation.confidence import parse_confidence
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ANSWER_ADDITION,
     SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_PROFILE_SELECTION,
@@ -349,8 +350,8 @@ CITATION_CHECK = "citation_check"
 
 
 def _eval_citation_check(span_data: Dict[str, Any], io: dict) -> StructuralEvalResult:
-    """1.0 for a written answer the citation check accepted, 0.0 for one it
-    rejected; the explanation is the recorded reason.
+    """1.0 for a written answer, or an addition to one, the citation check
+    accepted, 0.0 for one it rejected; the explanation is the recorded reason.
 
     Raises:
         ValueError: the span records no ``check``.
@@ -379,6 +380,8 @@ class AgentEvaluator:
 
     agent_type: str
     span_name: str
+    # Registered name of the agent whose calls the spans record.
+    served_by: str
     judge_prompt: Optional[Callable[[str, Any], str]] = None
     extract_judge_payload: Optional[Callable[[dict, dict], Any]] = None
     structural: Dict[str, StructuralFn] = field(default_factory=dict)
@@ -457,24 +460,28 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "search": AgentEvaluator(
         agent_type="search",
         span_name="SearchAgent.process",
+        served_by="search_agent",
         judge_prompt=build_search_judge_prompt,
         extract_judge_payload=_payload_search,
     ),
     "summary": AgentEvaluator(
         agent_type="summary",
         span_name="SummarizerAgent.process",
+        served_by="summarizer_agent",
         judge_prompt=build_summary_judge_prompt,
         extract_judge_payload=_payload_str,
     ),
     "report": AgentEvaluator(
         agent_type="report",
         span_name="DetailedReportAgent.process",
+        served_by="detailed_report_agent",
         judge_prompt=build_report_judge_prompt,
         extract_judge_payload=_payload_str,
     ),
     "gateway": AgentEvaluator(
         agent_type="gateway",
         span_name="GatewayAgent.process",
+        served_by="gateway_agent",
         judge_prompt=build_routing_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural=_ROUTING_STRUCTURAL,
@@ -482,6 +489,7 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "routing": AgentEvaluator(
         agent_type="routing",
         span_name=SPAN_NAME_ROUTING,
+        served_by="gateway_agent",
         judge_prompt=build_routing_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural=_ROUTING_STRUCTURAL,
@@ -489,6 +497,7 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "query_enhancement": AgentEvaluator(
         agent_type="query_enhancement",
         span_name=SPAN_NAME_QUERY_ENHANCEMENT,
+        served_by="query_enhancement_agent",
         judge_prompt=build_query_enhancement_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural={"enhancement_effect": _eval_enhancement_effect},
@@ -496,6 +505,7 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "entity_extraction": AgentEvaluator(
         agent_type="entity_extraction",
         span_name=SPAN_NAME_ENTITY_EXTRACTION,
+        served_by="entity_extraction_agent",
         judge_prompt=build_entity_extraction_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural={"extraction_yield": _eval_extraction_yield},
@@ -503,6 +513,7 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "profile_selection": AgentEvaluator(
         agent_type="profile_selection",
         span_name=SPAN_NAME_PROFILE_SELECTION,
+        served_by="profile_selection_agent",
         judge_prompt=build_profile_selection_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural={"profile_confidence_calibration": _eval_profile_calibration},
@@ -510,10 +521,30 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
     "cited_answer": AgentEvaluator(
         agent_type="cited_answer",
         span_name=SPAN_NAME_CITED_ANSWER,
+        served_by="cited_answer_agent",
+        structural={CITATION_CHECK: _eval_citation_check},
+        recorded_score=CITATION_CHECK,
+    ),
+    "answer_addition": AgentEvaluator(
+        agent_type="answer_addition",
+        span_name=SPAN_NAME_ANSWER_ADDITION,
+        served_by="cited_answer_agent",
         structural={CITATION_CHECK: _eval_citation_check},
         recorded_score=CITATION_CHECK,
     ),
 }
+
+
+def serving_agent(agent_type: str) -> str:
+    """Registered name of the agent that serves ``agent_type``.
+
+    Raises:
+        ValueError: no registry entry scores ``agent_type``.
+    """
+    entry = AGENT_EVALUATORS.get(agent_type)
+    if entry is None:
+        raise ValueError(f"no agent serves the scored agent type {agent_type!r}")
+    return entry.served_by
 
 
 def get_agent_evaluator(agent_type: str) -> Optional[AgentEvaluator]:

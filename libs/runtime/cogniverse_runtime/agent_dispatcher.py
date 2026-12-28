@@ -1146,6 +1146,73 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
     )
 
 
+def _same_item_key(hit: Dict[str, Any]) -> Tuple[Any, ...]:
+    """What tells one hit from another across two lists of hits: its identity
+    (``hit_identity``), or its source, title and text when its search gave
+    it no id."""
+    source, item_id = hit_identity(hit)
+    if item_id is not None:
+        return (source, item_id)
+    return (source, None, _flatten_search_hit(hit).get("title"), _found_text(hit))
+
+
+def _found_texts(hit: Dict[str, Any]) -> List[str]:
+    """Every different text ``hit`` was found at."""
+    return list(hit.get("passages") or [_found_text(hit)])
+
+
+def hits_since_answer(
+    read: List[Dict[str, Any]],
+    sentences: List[Dict[str, Any]],
+    found: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``(standing, new)`` for an answer whose ``sentences`` cite ``read`` by
+    number, once further searches fused with the first ``found``.
+
+    ``standing`` is ``found`` followed by each hit the answer cites that
+    ``found`` does not hold, in the order read, so every citation still has
+    its hit. ``new`` is what of ``found`` the answer's writer has not read:
+    a hit that is not in ``read``, and a hit found at a text ``read`` does
+    not have it at, with those texts alone as its ``passages``."""
+    held = {_same_item_key(hit) for hit in found}
+    cited = sorted({number for sentence in sentences for number in sentence["cites"]})
+    standing = [
+        *found,
+        *(
+            read[number - 1]
+            for number in cited
+            if _same_item_key(read[number - 1]) not in held
+        ),
+    ]
+    texts_read = {_same_item_key(hit): _found_texts(hit) for hit in read}
+    new = []
+    for hit in found:
+        key = _same_item_key(hit)
+        if key not in texts_read:
+            new.append(hit)
+            continue
+        unread = [text for text in _found_texts(hit) if text not in texts_read[key]]
+        if unread:
+            new.append({**hit, "passages": unread})
+    return standing, new
+
+
+def cited_sources(
+    hits: List[Dict[str, Any]], numbers: Iterable[int]
+) -> List[Dict[str, Any]]:
+    """Each of ``hits`` an answer cites by one of ``numbers``, in ascending
+    order once: its number, source, id and title."""
+    return [
+        {
+            "n": number,
+            "source": hits[number - 1].get("source"),
+            "id": hit_identity(hits[number - 1])[1],
+            "title": found_items([hits[number - 1]])[0].title,
+        }
+        for number in sorted(set(numbers))
+    ]
+
+
 def _similarity_scale(hits: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
     """The one scale a search's hits carry their similarity to the query on:
     the embedding model and the rank feature that measured it. None when they
@@ -5552,6 +5619,40 @@ class AgentDispatcher:
                 ran.step(reporter, since, "written" not in composed)
             return composed
 
+        async def added_to(
+            hits: List[Dict[str, Any]],
+            written: Dict[str, Any],
+            more: List[Dict[str, Any]],
+        ) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
+            """The hits and the answer of the round after ``written``, an
+            answer with sentences written from ``hits``, once the further
+            searches fused into ``more``: the hits that stand
+            (``hits_since_answer``) and ``written`` with what the writer adds
+            from the ones it has not read (``_answer_added_to``), both shown
+            as they are ready. None when ``more`` holds nothing it has not
+            read."""
+            read = citable_hits(hits)
+            standing, new = hits_since_answer(read, written["sentences"], more)
+            if not new:
+                return None
+            await steering.check("written_answer")
+            progress.results(reply_with(standing))
+            since = time.monotonic()
+            added = await self._answer_added_to(
+                asked,
+                read,
+                written,
+                standing,
+                new,
+                tenant_id,
+                session_id,
+                request_seed,
+                writer,
+                progress,
+            )
+            ran.step(writer.name, since, added["status"] != "unavailable")
+            return standing, added
+
         async def rewritten_for_missing(
             hits: List[Dict[str, Any]],
             written: Dict[str, Any],
@@ -5559,9 +5660,12 @@ class AgentDispatcher:
         ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
             """``hits`` and ``written`` after one more round of searches for
             what ``written`` reports missing, the whole request when nothing
-            was found, and whether a plan was made; both unchanged when no
-            further search is planned or the answer written from them is no
-            better."""
+            was found, and whether a plan was made. An answer that has
+            sentences keeps them and gains what the newly found hits add
+            (``added_to``); one that has none is written from every hit.
+            Both are unchanged when no further search is planned, when the
+            searches find nothing the writer has not read, or when the
+            answer after them is no better."""
             missing = written.get("missing", "")
             progress.searching_again(missing or asked)
             try:
@@ -5586,7 +5690,13 @@ class AgentDispatcher:
             refused.extend(again.refused)
             if again.searches:
                 more = await run(again.searches, True)
-                rewritten = await answered_from(more)
+                if written["status"] == "written":
+                    added = await added_to(hits, written, more)
+                    if added is None:
+                        return hits, written, True
+                    more, rewritten = added
+                else:
+                    rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
                     rewritten["status"] == "unanswered"
                     and written["status"] in ("unanswered", "not_found")
@@ -6103,11 +6213,9 @@ class AgentDispatcher:
         written them all by then."""
         from cogniverse_agents.cited_answer_agent import (
             CitedAnswerAgent,
-            CitedAnswerDeps,
             CitedAnswerInput,
             CitedSentence,
         )
-        from cogniverse_runtime.registered_plan_agents import RegisteredWriter
 
         if not hits:
             return {"status": "not_found"}
@@ -6115,31 +6223,13 @@ class AgentDispatcher:
         if not hits:
             return {"status": "unanswered", "missing": query}
 
-        def sources_of(numbers: Iterable[int]) -> List[Dict[str, Any]]:
-            return [
-                {
-                    "n": number,
-                    "source": hits[number - 1].get("source"),
-                    "id": hit_identity(hits[number - 1])[1],
-                    "title": found_items([hits[number - 1]])[0].title,
-                }
-                for number in sorted(set(numbers))
-            ]
-
         def show(sentence: CitedSentence) -> None:
-            progress.sentence(sentence.model_dump(), sources_of(sentence.cites))
-
-        def unwritten(reason: str) -> Dict[str, Any]:
-            logger.warning(
-                "No written answer for tenant %s; replying with the hits: %s",
-                tenant_id,
-                reason,
+            progress.sentence(
+                sentence.model_dump(), cited_sources(hits, sentence.cites)
             )
-            record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
-            return {"status": "unavailable", "reason": reason}
 
         if writer is None:
-            return unwritten(NO_WRITER_REASON)
+            return self._unwritten(tenant_id, NO_WRITER_REASON)
         task = CitedAnswerInput(
             query=query,
             tenant_id=tenant_id,
@@ -6148,32 +6238,208 @@ class AgentDispatcher:
             on_sentence=show if progress.shown else None,
         )
         try:
-            if runs_here(writer, CitedAnswerAgent):
-                agent = await self._get_or_build_generic_agent(
-                    writer.name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
-                )
-                agent.set_dispatched_artefact(
-                    await self._request_overlay(writer.name, tenant_id, request_seed)
-                )
-                with self._session_context(agent, tenant_id, session_id):
-                    with self._scoped_session(agent, session_id):
-                        answer = await agent.process(task)
-            else:
-                answer = await RegisteredWriter(
-                    writer, self._registered_agents
-                ).process(task)
+            answer = await self._written_by(
+                writer,
+                task,
+                tenant_id,
+                session_id,
+                await self._request_overlay(writer.name, tenant_id, request_seed)
+                if runs_here(writer, CitedAnswerAgent)
+                else None,
+            )
         except TaskCancelled:
             raise
         except Exception as exc:
-            return unwritten(answer_failure_reason(exc))
+            return self._unwritten(tenant_id, answer_failure_reason(exc))
         if not answer.sentences:
             return {"status": "unanswered", "missing": answer.missing}
         return {
             "status": "written",
             "text": answer.text,
             "sentences": [sentence.model_dump() for sentence in answer.sentences],
-            "sources": sources_of(
-                number for sentence in answer.sentences for number in sentence.cites
+            "sources": cited_sources(
+                hits,
+                (number for sentence in answer.sentences for number in sentence.cites),
+            ),
+            "missing": answer.missing,
+        }
+
+    def _unwritten(self, tenant_id: str, reason: str) -> Dict[str, Any]:
+        """The ``written`` block of a reply whose answer was not written for
+        ``reason``, recorded as degraded (``WRITTEN_ANSWER_UNAVAILABLE``)."""
+        logger.warning(
+            "No written answer for tenant %s; replying with the hits: %s",
+            tenant_id,
+            reason,
+        )
+        record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
+        return {"status": "unavailable", "reason": reason}
+
+    async def _written_by(
+        self,
+        writer: AgentEndpoint,
+        task: Any,
+        tenant_id: str,
+        session_id: Optional[str],
+        overlay: Any,
+    ) -> Any:
+        """What ``writer`` answers ``task`` with (``CitedAnswerOutput``):
+        this runtime's own agent, on the trained artefact ``overlay``, or
+        the writer another process serves."""
+        from cogniverse_agents.cited_answer_agent import (
+            CitedAnswerAgent,
+            CitedAnswerDeps,
+        )
+        from cogniverse_runtime.registered_plan_agents import RegisteredWriter
+
+        if not runs_here(writer, CitedAnswerAgent):
+            return await RegisteredWriter(writer, self._registered_agents).process(task)
+        agent = await self._get_or_build_generic_agent(
+            writer.name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
+        )
+        agent.set_dispatched_artefact(overlay)
+        with self._session_context(agent, tenant_id, session_id):
+            with self._scoped_session(agent, session_id):
+                return await agent.process(task)
+
+    async def _answer_added_to(
+        self,
+        query: str,
+        read: List[Dict[str, Any]],
+        written: Dict[str, Any],
+        standing: List[Dict[str, Any]],
+        new: List[Dict[str, Any]],
+        tenant_id: str,
+        session_id: Optional[str],
+        request_seed: str,
+        writer: AgentEndpoint,
+        progress: ReplyProgress = NOTHING_SHOWN,
+    ) -> Dict[str, Any]:
+        """The ``written`` block of a reply after further searches for what
+        ``written`` lacks: its sentences, then the ones ``writer`` adds from
+        ``new``, the hits it has not read.
+
+        ``written`` was written from ``read`` and the reply's hits are now
+        ``standing`` (``hits_since_answer``). The writer is given the
+        sentences so far, what they lack and ``new`` alone
+        (``CitedAnswerInput.answer_so_far``), and its additions pass the
+        citation check a whole answer passes. Every sentence, kept or added,
+        cites ``standing`` by number, and ``missing`` is what the writer
+        still finds unanswered. This runtime's own writer adds on the
+        trained artefact held under ``ANSWER_ADDITION_ARTEFACT``; the
+        writer's own is compiled for a whole answer.
+
+        The answer the reply then holds is recorded as a written answer over
+        ``standing`` (``record_answer_added_to``), beside the writer's own
+        record of the call that added to it.
+
+        A writer that finds ``new`` to contradict the sentences so far
+        (``so_far``) adds nothing to them: the answer is written again from
+        ``standing`` (``_cited_answer``). ``unavailable`` with the reason
+        when the writer failed, recorded as degraded.
+
+        ``progress`` is shown the sentences so far once the writer has said
+        they stand, then each added sentence as it is written."""
+        from cogniverse_agents.cited_answer_agent import (
+            ANSWER_ADDITION_ARTEFACT,
+            SO_FAR_CONTRADICTED,
+            CitedAnswerAgent,
+            CitedAnswerInput,
+            CitedSentence,
+            answer_text,
+            record_answer_added_to,
+        )
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        place = {_same_item_key(hit): n for n, hit in enumerate(standing, start=1)}
+
+        def placed(
+            text: str, cites: Iterable[int], numbered: List[Dict[str, Any]]
+        ) -> CitedSentence:
+            return CitedSentence(
+                text=text,
+                cites=sorted(
+                    place[_same_item_key(numbered[number - 1])] for number in cites
+                ),
+            )
+
+        kept = [
+            placed(sentence["text"], sentence["cites"], read)
+            for sentence in written["sentences"]
+        ]
+        shown: List[CitedSentence] = []
+
+        def show_placed(sentence: CitedSentence) -> None:
+            shown.append(sentence)
+            progress.sentence(
+                sentence.model_dump(), cited_sources(standing, sentence.cites)
+            )
+
+        def show_kept() -> None:
+            for sentence in kept:
+                show_placed(sentence)
+
+        def show(sentence: CitedSentence) -> None:
+            if not shown:
+                show_kept()
+            show_placed(placed(sentence.text, sentence.cites, new))
+
+        task = CitedAnswerInput(
+            query=query,
+            tenant_id=tenant_id,
+            items=found_items(new),
+            budget_s=CITED_ANSWER_BUDGET_S,
+            answer_so_far=[sentence["text"] for sentence in written["sentences"]],
+            lacking=written["missing"],
+            on_sentence=show if progress.shown else None,
+        )
+        try:
+            answer = await self._written_by(
+                writer,
+                task,
+                tenant_id,
+                session_id,
+                await self._request_overlay(
+                    ANSWER_ADDITION_ARTEFACT, tenant_id, request_seed
+                )
+                if runs_here(writer, CitedAnswerAgent)
+                else None,
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            return self._unwritten(tenant_id, answer_failure_reason(exc))
+        if answer.so_far == SO_FAR_CONTRADICTED:
+            return await self._cited_answer(
+                query, standing, tenant_id, session_id, request_seed, writer, progress
+            )
+        if progress.shown and not shown:
+            show_kept()
+        sentences = [
+            *kept,
+            *(placed(added.text, added.cites, new) for added in answer.sentences),
+        ]
+        try:
+            record_answer_added_to(
+                get_telemetry_manager(),
+                tenant_id,
+                query,
+                found_items(standing),
+                sentences,
+                answer.missing,
+                len(kept),
+            )
+        except Exception as exc:
+            logger.warning(
+                "No record of the answer added to for tenant %s: %s", tenant_id, exc
+            )
+        return {
+            "status": "written",
+            "text": answer_text(sentences),
+            "sentences": [sentence.model_dump() for sentence in sentences],
+            "sources": cited_sources(
+                standing,
+                (number for sentence in sentences for number in sentence.cites),
             ),
             "missing": answer.missing,
         }

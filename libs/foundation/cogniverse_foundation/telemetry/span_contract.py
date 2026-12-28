@@ -35,6 +35,7 @@ OP_PROFILE_SELECTION = "profile_selection"
 OP_GATEWAY = "gateway"
 OP_SEARCH_PLAN = "search_plan"
 OP_CITED_ANSWER = "cited_answer"
+OP_ANSWER_ADDITION = "answer_addition"
 OP_GATEWAY_REQUEST = "gateway_request"
 
 # One span per gateway request, from its arrival to its reply
