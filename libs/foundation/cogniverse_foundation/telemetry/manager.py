@@ -161,7 +161,8 @@ class TelemetryManager:
         self, tenant_id: str, project_name: Optional[str] = None
     ) -> Optional[Tracer]:
         """
-        Get tracer for a specific tenant project (prefer ``span()``).
+        Get tracer for a specific tenant project (prefer ``span()``): the
+        tracer ``span()`` records with for the same tenant and project.
 
         Args:
             tenant_id: Tenant identifier for project isolation
@@ -182,42 +183,7 @@ class TelemetryManager:
         if not self.config.enabled:
             return None
 
-        full_project_name = self.config.get_project_name(tenant_id, project_name)
-        cache_key = f"{tenant_id}:{full_project_name}"
-
-        # Check cache first
-        with self._lock:
-            cached = self._cached_tracer(cache_key)
-            if cached is not None:
-                self._cache_hits += 1
-                return cached
-
-            self._cache_misses += 1
-            if not self._can_create_provider():
-                return None
-
-            # Create tracer provider for tenant if needed
-            try:
-                if tenant_id not in self._tenant_providers:
-                    self._tenant_providers[tenant_id] = self._create_tenant_provider(
-                        tenant_id
-                    )
-
-                tracer_provider = self._tenant_providers[tenant_id]
-                tracer = tracer_provider.get_tracer(full_project_name)
-
-                # Cache with LRU eviction
-                self._tenant_tracers[cache_key] = tracer
-                self._tracer_provider_keys[cache_key] = tenant_id
-                self._tracer_created_at[cache_key] = time.monotonic()
-                self._evict_old_tracers()
-
-                return tracer
-
-            except Exception as e:
-                self._failed_initializations += 1
-                logger.warning(f"Failed to create tracer for tenant {tenant_id}: {e}")
-                return None
+        return self._get_tracer_for_project(tenant_id, project_name)
 
     def register_project(self, tenant_id: str, project_name: str, **kwargs) -> None:
         """
@@ -842,12 +808,6 @@ class TelemetryManager:
             name=self.config.provider,  # None = auto-detect
             tenant_id=tenant_id,
             config=provider_config,  # Generic dict - provider interprets
-        )
-
-    def _create_tenant_provider(self, tenant_id: str) -> TracerProvider:
-        """Create and configure TracerProvider for a tenant."""
-        return self._create_tenant_provider_for_project(
-            tenant_id, self.config.service_name
         )
 
     def _create_tenant_provider_for_project(

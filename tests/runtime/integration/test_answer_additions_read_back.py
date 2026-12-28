@@ -701,6 +701,26 @@ async def test_the_monthly_report_counts_every_span_of_a_request_added_to(
     assert (report["span_count"], report["error_rate"]) == (15, 0.0)
 
 
+async def test_a_tenant_prepared_at_startup_is_recorded_in_its_own_project(
+    real_telemetry,
+):
+    """A worker that prepared a tenant's telemetry before its first request
+    records the request where the monthly report reads it."""
+    tenant_id = _tenant(real_telemetry, "prepared")
+    await asyncio.to_thread(_dispatcher(real_telemetry)._prepare_telemetry, tenant_id)
+    await _answered_and_added(real_telemetry, tenant_id, [ADDED])
+    now = datetime.now(timezone.utc)
+
+    report = await _collect_monthly_report_performance(
+        real_telemetry.get_provider(tenant_id=tenant_id).traces,
+        project=real_telemetry.config.get_project_name(tenant_id),
+        start_time=now - timedelta(hours=1),
+        end_time=now + timedelta(minutes=1),
+    )
+
+    assert (report["span_count"], report["error_rate"]) == (5, 0.0)
+
+
 async def test_two_tenants_added_to_at_once_are_each_scored_on_their_own(
     real_telemetry,
 ):
