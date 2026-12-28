@@ -1070,6 +1070,31 @@ class TestAReaderOfAddedSentences:
         SentenceReader(2, handed.append).read("{" + FILMED_JSON)
         assert handed == [FILMED]
 
+    def test_a_reply_written_as_one_line_hands_each_sentence_over_as_it_closes(self):
+        """The served engine writes a schema-bound reply with no layout
+        whitespace."""
+        handed: list = []
+        reader = SentenceReader(2, handed.append)
+        steps = []
+        for response in (
+            '{"sentences":[{"text":"Ana Ruiz filmed both clips.","cites":[1]',
+            '{"sentences":[{"text":"Ana Ruiz filmed both clips.","cites":[1]},'
+            '{"text":"She cut them in May.","cites":[2,1]',
+            '{"sentences":[{"text":"Ana Ruiz filmed both clips.","cites":[1]},'
+            '{"text":"She cut them in May.","cites":[2,1]}],"missing":""}',
+        ):
+            reader.read(response)
+            steps.append(list(handed))
+        cut = _sentence("She cut them in May.", 1, 2)
+        assert steps == [[], [FILMED], [FILMED, cut]]
+
+    def test_an_added_reply_written_as_one_line_waits_for_so_far(self):
+        assert self._read(
+            '{"so_far":"stan',
+            '{"so_far":"stands","sentences":[{"text":"Ana Ruiz filmed both '
+            'clips.","cites":[1]}',
+        ) == [[], [FILMED]]
+
 
 def _trained_adder() -> AnswerAdditionModule:
     """An addition module as a compile leaves it: its own instructions and
