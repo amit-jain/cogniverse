@@ -4170,8 +4170,7 @@ class TestAPlannerAnotherProcessServes:
     async def test_after_an_answer_it_is_sent_what_was_found_and_what_is_missing(
         self, served
     ):
-        code = {"text": "The code binds it too.", "cites": [2]}
-        answers = [_answer(PORT, missing=MISSING), _answer(PORT, code)]
+        answers = [_answer(PORT, missing=MISSING), _addition(CODE_ADDED)]
         with registered_agent_service(_json(OUTSIDE_PLAN)) as (url, received):
             dispatcher = _outside(
                 served(without=(PLANNER,)), OUTSIDE_PLANNER, "search_planning", url
@@ -4196,10 +4195,7 @@ class TestAPlannerAnotherProcessServes:
                 },
             }
         ]
-        assert [s["text"] for s in reply["written"]["sentences"]] == [
-            PORT["text"],
-            code["text"],
-        ]
+        assert reply["written"]["sentences"] == [PORT, CODE_SENTENCE]
 
     async def test_with_it_down_after_an_answer_the_first_answer_stands(self, served):
         url = _nothing_listens()
