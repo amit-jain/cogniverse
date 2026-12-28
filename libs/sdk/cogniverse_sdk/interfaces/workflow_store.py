@@ -226,11 +226,14 @@ class AgentPerformance:
 
 @dataclass
 class WorkflowTemplate:
-    """Reusable workflow template."""
+    """Reusable workflow template. ``pattern`` is the pattern the workflows it
+    was learned from were recorded under, None for one no run was observed
+    of."""
 
     template_id: str
     name: str
     description: str
+    pattern: Optional[str]
     query_patterns: List[str]
     task_sequence: List[Dict[str, Any]]
     expected_execution_time: Optional[float]
@@ -243,6 +246,8 @@ class WorkflowTemplate:
         _require_string(self.template_id, "template_id")
         _require_string(self.name, "name")
         _require_string(self.description, "description")
+        if self.pattern is not None:
+            _require_string(self.pattern, "pattern")
         _require_string_list(self.query_patterns, "query_patterns")
         if not isinstance(self.task_sequence, list) or any(
             not isinstance(task, dict) for task in self.task_sequence

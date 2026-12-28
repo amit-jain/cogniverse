@@ -464,6 +464,7 @@ class WorkflowIntelligence:
                     template_id=template_id,
                     name=f"{query_type} {pattern} workflow",
                     description="Workflow learned from checked orchestration outcomes",
+                    pattern=pattern,
                     query_patterns=query_patterns,
                     task_sequence=task_sequence,
                     expected_execution_time=float(
@@ -711,6 +712,7 @@ class WorkflowIntelligence:
                     template_id=template_id,
                     name=f"{execution.query_type.lower()} generated workflow",
                     description="Workflow plan generated from tenant content",
+                    pattern=None,
                     query_patterns=[query],
                     task_sequence=task_sequence,
                     expected_execution_time=None,

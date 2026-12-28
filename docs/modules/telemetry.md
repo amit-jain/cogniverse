@@ -116,7 +116,9 @@ libs/foundation/cogniverse_foundation/telemetry/
   agent_sequence=, execution_order=, execution_time=, success=,
   tasks_completed=, agent_observations=, error_summary=, searches=,
   start_time=)` writes one `cogniverse.orchestration` span, the workflow record
-  of an orchestrator run or a planned gateway request (`PLANNED_SEARCH_PATTERN`):
+  of an orchestrator run or of a gateway request that was planned or searched
+  again for what its answer was missing (`PLANNED_SEARCH_PATTERN`), or that was
+  to be planned and ended before that (`TYPED_SEARCH_PATTERN`):
   status OK for a success, ERROR with `error_summary` otherwise.
   `record_span_io(span, input_value=, output=, operation=, modality=)` writes the
   input on `input.value`, the output as JSON on `output.value`, and the type on
@@ -137,7 +139,12 @@ libs/foundation/cogniverse_foundation/telemetry/
   rows stay machine-readable when the LM echoes the query or returns empty
   fields.
   `cogniverse.search_plan` (`record_plan`, operation `search_plan`) records
-  what was found and the plan; `cogniverse.cited_answer` (`record_answer`,
+  what was found and the plan; `cogniverse.missing_search`
+  (`record_missing_search`, operation `missing_search`) records a round of
+  searches no plan made: the items the answer had read (`found`), the
+  `missing` it reported, each of the `searches` (`{query, source,
+  results_count}` or `{query, source, degraded}`) and `answer_changed`, whether
+  the answer's sentences changed; `cogniverse.cited_answer` (`record_answer`,
   operation `cited_answer`) records the items read, the sentences written and
   `check`: `accepted`, or why the citation check rejected the reply;
   `cogniverse.answer_addition` (operation `answer_addition`) records the same
@@ -1546,6 +1553,7 @@ SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
 SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
 SPAN_NAME_ANSWER_ADDITION = "cogniverse.answer_addition"
+SPAN_NAME_MISSING_SEARCH = "cogniverse.missing_search"
 
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"
 ```

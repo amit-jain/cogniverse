@@ -54,6 +54,7 @@ def _workflow_template(template_id, query, agent):
         template_id=template_id,
         name=f"{agent} workflow",
         description=f"Run {agent} for {query}",
+        pattern=None,
         query_patterns=[query],
         task_sequence=[{"agent": agent, "task": "process", "dependencies": []}],
         expected_execution_time=None,
@@ -1084,6 +1085,7 @@ class TestWorkflowStoreRoundTrip:
             template_id="tmpl-rt-1",
             name="fast_path",
             description="single-agent search",
+            pattern="sequential",
             query_patterns=["find *"],
             task_sequence=[{"agent": "video_search_agent"}],
             expected_execution_time=1.2,
@@ -1796,6 +1798,7 @@ class TestArtifactAffectsBehavior:
             template_id=template_id,
             name="video_search_with_entities",
             description="Extract entities then search videos",
+            pattern="sequential",
             query_patterns=[
                 "find cooking videos",
                 "find sports videos",

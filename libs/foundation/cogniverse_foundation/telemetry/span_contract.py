@@ -36,6 +36,7 @@ OP_GATEWAY = "gateway"
 OP_SEARCH_PLAN = "search_plan"
 OP_CITED_ANSWER = "cited_answer"
 OP_ANSWER_ADDITION = "answer_addition"
+OP_MISSING_SEARCH = "missing_search"
 OP_GATEWAY_REQUEST = "gateway_request"
 
 # One span per gateway request, from its arrival to its reply
@@ -47,8 +48,11 @@ DEGRADED_ATTRIBUTE = "degraded"
 DEGRADED_REASONS_ATTRIBUTE = "degraded_reasons"
 
 # The ``pattern`` of a workflow record whose request was searched as typed,
-# then planned from what that found (``record_workflow``).
+# then planned from what that found or searched again for what its answer was
+# missing (``record_workflow``).
 PLANNED_SEARCH_PATTERN = "planned_search"
+# The ``pattern`` of one that was searched as typed and got neither.
+TYPED_SEARCH_PATTERN = "typed_search"
 WORKFLOW_ERROR_SUMMARY_MAX_CHARS = 512
 
 # The ``check`` a cited answer span records for a reply whose every sentence

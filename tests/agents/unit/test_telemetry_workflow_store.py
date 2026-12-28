@@ -153,6 +153,7 @@ class TestTemplates:
             template_id=template_id,
             name="Fast Path",
             description="single-agent search",
+            pattern="sequential",
             query_patterns=["find *"],
             task_sequence=[{"agent": "video_search"}],
             expected_execution_time=1.2,

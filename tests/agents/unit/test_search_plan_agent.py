@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 
 import dspy
 import pytest
@@ -14,6 +15,7 @@ from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
 from cogniverse_agents.search_plan_agent import (
     FOUND_ITEM_TEXT_CHARS,
+    LEARNED_PLANS_MEMORY,
     MAX_PLANNED_SEARCHES,
     PAST_OUTCOMES_CHARS,
     SEARCH_PLAN_SPAN,
@@ -27,8 +29,14 @@ from cogniverse_agents.search_plan_agent import (
     found_lines,
     kept_searches,
     learned_plan_statement,
+    remember_learned_plans,
+    searches_for_missing,
 )
-from cogniverse_foundation.telemetry.span_contract import OP_SEARCH_PLAN
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_SEARCH_PLAN,
+    PLANNED_SEARCH_PATTERN,
+    TYPED_SEARCH_PATTERN,
+)
 from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
 from tests.agents.unit._recording_telemetry import (
     FailingTelemetryManager,
@@ -407,6 +415,7 @@ def _template(agents, queries, success_rate=2 / 3, seconds=12.34) -> WorkflowTem
         template_id="workflow-0123456789abcdef",
         name="comparison planned_search workflow",
         description="Workflow learned from checked orchestration outcomes",
+        pattern=PLANNED_SEARCH_PATTERN,
         query_patterns=queries,
         task_sequence=[
             {"agent": agent, "task": "process", "dependencies": []} for agent in agents
@@ -513,3 +522,111 @@ class TestTheLearnedPlanStatement:
             f"LEARNED PLAN - Requests like 'list the snow clips' searched video: "
             f"{outcome}."
         )
+
+
+class _PlanMemory:
+    """The learned plans a tenant's memory holds, by id."""
+
+    def __init__(self) -> None:
+        self.held: dict = {}
+
+    def get_all_memories(self, *, tenant_id, agent_name, limit):
+        assert (agent_name, limit) == (LEARNED_PLANS_MEMORY, None)
+        return [
+            {"id": key, "memory": memory}
+            for key, (tenant, memory) in self.held.items()
+            if tenant == tenant_id
+        ]
+
+    def add_memory(self, *, content, tenant_id, agent_name, infer):
+        assert (agent_name, infer) == (LEARNED_PLANS_MEMORY, False)
+        key = f"memory-{len(self.held)}"
+        self.held[key] = (tenant_id, content)
+        return key
+
+    def delete_memory(self, memory_id, tenant_id, agent_name):
+        del self.held[memory_id]
+
+
+class TestWhichWorkflowsAPlanIsLearnedFrom:
+    def test_the_pattern_decides_and_not_the_agents_that_took_a_step(self):
+        """A second round with no plan teaches as a planned one does; the
+        same steps recorded under another pattern, or a generated workflow
+        that never ran, teach nothing."""
+        steps = ["document_agent", "cited_answer_agent"]
+        searched_again = _template(steps, ["what do the crane notes say"], 1.0, 2.0)
+        planned = _template(
+            ["document_agent", "search_plan_agent"], ["list the crane notes"], 1.0, 3.0
+        )
+        others = [
+            replace(planned, pattern=pattern)
+            for pattern in (TYPED_SEARCH_PATTERN, "sequential", None)
+        ]
+        memory = _PlanMemory()
+
+        assert (
+            remember_learned_plans(
+                memory,
+                "acme:prod",
+                [searched_again, planned, *others],
+                SHIPPED_SOURCE_OF_AGENT,
+                SHIPPED_PLANNERS,
+            )
+            == 2
+        )
+        assert list(memory.held.values()) == [
+            (
+                "acme:prod",
+                "LEARNED PLAN - Requests like 'what do the crane notes say' searched "
+                "document and ran cited_answer_agent: 100% completed, 2.0 s on "
+                "average.",
+            ),
+            (
+                "acme:prod",
+                "LEARNED PLAN - Requests like 'list the crane notes' searched "
+                "document: 100% completed, 3.0 s on average.",
+            ),
+        ]
+
+
+class TestSearchesForWhatAnAnswerIsMissing:
+    """``searches_for_missing``: an answer's own query, searched in the
+    sources the request has searched."""
+
+    SEARCHED = [
+        ("code", "how are spans counted"),
+        ("document", "how are spans counted"),
+        ("wiki", "how are spans counted"),
+        ("code", "span counter"),
+    ]
+
+    def test_it_is_searched_once_in_each_source_in_first_searched_order(self):
+        assert searches_for_missing(
+            "  the span limit of one run \n", self.SEARCHED
+        ) == [
+            PlannedSearch(query="the span limit of one run", source="code"),
+            PlannedSearch(query="the span limit of one run", source="document"),
+            PlannedSearch(query="the span limit of one run", source="wiki"),
+        ]
+
+    def test_a_source_already_searched_for_it_is_left_out(self):
+        assert searches_for_missing("span counter", self.SEARCHED) == [
+            PlannedSearch(query="span counter", source="document"),
+            PlannedSearch(query="span counter", source="wiki"),
+        ]
+
+    def test_a_search_that_differs_only_in_case_and_spacing_is_a_repeat(self):
+        assert searches_for_missing("Span  Counter", self.SEARCHED) == [
+            PlannedSearch(query="Span Counter", source="document"),
+            PlannedSearch(query="Span Counter", source="wiki"),
+        ]
+
+    def test_the_request_itself_is_not_searched_again(self):
+        assert searches_for_missing("how are spans counted", self.SEARCHED[:3]) == []
+
+    @pytest.mark.parametrize("missing", ["", "   ", "\n\t"])
+    def test_a_blank_query_is_no_search(self, missing):
+        assert searches_for_missing(missing, self.SEARCHED) == []
+
+    def test_a_request_that_searched_nothing_has_nowhere_to_search(self):
+        assert searches_for_missing("the span limit", []) == []

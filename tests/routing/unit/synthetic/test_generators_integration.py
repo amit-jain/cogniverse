@@ -1492,6 +1492,7 @@ class TestWorkflowGeneratorIntegration:
         assert len(store.templates) == 1
         template = next(iter(store.templates.values()))
         assert intelligence.workflow_templates == {template.template_id: template}
+        assert template.pattern is None
         assert template.query_patterns == ["find Marie Curie radium"]
         assert template.task_sequence == [
             {"agent": "search_agent", "task": "process", "dependencies": []}
@@ -1602,6 +1603,7 @@ class TestWorkflowGeneratorIntegration:
             template_id="prior-template",
             name="prior workflow",
             description="Previously persisted observed workflow",
+            pattern="sequential",
             query_patterns=["find prior source"],
             task_sequence=[
                 {"agent": "search_agent", "task": "process", "dependencies": []}

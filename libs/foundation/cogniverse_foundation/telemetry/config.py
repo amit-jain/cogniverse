@@ -19,6 +19,7 @@ SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
 SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
 SPAN_NAME_ANSWER_ADDITION = "cogniverse.answer_addition"
+SPAN_NAME_MISSING_SEARCH = "cogniverse.missing_search"
 
 # Service name constants
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"

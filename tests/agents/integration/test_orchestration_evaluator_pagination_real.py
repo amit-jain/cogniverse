@@ -177,6 +177,7 @@ async def test_real_cli_drains_and_persists_profiles_and_template(
     )
 
     [template] = fresh_intelligence.workflow_templates.values()
+    assert template.pattern == "sequential"
     assert template.query_patterns == [query]
     assert template.task_sequence == [
         {"agent": "search_agent", "task": "process", "dependencies": []}
@@ -270,11 +271,13 @@ async def test_real_cli_learns_from_planned_gateway_requests(
     [template] = learned.workflow_templates.values()
     assert (
         template.name,
+        template.pattern,
         template.query_patterns,
         template.task_sequence,
         template.success_rate,
     ) == (
         f"{PLANNED_SEARCH_PATTERN}_query {PLANNED_SEARCH_PATTERN} workflow",
+        PLANNED_SEARCH_PATTERN,
         [planned_search.QUESTION],
         [
             {

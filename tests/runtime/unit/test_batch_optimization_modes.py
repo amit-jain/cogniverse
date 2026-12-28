@@ -7909,6 +7909,7 @@ class TestWorkflowOptimization:
         ) == (55, 55, 1.5, 0.7, 0.0, ["sequential_query"])
 
         [template] = fresh_intelligence.workflow_templates.values()
+        assert template.pattern == "sequential"
         assert template.query_patterns == [query]
         assert template.task_sequence == [
             {"agent": "search_agent", "task": "process", "dependencies": []},
@@ -7936,6 +7937,7 @@ class TestWorkflowOptimization:
                 template_id=template_id,
                 name=template_id,
                 description=f"template for {agent}",
+                pattern="sequential",
                 query_patterns=[f"query for {agent}"],
                 task_sequence=[{"agent": agent, "task": "process", "dependencies": []}],
                 expected_execution_time=1.0,
