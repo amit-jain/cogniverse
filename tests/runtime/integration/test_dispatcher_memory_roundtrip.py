@@ -37,6 +37,7 @@ from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.config_loader import ConfigLoader
+from tests.runtime.integration.conftest import _build_memory_manager
 from tests.utils.async_polling import wait_for_vespa_indexing
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 from tests.utils.memory_store import InMemoryConfigStore
@@ -439,27 +440,48 @@ def _strategies_held(manager, agent, expected):
 
 
 @pytest.fixture
-def no_strategies_held(real_dispatcher, stored_facts):
+def writers_manager(
+    vespa_instance, config_manager, schema_loader, text_embedder_url, stored_facts
+):
+    """Builds the tenant's manager as the job that distils strategies holds
+    it, with no knowledge registry (``optimization_cli._tenant_memory``),
+    in place of whatever the registry held; no strategy is held before or
+    after."""
+
+    def build():
+        return _build_memory_manager(
+            vespa_instance,
+            config_manager,
+            schema_loader,
+            text_embedder_url,
+            llm_model=get_llm_model(),
+            llm_base_url=get_llm_base_url(),
+        )
+
     def clear():
-        manager = real_dispatcher._tenant_memory(TENANT)
+        manager = build()
         for agent in PASS_AGENTS:
             manager.clear_agent_memory(TENANT, strategy_namespace(agent))
         for agent in PASS_AGENTS:
             assert _strategies_held(manager, agent, []) == []
 
     clear()
-    yield
+    yield build
     clear()
+    _evict_every_tenant()
 
 
 @pytest.mark.integration
 class TestAStrategyPassAndAnEvictedManager:
     def test_passes_under_way_when_the_registry_evicts_store_all_of_theirs(
-        self, real_dispatcher, no_strategies_held, monkeypatch
+        self, writers_manager, monkeypatch
     ):
-        manager = real_dispatcher._tenant_memory(TENANT)
+        manager = writers_manager()
         learner = StrategyLearner(memory_manager=manager, tenant_id=TENANT)
-        first_stored = threading.Barrier(len(PASS_AGENTS) + 1)
+        every_first_stored = threading.Event()
+        first_stored = threading.Barrier(
+            len(PASS_AGENTS), action=every_first_stored.set
+        )
         evicted = threading.Event()
         add_memory = manager.add_memory
 
@@ -480,13 +502,18 @@ class TestAStrategyPassAndAnEvictedManager:
                 )
                 for agent in PASS_AGENTS
             ]
-            first_stored.wait(timeout=120)
+            deadline = time.monotonic() + 120
+            while not every_first_stored.wait(timeout=1):
+                for stored in passes:
+                    if stored.done():
+                        stored.result()
+                assert time.monotonic() < deadline, "a pass did not store its first"
             _evict_every_tenant()
             evicted.set()
             for stored in passes:
                 stored.result(timeout=180)
 
-        current = real_dispatcher._tenant_memory(TENANT)
+        current = writers_manager()
         assert current is not manager
         for agent in PASS_AGENTS:
             both = sorted(
@@ -497,9 +524,9 @@ class TestAStrategyPassAndAnEvictedManager:
             manager.holds_store()
 
     def test_a_pass_on_a_manager_the_registry_dropped_raises_and_stores_nothing(
-        self, real_dispatcher, no_strategies_held
+        self, writers_manager
     ):
-        manager = real_dispatcher._tenant_memory(TENANT)
+        manager = writers_manager()
         learner = StrategyLearner(memory_manager=manager, tenant_id=TENANT)
         _evict_every_tenant()
 
@@ -515,6 +542,6 @@ class TestAStrategyPassAndAnEvictedManager:
             "stored before it"
         )
         assert type(failed.value.__cause__) is MemoryManagerDroppedError
-        current = real_dispatcher._tenant_memory(TENANT)
+        current = writers_manager()
         time.sleep(3)
         assert _strategies_held(current, "search_agent", []) == []
