@@ -1850,7 +1850,9 @@ branch again at its next scheduled interval so a later upload is visible;
 `_store_trigger_dataset` returns the stored dataset name (or `None` when there
 were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
-dataset that was not created; a span-read outage during `evaluate_live_traffic`
+dataset that was not created; no workflow is submitted when a triggered run
+compiles none of the agents due for optimization (`compiled_by_triggered_run`),
+and their dataset is stored all the same; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
 
 **Degraded searches:** `run()` starts `_watch_degraded_searches` beside its

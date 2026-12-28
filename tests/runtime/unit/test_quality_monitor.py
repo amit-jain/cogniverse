@@ -3007,3 +3007,27 @@ class TestDegradedSearchWindow:
         )
 
         assert window.warns is warns
+
+
+class TestWhichAgentsATriggeredRunCompiles:
+    def test_the_scored_agents_with_a_serve_target(self):
+        from cogniverse_runtime.optimization_cli import compiled_by_triggered_run
+
+        assert [
+            agent.value for agent in AgentType if compiled_by_triggered_run(agent.value)
+        ] == ["search", "summary", "report", "cited_answer"]
+
+    def test_an_agent_given_a_serve_target_is_compiled(self, monkeypatch):
+        from cogniverse_runtime import optimization_cli
+
+        before = optimization_cli.compiled_by_triggered_run("answer_addition")
+        monkeypatch.setitem(
+            optimization_cli._SERVE_TARGET,
+            "answer_addition",
+            ("answer_addition", "adder"),
+        )
+
+        assert (
+            before,
+            optimization_cli.compiled_by_triggered_run("answer_addition"),
+        ) == (False, True)

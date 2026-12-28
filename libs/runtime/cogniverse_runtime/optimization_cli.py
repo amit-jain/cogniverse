@@ -3259,6 +3259,13 @@ _SERVE_TARGET = {
     CITED_ANSWER: ("cited_answer_agent", "writer"),
 }
 
+
+def compiled_by_triggered_run(agent_name: str) -> bool:
+    """Whether a triggered run compiles ``agent_name``: it has a serve
+    target. For any other agent the run reports ``no_signature_for_<name>``."""
+    return agent_name in _SERVE_TARGET
+
+
 # Held-out eval wiring per agent, matching the signatures the runtime SERVES:
 # the input kwargs taken from each example and the primary output field scored
 # against the example's label.

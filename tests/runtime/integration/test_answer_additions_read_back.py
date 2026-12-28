@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -55,6 +56,7 @@ from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_CITED_ANSWER,
 )
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
+from cogniverse_runtime import optimization_cli
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, hits_since_answer
 from cogniverse_runtime.optimization_cli import (
     _collect_monthly_report_performance,
@@ -407,6 +409,124 @@ async def test_the_monitor_scores_the_answer_added_to_and_the_call_that_added(
         + [(_request(n), "answer_addition", "high_scoring", 1.0) for n in range(10)]
         + [(_request(n), "answer_addition", "low_scoring", 0.0) for n in range(10, 12)]
     )
+
+
+RUNNER_TEMPLATE = "cogniverse-optimization-runner"
+
+
+def _answer_as_argo(monitor) -> list:
+    """Point ``monitor``'s submissions at a recording transport that answers
+    as argo-server accepts a Workflow. Argo cannot run here: it needs a
+    Kubernetes API server and its workflow controller."""
+    requests: list = []
+
+    def accept(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, json={"metadata": {"name": "quality-triggered-optimization-x1"}}
+        )
+
+    monitor.argo_api_url = "https://argo.test"
+    monitor.workflow_template = RUNNER_TEMPLATE
+    monitor._argo_client = httpx.AsyncClient(transport=httpx.MockTransport(accept))
+    return requests
+
+
+async def _trigger_datasets(monitor) -> list:
+    from phoenix.client import AsyncClient
+
+    async with httpx.AsyncClient(base_url=monitor.phoenix_http_endpoint) as client:
+        datasets = await AsyncClient(http_client=client).datasets.list()
+    return sorted(
+        row["name"]
+        for row in datasets
+        if row["name"].startswith(f"optimization-trigger-{monitor.tenant_id}-")
+    )
+
+
+def _monitor_records(caplog, function: str, level: int) -> list:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.quality_monitor"
+        and record.funcName == function
+        and record.levelno == level
+    ]
+
+
+async def test_additions_below_the_floor_submit_a_run_once_one_compiles_them(
+    real_telemetry, monkeypatch, caplog
+):
+    """Additions alone below the floor: the share is reported and their rows
+    are stored, and no run is submitted while a triggered run compiles no
+    addition. Given a serve target, the same share submits a run for them."""
+    tenant_id = _tenant(real_telemetry, "trigger")
+    await _answered_and_added(real_telemetry, tenant_id, ADDITIONS)
+    monitor = _monitor(
+        real_telemetry, tenant_id, trigger_hold_store=InMemoryConfigStore()
+    )
+    requests = _answer_as_argo(monitor)
+    try:
+        with caplog.at_level(logging.INFO, logger="cogniverse_runtime.quality_monitor"):
+            await monitor._run_scheduled_iteration(
+                now=100.0, last_golden=100.0, last_live=float("-inf")
+            )
+        (stored,) = await _trigger_datasets(monitor)
+        unsubmitted = list(requests)
+        reported = _monitor_records(caplog, "_run_scheduled_iteration", logging.INFO)
+        refused = _monitor_records(caplog, "_trigger_optimization", logging.WARNING)
+
+        monkeypatch.setitem(
+            optimization_cli._SERVE_TARGET,
+            AgentType.ANSWER_ADDITION.value,
+            (ANSWER_ADDITION_ARTEFACT, "adder"),
+        )
+        await asyncio.sleep(1.1)  # a trigger dataset is named to the second
+        await monitor._run_scheduled_iteration(
+            now=200.0, last_golden=200.0, last_live=float("-inf")
+        )
+        datasets = await _trigger_datasets(monitor)
+    finally:
+        await monitor.close()
+
+    assert reported == [
+        "Live eval cited_answer: score=1.000, samples=22, judge_failures=0",
+        "Live eval answer_addition: score=0.833, samples=12, judge_failures=0",
+    ]
+    assert unsubmitted == []
+    assert refused == [
+        "Optimization needed for ['answer_addition'] but a triggered run "
+        f"compiles none of them; trigger dataset {stored} is stored and no run "
+        "is submitted"
+    ]
+    assert sorted(
+        (row["query"], row["agent"], row["category"], float(row["score"]))
+        for row in _trigger_frame(_phoenix_client(real_telemetry), stored).to_dict(
+            "records"
+        )
+    ) == sorted(
+        [(_request(n), "answer_addition", "high_scoring", 1.0) for n in range(10)]
+        + [(_request(n), "answer_addition", "low_scoring", 0.0) for n in range(10, 12)]
+    )
+    (submitted,) = [name for name in datasets if name != stored]
+    assert datasets == sorted([stored, submitted])
+    (request,) = requests
+    assert (request.method, str(request.url)) == (
+        "POST",
+        f"https://argo.test/api/v1/workflows/{monitor.argo_namespace}",
+    )
+    assert json.loads(request.content)["workflow"]["spec"] == {
+        "workflowTemplateRef": {"name": RUNNER_TEMPLATE},
+        "arguments": {
+            "parameters": [
+                {"name": "mode", "value": "triggered"},
+                {"name": "tenant-id", "value": tenant_id},
+                {"name": "lookback-hours", "value": "4.0"},
+                {"name": "agents", "value": "answer_addition"},
+                {"name": "trigger-dataset", "value": submitted},
+            ]
+        },
+    }
 
 
 async def test_a_triggered_run_builds_its_examples_from_the_answer_added_to(

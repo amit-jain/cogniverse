@@ -878,7 +878,11 @@ class QualityMonitor:
         live_result: Optional[LiveEvalResult],
     ) -> None:
         """Store the trigger dataset and submit its run, unless a trigger hold
-        stands (``quality_trigger_hold``)."""
+        stands (``quality_trigger_hold``). The run is submitted only when it
+        compiles one of ``agents_to_optimize`` (``compiled_by_triggered_run``);
+        the dataset is stored either way."""
+        from cogniverse_runtime.optimization_cli import compiled_by_triggered_run
+
         holds = await asyncio.to_thread(self._active_trigger_holds)
         if holds:
             logger.warning(
@@ -896,6 +900,15 @@ class QualityMonitor:
                 f"Optimization needed for {agents_to_optimize} "
                 f"but no trigger examples were collected; "
                 f"skipping submission this cycle"
+            )
+        elif not any(
+            compiled_by_triggered_run(agent.value) for agent in agents_to_optimize
+        ):
+            logger.warning(
+                "Optimization needed for %s but a triggered run compiles none of "
+                "them; trigger dataset %s is stored and no run is submitted",
+                [agent.value for agent in agents_to_optimize],
+                dataset_name,
             )
         elif not self.argo_api_url:
             logger.warning(

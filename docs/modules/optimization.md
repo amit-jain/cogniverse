@@ -695,6 +695,11 @@ confidence calibration), persisting scores as telemetry annotations for drift de
 
 Invoked by `QualityMonitor` (not an on-demand submission — `triggered` is excluded from `_MANUAL_OPTIMIZE_MODES`)
 when golden/live evaluation detects degradation and no trigger hold stands (`hold-quality-triggers`).
+A run is submitted only when it compiles one of the agents due for optimization
+(`compiled_by_triggered_run`: `search`, `summary`, `report`, `cited_answer`, the agents with a
+serve target). When none of them is, the trigger dataset is stored and no run is submitted; in a
+run submitted for others, an agent without a serve target is reported
+`{"status": "skipped", "reason": "no_signature_for_<agent>"}`.
 `QualityMonitor` submits a `Workflow` referencing the shared `cogniverse-optimization-runner`
 `WorkflowTemplate`, running:
 
@@ -802,8 +807,7 @@ come from the tenant's teacher endpoint:
 The sentences a writer adds to an answer come from a module of their own (`AnswerAdditionModule`,
 predictor `adder`), served on the artefact published under `answer_addition`
 (`ANSWER_ADDITION_ARTEFACT`). No optimizer compiles one: the quality monitor scores the additions
-as agent type `answer_addition` and stores each scored call in the trigger dataset, and a
-triggered run reports `{"status": "skipped", "reason": "no_signature_for_answer_addition"}`.
+as agent type `answer_addition` and stores each scored call in the trigger dataset.
 
 A published run returns `{"status": "success", "training_examples", "holdout_examples",
 "negative_probes", "examples", "served"}`. The skips are `served_score_at_ceiling`
