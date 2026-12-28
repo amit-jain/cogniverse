@@ -316,7 +316,7 @@ sequenceDiagram
     User->>Runtime: complex query<br/>tenant_id="acme"
 
     Runtime->>Planner: plan the searches
-    Planner->>Memory: get_relevant_context(query)<br/>tenant "acme", agent "search_plan_agent"
+    Planner->>Memory: relevant_memories(query)<br/>tenant "acme", "search_plan_agent" and "search_plan_learned"
     activate Memory
     Memory->>Vespa: Vector search in agent_memories_acme_acme
     Vespa-->>Memory: [plans that found items for similar queries]

@@ -103,7 +103,10 @@ from tests.utils.teacher_lease import (
 
 # The run stops serving under the teacher mutex, so it runs before the session
 # leases the teacher and only when teacher runs are selected.
-pytestmark = [pytest.mark.requires_teacher_model(owns_lease=True)]
+pytestmark = [
+    pytest.mark.requires_teacher_model(owns_lease=True),
+    pytest.mark.needs_shipped_settings("the in-cluster teacher"),
+]
 
 NAMESPACE = "cogniverse"
 CRON = "cogniverse-router-adapter"

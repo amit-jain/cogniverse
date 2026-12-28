@@ -9,9 +9,11 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -277,9 +279,15 @@ def test_one_runtime_process_serves_the_public_prefix_and_the_bare_path(
 
 
 def _free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    return _free_ports(1)[0]
+
+
+def _free_ports(count):
+    with ExitStack() as held:
+        sockets = [held.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in sockets]
 
 
 @contextmanager
@@ -301,19 +309,103 @@ def _process(command, log_path, env=None):
             print(f"\n{log_path.name}:\n{log_path.read_text()}")
 
 
-def _wait_http(url, process, headers=None):
+class _ServerExited(AssertionError):
+    pass
+
+
+def _wait_http(url, process, headers=None, answer=None):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise AssertionError(f"Server exited with {process.returncode}: {url}")
+            raise _ServerExited(f"Server exited with {process.returncode}: {url}")
         try:
             response = httpx.get(url, headers=headers, timeout=1)
-            if response.status_code == 200:
+            if response.status_code == 200 and (
+                answer is None or _json(response) == answer
+            ):
                 return
         except httpx.HTTPError:
             pass
         time.sleep(0.1)
     raise AssertionError(f"Server did not become ready: {url}")
+
+
+def _json(response):
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+PROXY_STARTS = 3
+
+
+@contextmanager
+def _proxy(ingress, upstreams, directory, headers, pick_port=None):
+    """Run the ingress's proxy on a port of its own and yield its URL.
+
+    The port is free when it is picked and the proxy binds it a moment
+    later, so another program can take it in between. The proxy counts as
+    up only when the runtime answers through it, and a proxy that exits
+    is started again on another port.
+    """
+    pick_port = pick_port or _free_port
+    controller = ingress["spec"]["ingressClassName"]
+    config = directory / ("nginx.conf" if controller == "nginx" else "traefik.yaml")
+    for _ in range(PROXY_STARTS):
+        port = pick_port()
+        config.write_text(_proxy_config(ingress, upstreams, port))
+        name = f"cogniverse-ingress-test-{os.getpid()}-{port}"
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            name,
+            "--label",
+            f"cogniverse-test-owner-pid={os.getpid()}",
+            "--network=host",
+            "--memory=128m",
+        ]
+        if controller == "nginx":
+            command.extend(
+                ["-v", f"{config}:/etc/nginx/nginx.conf:ro", "nginx:1.27-alpine"]
+            )
+        else:
+            command.extend(
+                [
+                    "-v",
+                    f"{config}:/etc/traefik/dynamic.yaml:ro",
+                    "traefik:v3.5",
+                    f"--entrypoints.web.address=127.0.0.1:{port}",
+                    "--providers.file.filename=/etc/traefik/dynamic.yaml",
+                ]
+            )
+        url = f"http://127.0.0.1:{port}"
+        with ExitStack() as stack:
+            process = stack.enter_context(_process(command, directory / "proxy.log"))
+            try:
+                _wait_http(
+                    url + "/api/health/live", process, headers, {"status": "alive"}
+                )
+            except _ServerExited:
+                continue
+            running = stack.pop_all()
+        break
+    else:
+        raise AssertionError(
+            f"The proxy exited on each of {PROXY_STARTS} ports:\n"
+            + (directory / "proxy.log").read_text()
+        )
+    with running:
+        try:
+            _wait_http(url + "/", process, headers)
+            yield url
+        finally:
+            removed = subprocess.run(
+                ["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30
+            )
+            assert removed.returncode == 0, removed.stderr
 
 
 def _proxy_config(ingress, ports, listen_port):
@@ -365,23 +457,59 @@ def web_image():
     return build_web_image()
 
 
+@contextmanager
+def _answering(port, body, content_type):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@pytest.mark.parametrize("profile", ["values.prod.yaml", "values.k3s.yaml"])
+def test_a_proxy_whose_port_another_server_holds_starts_on_the_next(profile, tmp_path):
+    ingress, _ = _render(profile)
+    headers = {"Host": ingress["spec"]["rules"][0]["host"]}
+    taken, upstream, free = _free_ports(3)
+    picks = iter([taken, free])
+    with (
+        _answering(taken, b"<title>another server</title>", "text/html"),
+        _answering(upstream, b'{"status": "alive"}', "application/json"),
+    ):
+        with _proxy(
+            ingress,
+            {"cogniverse-runtime": upstream, "cogniverse-web": upstream},
+            tmp_path,
+            headers,
+            pick_port=lambda: next(picks),
+        ) as url:
+            assert url == f"http://127.0.0.1:{free}"
+            answer = httpx.get(url + "/api/health/live", headers=headers)
+            assert (answer.status_code, answer.json()) == (200, {"status": "alive"})
+        held = httpx.get(f"http://127.0.0.1:{taken}/", headers=headers)
+        assert held.text == "<title>another server</title>"
+
+
 @pytest.fixture(params=["values.prod.yaml", "values.k3s.yaml"])
 def ingress_stack(request, tmp_path, a2a_redis_url, web_image):
     ingress, env = _render(request.param)
-    runtime_port, web_port, proxy_port = (_free_port() for _ in range(3))
+    runtime_port, web_port = _free_ports(2)
     rule = ingress["spec"]["rules"][0]
-    controller = ingress["spec"]["ingressClassName"]
-    config = tmp_path / ("nginx.conf" if controller == "nginx" else "traefik.yaml")
-    config.write_text(
-        _proxy_config(
-            ingress,
-            {
-                "cogniverse-runtime": runtime_port,
-                "cogniverse-web": web_port,
-            },
-            proxy_port,
-        )
-    )
     with ExitStack() as stack:
         runtime_env = dict(os.environ)
         runtime_env["COGNIVERSE_ROOT_PATH"] = env.get("COGNIVERSE_ROOT_PATH", "")
@@ -407,49 +535,22 @@ def ingress_stack(request, tmp_path, a2a_redis_url, web_image):
                 tag=web_image,
             )
         )
-        name = f"cogniverse-ingress-test-{os.getpid()}-{proxy_port}"
-        container_command = [
-            "docker",
-            "run",
-            "--rm",
-            "--name",
-            name,
-            "--label",
-            f"cogniverse-test-owner-pid={os.getpid()}",
-            "--network=host",
-            "--memory=128m",
-        ]
-        if controller == "nginx":
-            container_command.extend(
-                ["-v", f"{config}:/etc/nginx/nginx.conf:ro", "nginx:1.27-alpine"]
-            )
-        else:
-            container_command.extend(
-                [
-                    "-v",
-                    f"{config}:/etc/traefik/dynamic.yaml:ro",
-                    "traefik:v3.5",
-                    f"--entrypoints.web.address=127.0.0.1:{proxy_port}",
-                    "--providers.file.filename=/etc/traefik/dynamic.yaml",
-                ]
-            )
-        proxy = stack.enter_context(_process(container_command, tmp_path / "proxy.log"))
-        try:
-            url = f"http://127.0.0.1:{proxy_port}"
-            headers = {"Host": rule["host"], "Authorization": "Bearer ingress-test-key"}
-            _wait_http(url + "/", proxy, headers)
-            yield (
-                url,
+        headers = {"Host": rule["host"], "Authorization": "Bearer ingress-test-key"}
+        url = stack.enter_context(
+            _proxy(
+                ingress,
+                {"cogniverse-runtime": runtime_port, "cogniverse-web": web_port},
+                tmp_path,
                 headers,
-                runtime,
-                f"http://127.0.0.1:{runtime_port}",
-                f"http://127.0.0.1:{web_port}",
             )
-        finally:
-            removed = subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30
-            )
-            assert removed.returncode == 0, removed.stderr
+        )
+        yield (
+            url,
+            headers,
+            runtime,
+            f"http://127.0.0.1:{runtime_port}",
+            f"http://127.0.0.1:{web_port}",
+        )
 
 
 @pytest.mark.asyncio

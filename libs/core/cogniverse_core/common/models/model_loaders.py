@@ -39,6 +39,7 @@ from typing import (
 
 import numpy as np
 import requests
+from requests.adapters import HTTPAdapter
 from urllib3.exceptions import ProtocolError
 
 from cogniverse_core.common.models.voice_detection import remote_voice_detector
@@ -139,6 +140,56 @@ def _resolved_inference_headers(
     if not api_key or api_key != api_key.strip():
         raise ValueError("api_key must be a non-empty canonical value")
     return MappingProxyType({"Authorization": f"Bearer {api_key}"})
+
+
+def _closed_without_reply(exc: requests.ConnectionError) -> bool:
+    """Whether the server ended the connection before any byte of a reply."""
+    error = exc.args[0] if exc.args else None
+    return (
+        isinstance(error, ProtocolError)
+        and len(error.args) > 1
+        and isinstance(error.args[1], (ConnectionResetError, BrokenPipeError))
+    )
+
+
+class ResendOnClosedConnection(HTTPAdapter):
+    """Sends a request once more when the server ended its connection before
+    any byte of a reply, as it does to a kept-alive connection it closes while
+    idle just as the next request goes out on it.
+
+    The closed connection is discarded, so the second send opens a new one. A
+    timeout, a refused connection and a reply that began are raised as they
+    are; so is a request whose body is a stream, which cannot be sent twice.
+    A second close raises ``requests.ConnectionError`` naming the endpoint.
+    """
+
+    def send(self, request, *args, **kwargs):
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError as exc:
+            if not _closed_without_reply(exc) or not isinstance(
+                request.body, (bytes, str, type(None))
+            ):
+                raise
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError as exc:
+            if not _closed_without_reply(exc):
+                raise
+            raise requests.ConnectionError(
+                f"{request.url} closed the connection without a reply to both "
+                f"sends of one request: {exc}",
+                request=request,
+            ) from exc
+
+
+def inference_session() -> requests.Session:
+    """A pooled session to a model endpoint, sending through
+    :class:`ResendOnClosedConnection`."""
+    session = requests.Session()
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, ResendOnClosedConnection())
+    return session
 
 
 class ModelLoader(ABC):
@@ -474,7 +525,7 @@ class RemoteInferenceClient:
         self.endpoint_url = endpoint_url.rstrip("/")
         self.api_key = api_key
         self.logger = logger or logging.getLogger(self.__class__.__name__)
-        self.session = requests.Session()
+        self.session = inference_session()
         self.query_encode_timeout_s: float = QUERY_ENCODE_TIMEOUT_S
 
         if _resolved_headers is not None:
@@ -1370,7 +1421,7 @@ class RemoteColBERTLoader(ModelLoader):
             def __init__(self, endpoint_url, headers, model_name):
                 self.endpoint_url = endpoint_url.rstrip("/")
                 self.model_name = model_name
-                self.session = requests.Session()
+                self.session = inference_session()
                 self.session.headers.update(headers)
 
             def _close(self) -> None:
@@ -1593,7 +1644,7 @@ class RemoteWhisperLoader(ModelLoader):
                 self.model_name = model_name
                 self.logger = logger
                 self.detect_voice = detect_voice
-                self.session = requests.Session()
+                self.session = inference_session()
                 self.session.headers.update(headers)
 
             def _close(self) -> None:
@@ -1681,7 +1732,7 @@ class RemoteClapClient:
     ) -> None:
         self._url = endpoint_url.rstrip("/")
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         if _resolved_headers is not None:
             if api_key is not None:
                 raise ValueError("api_key and _resolved_headers are mutually exclusive")
@@ -2293,7 +2344,7 @@ class RemoteGlinerClient:
         self._model_name = model_name
         self._timeout = timeout
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         if _resolved_headers is not None:
             if api_key is not None:
                 raise ValueError("api_key and _resolved_headers are mutually exclusive")
@@ -2399,28 +2450,39 @@ class GliclassAdapterUnavailable(RuntimeError):
 class GliclassQuestion(NamedTuple):
     """One question the router service answers about a request's texts:
     the instruction, each label's criterion and the adapter ``(adapter_id,
-    adapter_uri)`` that scores it; None scores with the base model."""
+    adapter_uri)`` that scores it; None scores with the base model.
+    ``texts``, when given, are what this question is asked about in place of
+    the request's texts, one for each of them."""
 
     instruction: str
     labels: Mapping[str, str]
     adapter: Optional[Tuple[str, str]] = None
+    texts: Optional[Sequence[str]] = None
 
 
-def _gliclass_requests(texts: Sequence[str]) -> List[List[str]]:
-    """``texts`` in order, split into the requests the router service takes."""
-    requests_: List[List[str]] = []
-    held = 0
-    for text in texts:
+def _gliclass_requests(columns: Sequence[Sequence[str]]) -> List[range]:
+    """The positions of equally long ``columns`` of texts (the request's and
+    each question's own) in order, split into the requests the router service
+    takes: at most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` positions, holding at
+    most ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters in every column."""
+    starts: List[int] = []
+    held = [0] * len(columns)
+    for position in range(len(columns[0])):
+        sizes = [len(column[position]) for column in columns]
         if (
-            not requests_
-            or len(requests_[-1]) == GLICLASS_MAX_QUERIES_PER_REQUEST
-            or held + len(text) > GLICLASS_MAX_CHARS_PER_REQUEST
+            not starts
+            or position - starts[-1] == GLICLASS_MAX_QUERIES_PER_REQUEST
+            or any(
+                have + size > GLICLASS_MAX_CHARS_PER_REQUEST
+                for have, size in zip(held, sizes)
+            )
         ):
-            requests_.append([])
-            held = 0
-        requests_[-1].append(text)
-        held += len(text)
-    return requests_
+            starts.append(position)
+            held = [0] * len(columns)
+        held = [have + size for have, size in zip(held, sizes)]
+    return [
+        range(start, end) for start, end in zip(starts, [*starts[1:], len(columns[0])])
+    ]
 
 
 class RemoteGliclassClient:
@@ -2443,7 +2505,7 @@ class RemoteGliclassClient:
         self._model_name = model_name
         self._timeout = timeout
         self._logger = logger or logging.getLogger(__name__)
-        self._session = requests.Session()
+        self._session = inference_session()
         self._session.headers.update(_resolved_inference_headers(self._url, api_key))
 
     def _close(self) -> None:
@@ -2465,30 +2527,43 @@ class RemoteGliclassClient:
     def classify_questions(
         self, texts: Sequence[str], questions: Sequence[GliclassQuestion]
     ) -> List[List[Dict[str, float]]]:
-        """Each question's answer about ``texts``, in question order; a
-        request carries every question. Texts go in order, in requests of at
-        most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
-        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters; a longer text goes
-        alone and the service refuses it. Raises
-        ``GliclassAdapterUnavailable`` when the service cannot load an
-        adapter, and the transport error on an outage or a refusal."""
+        """Each question's answer about ``texts`` (about its own ``texts``
+        when it carries them), in question order; a request carries every
+        question. Texts go in order, in requests of at most
+        ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
+        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters, of the request's and
+        of each question's own; a longer text goes alone and the service
+        refuses it. Raises ``ValueError`` for a question whose own texts are
+        not one for each of ``texts``, ``GliclassAdapterUnavailable`` when
+        the service cannot load an adapter, and the transport error on an
+        outage or a refusal."""
+        texts = list(texts)
         questions = list(questions)
+        for position, question in enumerate(questions):
+            if question.texts is not None and len(question.texts) != len(texts):
+                raise ValueError(
+                    f"Question {position} holds {len(question.texts)} texts, "
+                    f"not the request's {len(texts)}"
+                )
         answers: List[List[Dict[str, float]]] = [[] for _ in questions]
-        for request in _gliclass_requests(texts):
-            chunk = self._classify_chunk(request, questions)
+        if not texts:
+            return answers
+        own = [question.texts for question in questions if question.texts is not None]
+        for positions in _gliclass_requests([texts, *own]):
+            chunk = self._classify_chunk(
+                [texts[position] for position in positions],
+                [
+                    question
+                    if question.texts is None
+                    else question._replace(
+                        texts=[question.texts[position] for position in positions]
+                    )
+                    for question in questions
+                ],
+            )
             for answer, predictions in zip(answers, chunk):
                 answer.extend(predictions)
         return answers
-
-    def _post(self, endpoint: str, payload: Dict[str, Any]) -> requests.Response:
-        """Send one request; once more when the connection closed without a
-        reply, as a kept-alive one does when the service ends it while idle."""
-        try:
-            return self._session.post(endpoint, json=payload, timeout=self._timeout)
-        except requests.ConnectionError as exc:
-            if not (exc.args and isinstance(exc.args[0], ProtocolError)):
-                raise
-            return self._session.post(endpoint, json=payload, timeout=self._timeout)
 
     def _classify_chunk(
         self, texts: List[str], questions: List[GliclassQuestion]
@@ -2505,13 +2580,18 @@ class RemoteGliclassClient:
                         if question.adapter
                         else None
                     ),
+                    **(
+                        {}
+                        if question.texts is None
+                        else {"queries": list(question.texts)}
+                    ),
                 }
                 for question in questions
             ],
             "model": self._model_name,
         }
         try:
-            resp = self._post(endpoint, payload)
+            resp = self._session.post(endpoint, json=payload, timeout=self._timeout)
             if resp.status_code == 424:
                 body = resp.json()
                 raise GliclassAdapterUnavailable(

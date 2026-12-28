@@ -1,0 +1,70 @@
+[
+  {
+    "name": "one new item holds what the answer lacks",
+    "request": "a schema is deployed and registered but its tenant is gone, what is that called",
+    "answer_so_far": [
+      "A registry-orphan exists in Vespa's deployed application package but has no active record in the SchemaRegistry."
+    ],
+    "lacking": "Does a registry-orphan specifically refer to a schema whose tenant is gone?",
+    "items": [
+      {
+        "source": "document",
+        "title": "multi-tenant-ops.md",
+        "text": "schema and the implied tenant cogniverse admin reconcile-orphans # Confirm: drop every registry-orphan in a single atomic redeploy cogniverse admin reconcile-orphans --confirm # Also drop the tenant-orphans (schemas whose tenant record is gone) cogniverse admin reconcile-orphans --confirm --tenant-orphans # Point at a non-default runtime cogniverse admin reconcile-orphans --runtime-url http://runtime.cogniverse.svc:28000 ``` The CLI calls `POST /admin/reconcile-orphans` on the runtime. Output includes: - `orphan_schemas` — full schema names found in Vespa but not in the registry - `orphan_tenants` — tenant ids recovered by stripping known base prefixes - `unrecovered_schemas` — orphan names whose base prefix isn't a shipped schema (operator review required before forcing removal) - `tenant_orphan_schemas` — deployed, registered schemas whose tenant has no `tenant_metadata` document - `tenant_orphan_tenants` — the owning tenant ids, read from the registry rows - `tenant_orphans_deleted` — what `--tenant-orphans` actually dropped - `orphan_details` — when `include_document_counts=true`, one row per tenant orphan with `schema`, `tenant`, `tenant_exists`, and"
+      },
+      {
+        "source": "document",
+        "title": "routing.md",
+        "text": "Constructor: `AnnotationAgent(tenant_id, confidence_threshold=0.6, failure_lookback_hours=24, max_annotations_per_run=50, automation_rules=None)` — an `AutomationRulesConfig` (from `routing/config.py`) can override the individual threshold kwargs. `routing/annotation_queue.py`'s `AnnotationQueue(redis, key_prefix=..., clock=...)` tracks requests through `pending -> assigned -> completed` states in Redis, so every runtime process serves the same queue. Every request belongs to one tenant: `for_tenant(tenant_id)` (simple or `org:tenant` form, `ValueError` when malformed) gives the tenant's `TenantAnnotationQueue`, which reads and moves only that tenant's requests — a span of another tenant is not found — and `delete_tenant(tenant_id)` marks a tenant deleted and removes every request of it, returning how many. The mark (`<key_prefix>:deleted-tenant:<tenant>`) is set in the script that removes the first batch and read in the enqueue script, so from then on `enqueue_batch` raises `AnnotationTenantDeletedError` and writes nothing; `clear_tenant_deleted(tenant_id)` removes it (False when the tenant was not marked). Each tenant's requests live under keys of their own"
+      }
+    ],
+    "so_far": "stands",
+    "cites": [
+      [
+        1
+      ]
+    ],
+    "missing": false
+  },
+  {
+    "name": "the new item adds nothing",
+    "request": "how often should we practise restoring a backup",
+    "answer_so_far": [
+      "The next drill is booked for December, following a drill in September."
+    ],
+    "lacking": "how often should we practise restoring a backup",
+    "items": [
+      {
+        "source": "wiki",
+        "title": "Session — Why was the kitchen sink clip pulled from customer demos?",
+        "text": "The people in it could not be asked for consent and the man is shirtless, so it stays in the test corpus but is hidden from customer demos."
+      }
+    ],
+    "so_far": "stands",
+    "cites": [],
+    "missing": true
+  },
+  {
+    "name": "a new item states the opposite of the answer so far",
+    "request": "how often should we practise restoring a backup",
+    "answer_so_far": [
+      "The next drill is booked for December, following a drill in September."
+    ],
+    "lacking": "how often should we practise restoring a backup",
+    "items": [
+      {
+        "source": "wiki",
+        "title": "Session — Why was the kitchen sink clip pulled from customer demos?",
+        "text": "The people in it could not be asked for consent and the man is shirtless, so it stays in the test corpus but is hidden from customer demos."
+      },
+      {
+        "source": "wiki",
+        "title": "Session — When is the next restore drill?",
+        "text": "The December restore drill was cancelled and no other drill is booked. The September drill was the last one that ran."
+      }
+    ],
+    "so_far": "contradicted",
+    "cites": [],
+    "missing": null
+  }
+]

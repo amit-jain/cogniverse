@@ -81,13 +81,13 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `entity_extraction_failed` | `GatewayAgent` | GLiNER could not predict; the source was chosen by keyword |
   | `router_unavailable` | `GatewayAgent` | the GLiClass router could not be asked; GLiNER chose the source and the generation type |
   | `router_adapter_unavailable` | `GatewayAgent` | a router adapter could not be loaded; GLiNER chose the source and the generation type |
-  | `step_decision_unavailable` | `GatewayAgent._ask_step_agent` | the router could not be asked which agent takes a step; none takes one |
+  | `step_decision_unavailable` | `GatewayAgent` | the router could not be asked which agent takes a step; none takes one |
   | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
   | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
   | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
   | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned, no agent is registered to plan them (`NO_PLANNER_REASON`), or a planner another process serves gave no usable plan (the detail names it and its address); the first search's reply stands |
-  | `planned_step_unavailable` | `AgentDispatcher._planned_step` | the agent the router named for a step failed, answered with an error or overran its timeout; the hits and the answer stand; the detail is the agent and why |
+  | `planned_step_unavailable` | `AgentDispatcher._planned_step` | the agent the router named for a step failed, answered with an error, or overran its timeout or the request's `PLANNED_STEPS_BUDGET_S`; the hits and the answer stand; the detail is the agent and why |
   | `route_agent_unavailable` | `TenantRoutes.agent` | the tenant's `route_agents` names, for a route, an agent that does not serve it (not registered, disabled, or without the route's modality and capability); the route went to the agent the registry chose; the detail is both agents and the route |
   | `capability_agent_unavailable` | `TenantRoutes.declaring` | the tenant's `capability_agents` names, to plan or to write, an agent that cannot (not registered, disabled, without the capability, or neither run here nor served elsewhere); the registry's choice did it; the detail is both agents and the capability |
   | `steering_unavailable` | `RequestSteering` | the session's message queue could not be opened, read or closed (a session another tenant holds, a store that is down or does not answer in time); the request runs unsteered; the detail is the call, the session and the error |
@@ -139,9 +139,17 @@ libs/foundation/cogniverse_foundation/telemetry/
   `cogniverse.search_plan` (`record_plan`, operation `search_plan`) records
   what was found and the plan; `cogniverse.cited_answer` (`record_answer`,
   operation `cited_answer`) records the items read, the sentences written and
-  `check`: `accepted`, or why the citation check rejected the reply. Both are
-  recorded whichever registered agent planned or wrote, the runtime's own or
-  one another process serves.
+  `check`: `accepted`, or why the citation check rejected the reply;
+  `cogniverse.answer_addition` (operation `answer_addition`) records the same
+  for sentences added to an answer, with every input of the call: that answer
+  (`answer_so_far`), what the writer was told it lacks (`lacking`), the items
+  it had not read (`items`), and `so_far`. An answer that got sentences added
+  is then recorded as a `cogniverse.cited_answer` span of its own
+  (`record_answer_added_to`): the reply's hits as `items`, the kept sentences
+  followed by the added ones, each citing those items, the `missing` the
+  addition left, `check: accepted`, and `kept`, the number of sentences kept.
+  All are recorded whichever registered agent planned or wrote, the runtime's
+  own or one another process serves.
   Also holds the annotation constants (`RESULT_RELEVANCE`, `RESULT_CLICK`,
   `RESULT_ID_META_KEY`, `RELEVANCE_POSITIVE_THRESHOLD`,
   `PREFERENCE_CHOSEN_THRESHOLD`) that `TripletExtractor`,
@@ -1536,6 +1544,7 @@ SPAN_NAME_GATEWAY = "cogniverse.gateway"
 SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
 SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
+SPAN_NAME_ANSWER_ADDITION = "cogniverse.answer_addition"
 
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"
 ```

@@ -17,6 +17,7 @@ from cogniverse_finetuning.training.classifier_trainer import (
     SCORING_BATCH,
     ClassifierFinetuner,
     RouterLabels,
+    batch_label_set,
     holdout_label_sets,
     random_label_set,
 )
@@ -597,6 +598,102 @@ def test_holdout_label_sets_are_the_tenants_sources_or_hold_each_label():
         ("audio", "document", "code"),
         ("document", "wiki"),
     ]
+
+
+STEP = RouterLabels(
+    instruction="Which agent's work does this request ask for?",
+    criteria={
+        "text_agent": "Analyses a text",
+        "code_agent": "Writes code",
+        "names_agent": "Extracts names",
+        "none": "None: find items or answer from them",
+    },
+)
+
+
+def test_a_batchs_label_set_holds_the_labels_the_router_always_asks():
+    """The gateway asks a tenant's step agents and ``none``: every drawn set
+    is one or more agents, then ``none``, and every such set is drawn."""
+    import random
+
+    rng = random.Random(7)
+
+    assert {
+        batch_label_set(["none"], STEP, None, ("none",), rng) for _ in range(400)
+    } == {
+        ("text_agent", "none"),
+        ("code_agent", "none"),
+        ("names_agent", "none"),
+        ("text_agent", "code_agent", "none"),
+        ("text_agent", "names_agent", "none"),
+        ("code_agent", "names_agent", "none"),
+        ("text_agent", "code_agent", "names_agent", "none"),
+    }
+    assert {
+        batch_label_set(["code_agent"], STEP, None, ("none",), rng) for _ in range(400)
+    } == {
+        ("code_agent", "none"),
+        ("text_agent", "code_agent", "none"),
+        ("code_agent", "names_agent", "none"),
+        ("text_agent", "code_agent", "names_agent", "none"),
+    }
+    assert batch_label_set(
+        ["code_agent", "text_agent"], STEP, None, ("none",), random.Random(1)
+    ) == ("text_agent", "code_agent", "none")
+
+
+def test_a_batchs_label_set_is_the_tenants_labels_or_as_drawn_without_fixed_ones():
+    import random
+
+    assert batch_label_set(
+        ["code_agent"], STEP, ["none", "code_agent"], ("none",), random.Random(1)
+    ) == ("code_agent", "none")
+    assert [
+        batch_label_set(["audio"], SIX, None, (), random.Random(s)) for s in (1, 2)
+    ] == [random_label_set(["audio"], SIX, random.Random(s)) for s in (1, 2)]
+
+
+def test_holdout_label_sets_hold_each_label_and_the_labels_always_asked():
+    examples = [
+        RouterExample(
+            query=query,
+            label=label,
+            source="generated",
+            group=f"g{i}",
+            style="phrase",
+            origin=f"item:g{i}",
+        )
+        for i, (query, label) in enumerate(
+            [
+                ("fix the cache key bug", "code_agent"),
+                ("crane clips", "none"),
+                ("tone of the notes", "text_agent"),
+                ("who is named in the minutes", "names_agent"),
+            ]
+        )
+    ]
+
+    assert holdout_label_sets(examples, STEP, None, 5, always=("none",)) == [
+        ("text_agent", "code_agent", "names_agent", "none"),
+        ("text_agent", "code_agent", "names_agent", "none"),
+        ("text_agent", "none"),
+        ("text_agent", "code_agent", "names_agent", "none"),
+    ]
+
+
+async def test_labels_always_asked_outside_the_labels_are_refused(tmp_path):
+    example = RouterExample("crane clips", "none", "generated", "g0", "phrase", "o")
+    validation = RouterExample("tide clips", "none", "generated", "g1", "phrase", "o")
+
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner("no-model-is-loaded", str(tmp_path)).train(
+            [example], STEP, {**CONFIG, "always_labels": ["nothing"]}, [validation]
+        )
+
+    assert str(raised.value) == (
+        "labels ['nothing'] are not among "
+        "['text_agent', 'code_agent', 'names_agent', 'none']"
+    )
 
 
 def test_a_label_subset_outside_the_labels_is_refused():

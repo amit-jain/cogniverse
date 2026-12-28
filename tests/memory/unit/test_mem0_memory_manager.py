@@ -5,12 +5,17 @@ Unit tests for Mem0MemoryManager
 import os
 import re
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -255,6 +260,30 @@ class TestMem0MemoryManager:
             agent_id="test_agent",
             limit=5,
             filters=None,
+            threshold=None,
+        )
+
+    def test_search_memory_asks_the_store_for_the_least_score(self, manager):
+        """``min_score`` is the threshold the store keeps memories by."""
+        manager.memory = MagicMock()
+        manager.memory.search.return_value = [{"memory": "Near", "score": 0.61}]
+
+        results = manager.search_memory(
+            query="test query",
+            tenant_id="tenant1",
+            agent_name="test_agent",
+            top_k=3,
+            min_score=0.6,
+        )
+
+        assert results == [{"memory": "Near", "score": 0.61}]
+        manager.memory.search.assert_called_once_with(
+            "test query",
+            user_id=canonical_tenant_id("tenant1"),
+            agent_id="test_agent",
+            limit=3,
+            filters=None,
+            threshold=0.6,
         )
 
     def test_search_memory_not_initialized(self):
@@ -2006,3 +2035,144 @@ class TestDeletedTenantWrites:
                 content="c", tenant_id=self.TENANT, agent_name="a", infer=False
             )
         assert manager.memory.method_calls == []
+
+
+_DROPPED_CALLS = {
+    "search_memory": lambda m: m.search_memory(
+        query="kept", tenant_id="dropped_tenant", agent_name="a"
+    ),
+    "get_all_memories": lambda m: m.get_all_memories(
+        tenant_id="dropped_tenant", agent_name="a"
+    ),
+    "get_memory_stats": lambda m: m.get_memory_stats(
+        tenant_id="dropped_tenant", agent_name="a"
+    ),
+    "tenant_partition_schema_exists": lambda m: m.tenant_partition_schema_exists(
+        "dropped_tenant"
+    ),
+    "holds_store": lambda m: m.holds_store(),
+    "add_memory": lambda m: m.add_memory(
+        content="c", tenant_id="dropped_tenant", agent_name="a", infer=False
+    ),
+    "delete_memory": lambda m: m.delete_memory("m1", "dropped_tenant", "a"),
+    "clear_agent_memory": lambda m: m.clear_agent_memory(
+        tenant_id="dropped_tenant", agent_name="a"
+    ),
+    "update_memory": lambda m: m.update_memory(
+        memory_id="m1", content="c", tenant_id="dropped_tenant", agent_name="a"
+    ),
+    "restore_archived_memory": lambda m: m.restore_archived_memory("m1"),
+    "repair_provenance": lambda m: m.repair_provenance("m1"),
+    "cleanup_with_schema": lambda m: m.cleanup_with_schema(MagicMock()),
+    "drop_session": lambda m: m.drop_session("s1", MagicMock()),
+}
+
+
+class TestAManagerItsRegistryDropped:
+    """A manager its registry dropped raises; it never answers as a tenant
+    with no memories."""
+
+    TENANT = "dropped_tenant"
+    ROWS = [{"id": "m1", "memory": "kept"}]
+    MESSAGE = (
+        "The memory manager of tenant dropped_tenant was dropped from its "
+        "registry and holds no store"
+    )
+
+    def _manager(self):
+        """A manager as ``initialize`` leaves it, holding one memory."""
+        Mem0MemoryManager._instances.pop(self.TENANT, None)
+        manager = Mem0MemoryManager(tenant_id=self.TENANT)
+        store = MagicMock()
+        store.get_all.return_value = {"results": list(self.ROWS)}
+        store.search.return_value = {"results": list(self.ROWS)}
+        backend = TestMem0MemoryManager._bind_deployed_partition(manager, store)
+        return manager, store, backend
+
+    @pytest.mark.parametrize("name", sorted(_DROPPED_CALLS))
+    def test_a_call_through_a_dropped_manager_raises(self, name):
+        manager, store, backend = self._manager()
+        assert manager.get_all_memories(tenant_id=self.TENANT, agent_name="a") == (
+            self.ROWS
+        )
+        store.reset_mock()
+        backend.reset_mock()
+
+        Mem0MemoryManager._instances.clear()
+
+        with pytest.raises(MemoryManagerDroppedError) as raised:
+            _DROPPED_CALLS[name](manager)
+        assert str(raised.value) == self.MESSAGE
+        assert store.method_calls == []
+        assert backend.method_calls == []
+        assert manager.health_check() is False
+
+    def test_a_manager_never_initialized_answers_as_a_tenant_without_memory(self):
+        Mem0MemoryManager._instances.pop(self.TENANT, None)
+        manager = Mem0MemoryManager(tenant_id=self.TENANT)
+
+        assert manager.holds_store() is False
+        assert (
+            manager.search_memory(query="kept", tenant_id=self.TENANT, agent_name="a")
+            == []
+        )
+        assert manager.get_all_memories(tenant_id=self.TENANT, agent_name="a") == []
+        assert manager.get_memory_stats(tenant_id=self.TENANT, agent_name="a") == {
+            "total_memories": 0,
+            "enabled": False,
+        }
+        assert manager.delete_memory("m1", self.TENANT, "a") is False
+        with pytest.raises(RuntimeError) as raised:
+            manager.add_memory(
+                content="c", tenant_id=self.TENANT, agent_name="a", infer=False
+            )
+        assert type(raised.value) is RuntimeError
+        assert str(raised.value) == "Mem0MemoryManager not initialized"
+
+    def test_readers_racing_a_drop_get_the_memories_or_the_raise(self):
+        """Four reads are past the manager's store check, not yet at the
+        store, when the registry drops the manager; four more start after
+        the drop. The first four read the memories, the others raise."""
+        manager, store, backend = self._manager()
+        readers = 4
+        past_the_check = threading.Semaphore(0)
+        dropped = threading.Event()
+
+        def schema_exists(name, tenant_id):
+            past_the_check.release()
+            assert dropped.wait(timeout=30)
+            return True
+
+        backend.schema_exists.side_effect = schema_exists
+
+        def outcome(read):
+            try:
+                return read()
+            except MemoryManagerDroppedError as raised:
+                return str(raised)
+
+        def all_memories():
+            return manager.get_all_memories(tenant_id=self.TENANT, agent_name="a")
+
+        def nearest():
+            return manager.search_memory(
+                query="kept", tenant_id=self.TENANT, agent_name="a"
+            )
+
+        with ThreadPoolExecutor(max_workers=2 * readers) as pool:
+            early = [pool.submit(outcome, all_memories) for _ in range(readers)]
+            for _ in range(readers):
+                assert past_the_check.acquire(timeout=30)
+            Mem0MemoryManager._instances.clear()
+            late = [
+                pool.submit(outcome, read)
+                for read in [all_memories, nearest] * (readers // 2)
+            ]
+            late_outcomes = [future.result(timeout=30) for future in late]
+            dropped.set()
+            early_outcomes = [future.result(timeout=30) for future in early]
+
+        assert late_outcomes == [self.MESSAGE] * readers
+        assert early_outcomes == [self.ROWS] * readers
+        assert store.get_all.call_count == readers
+        assert store.search.call_count == 0

@@ -25,7 +25,10 @@ from opentelemetry import trace as _otel_trace
 
 from cogniverse_agents.background_memory_writes import get_background_memory_writer
 from cogniverse_core.agents.base import ConfigManagerAware
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.text_embedding import (
     DEFAULT_TEXT_EMBEDDING_MODEL,
@@ -157,6 +160,10 @@ class MemoryAwareMixin(ConfigManagerAware):
     # per-request truth is the span attribute set by inject_context_into_prompt.
     last_tenant_instructions_status: Optional[str] = None
 
+    # Whether ``get_strategies`` reads the strategies learned for this agent.
+    # An agent whose prompt takes none sets it False.
+    reads_strategies: bool = True
+
     def __init__(self, **kwargs):
         """Initialize memory-aware mixin.
 
@@ -174,6 +181,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         # pulls from both tenant and the org trunk and dedups by
         # subject_key. Off by default (tenant-only reads).
         self._memory_federation_enabled: bool = False
+        self._tenant_memory: Optional[Callable[[str], Mem0MemoryManager]] = None
         # Per-request session id + dispatched artefact overlay live in
         # module-level ContextVars (see top of file), not instance attrs, so a
         # dispatcher-shared agent instance doesn't bleed one request's state
@@ -205,7 +213,39 @@ class MemoryAwareMixin(ConfigManagerAware):
                 MemoryBinding(None, default.agent_name, tenant_id),
             )
 
+    def bind_tenant_memory(
+        self, tenant_memory: Callable[[str], Mem0MemoryManager]
+    ) -> None:
+        """Take the runtime's way to a tenant's manager with its store built.
+        The agent reads the org trunk through it, and takes its own tenant's
+        manager again once the registry has dropped the one it was bound to."""
+        self._tenant_memory = tenant_memory
+
     def _request_memory_binding(self) -> MemoryBinding:
+        """The binding of one memory operation (``_resolved_memory_binding``),
+        with the tenant's current manager when the registry dropped the one
+        bound and ``bind_tenant_memory`` gave the way to it."""
+        binding = self._resolved_memory_binding()
+        manager = binding.memory_manager
+        tenant_memory = self.__dict__.get("_tenant_memory")
+        if manager is None or tenant_memory is None or binding.tenant_id is None:
+            return binding
+        try:
+            manager.holds_store()
+            return binding
+        except MemoryManagerDroppedError:
+            current = binding._replace(memory_manager=tenant_memory(binding.tenant_id))
+        self.__dict__.setdefault("_memory_bindings", {})[
+            _tenant_key(binding.tenant_id)
+        ] = current
+        default = self.__dict__.get("_memory_default_binding")
+        if default is not None and default.memory_manager is manager:
+            self._memory_default_binding = default._replace(
+                memory_manager=current.memory_manager
+            )
+        return current
+
+    def _resolved_memory_binding(self) -> MemoryBinding:
         """Manager, agent name and tenant for one memory operation, together.
 
         A background write's pinned binding first. With a request tenant, the
@@ -447,10 +487,33 @@ class MemoryAwareMixin(ConfigManagerAware):
         return None
 
     def get_relevant_context(
-        self, query: str, top_k: Optional[int] = 5
+        self,
+        query: str,
+        top_k: Optional[int] = 5,
+        min_score: Optional[float] = None,
     ) -> Optional[str]:
         """
-        Get relevant context from memory for a query.
+        Get relevant context from memory for a query: ``relevant_memories``
+        as one numbered text.
+
+        Returns:
+            Formatted context string or None
+        """
+        memories = self.relevant_memories(query, top_k, min_score)
+        if not memories:
+            return None
+        return "\n\n".join(f"{i}. {text}" for i, text in enumerate(memories, 1))
+
+    def relevant_memories(
+        self,
+        query: str,
+        top_k: Optional[int] = 5,
+        min_score: Optional[float] = None,
+        memory_name: Optional[str] = None,
+    ) -> List[str]:
+        """
+        The memories nearest a query, nearest first; none when memory is not
+        initialized or nothing matches. A failed search raises.
 
         When ``self._memory_federation_enabled`` is True (and a
         knowledge_registry is wired on the underlying manager), the
@@ -466,16 +529,19 @@ class MemoryAwareMixin(ConfigManagerAware):
         Args:
             query: Query to search memory for
             top_k: Number of results to retrieve
-
-        Returns:
-            Formatted context string or None
+            min_score: The least score a memory is read with
+                (``Mem0MemoryManager.search_memory``)
+            memory_name: The memory of the tenant to read when it is not the
+                agent's own
         """
         if not self.is_memory_enabled():
-            return None
+            return []
 
         binding = self._request_memory_binding()
         if not binding.agent_name or not binding.memory_manager:
-            return None
+            return []
+        if memory_name is not None:
+            binding = binding._replace(agent_name=memory_name)
 
         try:
             results = binding.memory_manager.search_memory(
@@ -483,6 +549,7 @@ class MemoryAwareMixin(ConfigManagerAware):
                 tenant_id=binding.tenant_id,
                 agent_name=binding.agent_name,
                 top_k=top_k,
+                min_score=min_score,
             )
 
             # federate across tenant + org trunk when enabled. Both sides
@@ -493,11 +560,11 @@ class MemoryAwareMixin(ConfigManagerAware):
             # let _apply_trust_and_reconcile do its thing on the union.
             if getattr(self, "_memory_federation_enabled", False):
                 results = self._federate_with_org_trunk(
-                    query, results, top_k or 5, binding
+                    query, results, top_k or 5, binding, min_score
                 )
 
             if not results:
-                return None
+                return []
 
             # apply trust ranking and per-schema reconciliation when
             # a knowledge registry is wired into the manager. Code
@@ -505,16 +572,12 @@ class MemoryAwareMixin(ConfigManagerAware):
             # change (the helpers no-op on missing trust/contradiction).
             results = self._apply_trust_and_reconcile(results, binding)
 
-            context_parts = []
-            for i, result in enumerate(results, 1):
-                memory_text = result.get("memory", result.get("text", str(result)))
-                context_parts.append(f"{i}. {memory_text}")
-
-            context = "\n\n".join(context_parts)
-
             logger.info(f"Retrieved {len(results)} memories for {binding.agent_name}")
 
-            return context
+            return [
+                result.get("memory", result.get("text", str(result)))
+                for result in results
+            ]
 
         except Exception as e:
             logger.error(f"Failed to get relevant context: {e}")
@@ -526,14 +589,13 @@ class MemoryAwareMixin(ConfigManagerAware):
         tenant_results: List[Dict[str, Any]],
         top_k: int,
         binding: Optional[MemoryBinding] = None,
+        min_score: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Merge tenant search hits with org-trunk memories, tenant wins on subject.
 
-        Org trunk searched via the Mem0MemoryManager singleton for the
-        org-trunk tenant_id; that singleton must be initialised
-        elsewhere (typically by an admin bootstrap that registers the
-        org-trunk schema). When it isn't, the federation falls back to
-        tenant-only — federation is opt-in, not load-bearing.
+        The org trunk is searched through its own manager, built by
+        ``bind_tenant_memory``'s way when the agent has one; an org without a
+        trunk partition leaves the tenant's hits as they are.
         """
         binding = binding or self._request_memory_binding()
         registry = getattr(binding.memory_manager, "_knowledge_registry", None)
@@ -552,17 +614,26 @@ class MemoryAwareMixin(ConfigManagerAware):
         from cogniverse_core.memory.manager import Mem0MemoryManager
 
         trunk_tenant = org_trunk_tenant_id(binding.tenant_id)
-        trunk_mm = Mem0MemoryManager(trunk_tenant)
-        if not getattr(trunk_mm, "memory", None):
-            # Org trunk not initialised in this deployment — silently
-            # degrade to tenant-only retrieval.
-            return tenant_results
+        tenant_memory = self.__dict__.get("_tenant_memory")
+        if tenant_memory is not None:
+            trunk_mm = tenant_memory(trunk_tenant)
+            if not trunk_mm.tenant_partition_schema_exists(
+                canonical_tenant_id(trunk_tenant)
+            ):
+                return tenant_results
+        else:
+            trunk_mm = Mem0MemoryManager(trunk_tenant)
+            if not getattr(trunk_mm, "memory", None):
+                # An agent no runtime built reads the trunk only when
+                # something else initialised its manager.
+                return tenant_results
 
         trunk_rows = trunk_mm.search_memory(
             query=query,
             tenant_id=trunk_tenant,
             agent_name=binding.agent_name,
             top_k=top_k,
+            min_score=min_score,
         )
 
         # Tag origin so downstream consumers can
@@ -783,7 +854,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         Returns:
             Formatted strategy text or None
         """
-        if not self.is_memory_enabled():
+        if not self.reads_strategies or not self.is_memory_enabled():
             return None
 
         from cogniverse_agents.optimizer.strategy_learner import StrategyLearner

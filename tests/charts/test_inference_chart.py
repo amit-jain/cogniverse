@@ -845,12 +845,45 @@ def test_inference_readiness_has_no_fixed_cold_start_delay():
     )
     deployments = _inference_deployments(docs)
 
-    assert deployments
-    for name, deployment in deployments.items():
-        container = deployment["spec"]["template"]["spec"]["containers"][0]
-        probe = container["readinessProbe"]
-        assert probe["initialDelaySeconds"] == 0, name
-        assert probe["httpGet"]["path"] == "/health", name
+    probes = {
+        name: deployment["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]
+        for name, deployment in deployments.items()
+    }
+    engine_ready = {
+        "exec": {
+            "command": [
+                "python3",
+                "-S",
+                "/opt/engine-probe/engine_probe.py",
+                "readiness",
+            ]
+        },
+        "periodSeconds": 10,
+        "timeoutSeconds": 10,
+        "failureThreshold": 3,
+    }
+    on_engine = {name: probe for name, probe in probes.items() if "exec" in probe}
+    on_health = {name: probe for name, probe in probes.items() if "httpGet" in probe}
+
+    assert on_engine == dict.fromkeys(
+        [
+            "vllm_colpali",
+            "vllm_llm_student",
+            "vllm_llm_teacher",
+            "vllm_omni_embed",
+            "vllm_asr",
+        ],
+        engine_ready,
+    )
+    assert {name: probe["httpGet"] for name, probe in on_health.items()} == {
+        "code_colbert_pylate": {"path": "/health", "port": 8000},
+        "clap_embed": {"path": "/health", "port": 8000},
+        "face_embed": {"path": "/health", "port": 8000},
+        "gliner": {"path": "/health", "port": 8080},
+    }
+    assert {
+        name: probe["initialDelaySeconds"] for name, probe in on_health.items()
+    } == dict.fromkeys(on_health, 0)
 
 
 def test_vllm_llm_student_allows_keyframe_images():
@@ -981,6 +1014,7 @@ def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_ar
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         *serving_args,
     ]
 
@@ -2278,8 +2312,9 @@ def _runtime_startup_budget(docs: list[dict]) -> int:
 
 def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
     """On the ROCm image the pod answers /health 10 minutes after it starts
-    and peaks at 5.7 GiB on the way. Liveness must not act before then (a
-    restart begins the graph capture again) and the limit must hold the peak."""
+    and peaks at 5.7 GiB on the way. The startup probe must not act before
+    then (a restart begins the graph capture again) and the limit must hold
+    the peak."""
     docs = _render("inference.pplx_embed.enabled=true", values="values.rocm.yaml")
     (pod,) = [
         d
@@ -2289,12 +2324,11 @@ def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
     ]
     (container,) = pod["spec"]["template"]["spec"]["containers"]
 
-    assert container["livenessProbe"] == {
-        "httpGet": {"path": "/health", "port": 8000},
-        "initialDelaySeconds": 900,
-        "periodSeconds": 30,
+    assert container["startupProbe"] == {
+        "httpGet": {"path": "/health", "port": "http"},
+        "periodSeconds": 10,
         "timeoutSeconds": 5,
-        "failureThreshold": 10,
+        "failureThreshold": 120,
     }
     assert container["resources"] == {
         "limits": {"cpu": "2", "memory": "7Gi"},
@@ -2911,6 +2945,7 @@ def test_vllm_embed_serve_args_pin_the_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
     ]
 
 
@@ -2929,6 +2964,7 @@ def test_vllm_transcription_serve_args_pin_the_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "generate",
         "--max-model-len",
@@ -3001,7 +3037,14 @@ def test_the_teacher_is_served_text_only_with_its_overlay_arguments(
         "containers"
     ][0]
 
-    assert c["args"][4:] == ["--host", "0.0.0.0", "--port", "8000", *serving_args]
+    assert c["args"][4:] == [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--enable-server-load-tracking",
+        *serving_args,
+    ]
     assert c["resources"]["limits"]["memory"] == memory
     assert c["resources"]["requests"]["memory"] == (
         "20Gi" if values is None else memory
@@ -3023,6 +3066,7 @@ def test_cpu_overlay_swaps_whisper_without_inheriting_the_turbo_revision():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "generate",
         "--max-model-len",
@@ -3540,6 +3584,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--max-model-len",
         "16384",
         "--gpu-memory-utilization",
@@ -3701,6 +3746,7 @@ def test_rocm_omni_embed_serves_the_pinned_model_at_one_frame_per_second():
         "0.0.0.0",
         "--port",
         "8000",
+        "--enable-server-load-tracking",
         "--runner",
         "pooling",
         "--max-model-len",
@@ -3871,3 +3917,147 @@ def test_the_documented_values_serve_two_models(tmp_path):
         ]
         == "vllm_llm_pro"
     )
+
+
+_VLLM_PODS = (
+    "denseon",
+    "pplx_embed",
+    "vllm_asr",
+    "vllm_colpali",
+    "vllm_llm_pro",
+    "vllm_llm_student",
+    "vllm_llm_teacher",
+    "vllm_omni_embed",
+)
+_INTERRUPTS_OFF = {"name": "HSA_ENABLE_INTERRUPT", "value": "0"}
+_EMBED_ENV = [
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN",
+    "MALLOC_ARENA_MAX",
+    "HF_HOME",
+    "HF_HUB_OFFLINE",
+    "VLLM_CACHE_ROOT",
+]
+
+
+def _model_pod_env(
+    *set_args: str, values: tuple[str, ...] | None = None
+) -> dict[str, list[dict]]:
+    docs = _render(
+        *(f"inference.{name}.enabled=true" for name in _VLLM_PODS),
+        *set_args,
+        values=values,
+    )
+    return {
+        name: deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+        for name, deployment in _inference_deployments(docs).items()
+    }
+
+
+def test_model_pods_carry_no_gpu_runtime_env_by_default():
+    env = _model_pod_env()
+
+    assert {name: [entry["name"] for entry in env[name]] for name in _VLLM_PODS} == {
+        "denseon": _EMBED_ENV,
+        "pplx_embed": _EMBED_ENV,
+        "vllm_omni_embed": _EMBED_ENV,
+        "vllm_llm_pro": _EMBED_ENV,
+        "vllm_llm_teacher": [*_EMBED_ENV, "HF_TOKEN"],
+        "vllm_llm_student": [*_EMBED_ENV, "VLLM_CPU_KVCACHE_SPACE", "HF_TOKEN"],
+        "vllm_colpali": [*_EMBED_ENV, "VLLM_CPU_KVCACHE_SPACE"],
+        "vllm_asr": ["HF_HOME", "HF_HUB_OFFLINE", "VLLM_CPU_KVCACHE_SPACE"],
+    }
+
+
+def test_no_shipped_values_file_sets_gpu_runtime_env():
+    carrying = {
+        path.name: sorted(
+            name
+            for name, service in (
+                yaml.safe_load(path.read_text()).get("inference") or {}
+            ).items()
+            if "gpuRuntimeEnv" in (service or {})
+        )
+        for path in CHART_PATH.glob("values*.yaml")
+    }
+
+    assert carrying == {
+        "values.yaml": [],
+        "values.cpu.yaml": [],
+        "values.cuda.yaml": [],
+        "values.k3s.yaml": [],
+        "values.modal-llm.yaml": [],
+        "values.prod.yaml": [],
+        "values.rocm.yaml": [],
+        "values.rocm-fast-reading.yaml": [],
+    }
+
+
+def test_gpu_runtime_env_lands_first_on_the_named_pods_of_each_vllm_engine():
+    """One service per vLLM engine takes the map, names sorted and values as
+    strings, ahead of the variables the chart sets; every other pod keeps
+    the env it has without it."""
+    plain = _model_pod_env()
+
+    extra = _model_pod_env(
+        "inference.vllm_asr.gpuRuntimeEnv.HSA_ENABLE_INTERRUPT=0",
+        "inference.vllm_asr.gpuRuntimeEnv.AMD_LOG_LEVEL=1",
+        "inference.vllm_llm_student.gpuRuntimeEnv.HSA_ENABLE_INTERRUPT=0",
+        "inference.vllm_omni_embed.gpuRuntimeEnv.HSA_ENABLE_INTERRUPT=0",
+        "inference.vllm_colpali.gpuRuntimeEnv.HSA_ENABLE_INTERRUPT=0",
+    )
+
+    assert extra == {
+        **plain,
+        "vllm_asr": [
+            {"name": "AMD_LOG_LEVEL", "value": "1"},
+            _INTERRUPTS_OFF,
+            *plain["vllm_asr"],
+        ],
+        "vllm_llm_student": [_INTERRUPTS_OFF, *plain["vllm_llm_student"]],
+        "vllm_omni_embed": [_INTERRUPTS_OFF, *plain["vllm_omni_embed"]],
+        "vllm_colpali": [_INTERRUPTS_OFF, *plain["vllm_colpali"]],
+    }
+
+
+def test_gpu_runtime_env_from_an_overrides_file_reaches_the_dev_cluster_pods(
+    tmp_path,
+):
+    overrides = tmp_path / "overrides.yaml"
+    overrides.write_text(
+        "inference:\n"
+        "  vllm_llm_student:\n"
+        "    gpuRuntimeEnv:\n"
+        '      HSA_ENABLE_INTERRUPT: "0"\n'
+        "  vllm_omni_embed:\n"
+        "    gpuRuntimeEnv:\n"
+        '      HSA_ENABLE_INTERRUPT: "0"\n'
+        "  vllm_asr:\n"
+        "    gpuRuntimeEnv:\n"
+        '      HSA_ENABLE_INTERRUPT: "0"\n'
+    )
+    dev = ("values.k3s.yaml", "values.rocm.yaml")
+    plain = _model_pod_env(values=dev)
+
+    extra = _model_pod_env(values=(*dev, str(overrides)))
+
+    assert [entry["name"] for entry in plain["vllm_llm_student"][:3]] == [
+        "PYTORCH_TUNABLEOP_ENABLED",
+        "PYTORCH_TUNABLEOP_TUNING",
+        "PYTORCH_TUNABLEOP_FILENAME",
+    ]
+    assert extra == {
+        **plain,
+        "vllm_llm_student": [_INTERRUPTS_OFF, *plain["vllm_llm_student"]],
+        "vllm_omni_embed": [_INTERRUPTS_OFF, *plain["vllm_omni_embed"]],
+        "vllm_asr": [_INTERRUPTS_OFF, *plain["vllm_asr"]],
+    }
+
+
+def test_gpu_runtime_env_on_an_engine_that_does_not_read_it_fails_the_render():
+    with pytest.raises(AssertionError) as failure:
+        _render("inference.gliner.gpuRuntimeEnv.HSA_ENABLE_INTERRUPT=0")
+
+    assert (
+        "inference.gliner.gpuRuntimeEnv is read by the vLLM engines only; "
+        "engine gliner does not take it"
+    ) in str(failure.value)

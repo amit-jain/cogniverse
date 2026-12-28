@@ -1298,6 +1298,13 @@ class SearchAgent(
             schema_loader=self.schema_loader,
         )
 
+    def prepare(self, tenant_id: str) -> None:
+        """Build what ``tenant_id``'s first search builds before it queries
+        (the backend's ``prepare_tenant_search``), without searching.
+        Blocking."""
+        with leased_backend(self._get_backend) as backend:
+            backend.prepare_tenant_search(tenant_id, self.active_profile)
+
     def _search_backend(self, query_dict: Dict[str, Any]):
         """Run one search on a backend resolved and held for the call."""
         with leased_backend(self._get_backend) as backend:

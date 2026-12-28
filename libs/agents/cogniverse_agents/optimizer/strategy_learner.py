@@ -19,6 +19,9 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from cogniverse_core.memory.manager import held_against_eviction
+from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
+
 logger = logging.getLogger(__name__)
 
 STRATEGY_AGENT_NAME = "_strategy_store"
@@ -94,6 +97,31 @@ class Strategy:
         }
 
 
+class StrategyStoreError(RuntimeError):
+    """A pass could not store its strategies."""
+
+
+@dataclass
+class _StrategyWrite:
+    """A strategy record a pass added, and the stored record it replaced."""
+
+    memory_id: str
+    tenant_id: str
+    namespace: str
+    replaced: Optional[Dict[str, Any]] = None
+
+
+def _metadata_of(memory: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored memory's metadata as a dict; empty when it does not parse."""
+    metadata = memory.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (ValueError, TypeError):
+            return {}
+    return metadata
+
+
 class StrategyLearner:
     """Distills execution traces into reusable strategies.
 
@@ -159,19 +187,67 @@ class StrategyLearner:
             all_strategies.extend(llm_strategies)
             logger.info(f"LLM distillation produced {len(llm_strategies)} strategies")
 
-        # Store all strategies in Vespa memory
-        stored_count = 0
-        for strategy in all_strategies:
-            stored = self._store_strategy(strategy)
-            if stored:
-                stored_count += 1
-
-        logger.info(
-            f"Stored {stored_count}/{len(all_strategies)} strategies "
-            f"(deduplication may have reduced count)"
-        )
-
+        self._store_pass(all_strategies)
         return all_strategies
+
+    def _store_pass(self, strategies: List[Strategy]) -> None:
+        """Store every strategy of one pass, or none of them. The manager is
+        held in its registry for the pass, so an eviction during it takes
+        effect when the pass ends.
+
+        Raises:
+            StrategyStoreError: a store failed. The records the pass had
+                stored are withdrawn; the error names any it could not.
+        """
+        written: List[_StrategyWrite] = []
+        with held_against_eviction(self.memory_manager):
+            for position, strategy in enumerate(strategies, start=1):
+                try:
+                    write = self._write_strategy(strategy)
+                except Exception as exc:
+                    kept = self._withdraw(written)
+                    raise StrategyStoreError(
+                        f"storing strategy {position} of {len(strategies)} for "
+                        f"{strategy.agent} failed: {type(exc).__name__}: {exc}; "
+                        + (
+                            f"could not withdraw {len(kept)} of the "
+                            f"{len(written)} stored before it: {kept}"
+                            if kept
+                            else f"withdrew the {len(written)} stored before it"
+                        )
+                    ) from exc
+                if write is not None:
+                    written.append(write)
+        logger.info("Stored %d of %d strategies", len(written), len(strategies))
+
+    def _withdraw(self, written: List["_StrategyWrite"]) -> List[str]:
+        """Remove the records ``written`` added and restore those they
+        replaced; returns the ids of the records still stored."""
+        kept: List[str] = []
+        for write in reversed(written):
+            try:
+                if write.replaced is not None:
+                    self.memory_manager.add_memory(
+                        content=write.replaced["memory"],
+                        tenant_id=write.tenant_id,
+                        agent_name=write.namespace,
+                        metadata=_metadata_of(write.replaced),
+                        infer=False,
+                    )
+                self.memory_manager.delete_memory(
+                    memory_id=write.memory_id,
+                    tenant_id=write.tenant_id,
+                    agent_name=write.namespace,
+                )
+            except Exception as exc:
+                logger.error(
+                    "Could not withdraw strategy record %s under %s: %r",
+                    write.memory_id,
+                    write.namespace,
+                    exc,
+                )
+                kept.append(write.memory_id)
+        return kept
 
     def _extract_patterns(self, trigger_df: pd.DataFrame) -> List[Strategy]:
         """Path A: Extract statistical patterns from scored traces.
@@ -371,7 +447,10 @@ class StrategyLearner:
         low_trace: pd.Series,
         high_trace: pd.Series,
     ) -> Optional[Strategy]:
-        """Use LLM to analyze a single contrastive trace pair."""
+        """Use LLM to analyze a single contrastive trace pair of scored agent
+        type ``agent_name``; the strategy is held for the agent that serves
+        it."""
+        held_for = serving_agent(agent_name)
         try:
             import dspy
 
@@ -435,7 +514,7 @@ class StrategyLearner:
             return Strategy(
                 text=strategy_text,
                 applies_when=applies_when,
-                agent=agent_name,
+                agent=held_for,
                 level="org",
                 confidence=0.6,
                 source="llm_distillation",
@@ -455,11 +534,13 @@ class StrategyLearner:
         confidence: float,
         trace_count: int,
     ) -> Strategy:
-        """Create an org-level strategy from pattern extraction."""
+        """An org-level strategy from pattern extraction over the trigger
+        rows of scored agent type ``agent``, held for the agent that serves
+        it."""
         return Strategy(
             text=text,
             applies_when=applies_when,
-            agent=agent,
+            agent=serving_agent(agent),
             level="org",
             confidence=confidence,
             source="pattern_extraction",
@@ -468,128 +549,131 @@ class StrategyLearner:
         )
 
     def _store_strategy(self, strategy: Strategy) -> bool:
+        """Store one strategy; False when the memory manager is not
+        initialized."""
+        return self._write_strategy(strategy) is not None
+
+    def _write_strategy(self, strategy: Strategy) -> Optional["_StrategyWrite"]:
         """Store strategy in Vespa memory, bumping confirmation on dedup hits.
 
-        When a near-duplicate strategy already exists, we do NOT silently
-        drop the new one. Instead, the existing record is replaced with a
-        fresh copy whose ``confirmation_count`` is bumped by one and whose
-        ``last_confirmed_at`` resets to now. This delete-and-readd pattern
-        works around Mem0's content-only ``update()`` API while making
-        repeated rediscovery of the same strategy a *positive* signal that
-        keeps the strategy alive against the schema-driven retirement hook.
-        """
-        if not self.memory_manager or self.memory_manager.memory is None:
-            logger.warning("Memory manager not initialized, skipping strategy storage")
-            return False
+        A near-duplicate of a stored strategy replaces it with a copy whose
+        ``confirmation_count`` is one higher and whose ``last_confirmed_at``
+        is now: Mem0's ``update()`` changes content only, and a rediscovered
+        strategy is a signal that keeps it alive against the schema-driven
+        retirement hook. The copy is added before the record it replaces is
+        deleted, so a failed store leaves the stored record in place.
 
-        # Use an agent-specific Mem0 namespace so Vespa's agent_id field isolates
-        # strategies at the storage layer. All strategies share the STRATEGY_AGENT_NAME
-        # prefix so they're easy to identify, but each agent gets its own suffix.
+        Returns the write, or ``None`` when the memory manager is not
+        initialized.
+        """
+        if not self.memory_manager or not self.memory_manager.holds_store():
+            logger.warning("Memory manager not initialized, skipping strategy storage")
+            return None
+
+        # Vespa's agent_id field isolates each agent's strategies at the
+        # storage layer.
         agent_namespace = strategy_namespace(strategy.agent)
 
         # Deduplication read. An outage raises: a blind fresh write would
-        # create a duplicate whose confirmation_count resets to 1, and
-        # returning False would read as "duplicate, not stored".
+        # create a duplicate whose confirmation_count resets to 1.
         existing = self.memory_manager.get_all_memories(
             tenant_id=strategy.tenant_id,
             agent_name=agent_namespace,
         )
 
-        # On hit, bump the existing record's confirmation_count by replacing it
-        # with a fresh copy that carries the higher count.
+        record, replaced = strategy, None
         try:
-            for mem in existing:
-                mem_text = mem.get("memory", "")
-                if not mem_text:
-                    continue
-                # Filter to records actually tagged as strategies. The previous
-                # heuristic checked for the substring "strategy" in the content
-                # itself, but strategy text rarely contains that word — the
-                # check effectively disabled dedup. Switching to the metadata
-                # tag (set in Strategy.to_metadata) makes the gate honest.
-                mem_meta = mem.get("metadata") or {}
-                if isinstance(mem_meta, str):
-                    try:
-                        mem_meta = json.loads(mem_meta)
-                    except (ValueError, TypeError):
-                        mem_meta = {}
-                if mem_meta.get("type") != "strategy":
-                    continue
-                overlap = _text_overlap(strategy.to_memory_content(), mem_text)
-                if overlap <= DEDUP_SIMILARITY_THRESHOLD:
-                    continue
-
-                # Hit — bump confirmation on the existing record.
-                existing_meta = mem.get("metadata") or {}
-                if isinstance(existing_meta, str):
-                    try:
-                        existing_meta = json.loads(existing_meta)
-                    except (ValueError, TypeError):
-                        existing_meta = {}
-                prior_count = int(existing_meta.get("confirmation_count", 1))
-                bumped = Strategy(
-                    text=strategy.text,
-                    applies_when=strategy.applies_when,
-                    agent=strategy.agent,
-                    level=strategy.level,
-                    confidence=max(
-                        strategy.confidence,
-                        float(existing_meta.get("confidence", 0.0) or 0.0),
-                    ),
-                    source=strategy.source,
-                    tenant_id=strategy.tenant_id,
-                    trace_count=strategy.trace_count
-                    + int(existing_meta.get("trace_count", 0) or 0),
-                    confirmation_count=prior_count + 1,
-                )
-
-                existing_id = mem.get("id")
-                if existing_id:
-                    try:
-                        self.memory_manager.delete_memory(
-                            memory_id=existing_id,
-                            tenant_id=strategy.tenant_id,
-                            agent_name=agent_namespace,
-                        )
-                    except Exception as exc:
-                        logger.debug(
-                            "Bump-on-dedup: delete of %s failed; will still "
-                            "add fresh copy: %s",
-                            existing_id,
-                            exc,
-                        )
-
-                self.memory_manager.add_memory(
-                    content=bumped.to_memory_content(),
-                    tenant_id=bumped.tenant_id,
-                    agent_name=agent_namespace,
-                    metadata=bumped.to_metadata(),
-                    infer=False,
-                )
-                logger.info(
-                    "Bumped strategy confirmation_count for %s: %d → %d ('%s...')",
-                    bumped.agent,
-                    prior_count,
-                    bumped.confirmation_count,
-                    bumped.text[:60],
-                )
-                return True
+            replaced = self._stored_duplicate(strategy, existing)
+            if replaced is not None:
+                record = self._confirmed_again(strategy, replaced)
         except Exception as e:
             logger.debug(f"Dedup match failed (non-fatal): {e}")
+            record, replaced = strategy, None
 
-        # No dedup hit — store as a fresh strategy.
-        self.memory_manager.add_memory(
-            content=strategy.to_memory_content(),
-            tenant_id=strategy.tenant_id,
+        memory_id = self.memory_manager.add_memory(
+            content=record.to_memory_content(),
+            tenant_id=record.tenant_id,
             agent_name=agent_namespace,
-            metadata=strategy.to_metadata(),
+            metadata=record.to_metadata(),
             infer=False,
         )
-        logger.info(
-            f"Stored {strategy.level}-level {strategy.source} strategy "
-            f"for {strategy.agent}: '{strategy.text[:60]}...'"
+        if not memory_id:
+            raise StrategyStoreError(
+                f"the store returned no record for a {record.agent} strategy "
+                f"under {agent_namespace}"
+            )
+        write = _StrategyWrite(
+            memory_id=str(memory_id),
+            tenant_id=record.tenant_id,
+            namespace=agent_namespace,
+            replaced=replaced,
         )
-        return True
+        if replaced is not None:
+            try:
+                self.memory_manager.delete_memory(
+                    memory_id=replaced["id"],
+                    tenant_id=record.tenant_id,
+                    agent_name=agent_namespace,
+                )
+            except Exception:
+                # The copy and the record it was to replace are both stored;
+                # take the copy back so the confirmation is not counted twice.
+                self.memory_manager.delete_memory(
+                    memory_id=write.memory_id,
+                    tenant_id=record.tenant_id,
+                    agent_name=agent_namespace,
+                )
+                raise
+            logger.info(
+                "Bumped strategy confirmation_count for %s to %d ('%s...')",
+                record.agent,
+                record.confirmation_count,
+                record.text[:60],
+            )
+        else:
+            logger.info(
+                f"Stored {record.level}-level {record.source} strategy "
+                f"for {record.agent}: '{record.text[:60]}...'"
+            )
+        return write
+
+    @staticmethod
+    def _stored_duplicate(
+        strategy: Strategy, existing: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """The stored strategy record ``strategy`` nearly repeats, if any."""
+        for mem in existing:
+            mem_text = mem.get("memory", "")
+            if not mem_text or not mem.get("id"):
+                continue
+            if _metadata_of(mem).get("type") != "strategy":
+                continue
+            if (
+                _text_overlap(strategy.to_memory_content(), mem_text)
+                > DEDUP_SIMILARITY_THRESHOLD
+            ):
+                return mem
+        return None
+
+    @staticmethod
+    def _confirmed_again(strategy: Strategy, stored: Dict[str, Any]) -> Strategy:
+        """``strategy`` carrying the stored record's confirmations plus one."""
+        stored_meta = _metadata_of(stored)
+        return Strategy(
+            text=strategy.text,
+            applies_when=strategy.applies_when,
+            agent=strategy.agent,
+            level=strategy.level,
+            confidence=max(
+                strategy.confidence,
+                float(stored_meta.get("confidence", 0.0) or 0.0),
+            ),
+            source=strategy.source,
+            tenant_id=strategy.tenant_id,
+            trace_count=strategy.trace_count
+            + int(stored_meta.get("trace_count", 0) or 0),
+            confirmation_count=int(stored_meta.get("confirmation_count", 1)) + 1,
+        )
 
     def get_strategies_for_agent(
         self,
@@ -613,7 +697,7 @@ class StrategyLearner:
             ValueError: wildcard lookup without a ``config_manager``.
             Any read error from the agent configs or a namespace search.
         """
-        if not self.memory_manager or self.memory_manager.memory is None:
+        if not self.memory_manager or not self.memory_manager.holds_store():
             return []
 
         if agent_name and agent_name != "*":

@@ -116,8 +116,7 @@ def _expected_e2e_sandbox_overrides() -> dict[str, str]:
         "vllm_llm_student",
         "vllm_asr",
     ):
-        overrides[f"inference.{service}.livenessProbe.initialDelaySeconds"] = "1200"
-        overrides[f"inference.{service}.livenessProbe.failureThreshold"] = "60"
+        overrides[f"inference.{service}.startupSeconds"] = "3000"
     return overrides
 
 
@@ -1486,7 +1485,7 @@ class TestSharedClusterOwnership:
             set_overrides={
                 "devMode.enabled": "false",
                 "runtime.backend": "rocm",
-                "inference.vllm_asr.livenessProbe.failureThreshold": "60",
+                "inference.vllm_asr.startupSeconds": "900",
             }
         )
         deployed_stamp = dict(deployed_identity)
@@ -2211,6 +2210,124 @@ class TestSharedClusterOwnership:
         )
 
         assert e2e_conftest._e2e_cluster_state() == ("reusable", "")
+
+    def _unstamped_cluster(self, monkeypatch, *, shipped_settings_tests=()):
+        """A healthy cluster whose stamp is not this checkout's; records each
+        read of its release."""
+        self._reusable_cluster_up_to_ports(
+            monkeypatch, self._bindings(e2e_conftest.E2E_HOST_PORTS)
+        )
+        monkeypatch.setattr(
+            e2e_conftest,
+            "_e2e_deploy_reuse_state",
+            lambda repo_root, deployed_state, current_identity=None: (
+                "stale",
+                "deployment identity changed",
+            ),
+        )
+        monkeypatch.setattr(
+            e2e_conftest, "_e2e_shipped_settings_tests", shipped_settings_tests
+        )
+        release_reads: list[str] = []
+        return release_reads
+
+    def test_unstamped_cluster_whose_release_needs_no_deploy_is_reused(
+        self, monkeypatch
+    ):
+        release_reads = self._unstamped_cluster(monkeypatch)
+        monkeypatch.setattr(
+            e2e_conftest,
+            "_e2e_release_reuse_problems",
+            lambda: release_reads.append("read") or [],
+        )
+
+        assert e2e_conftest._e2e_cluster_state() == ("reusable", "")
+        assert release_reads == ["read"]
+
+    def test_unstamped_cluster_still_passes_the_health_gates(self, monkeypatch):
+        self._unstamped_cluster(monkeypatch)
+        monkeypatch.setattr(e2e_conftest, "_e2e_release_reuse_problems", list)
+        monkeypatch.setattr(e2e_conftest, "runtime_available", lambda: False)
+
+        assert e2e_conftest._e2e_cluster_state() == (
+            "unhealthy",
+            f"runtime readiness failed at {e2e_conftest.RUNTIME}",
+        )
+
+    def test_unstamped_cluster_is_stale_by_each_release_difference(self, monkeypatch):
+        self._unstamped_cluster(monkeypatch)
+        monkeypatch.setattr(
+            e2e_conftest,
+            "_e2e_release_reuse_problems",
+            lambda: [
+                "values.k3s.yaml changed since the release was installed",
+                "Deployment cogniverse-runtime differs at "
+                "spec.template.spec.containers[0].image",
+            ],
+        )
+
+        assert e2e_conftest._e2e_cluster_state() == (
+            "stale",
+            "deployment identity changed; "
+            "values.k3s.yaml changed since the release was installed; "
+            "Deployment cogniverse-runtime differs at "
+            "spec.template.spec.containers[0].image",
+        )
+
+    def test_unstamped_cluster_with_an_unreadable_release_is_unhealthy(
+        self, monkeypatch
+    ):
+        from tests.e2e.release import ReleaseUnreadableError
+
+        self._unstamped_cluster(monkeypatch)
+
+        def unreadable():
+            raise ReleaseUnreadableError("helm get manifest ... exited 1: timeout")
+
+        monkeypatch.setattr(e2e_conftest, "_e2e_release_reuse_problems", unreadable)
+
+        assert e2e_conftest._e2e_cluster_state() == (
+            "unhealthy",
+            "the Helm release could not be read: "
+            "helm get manifest ... exited 1: timeout",
+        )
+
+    def test_unstamped_cluster_is_stale_for_tests_needing_shipped_settings(
+        self, monkeypatch
+    ):
+        release_reads = self._unstamped_cluster(
+            monkeypatch,
+            shipped_settings_tests=(
+                "tests/e2e/test_quality_monitor_e2e.py::TestA::test_one",
+                "tests/e2e/test_quality_monitor_e2e.py::TestA::test_two",
+            ),
+        )
+        monkeypatch.setattr(
+            e2e_conftest,
+            "_e2e_release_reuse_problems",
+            lambda: release_reads.append("read") or [],
+        )
+
+        assert e2e_conftest._e2e_cluster_state() == (
+            "stale",
+            "deployment identity changed; 2 selected tests need the shipped "
+            "settings, first tests/e2e/test_quality_monitor_e2e.py::TestA::test_one",
+        )
+        assert release_reads == []
+
+    def test_stamped_cluster_is_reused_without_reading_the_release(self, monkeypatch):
+        self._reusable_cluster_up_to_ports(
+            monkeypatch, self._bindings(e2e_conftest.E2E_HOST_PORTS)
+        )
+        release_reads: list[str] = []
+        monkeypatch.setattr(
+            e2e_conftest,
+            "_e2e_release_reuse_problems",
+            lambda: release_reads.append("read") or ["unexpected"],
+        )
+
+        assert e2e_conftest._e2e_cluster_state() == ("reusable", "")
+        assert release_reads == []
 
     def test_a_sidecar_port_published_on_another_host_port_is_missing(
         self, monkeypatch

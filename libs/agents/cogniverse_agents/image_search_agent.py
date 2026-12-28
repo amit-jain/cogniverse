@@ -444,6 +444,13 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             schema_loader=self.schema_loader,
         )
 
+    def prepare(self) -> None:
+        """Build what the tenant's first search builds before it queries
+        (the backend's ``prepare_tenant_search``), without searching.
+        Blocking."""
+        with leased_backend(self._get_backend) as backend:
+            backend.prepare_tenant_search(self._tenant_id, self._image_profile)
+
     def _search_backend(self, query_dict: Dict[str, Any]):
         """Run one search on a backend resolved and held for the call."""
         with leased_backend(self._get_backend) as backend:

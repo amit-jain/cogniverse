@@ -1486,6 +1486,31 @@ whether the tenant partition schema is deployed. `get_all_memories()`
 uses it to return an empty result for schema-less tenants before any
 store read runs.
 
+The registry of managers drops one when it evicts or clears its tenants and
+releases the store the manager held. A call through a dropped manager raises
+`MemoryManagerDroppedError` (a `RuntimeError`): reads never answer it as a
+tenant with no memories, and deletes, clears, updates and restores never
+answer it as nothing to change. A read already past that check when the drop
+happens finishes on the store it started with. `holds_store()` says whether a
+manager is initialized and raises the same error for a dropped one;
+`Mem0MemoryManager(tenant_id)` is always the tenant's current manager.
+`held_against_eviction(manager)` holds a manager in the registry for a block:
+a drop decided inside it takes effect when the last such block on the manager
+ends, so an operation of several store calls finishes on the store it started
+with.
+
+In the runtime, `tenant_memory(tenant_id, config_manager)`
+(`cogniverse_runtime.memory_init`) returns the tenant's current manager with
+its store built: a manager without one gets it from the system config with no
+schema deployed, and one read proves the store answers. It raises
+`TenantMemoryUnavailableError` naming the tenant and the store's endpoint when
+the store cannot be built or does not answer. The knowledge routes, the admin
+list of linked chats and the dispatcher read through it; the dispatcher hands
+it to the agents it builds as their `memory_manager_factory` and through
+`bind_tenant_memory`, so an agent whose manager the registry dropped takes the
+tenant's current one on its next memory call, and an agent reading the org
+trunk builds the trunk's manager itself.
+
 #### Text embedder adapter
 
 The manager configures Mem0's embedder with the `cogniverse_text_embedder`
@@ -2674,6 +2699,20 @@ model, _ = loader.load_model()
 doc_tokens = model.encode(["Vespa stores token embeddings."], is_query=False)[0]
 ```
 
+### Model endpoint sessions (model_loaders.py)
+
+Every remote model client in `model_loaders.py` and `semantic_embedder.py`
+(`RemoteInferenceClient`, the remote ColBERT and Whisper wrappers,
+`RemoteClapClient`, `RemoteGlinerClient`, `RemoteGliclassClient`,
+`RemoteOpenAIEmbedder`) sends through `inference_session()`, a pooled
+`requests.Session` mounted with `ResendOnClosedConnection`. A server ends a
+kept-alive connection it has held idle, and a request that goes out on it at
+that moment gets no reply: that request is sent once more, on a new connection.
+A timeout, a refused connection and a reply that began are raised as they are
+and not sent again. A second close raises `requests.ConnectionError` naming the
+endpoint. The resend is part of one attempt: `retried=False` and "one attempt"
+below count it as one.
+
 ### RemoteInferenceClient (model_loaders.py)
 
 Client for remote model inference providers:
@@ -2774,10 +2813,12 @@ construct the client.
 ### RemoteGliclassClient (model_loaders.py)
 
 `RemoteGliclassClient.classify_questions(texts, questions)` posts every
-`GliclassQuestion(instruction, labels, adapter=None)` about the texts to the
+`GliclassQuestion(instruction, labels, adapter=None, texts=None)` about the texts to the
 GLiClass router service's `/classify` in one request and returns one answer
 per question, in order: per text, each label's probability in label order.
 `adapter` is `(adapter_id, adapter_uri)`; None scores with the base model.
+A question's own `texts`, one for each of the request's (else `ValueError`),
+are what it is asked about in place of them.
 `classify(texts, instruction, labels, adapter=None)` asks one question and
 returns its answer. A reply naming another model or adapter, not holding one
 answer per question, or an answer not holding exactly one
@@ -2785,11 +2826,10 @@ prediction per text over exactly the labels sent, raises `ValueError`; a 424
 raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
 transport or HTTP failure raises as itself. Texts go in requests of at most
 `GLICLASS_MAX_QUERIES_PER_REQUEST` (16) texts holding at most
-`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
-order; a longer text goes alone and the service refuses it. A failed request
+`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters of the request's and of
+each question's own, the service's limits, in order; a longer text goes alone and the service refuses it. A failed request
 raises rather than returning part of the list.
-`GLICLASS_REQUEST_TIMEOUT_S` bounds each request. A request whose connection
-closes without a reply is sent once more; a timed-out one is not.
+`GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 
 ### RemoteClapClient (model_loaders.py)
 

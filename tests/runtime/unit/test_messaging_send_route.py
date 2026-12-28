@@ -57,10 +57,23 @@ def _patch_mapping(monkeypatch, rows=None, raise_outage=False):
         mgr.get_all_memories.side_effect = RuntimeError("vespa unreachable")
     else:
         mgr.get_all_memories.return_value = rows or []
-    monkeypatch.setattr(
-        "cogniverse_core.memory.manager.Mem0MemoryManager", lambda tid: mgr
-    )
+    _serve_system_memory(monkeypatch, mgr)
     return mgr
+
+
+def _serve_system_memory(monkeypatch, mgr):
+    """Make ``mgr`` the SYSTEM tenant's manager the route reads through."""
+    config_manager = MagicMock(name="config_manager")
+    monkeypatch.setattr(
+        "cogniverse_runtime.routers.tenant._require_config_manager",
+        lambda: config_manager,
+    )
+
+    def tenant_memory(tenant_id, given_config_manager):
+        assert (tenant_id, given_config_manager) == ("__system__", config_manager)
+        return mgr
+
+    monkeypatch.setattr("cogniverse_runtime.memory_init.tenant_memory", tenant_memory)
 
 
 class _CappedMappingManager:
@@ -85,9 +98,7 @@ class _CappedMappingManager:
 
 def _patch_capped_mapping(monkeypatch, rows):
     mgr = _CappedMappingManager(rows)
-    monkeypatch.setattr(
-        "cogniverse_core.memory.manager.Mem0MemoryManager", lambda tid: mgr
-    )
+    _serve_system_memory(monkeypatch, mgr)
     return mgr
 
 

@@ -48,7 +48,9 @@ def plan_task(input: SearchPlanInput) -> Dict[str, Any]:
 
 def answer_task(input: CitedAnswerInput) -> Dict[str, Any]:
     """The context a writer served elsewhere is sent with the request: the
-    tenant, the numbered items and the seconds the answer may take."""
+    tenant, the numbered items, the seconds the answer may take and, when
+    the items were found after an answer was written, that answer's
+    sentences and what it lacks."""
     return input.model_dump(mode="json", exclude={"query"})
 
 
@@ -111,7 +113,9 @@ class RegisteredWriter:
         """The answer ``agent`` writes for ``input``, once it passes the
         citation check the runtime's own writer's answer passes
         (``checked_answer``); each sentence then goes to
-        ``input.on_sentence``.
+        ``input.on_sentence``. For an ``input`` with an answer so far the
+        sentences are the ones it adds, and none when it answers that the
+        items contradict that answer (``so_far``).
 
         Raises:
             RegisteredAgentCallError: no usable reply, within

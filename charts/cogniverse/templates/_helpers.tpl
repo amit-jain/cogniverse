@@ -888,3 +888,15 @@ more requests than CPUs only queue against their own timeouts.
 {{- max 1 (atoi $cpu) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Extra environment for the GPU runtime of one vLLM pod, from the service's
+`gpuRuntimeEnv` map. Rendered ahead of the variables the chart sets, which
+win on a shared name.
+*/}}
+{{- define "cogniverse.gpuRuntimeEnv" -}}
+{{- range $key, $value := .gpuRuntimeEnv }}
+- name: {{ $key }}
+  value: {{ $value | toString | quote }}
+{{- end }}
+{{- end -}}

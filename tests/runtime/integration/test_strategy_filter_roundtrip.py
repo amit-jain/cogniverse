@@ -584,15 +584,15 @@ class TestStrategyDistillationResult:
             ]
         )
         expected = {
-            "I prefer the following approach for search: Object queries (what, "
-            "show, find) perform well with current search configuration (100% "
-            "score above threshold). I use this when Query contains object "
+            "I prefer the following approach for search_agent: Object queries "
+            "(what, show, find) perform well with current search configuration "
+            "(100% score above threshold). I use this when Query contains object "
             "keywords.",
-            "I prefer the following approach for search: High-scoring searches "
-            "return an average of 3 results. Adjust top_k accordingly. I use "
-            "this when Configuring search result count.",
+            "I prefer the following approach for search_agent: High-scoring "
+            "searches return an average of 3 results. Adjust top_k accordingly. "
+            "I use this when Configuring search result count.",
         }
-        namespace = strategy_namespace("search")
+        namespace = strategy_namespace("search_agent")
 
         def clear_namespace():
             for row in memory_manager_without_lm.get_all_memories(
@@ -647,3 +647,325 @@ class TestStrategyDistillationResult:
             assert {row["memory"] for row in stored} == expected
         finally:
             clear_namespace()
+
+
+def _trigger_rows(agent_type: str) -> list:
+    """Five requests scored high and five scored low for ``agent_type``."""
+    return [
+        {
+            "agent": agent_type,
+            "category": category,
+            "query": query.format(n=n),
+            "score": score,
+            "output": "{}",
+        }
+        for category, query, score in (
+            ("high_scoring", "find the red car {n}", 0.9),
+            ("low_scoring", "when did launch {n} happen", 0.1),
+        )
+        for n in range(5)
+    ]
+
+
+def _distilled_memories(agent_type: str, agent_name: str) -> list:
+    """The three memories pattern extraction distils from ``_trigger_rows``,
+    with the confidence and row count each is read back with."""
+    prefix = f"I prefer the following approach for {agent_name}: "
+    return [
+        (
+            f"{prefix}High-scoring {agent_type} queries average 0.90 while "
+            "low-scoring average 0.10. Focus on improving queries similar to the "
+            f"low-scoring patterns. I use this when Processing {agent_type} "
+            "requests.",
+            "(confidence: 0.20, from 10 traces, org-level)",
+        ),
+        (
+            f"{prefix}Temporal queries (when, before, after) consistently score "
+            "poorly (0% above threshold). Consider alternative search strategy or "
+            "profile for these query types. I use this when Query contains "
+            "temporal keywords.",
+            "(confidence: 0.25, from 5 traces, org-level)",
+        ),
+        (
+            f"{prefix}Object queries (what, show, find) perform well with current "
+            f"{agent_type} configuration (100% score above threshold). I use this "
+            "when Query contains object keywords.",
+            "(confidence: 0.25, from 5 traces, org-level)",
+        ),
+    ]
+
+
+def _held(memory_manager, agent_name: str) -> list:
+    """Memories the org holds in ``agent_name``'s strategy namespace, sorted."""
+    return sorted(
+        row["memory"]
+        for row in memory_manager.get_all_memories(
+            tenant_id="test", agent_name=strategy_namespace(agent_name)
+        )
+    )
+
+
+def _hold_nothing(memory_manager, *agent_names: str) -> None:
+    """Empty the org's strategy namespaces of ``agent_names``."""
+    for agent_name in agent_names:
+        namespace = strategy_namespace(agent_name)
+        for row in memory_manager.get_all_memories(
+            tenant_id="test", agent_name=namespace
+        ):
+            memory_manager.delete_memory(
+                memory_id=row["id"], tenant_id="test", agent_name=namespace
+            )
+    for agent_name in agent_names:
+        emptied = _poll(
+            lambda: _held(memory_manager, agent_name), lambda rows: not rows
+        )
+        assert emptied == []
+
+
+def _stored_trigger_frame(phoenix_container, agent_type: str):
+    """``_trigger_rows`` stored as a trigger dataset in Phoenix and read back
+    the way a triggered run reads it."""
+    import pandas as pd
+    from phoenix.client import Client
+
+    from cogniverse_runtime.optimization_cli import _trigger_frame
+
+    client = Client(base_url=phoenix_container["http_endpoint"])
+    name = f"optimization-trigger-{agent_type}-{int(time.time() * 1000)}"
+    client.datasets.create_dataset(
+        name=name,
+        dataframe=pd.DataFrame(_trigger_rows(agent_type)),
+        input_keys=["agent", "category", "query"],
+        output_keys=["score", "output"],
+    )
+    return _trigger_frame(client, name)
+
+
+async def _distil_as_a_triggered_run(
+    memory_manager, vespa_instance, text_embedder_url, trigger_df
+) -> dict:
+    """The strategy distillation of a triggered run on the test store; its
+    model endpoint is a closed port, so only pattern extraction distils."""
+    import socket
+
+    from cogniverse_foundation.config.unified_config import (
+        LLMEndpointConfig,
+        SystemConfig,
+    )
+    from cogniverse_runtime.optimization_cli import _distill_strategies
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+    return await _distill_strategies(
+        tenant_id=memory_manager.tenant_id,
+        trigger_df=trigger_df,
+        system_config=SystemConfig(
+            backend_url="http://localhost",
+            backend_port=vespa_instance["http_port"],
+            inference_service_urls={"vllm_omni_embed": text_embedder_url},
+        ),
+        llm_endpoint=LLMEndpointConfig(
+            model="openai/unused", api_base=f"http://127.0.0.1:{dead_port}/v1"
+        ),
+        config_manager=None,
+        schemas_dir=SCHEMAS_DIR,
+    )
+
+
+def _strategy_lines(read) -> list:
+    """The strategies of one ``get_strategies`` read, sorted; the heading is
+    the first line."""
+    if read is None:
+        return []
+    heading, *lines = read.split("\n")
+    assert heading == "## Learned Strategies"
+    return sorted(lines)
+
+
+@pytest.mark.integration
+class TestADistilledStrategyReachesTheAgentThatServesItsType:
+    """A triggered run distils strategies from the trigger rows of a scored
+    agent type; the agent that serves the type reads them into its prompt."""
+
+    @pytest.mark.asyncio
+    async def test_the_serving_agent_reads_what_its_types_rows_distilled(
+        self,
+        memory_manager_without_lm,
+        vespa_instance,
+        text_embedder_url,
+        phoenix_container,
+        dispatcher,
+    ):
+        from cogniverse_agents.query_enhancement_agent import (
+            QueryEnhancementAgent,
+            QueryEnhancementDeps,
+        )
+        from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
+
+        agent_type = "query_enhancement"
+        agent_name = serving_agent(agent_type)
+        assert agent_name == "query_enhancement_agent"
+        _hold_nothing(memory_manager_without_lm, agent_name, agent_type)
+        distilled = _distilled_memories(agent_type, agent_name)
+        expected_lines = sorted(
+            f"- {memory} {read_with}" for memory, read_with in distilled
+        )
+        query = "find the red car"
+
+        try:
+            result = await _distil_as_a_triggered_run(
+                memory_manager_without_lm,
+                vespa_instance,
+                text_embedder_url,
+                _stored_trigger_frame(phoenix_container, agent_type),
+            )
+            agent = await dispatcher._build_generic_agent(
+                agent_name, "test:unit", QueryEnhancementAgent, QueryEnhancementDeps
+            )
+            read = _poll(
+                lambda: _strategy_lines(agent.get_strategies(query, top_k=5)),
+                lambda lines: lines == expected_lines,
+            )
+            prompt = await agent.inject_context_into_prompt_async(query, query)
+
+            assert {
+                "result": result,
+                "held for the serving agent": _held(
+                    memory_manager_without_lm, agent_name
+                ),
+                "held under the type's own name": _held(
+                    memory_manager_without_lm, agent_type
+                ),
+                "read by the serving agent": read,
+            } == {
+                "result": {
+                    "strategy_distillation": {
+                        "status": "success",
+                        "strategies_distilled": 3,
+                    }
+                },
+                "held for the serving agent": sorted(memory for memory, _ in distilled),
+                "held under the type's own name": [],
+                "read by the serving agent": expected_lines,
+            }
+            opening = f"{query}\n\n## Learned Strategies\n"
+            closing = f"\n\n## Current Query:\n{query}"
+            assert prompt.startswith(opening) and prompt.endswith(closing)
+            assert sorted(prompt[len(opening) : -len(closing)].split("\n")) == (
+                expected_lines
+            )
+        finally:
+            _hold_nothing(memory_manager_without_lm, agent_name, agent_type)
+
+    @pytest.mark.asyncio
+    async def test_the_writer_reads_none_of_the_strategies_held_for_it(
+        self,
+        memory_manager_without_lm,
+        vespa_instance,
+        text_embedder_url,
+        phoenix_container,
+        dispatcher,
+    ):
+        """Rows of additions distil into the writer's namespace, where a
+        reader bound to the writer's name finds them; the writer, whose calls
+        replay from their spans, reads none."""
+        from cogniverse_agents.cited_answer_agent import (
+            CitedAnswerAgent,
+            CitedAnswerDeps,
+        )
+        from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
+
+        agent_type = "answer_addition"
+        agent_name = serving_agent(agent_type)
+        assert agent_name == "cited_answer_agent"
+        _hold_nothing(memory_manager_without_lm, agent_name, agent_type)
+        distilled = _distilled_memories(agent_type, agent_name)
+        expected_lines = sorted(
+            f"- {memory} {read_with}" for memory, read_with in distilled
+        )
+        query = "find the red car"
+
+        try:
+            await _distil_as_a_triggered_run(
+                memory_manager_without_lm,
+                vespa_instance,
+                text_embedder_url,
+                _stored_trigger_frame(phoenix_container, agent_type),
+            )
+            reader = _MemoryProxy()
+            dispatcher._init_agent_memory(reader, agent_name, "test:unit")
+            writer = await dispatcher._build_generic_agent(
+                agent_name, "test:unit", CitedAnswerAgent, CitedAnswerDeps
+            )
+            read = _poll(
+                lambda: _strategy_lines(reader.get_strategies(query, top_k=5)),
+                lambda lines: lines == expected_lines,
+            )
+
+            assert read == expected_lines
+            assert writer.is_memory_enabled() is True
+            assert writer.get_strategies(query, top_k=5) is None
+        finally:
+            _hold_nothing(memory_manager_without_lm, agent_name, agent_type)
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_fails_mid_distillation_fails_the_run_and_keeps_nothing(
+        self,
+        memory_manager_without_lm,
+        vespa_instance,
+        text_embedder_url,
+        phoenix_container,
+        monkeypatch,
+    ):
+        """The store takes the first strategy and refuses the second: the run
+        fails naming the strategy, and the first, seen stored before the
+        refusal, is withdrawn."""
+        from cogniverse_runtime.optimization_cli import _run_failed
+
+        agent_type, agent_name = "profile_selection", "profile_selection_agent"
+        _hold_nothing(memory_manager_without_lm, agent_name)
+        first = _distilled_memories(agent_type, agent_name)[0][0]
+        add = memory_manager_without_lm.add_memory
+        seen_before_the_refusal = []
+
+        def refuse_the_second(**kwargs):
+            if kwargs["content"] == first:
+                return add(**kwargs)
+            seen_before_the_refusal.append(
+                _poll(
+                    lambda: _held(memory_manager_without_lm, agent_name),
+                    lambda rows: rows == [first],
+                )
+            )
+            raise ConnectionError("store unreachable")
+
+        monkeypatch.setattr(memory_manager_without_lm, "add_memory", refuse_the_second)
+        try:
+            result = await _distil_as_a_triggered_run(
+                memory_manager_without_lm,
+                vespa_instance,
+                text_embedder_url,
+                _stored_trigger_frame(phoenix_container, agent_type),
+            )
+
+            assert result == {
+                "strategy_distillation": {
+                    "status": "failed",
+                    "error": (
+                        "StrategyStoreError: storing strategy 2 of 3 for "
+                        "profile_selection_agent failed: ConnectionError: store "
+                        "unreachable; withdrew the 1 stored before it"
+                    ),
+                }
+            }
+            assert _run_failed(result) is True
+            assert seen_before_the_refusal == [[first]]
+            kept = _poll(
+                lambda: _held(memory_manager_without_lm, agent_name),
+                lambda rows: not rows,
+            )
+            assert kept == []
+        finally:
+            monkeypatch.undo()
+            _hold_nothing(memory_manager_without_lm, agent_name)

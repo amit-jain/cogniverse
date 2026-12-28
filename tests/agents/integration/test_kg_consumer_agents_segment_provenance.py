@@ -85,6 +85,9 @@ pytestmark = pytest.mark.integration
 from tests.agents.integration.test_graph_vespa_integration import (
     GRAPH_SCHEMA,
 )
+from tests.agents.integration.test_graph_vespa_integration import (
+    graph_backend_resolver as _reexport_graph_backend_resolver,
+)
 from tests.agents.integration.test_graph_vespa_integration import (  # noqa: E402
     graph_manager as _reexport_graph_manager,
 )
@@ -103,6 +106,7 @@ def _memory_config_manager():
     return ConfigManager(store=store)
 
 
+graph_backend_resolver = _reexport_graph_backend_resolver
 graph_manager = _reexport_graph_manager
 graph_vespa = _reexport_graph_vespa
 

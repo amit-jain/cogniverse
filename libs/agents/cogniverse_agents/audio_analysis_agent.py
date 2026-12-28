@@ -796,6 +796,17 @@ class AudioAnalysisAgent(
             schema_loader=self.schema_loader,
         )
 
+    def prepare(self) -> None:
+        """Build what the tenant's first search naming no mode builds before
+        it queries (the backend's ``prepare_tenant_search``), without
+        searching: the backend's query encoder only when that search is not
+        an acoustic one, whose query the agent embeds itself. Blocking."""
+        acoustic = self._default_ranking() in SEARCH_MODE_STRATEGIES["acoustic"]
+        with leased_backend(self._get_backend) as backend:
+            backend.prepare_tenant_search(
+                self._tenant_id, self._audio_profile, encoder=not acoustic
+            )
+
     def _search_backend(self, query_dict: Dict[str, Any]):
         """Run one search on a backend resolved and held for the call."""
         with leased_backend(self._get_backend) as backend:

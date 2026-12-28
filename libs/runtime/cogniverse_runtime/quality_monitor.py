@@ -83,6 +83,7 @@ class AgentType(str, Enum):
     ENTITY_EXTRACTION = "entity_extraction"
     PROFILE_SELECTION = "profile_selection"
     CITED_ANSWER = "cited_answer"
+    ANSWER_ADDITION = "answer_addition"
 
 
 class Verdict(int, Enum):
@@ -184,12 +185,13 @@ class QualityThresholds:
     error_rate_ceiling: float = 0.05
     latency_p95_ceiling_ms: float = 1000.0
     min_samples_for_verdict: int = 10
-    # Share of written answers the citation check must accept.
+    # Share of written answers, and of additions to one, the citation check
+    # must accept.
     cited_answer_accept_floor: float = 0.95
 
     def live_floor(self, agent: AgentType) -> float:
         """The live score below which ``agent`` is optimized."""
-        if agent is AgentType.CITED_ANSWER:
+        if agent in (AgentType.CITED_ANSWER, AgentType.ANSWER_ADDITION):
             return self.cited_answer_accept_floor
         return self.live_score_floor
 
@@ -876,7 +878,12 @@ class QualityMonitor:
         live_result: Optional[LiveEvalResult],
     ) -> None:
         """Store the trigger dataset and submit its run, unless a trigger hold
-        stands (``quality_trigger_hold``)."""
+        stands (``quality_trigger_hold``). The run is submitted only when it
+        compiles one of ``agents_to_optimize`` or distils strategies its
+        serving agent reads (``served_by_triggered_run``); the dataset is
+        stored either way."""
+        from cogniverse_runtime.optimization_cli import served_by_triggered_run
+
         holds = await asyncio.to_thread(self._active_trigger_holds)
         if holds:
             logger.warning(
@@ -894,6 +901,18 @@ class QualityMonitor:
                 f"Optimization needed for {agents_to_optimize} "
                 f"but no trigger examples were collected; "
                 f"skipping submission this cycle"
+            )
+        elif not await asyncio.to_thread(
+            lambda: any(
+                served_by_triggered_run(agent.value) for agent in agents_to_optimize
+            )
+        ):
+            logger.warning(
+                "Optimization needed for %s but a triggered run neither compiles "
+                "nor distils strategies for any of them; trigger dataset %s is "
+                "stored and no run is submitted",
+                [agent.value for agent in agents_to_optimize],
+                dataset_name,
             )
         elif not self.argo_api_url:
             logger.warning(

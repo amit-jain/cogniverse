@@ -32,6 +32,10 @@ from cogniverse_runtime.quality_monitor import AgentType
 from tests.e2e.cluster import KUBECTL_CONTEXT
 from tests.utils.teacher_lease import RUNNER_TEMPLATE
 
+pytestmark = pytest.mark.needs_shipped_settings(
+    "the in-cluster teacher and the shipped quality-monitor tenant"
+)
+
 NAMESPACE = "cogniverse"
 RUNTIME = (
     "http://localhost:33000"  # runtime.service.nodePort — matches tests/e2e/cluster.py

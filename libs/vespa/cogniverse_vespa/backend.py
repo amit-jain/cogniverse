@@ -903,6 +903,16 @@ class VespaBackend(Backend):
         self._require_open()
         self._initialize_search_backend().ranking_strategies()
 
+    def prepare_tenant_search(
+        self, tenant_id: str, profile: str, *, encoder: bool = True
+    ) -> None:
+        """Build what ``tenant_id``'s first search on ``profile`` builds
+        before it queries (``VespaSearchBackend.prepare_tenant_search``)."""
+        self._require_open()
+        self._initialize_search_backend().prepare_tenant_search(
+            tenant_id, profile, encoder=encoder
+        )
+
     def _initialize_search_backend(self) -> VespaSearchBackend:
         """Return the owned VespaSearchBackend, building it on first use.
 

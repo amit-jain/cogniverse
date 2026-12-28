@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 
 if TYPE_CHECKING:
     from cogniverse_core.memory.provenance import Provenance
@@ -166,6 +166,7 @@ def _on_tenant_evicted(tenant_id: str, instance: "Mem0MemoryManager") -> None:
     on deref).
     """
     try:
+        instance._dropped = True
         instance.memory = None
         instance.config = None
         instance._initialized = False
@@ -233,6 +234,15 @@ class MemoryPartitionMissingError(RuntimeError):
     """
 
 
+class MemoryManagerDroppedError(RuntimeError):
+    """A call through a manager its registry dropped.
+
+    The drop released the store the manager held, so it can neither read nor
+    write the tenant's memories; ``Mem0MemoryManager(tenant_id)`` is the
+    tenant's manager.
+    """
+
+
 class Mem0MemoryManager:
     """
     Memory manager using Mem0 with Vespa vector store backend.
@@ -261,6 +271,7 @@ class Mem0MemoryManager:
         def _build() -> "Mem0MemoryManager":
             instance = super(Mem0MemoryManager, cls).__new__(cls)
             instance._initialized = False
+            instance._dropped = False
             # Created inside the atomic get_or_set builder so exactly one lock
             # exists per tenant instance; initialize() serializes cold init on
             # it (the manager is shared across every agent for the tenant and
@@ -602,6 +613,29 @@ class Mem0MemoryManager:
             f"with schema {tenant_schema_name} at {backend_host}:{backend_port}"
         )
 
+    def _refuse_dropped(self) -> None:
+        """Raise ``MemoryManagerDroppedError`` for a manager its registry
+        dropped."""
+        if self._dropped and self.memory is None:
+            raise MemoryManagerDroppedError(
+                f"The memory manager of tenant {self.tenant_id} was dropped "
+                "from its registry and holds no store"
+            )
+
+    def _held_store(self) -> Optional[Memory]:
+        """The store, read once so a drop during a call cannot take it from
+        under the caller; None for a manager not initialized. Raises
+        ``MemoryManagerDroppedError`` for a manager its registry dropped."""
+        memory = self.memory
+        if memory is None:
+            self._refuse_dropped()
+        return memory
+
+    def holds_store(self) -> bool:
+        """Whether the manager is initialized. Raises
+        ``MemoryManagerDroppedError`` for a manager its registry dropped."""
+        return self._held_store() is not None
+
     @property
     def provenance_store(self):
         """Lazy per-tenant ProvenanceStore wrapping the Vespa backend."""
@@ -686,7 +720,7 @@ class Mem0MemoryManager:
         Raises ``TenantDeletedError`` for a tenant marked deleted, before
         anything is written or deployed.
         """
-        if not self.memory:
+        if self._held_store() is None:
             raise RuntimeError("Mem0MemoryManager not initialized")
         self._refuse_deleted_tenant()
 
@@ -928,13 +962,14 @@ class Mem0MemoryManager:
 
     def repair_provenance(self, memory_id: str, max_attempts: int = 3) -> str:
         """Reattach a primary memory's canonical provenance idempotently."""
+        self._refuse_dropped()
         self._prepare_indexed_writes()
         with self._provenance_write_ownership():
             return self._repair_provenance(memory_id, max_attempts=max_attempts)
 
     def _repair_provenance(self, memory_id: str, max_attempts: int = 3) -> str:
         """Repair while excluding supported primary mutations for the tenant."""
-        if not self.memory:
+        if self._held_store() is None:
             raise RuntimeError("Mem0MemoryManager not initialized")
         if max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
@@ -1241,6 +1276,7 @@ class Mem0MemoryManager:
         top_k: int = 5,
         filters: Optional[Dict[str, Any]] = None,
         include_archived: bool = False,
+        min_score: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search agent's memory for relevant content.
@@ -1256,22 +1292,27 @@ class Mem0MemoryManager:
             include_archived: when False (default), soft-deleted memories
                 (``metadata.archived=true``) are filtered out post-fetch. Set
                 True for admin / restore tooling that needs to surface them.
+            min_score: the least score a memory is returned with (the store's
+                closeness to the query); None returns the nearest ``top_k``
+                whatever their score.
 
         Returns:
             List of matching memories with scores
         """
-        if not self.memory:
+        memory = self._held_store()
+        if memory is None:
             logger.warning("Mem0MemoryManager not initialized, returning empty results")
             return []
 
         try:
             storage_tenant_id = canonical_tenant_id(tenant_id)
-            results = self.memory.search(
+            results = memory.search(
                 query,
                 user_id=storage_tenant_id,
                 agent_id=agent_name,
                 limit=top_k,
                 filters=filters,
+                threshold=min_score,
             )
 
             # Mem0 search might return dict with "results" key
@@ -1314,7 +1355,10 @@ class Mem0MemoryManager:
 
         Raises when the backend / registry lookup itself fails.
         """
-        base_schema_name = self.config["vector_store"]["config"]["profile"]
+        config = self.config
+        if config is None:
+            self._refuse_dropped()
+        base_schema_name = config["vector_store"]["config"]["profile"]
         with leased_backend(self._resolve_backend) as backend:
             return backend.schema_exists(base_schema_name, tenant_id=tenant_id)
 
@@ -1437,7 +1481,8 @@ class Mem0MemoryManager:
         Returns:
             List of all memories
         """
-        if not self.memory:
+        memory = self._held_store()
+        if memory is None:
             return []
 
         try:
@@ -1453,7 +1498,7 @@ class Mem0MemoryManager:
                 )
                 return []
 
-            result = self.memory.get_all(
+            result = memory.get_all(
                 user_id=storage_tenant_id,
                 agent_id=agent_name,
                 filters=filters,
@@ -1514,12 +1559,13 @@ class Mem0MemoryManager:
             True when deleted, False when the id does not exist. Backend
             failures propagate so an outage is never read as not-found.
         """
-        if not self.memory:
+        memory = self._held_store()
+        if memory is None:
             return False
 
         self._check_provenance_ownership()
         try:
-            self.memory.delete(memory_id)
+            memory.delete(memory_id)
             deleted = True
         except ValueError:
             # mem0 raises ValueError for a genuinely missing id.
@@ -1558,7 +1604,7 @@ class Mem0MemoryManager:
             True when every listed memory is gone (an id already deleted by
             a concurrent writer counts as gone). Backend failures propagate.
         """
-        if not self.memory:
+        if self._held_store() is None:
             return False
 
         # The whole partition, archived rows included: a bounded page would
@@ -1629,7 +1675,7 @@ class Mem0MemoryManager:
             Retention,
         )
 
-        if not self.memory:
+        if self._held_store() is None:
             raise RuntimeError("Mem0MemoryManager not initialized")
 
         # ``get_all_memories`` answers "no memories" for a tenant whose
@@ -1765,7 +1811,7 @@ class Mem0MemoryManager:
 
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("drop_session requires a non-empty session_id")
-        if not self.memory:
+        if self._held_store() is None:
             raise RuntimeError("Mem0MemoryManager not initialized")
 
         # session_id is a promoted Vespa field written at insert time, so
@@ -1941,7 +1987,7 @@ class Mem0MemoryManager:
         write lease, so it cannot revert a leased update or archive with a
         stale copy.
         """
-        if not self.memory:
+        if self._held_store() is None:
             return False
         self._refuse_deleted_tenant()
         self._prepare_indexed_writes()
@@ -2003,6 +2049,7 @@ class Mem0MemoryManager:
         # update can prove it has no indexed row to keep consistent. Updates
         # are off the hot path; provenance-free adds keep their lease-free
         # path.
+        self._refuse_dropped()
         self._refuse_deleted_tenant()
         self._prepare_indexed_writes()
         with self._provenance_write_ownership():
@@ -2035,7 +2082,7 @@ class Mem0MemoryManager:
         Returns:
             Success status
         """
-        if not self.memory:
+        if self._held_store() is None:
             return False
 
         from cogniverse_core.memory.provenance_store import ProvenanceWriteError
@@ -2136,7 +2183,7 @@ class Mem0MemoryManager:
         soft-deleted ones. A backend failure propagates rather than reading
         as an empty store.
         """
-        if not self.memory:
+        if self._held_store() is None:
             return {"total_memories": 0, "enabled": False}
 
         rows = self.get_all_memories(
@@ -2150,3 +2197,18 @@ class Mem0MemoryManager:
             "tenant_id": tenant_id,
             "agent_name": agent_name,
         }
+
+
+@contextmanager
+def held_against_eviction(manager: Mem0MemoryManager) -> Iterator[bool]:
+    """Hold ``manager`` in its registry for the block.
+
+    The registry drops a manager on capacity eviction and on clear, and a
+    dropped manager holds no store. An operation of several store calls
+    that must all land runs inside this block: a drop decided meanwhile
+    takes effect when the last such block on the manager ends. Yields
+    False for a manager the registry does not hold, which nothing here
+    keeps from being dropped.
+    """
+    with Mem0MemoryManager._instances.lease_value(manager) as held:
+        yield held

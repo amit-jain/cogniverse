@@ -256,7 +256,7 @@ config_dict = config.to_dict()
   sources with their `ROUTER_CRITERIA` text, the source adapter `(id, uri)`, the `bind`/`top2_floor`
   thresholds calibrated with it, and the steps and wants adapters `(id, uri)`). `_ask_router` sends the router one
   request per query carrying the source question (when the router chooses the tenant's source), the
-  steps question and the wants question, each under its own adapter, and the form question of the base model. The router decides the source (`decide_source`): a top probability at
+  steps question and the wants question, each under its own adapter, the form question of the base model and, for a tenant with step agents, which of them the query as typed asks for ([Agents](./agents.md)). The router decides the source (`decide_source`): a top probability at
   or above `bind` binds that source (`bound`); otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
   next-ranked source other than the wiki is searched beside it, and the documents are searched beside code whether or not it is bound (`sources_searched_beside`). A tenant with one source routes there without the source question (`single_source`), and so does a request that fixed its source (`fixed`, [Runtime → fixed route](./runtime.md#reply-progress-and-the-answer-setting)). With the
@@ -446,7 +446,8 @@ The planner's task and reply (`registered_plan_agents.plan_task`, `PlanReply`):
 ```
 
 `found` holds the items found so far, `sources` the sources the plan may name, `searched` each
-`[source, query]` already run, `past_outcomes` how similar requests of the tenant went and
+`[source, query]` already run, `past_outcomes` how similar requests of the tenant went (the outcomes its memory holds at least
+`PAST_OUTCOME_MIN_CLOSENESS`, 0.58, close to the request, then the learned plans nearest it) and
 `missing` what an answer written from the items lacked. `wants` is `list` or `written`; each
 search names a router source. The runtime keeps and refuses the searches as it does its own
 planner's (`planned_output` → `kept_searches`: at most `MAX_PLANNED_SEARCHES`, none in a source
@@ -461,7 +462,9 @@ The writer's task and reply (`registered_plan_agents.answer_task`, `AnswerReply`
    "tenant_id": "acme:prod",
    "items": [{"source": "document", "title": "port document",
               "text": "The server listens on port 8090.", "passages": []}],
-   "budget_s": 30.0}}
+   "budget_s": 30.0,
+   "answer_so_far": [],
+   "lacking": ""}}
 ```
 
 ```json
@@ -475,8 +478,36 @@ answer passes (`checked_answer` → `checked_reply`) or the answer is not used. 
 shown as `answer_sentence` events once the reply arrives and has passed, in order, so the events
 of a request and their shapes are those of an answer written here; nothing is withdrawn.
 
+After further searches for what an answer lacks, the writer is sent that answer and only the
+items found since. `answer_so_far` (default `[]`) holds its sentences and `lacking` (default
+`""`) what they do not answer:
+
+```json
+{"agent_name": "notes_writer",
+ "query": "which port does the web server listen on",
+ "context": {
+   "tenant_id": "acme:prod",
+   "items": [{"source": "code", "title": "serve code",
+              "text": "def serve(port=8090): ...", "passages": []}],
+   "budget_s": 30.0,
+   "answer_so_far": ["The notes give port 8090."],
+   "lacking": "the port the code binds"}}
+```
+
+```json
+{"so_far": "stands",
+ "sentences": [{"text": "The code binds it too.", "cites": [1]}],
+ "missing": ""}
+```
+
+A task with a non-empty `answer_so_far` asks only for the sentences `items` add; the runtime
+keeps the sentences so far and numbers every citation against the reply's hits. `so_far`
+(default `stands`) is `contradicted` when an item states the opposite of the answer so far: the
+reply's sentences are then not used and the writer is sent a task for the whole answer, with
+every hit and an empty `answer_so_far`.
+
 Both record the span the runtime's own agent records (`cogniverse.search_plan`,
-`cogniverse.cited_answer`). A reply with keys beyond these is accepted; one outside the schema,
+`cogniverse.cited_answer`, or `cogniverse.answer_addition` for sentences added to an answer, followed by a `cogniverse.cited_answer` span for the answer those sentences were added to). A reply with keys beyond these is accepted; one outside the schema,
 an address the egress policy does not list, an error status, a reply that is not a JSON object
 or none in time degrades the request as a failed plan or answer does, with a reason naming the
 agent and its address:

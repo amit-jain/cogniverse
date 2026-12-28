@@ -646,12 +646,12 @@ pod's CPU limit, and its entities match the PyTorch checkpoint's.
 | Chart key | `inference.gliclass` |
 | Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
 | Image | `cogniverse/gliclass{,-cuda,-rocm}` by `inference.gliclass.device` (CUSTOM, `deploy/gliclass/Dockerfile` built with `TORCH_BACKEND=<device>`: the CPU or CUDA torch wheel, or the `rocm/pytorch` base on rocm, + `cogniverse_cli.modal_inference.servers.gliclass`) |
-| Endpoint | `POST /classify` `{"queries": [str], "questions": [{"instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}]}` -> `{"answers": [{"predictions": [{key: prob}], "adapter_id"}], "model", "model_revision"}`, one answer per question in order; at most `CLASSIFY_MAX_QUERIES` (16) queries holding at most `CLASSIFY_MAX_CHARS` (4000) characters together and `CLASSIFY_MAX_QUESTIONS` (4) questions, each question scored in one pass under its own adapter, all under one hold of the model lock (16 queries add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
-| Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a question without one is scored by the base model with every adapter disabled |
-| Errors | 422 for a request naming another model, no question, a question with fewer than two labels, or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when the adapter of any question cannot be fetched or loaded (no question of the request is answered); 503 when the base model cannot load |
+| Endpoint | `POST /classify` `{"queries": [str], "questions": [{"instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null, "queries": [str] \| absent}]}` -> `{"answers": [{"predictions": [{key: prob}], "adapter_id"}], "model", "model_revision"}`, one answer per question in order; at most `CLASSIFY_MAX_QUERIES` (16) queries holding at most `CLASSIFY_MAX_CHARS` (4000) characters together and `CLASSIFY_MAX_QUESTIONS` (5) questions; a question's own `queries`, one for each of the request's and under the same limits, are what it is asked about in place of them; questions sharing an adapter (or the base model) are scored together, in forward passes of at most 16 rows holding at most 4000 characters, so a request costs one pass per adapter it names, all under one hold of the model lock (16 rows add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
+| Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU), each on its own copy of the model's modules sharing the base weights, so a pass switches no adapter; a question without one is scored by the base model |
+| Errors | 422 for a request naming another model, no question, a question with fewer than two labels, a blank query, or a question whose own queries are not one for each of the request's; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when the adapter of any question cannot be fetched or loaded (no question of the request is answered); 503 when the base model cannot load |
 | Health | `GET /health` loads the pinned model on `DEVICE` (`cpu` or `cuda`; a GPU the process cannot see fails the load), then returns `{"status": "ready", "model", "model_revision", "adapters_loaded", "device"}` |
 | Inference | PyTorch on `inference.gliclass.device` (`cpu` by default; `rocm`, as `values.rocm.yaml` sets, mounts the GPU and sets `DEVICE=cuda`), float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
-| Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
+| Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 54 MiB per adapter, measured on the host) |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
 | NodePort | 29012 |
 | Default state | disabled; enabled by `values.k3s.yaml` |
@@ -931,9 +931,132 @@ of 51 captured sizes, so query traffic runs a fixed set of GEMM shapes.
 
 Inference readiness probes begin immediately. A failed readiness probe only
 keeps the Service endpoint out of rotation; it does not restart the container.
-Cold-start protection remains on the separately budgeted liveness probe, so a
-model becomes routable on the first successful `/health` response instead of
-waiting through an additional fixed delay.
+A model becomes routable on the first successful `/health` response instead of
+waiting through an additional fixed delay. The sidecars that are not vLLM keep
+cold-start protection on their separately budgeted liveness probe.
+
+### vLLM pod probes
+
+A vLLM pod runs two processes: the API server, which answers `/health`, and
+the engine, which does the GPU work. `/health` stays 200 while the engine is
+stuck, so every vLLM pod is probed as follows.
+
+| Probe | What it checks | When the kubelet restarts the container |
+|---|---|---|
+| Startup | `GET /health` every 10 s. The server listens only after the engine holds its model on the device. | `inference.<svc>.startupSeconds` after the container starts without an answer |
+| Liveness | `engine_probe.py` every 30 s, run in the container from the `cogniverse-engine-probe` ConfigMap | Three failures in a row |
+| Readiness | `engine_probe.py readiness` every 10 s: `GET /health`, and the outcome of the last liveness check request | Never; three failures in a row take the pod out of the Service |
+
+A vLLM service takes no `startupProbe`, `livenessProbe` or `readinessProbe`
+values of its own: the render fails on one. Its probes come from
+`inferenceEngineProbe` and `inference.<svc>.startupSeconds`.
+
+`startupSeconds` per service: 600 for the chat model and Whisper on ROCm
+(measured: `/health` answers 134 s and 102 s after the container starts),
+420 for EmbeddingGemma 2 (measured 71 s), 1,200 for pplx-embed on ROCm
+(measured 600 s), 1,620 for the teacher, and 1,320 for the chat model and
+Whisper on other devices.
+
+The liveness script reads `/metrics` and `/load`:
+
+- **Progress** is the sum of `vllm:prompt_tokens_total`,
+  `vllm:generation_tokens_total`, `vllm:request_success_total` and
+  `vllm:iteration_tokens_total_count`. The engine feeds all four.
+- **Work** is `/load` above 0 (requests in flight, counted by the API server;
+  the chart starts every vLLM server with `--enable-server-load-tracking`), or
+  `vllm:num_requests_running` or `vllm:num_requests_waiting` above 0. The two
+  gauges come from the engine, so an engine that hangs in the step that would
+  report a request leaves them at 0; `/load` still counts it.
+
+A stall clock starts at a reading that shows work and stops only when progress
+moves. A caller that times out and disconnects does not stop it. When the
+clock reaches `inferenceEngineProbe.stallSeconds` (180), the script sends one
+request of its own: a one-token completion, a one-word pooling request, or one
+second of silence to transcribe. An answer within `checkTimeoutSeconds` (30)
+clears the clock. No answer fails the probe. An idle pod is never sent a
+request and never fails.
+
+180 s is three times the longest chat call in ten days of dev-cluster traffic
+(62 s over 5,365 calls). The longest transcription in that window took 15 s
+and a kernel compiled during a request takes 13 s. A stuck engine is restarted
+within about six minutes of stopping: up to 30 s until a probe sees it, 180 s
+of stall, and three failed probes.
+
+Readiness sends the engine nothing and writes nothing. It fails while
+`/health` does not answer, and from the first unanswered liveness check
+request until a counter moves again. A stall clock past 180 s alone does not
+fail it, so a busy pod stays in its Service and the startup gates that wait on
+it through the Service still pass. A stuck pod leaves its Service about four
+minutes after its engine stops, up to a minute and a half before
+the restart.
+
+A read of `/health` gets 5 s and the kubelet gives a readiness run 10 s.
+Measured inside each pod while it worked, sampled every 0.5 s for 80 s:
+
+| Pod | Work during the samples | Slowest `/health` | Slowest whole probe run |
+|---|---|---|---|
+| Chat | six requests running, one a 12,553-token prompt, one a new 30-field JSON grammar | 0.03 s | 0.05 s |
+| EmbeddingGemma 2 | 247 batches of 32 texts | 0.002 s | 0.06 s |
+| Whisper | 24 transcriptions of 104 s of audio | 0.08 s | 0.40 s |
+
+The 5 s read is 60 times the slowest answer and the 10 s run is 25 times the
+slowest run, and a pod leaves its Service only after three misses in a row.
+
+With no ready pod behind a Service, a connection is refused at once instead
+of hanging until the caller's timeout:
+
+| Caller | What it raises |
+|---|---|
+| Chat (`RoutedLM`) | `UpstreamUnavailable`, carrying the endpoint, tier and routed model |
+| Embeddings (`RemoteInferenceClient`) | `InferenceServiceUnavailableError` naming the service and endpoint URL after three attempts; `CircuitOpenError` once the breaker opens |
+| Transcription (`RemoteWhisperLoader`) | `requests.ConnectionError` with the endpoint URL |
+
+The liveness probe also fails when `/health`, `/metrics` or `/load` does not answer 200
+within 5 s (`/health` turns 503 when the engine process has died), when the
+metrics page lacks one of the series above, or when its state file
+(`/tmp/engine-probe.json` in the container) cannot be read or written.
+
+What an operator sees:
+
+```bash
+kubectl -n cogniverse get pods            # RESTARTS goes up; CrashLoopBackOff if it repeats
+kubectl -n cogniverse describe pod <pod>  # Events
+```
+
+| Event | Meaning |
+|---|---|
+| `Startup probe failed: Get "http://<ip>:8000/health": ... connection refused` | The engine has not finished starting. Repeats every 10 s until `/health` answers; `Killing` follows at `startupSeconds`. |
+| `Liveness probe failed: engine stuck: work seen, no progress counter has moved for 213s (in flight 1, running 1, waiting 0); a check request to /v1/completions got no answer: timed out` | The engine stopped working. |
+| `Liveness probe failed: cannot read http://127.0.0.1:8000/metrics: timed out` | The API server stopped answering. |
+| `Readiness probe failed: engine stuck: the last liveness check request got no answer` | The pod is out of its Service until the restart. |
+| `Container vllm-chat failed liveness probe, will be restarted` | The restart. |
+
+A restart clears a stuck engine process. It does not clear a GPU the driver
+has stopped scheduling: the new container then fails its startup probe and the
+pod goes to `CrashLoopBackOff`, and the GPU needs a reset
+(`amdgpu_gpu_recover` on ROCm).
+
+`tests/charts/test_model_engine_probe.py` pins the rendered probes and runs
+the script against `/metrics` pages recorded from vLLM 0.35.0 in
+`tests/charts/recordings/`. Record the pages again when the vLLM image
+changes: `curl http://<pod>:8000/metrics`.
+
+### Extra GPU runtime environment (`gpuRuntimeEnv`)
+
+`inference.<service>.gpuRuntimeEnv` is a map of environment variables added
+to that service's vLLM container, so a GPU runtime setting can change without
+a new image. No shipped values file sets it. A variable the chart sets itself
+keeps the chart's value, and the key on a service whose engine is not vLLM
+fails the render.
+
+```yaml
+inference:
+  vllm_llm_student:
+    gpuRuntimeEnv:
+      HSA_ENABLE_INTERRUPT: "0"
+```
+
+Changing the map restarts the pod.
 
 ### GEMM auto-tuning on ROCm (`runtime.tunableOp`)
 

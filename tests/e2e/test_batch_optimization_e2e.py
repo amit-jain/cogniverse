@@ -132,7 +132,12 @@ from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import _deploy_profile_for_tenant
 from tests.utils.shipped_agents import SHIPPED_RETRIEVAL_AGENT
 
-pytestmark = pytest.mark.slow
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.needs_shipped_settings(
+        "the in-cluster teacher and a running quality monitor"
+    ),
+]
 
 RETRIEVAL_CAPABILITY_TOKENS = frozenset(
     {

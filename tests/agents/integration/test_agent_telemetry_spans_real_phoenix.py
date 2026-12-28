@@ -41,6 +41,7 @@ from cogniverse_core.agents.base import (
     AgentOutput,
 )
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_ANSWER_ADDITION,
     SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_GATEWAY,
@@ -332,6 +333,7 @@ class TestAgentTelemetrySpansRealPhoenix:
             AgentType.ENTITY_EXTRACTION: EntityExtractionAgent._emit_extraction_span,
             AgentType.PROFILE_SELECTION: ProfileSelectionAgent._emit_profile_span,
             AgentType.CITED_ANSWER: record_answer,
+            AgentType.ANSWER_ADDITION: record_answer,
         }
         assert set(agent_classes).isdisjoint(domain_span_emitters)
         assert set(agent_classes) | set(domain_span_emitters) == set(
@@ -416,6 +418,10 @@ SPANS_COVERED_OUTSIDE_A2A = {
     SPAN_NAME_CITED_ANSWER: (
         "tests/runtime/integration/test_quality_monitor_cited_answer.py::"
         "test_rejected_answers_pull_the_score_below_the_floor"
+    ),
+    SPAN_NAME_ANSWER_ADDITION: (
+        "tests/runtime/integration/test_answer_additions_read_back.py::"
+        "test_the_monitor_scores_the_answer_added_to_and_the_call_that_added"
     ),
 }
 

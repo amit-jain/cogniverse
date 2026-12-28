@@ -566,6 +566,7 @@ def search_memory(
     top_k: int = 5,
     filters: Optional[Dict[str, Any]] = None,
     include_archived: bool = False,
+    min_score: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """
     Search agent's memory for relevant content.
@@ -584,11 +585,14 @@ def search_memory(
             passed directly to memory.search()
         include_archived: When False (default), soft-deleted memories
             (metadata.archived=true) are filtered out post-fetch
+        min_score: The least score (the store's closeness to the query) a
+            memory is returned with; None returns the nearest top_k
 
     Raises:
         On a backend outage — an outage is never flattened to [] (which
         would read as "no relevant memories"), matching get_all_memories.
         Callers that treat memory as best-effort catch at their own layer.
+        MemoryManagerDroppedError: the registry dropped this manager.
 
     Returns:
         List of memories with scores:
@@ -630,6 +634,9 @@ def get_all_memories(
 
     Returns:
         List of all memories
+
+    Raises:
+        MemoryManagerDroppedError: the registry dropped this manager.
     """
 ```
 

@@ -152,27 +152,32 @@ def test_weight_download_runs_before_the_gate_so_only_gpu_load_serializes():
 def test_gating_leaves_the_readiness_contract_untouched():
     deployments = _inference_deployments(*MODAL_LLM_VALUES, *SET_TEXT_MODELS_ON)
 
+    def startup_seconds(container: dict) -> int | None:
+        probe = container.get("startupProbe")
+        return probe and probe["periodSeconds"] * probe["failureThreshold"]
+
+    containers = {
+        name: deployment["spec"]["template"]["spec"]["containers"][0]
+        for name, deployment in deployments.items()
+    }
     probes = {
         name: (
-            deployment["spec"]["template"]["spec"]["containers"][0]["readinessProbe"][
-                "initialDelaySeconds"
-            ],
-            deployment["spec"]["template"]["spec"]["containers"][0]["livenessProbe"][
-                "initialDelaySeconds"
-            ],
+            container["readinessProbe"].get("initialDelaySeconds"),
+            startup_seconds(container),
+            container["livenessProbe"].get("initialDelaySeconds"),
         )
-        for name, deployment in deployments.items()
+        for name, container in containers.items()
     }
 
     assert probes == {
-        "vllm_omni_embed": (0, 120),
-        "vllm_asr": (0, 600),
-        "denseon": (0, 90),
-        "colbert_pylate": (0, 120),
-        "code_colbert_pylate": (0, 60),
-        "pplx_page_embed": (0, 60),
-        "clap_embed": (0, 30),
-        "gliner": (0, 60),
+        "vllm_omni_embed": (None, 420, None),
+        "vllm_asr": (None, 600, None),
+        "denseon": (None, 240, None),
+        "colbert_pylate": (0, None, 120),
+        "code_colbert_pylate": (0, None, 60),
+        "pplx_page_embed": (0, None, 60),
+        "clap_embed": (0, None, 30),
+        "gliner": (0, None, 60),
     }
 
 

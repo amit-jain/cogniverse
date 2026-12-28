@@ -549,3 +549,79 @@ async def test_generic_dispatch_resolves_the_tenant_tier_off_the_loop(
         f"only {ticks} ticks during a {block_s}s tier resolution — the generic "
         "dispatch resolved the tenant tier on the event loop"
     )
+
+
+_AGENTS_THAT_READ_A_TENANTS_MEMORY = [
+    "audit_explanation_agent",
+    "cross_tenant_comparison_agent",
+    "federated_query_agent",
+    "knowledge_summarization_agent",
+    "temporal_reasoning_agent",
+]
+
+
+def _shipped_classes(agent_name):
+    import importlib
+
+    import cogniverse_runtime.agent_dispatcher as ad
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    class_path = ConfigLoader.AGENT_CLASSES[agent_name]
+    module_path, class_name = class_path.split(":")
+    agent_cls, deps_cls, _ = ad._resolve_generic_agent_classes(
+        class_path, importlib.import_module(module_path), class_name
+    )
+    return agent_cls, deps_cls
+
+
+def test_every_shipped_agent_taking_a_memory_factory_is_listed():
+    import inspect
+
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    taking = sorted(
+        name
+        for name in ConfigLoader.AGENT_CLASSES
+        if "memory_manager_factory"
+        in inspect.signature(_shipped_classes(name)[0].__init__).parameters
+    )
+    assert taking == _AGENTS_THAT_READ_A_TENANTS_MEMORY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_name", _AGENTS_THAT_READ_A_TENANTS_MEMORY)
+async def test_a_built_agent_reads_a_tenants_memory_through_the_dispatcher(
+    dispatcher, agent_name, monkeypatch
+):
+    """The agent the dispatcher builds gets the dispatcher's way to a
+    tenant's manager with its store built, as the manager factory it reads
+    through and as the way its own memory finds the manager again."""
+    from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_foundation.config.unified_config import SystemConfig
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    dispatcher._config_manager = ConfigManager(store=store)
+    dispatcher._config_manager.set_system_config(
+        SystemConfig(backend_url="http://vespa", backend_port=8080)
+    )
+    from unittest.mock import MagicMock
+
+    # No LM is configured: these agents build without one.
+    without_lm = MagicMock()
+    without_lm.get.return_value = {}
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.get_config",
+        lambda tenant_id, config_manager: without_lm,
+    )
+    agent_cls, deps_cls = _shipped_classes(agent_name)
+
+    agent = await dispatcher._build_generic_agent(
+        agent_name, "acme:acme", agent_cls, deps_cls
+    )
+
+    assert type(agent) is agent_cls
+    assert agent._mm_factory == dispatcher._tenant_memory
+    assert agent.__dict__["_tenant_memory"] == dispatcher._tenant_memory
+    assert agent._config_manager is dispatcher._config_manager

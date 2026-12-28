@@ -123,9 +123,36 @@ def _body(queries=("a",), questions=None, **extra):
             "List should have at least 1 item after validation, not 0",
         ),
         (
-            _body(questions=[{"instruction": "", "labels": LABELS}] * 5),
+            _body(questions=[{"instruction": "", "labels": LABELS}] * 6),
             ["body", "questions"],
-            "List should have at most 4 items after validation, not 5",
+            "List should have at most 5 items after validation, not 6",
+        ),
+        (
+            _body(
+                queries=["a", "b"],
+                questions=[
+                    {"instruction": "", "labels": LABELS},
+                    {"instruction": "", "labels": LABELS, "queries": ["a"]},
+                ],
+            ),
+            ["body"],
+            "Value error, question 1 holds 1 queries, not the request's 2",
+        ),
+        (
+            _body(
+                questions=[{"instruction": "", "labels": LABELS, "queries": [" "]}],
+            ),
+            ["body", "questions", 0, "queries"],
+            "Value error, every query must be non-empty",
+        ),
+        (
+            _body(
+                questions=[
+                    {"instruction": "", "labels": LABELS, "queries": ["x" * 4001]}
+                ],
+            ),
+            ["body", "questions", 0, "queries"],
+            "Value error, queries hold 4001 characters, more than 4000",
         ),
     ],
     ids=[
@@ -138,6 +165,9 @@ def _body(queries=("a",), questions=None, **extra):
         "no-questions-field",
         "no-questions",
         "too-many-questions",
+        "own-queries-not-one-per-query",
+        "blank-own-query",
+        "too-many-own-characters",
     ],
 )
 def test_a_request_the_router_cannot_score_is_refused(body, loc, message):
@@ -145,6 +175,34 @@ def test_a_request_the_router_cannot_score_is_refused(body, loc, message):
 
     assert response.status_code == 422
     assert [(e["loc"], e["msg"]) for e in response.json()["detail"]] == [(loc, message)]
+
+
+def test_five_questions_one_with_its_own_queries_pass_validation():
+    question = {"instruction": "", "labels": LABELS}
+    request = server.ClassifyRequest(
+        queries=["search: a", "search: b"],
+        questions=[question] * 4 + [{**question, "queries": ["a", "b"]}],
+    )
+
+    assert [q.queries for q in request.questions] == [None] * 4 + [["a", "b"]]
+
+
+def test_rows_are_split_into_passes_at_the_row_and_character_limits():
+    # 17 one-character rows: the 17th starts a pass. Then 1500 + 1500 fit
+    # with it, a third 1500 would make 4501, and a 4000 row fills a pass.
+    lengths = [1] * 17 + [1500, 1500, 1500, 4000, 7]
+    rows = [(position % 3, "x" * n) for position, n in enumerate(lengths)]
+
+    split = server.passes(rows)
+
+    assert [[len(text) for _, text in scored] for scored in split] == [
+        [1] * 16,
+        [1, 1500, 1500],
+        [1500],
+        [4000],
+        [7],
+    ]
+    assert [row for scored in split for row in scored] == rows
 
 
 def _adapter_dir(path, *, weights: bool = True):

@@ -1171,6 +1171,17 @@ async def list_tenants_for_org_internal(org_id: str) -> List[Tenant]:
         return tenants
 
 
+async def list_active_tenant_ids() -> List[str]:
+    """The id of every active tenant of every organization, in listing
+    order. Raises the listing's 503 on a backend outage."""
+    return [
+        tenant.tenant_full_id
+        for org_id in await list_organizations_internal()
+        for tenant in await list_tenants_for_org_internal(org_id)
+        if tenant.status == "active"
+    ]
+
+
 @router.get("/tenants/{tenant_full_id}", response_model=Tenant)
 async def get_tenant(tenant_full_id: str) -> Tenant:
     """

@@ -92,17 +92,18 @@ def _install_recorder(monkeypatch, dotted_class, out_payload, raise_exc=None):
 
 
 def test_build_factory_surfaces_lazy_init_failure(monkeypatch):
-    mgr = MagicMock(name="memory_manager")
-    mgr.memory = None
+    from cogniverse_core.memory.manager import Mem0MemoryManager
+    from cogniverse_foundation.config.unified_config import SystemConfig
 
-    monkeypatch.setattr(
-        "cogniverse_core.memory.manager.Mem0MemoryManager",
-        lambda tenant_id: mgr,
+    config_manager = MagicMock(name="config_manager")
+    config_manager.get_system_config.return_value = SystemConfig(
+        backend_url="http://vespa", backend_port=8080
     )
     monkeypatch.setattr(
         "cogniverse_runtime.routers.tenant._require_config_manager",
-        lambda: MagicMock(name="config_manager"),
+        lambda: config_manager,
     )
+    Mem0MemoryManager._instances.clear()
 
     def _raise(*args, **kwargs):
         raise RuntimeError("denseon missing")
@@ -116,10 +117,16 @@ def test_build_factory_surfaces_lazy_init_failure(monkeypatch):
     assert captured.value.detail == {
         "error": "memory_unavailable",
         "message": "Memory backend not initialised for tenant acme:prod.",
-        "failure": "RuntimeError",
+        "failure": "TenantMemoryUnavailableError",
         "tenant_id": "acme:prod",
     }
-    assert str(captured.value.__cause__) == "denseon missing"
+    assert str(captured.value.__cause__) == (
+        "The memory store of tenant acme:prod at http://vespa:8080 is "
+        "unavailable: denseon missing"
+    )
+    assert str(captured.value.__cause__.__cause__) == "denseon missing"
+    assert Mem0MemoryManager("acme:prod").holds_store() is False
+    Mem0MemoryManager._instances.clear()
 
 
 @pytest.mark.unit

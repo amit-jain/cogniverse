@@ -1,5 +1,6 @@
 """Unit tests for StrategyLearner — pattern extraction, LLM distillation, dedup."""
 
+import threading
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -8,6 +9,7 @@ import pytest
 from cogniverse_agents.optimizer.strategy_learner import (
     Strategy,
     StrategyLearner,
+    StrategyStoreError,
     _text_overlap,
 )
 
@@ -153,7 +155,7 @@ class TestPatternExtraction:
     def test_extracts_quality_assessment_strategy(self, learner, trigger_df):
         strategies = learner._extract_patterns(trigger_df)
 
-        search_strategies = [s for s in strategies if s.agent == "search"]
+        search_strategies = [s for s in strategies if s.agent == "search_agent"]
         assert len(search_strategies) >= 1
 
         # Should have at least the overall quality assessment
@@ -194,14 +196,16 @@ class TestPatternExtraction:
             ]
         )
         strategies = learner._extract_patterns(small_df)
-        report_strategies = [s for s in strategies if s.agent == "report"]
+        report_strategies = [
+            s for s in strategies if s.agent == "detailed_report_agent"
+        ]
         assert len(report_strategies) == 0  # Below MIN_TRACES_FOR_PATTERN
 
     def test_output_pattern_extraction_for_search(self, learner, trigger_df):
         strategies = learner._extract_patterns(trigger_df)
         result_count = [s for s in strategies if "results return" in s.text.lower()]
         if result_count:
-            assert "search" == result_count[0].agent
+            assert "search_agent" == result_count[0].agent
 
     def test_non_numeric_scores_dropped_from_quality_averages(self, learner):
         """A junk score row is dropped; the averages come from the numeric rows."""
@@ -261,7 +265,7 @@ class TestPatternExtraction:
             "average 0.20. Focus on improving queries similar to the "
             "low-scoring patterns."
         )
-        assert quality[0].agent == "search"
+        assert quality[0].agent == "search_agent"
         assert quality[0].trace_count == 6
         assert quality[0].confidence == 6 / 50
 
@@ -689,3 +693,344 @@ class TestStrategyRetrievalFaultContract:
 
         with pytest.raises(RuntimeError, match="connection refused"):
             learner.get_strategies_for_agent("robots", "search_agent")
+
+
+class _RecordStore:
+    """The record calls of a memory manager over a dict. ``add_memory`` call
+    numbers in ``failing_adds`` raise, as does every call while ``down``."""
+
+    def __init__(self):
+        self.records = {}
+        self.failing_adds = set()
+        self.down = False
+        self.calls = []
+        self._adds = 0
+        self._lock = threading.Lock()
+
+    def _refuse_when_down(self):
+        if self.down:
+            raise ConnectionError("store unreachable")
+
+    def holds_store(self):
+        return True
+
+    def get_all_memories(self, tenant_id, agent_name):
+        self._refuse_when_down()
+        with self._lock:
+            return [
+                {"id": memory_id, "memory": memory, "metadata": metadata}
+                for memory_id, (owner, memory, metadata) in self.records.items()
+                if owner == (tenant_id, agent_name)
+            ]
+
+    def add_memory(self, content, tenant_id, agent_name, metadata, infer):
+        self._refuse_when_down()
+        with self._lock:
+            self._adds += 1
+            number = self._adds
+            if number in self.failing_adds:
+                raise ConnectionError(f"add {number} refused")
+            memory_id = f"mem_{number}"
+            self.records[memory_id] = ((tenant_id, agent_name), content, metadata)
+            self.calls.append(("add", memory_id))
+            return memory_id
+
+    def delete_memory(self, memory_id, tenant_id, agent_name):
+        self._refuse_when_down()
+        with self._lock:
+            del self.records[memory_id]
+            self.calls.append(("delete", memory_id))
+            return True
+
+    def held(self, agent_name):
+        return sorted(
+            (memory, metadata["confirmation_count"])
+            for (owner, memory, metadata) in self.records.values()
+            if owner == ("acme", agent_name)
+        )
+
+
+def _held_strategy(agent, text):
+    return Strategy(
+        text=text,
+        applies_when="always",
+        agent=agent,
+        level="org",
+        confidence=0.8,
+        source="pattern_extraction",
+        tenant_id="acme",
+        trace_count=10,
+        created_at="2026-12-01T00:00:00+00:00",
+        last_confirmed_at="2026-12-01T00:00:00+00:00",
+    )
+
+
+FIRST = "Split a question of two parts into two searches before ranking"
+SECOND = "Name the profile whose content type the request asks about"
+
+
+def _memory(agent, text):
+    return (
+        f"I prefer the following approach for {agent}: {text} I use this when always."
+    )
+
+
+class TestAPassStoresAllOfItsStrategiesOrNone:
+    def test_a_pass_stores_each_strategy_under_its_agent(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+
+        learner._store_pass(
+            [
+                _held_strategy("search_agent", FIRST),
+                _held_strategy("profile_selection_agent", SECOND),
+            ]
+        )
+
+        assert store.records == {
+            "mem_1": (
+                ("acme", "_strategy_store_search_agent"),
+                _memory("search_agent", FIRST),
+                _held_strategy("search_agent", FIRST).to_metadata(),
+            ),
+            "mem_2": (
+                ("acme", "_strategy_store_profile_selection_agent"),
+                _memory("profile_selection_agent", SECOND),
+                _held_strategy("profile_selection_agent", SECOND).to_metadata(),
+            ),
+        }
+
+    def test_a_store_that_fails_withdraws_what_the_pass_stored(self):
+        store = _RecordStore()
+        store.failing_adds = {2}
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+
+        with pytest.raises(StrategyStoreError) as failed:
+            learner._store_pass(
+                [
+                    _held_strategy("search_agent", FIRST),
+                    _held_strategy("search_agent", SECOND),
+                ]
+            )
+
+        assert str(failed.value) == (
+            "storing strategy 2 of 2 for search_agent failed: ConnectionError: "
+            "add 2 refused; withdrew the 1 stored before it"
+        )
+        assert isinstance(failed.value.__cause__, ConnectionError)
+        assert store.records == {}
+        assert store.calls == [("add", "mem_1"), ("delete", "mem_1")]
+
+    def test_a_withdrawn_confirmation_restores_the_record_it_replaced(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        learner._store_pass([_held_strategy("search_agent", FIRST)])
+        before = dict(store.records)
+        store.failing_adds = {3}
+
+        with pytest.raises(StrategyStoreError) as failed:
+            learner._store_pass(
+                [
+                    _held_strategy("search_agent", FIRST),
+                    _held_strategy("search_agent", SECOND),
+                ]
+            )
+
+        assert str(failed.value) == (
+            "storing strategy 2 of 2 for search_agent failed: ConnectionError: "
+            "add 3 refused; withdrew the 1 stored before it"
+        )
+        assert store.calls == [
+            ("add", "mem_1"),
+            ("add", "mem_2"),
+            ("delete", "mem_1"),
+            ("add", "mem_4"),
+            ("delete", "mem_2"),
+        ]
+        assert list(store.records.values()) == list(before.values())
+        assert store.held("_strategy_store_search_agent") == [
+            (_memory("search_agent", FIRST), 1)
+        ]
+
+    def test_a_store_that_stays_down_names_what_it_could_not_withdraw(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        add = store.add_memory
+
+        def down_after_the_first(**kwargs):
+            memory_id = add(**kwargs)
+            store.down = True
+            return memory_id
+
+        store.add_memory = down_after_the_first
+
+        with pytest.raises(StrategyStoreError) as failed:
+            learner._store_pass(
+                [
+                    _held_strategy("search_agent", FIRST),
+                    _held_strategy("search_agent", SECOND),
+                ]
+            )
+
+        assert str(failed.value) == (
+            "storing strategy 2 of 2 for search_agent failed: ConnectionError: "
+            "store unreachable; could not withdraw 1 of the 1 stored before it: "
+            "['mem_1']"
+        )
+
+    def test_a_confirmation_is_stored_before_the_record_it_replaces_goes(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        learner._store_pass([_held_strategy("search_agent", FIRST)])
+
+        learner._store_pass([_held_strategy("search_agent", FIRST)])
+
+        assert store.calls == [
+            ("add", "mem_1"),
+            ("add", "mem_2"),
+            ("delete", "mem_1"),
+        ]
+        assert store.held("_strategy_store_search_agent") == [
+            (_memory("search_agent", FIRST), 2)
+        ]
+
+    def test_a_confirmation_whose_store_fails_leaves_the_stored_record(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        learner._store_pass([_held_strategy("search_agent", FIRST)])
+        before = dict(store.records)
+        store.failing_adds = {2}
+
+        with pytest.raises(StrategyStoreError) as failed:
+            learner._store_pass([_held_strategy("search_agent", FIRST)])
+
+        assert str(failed.value) == (
+            "storing strategy 1 of 1 for search_agent failed: ConnectionError: "
+            "add 2 refused; withdrew the 0 stored before it"
+        )
+        assert store.records == before
+
+    def test_a_failed_pass_withdraws_only_its_own_beside_another_pass(self):
+        """Two passes on one store, each with its first strategy stored before
+        either goes on; the one whose second store fails withdraws its own
+        record and the other's two stay."""
+        store = _RecordStore()
+        both_stored_one = threading.Barrier(2, timeout=10)
+        add = store.add_memory
+
+        def add_in_step(**kwargs):
+            if kwargs["content"] == _memory("search_agent", SECOND):
+                raise ConnectionError("add refused")
+            memory_id = add(**kwargs)
+            if FIRST in kwargs["content"]:
+                both_stored_one.wait()
+            return memory_id
+
+        store.add_memory = add_in_step
+        outcomes = {}
+
+        def run_pass(agent):
+            learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+            try:
+                learner._store_pass(
+                    [_held_strategy(agent, FIRST), _held_strategy(agent, SECOND)]
+                )
+                outcomes[agent] = "stored"
+            except StrategyStoreError as failed:
+                outcomes[agent] = str(failed)
+
+        passes = [
+            threading.Thread(target=run_pass, args=(agent,))
+            for agent in ("search_agent", "profile_selection_agent")
+        ]
+        for one in passes:
+            one.start()
+        for one in passes:
+            one.join(timeout=20)
+
+        assert outcomes == {
+            "search_agent": (
+                "storing strategy 2 of 2 for search_agent failed: ConnectionError: "
+                "add refused; withdrew the 1 stored before it"
+            ),
+            "profile_selection_agent": "stored",
+        }
+        assert store.held("_strategy_store_search_agent") == []
+        assert store.held("_strategy_store_profile_selection_agent") == sorted(
+            [
+                (_memory("profile_selection_agent", FIRST), 1),
+                (_memory("profile_selection_agent", SECOND), 1),
+            ]
+        )
+
+
+class TestAStrategyIsHeldForTheAgentThatServesItsType:
+    @pytest.mark.asyncio
+    async def test_each_scored_type_stores_under_its_serving_agent(self):
+        """Ten rows of every scored type; each type's strategy is stored under
+        the namespace of the agent that serves it."""
+        from cogniverse_evaluation.evaluators.agent_evaluators import (
+            AGENT_EVALUATORS,
+            serving_agent,
+        )
+
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        frame = pd.DataFrame(
+            [
+                {
+                    "agent": agent_type,
+                    "category": category,
+                    "query": f"request {n}",
+                    "score": score,
+                    "output": "no result rows",
+                }
+                for agent_type in AGENT_EVALUATORS
+                for category, score in (("high_scoring", 0.9), ("low_scoring", 0.1))
+                for n in range(5)
+            ]
+        )
+
+        strategies = await learner.learn_from_trigger_dataset(frame)
+
+        assert [(s.agent, s.text) for s in strategies] == [
+            (
+                serving_agent(agent_type),
+                f"High-scoring {agent_type} queries average 0.90 while low-scoring "
+                "average 0.10. Focus on improving queries similar to the "
+                "low-scoring patterns.",
+            )
+            for agent_type in AGENT_EVALUATORS
+        ]
+        assert sorted({owner for owner, _, _ in store.records.values()}) == sorted(
+            {
+                ("acme", f"_strategy_store_{serving_agent(agent_type)}")
+                for agent_type in AGENT_EVALUATORS
+            }
+        )
+
+    @pytest.mark.asyncio
+    async def test_rows_of_a_type_no_entry_scores_are_refused(self):
+        store = _RecordStore()
+        learner = StrategyLearner(memory_manager=store, tenant_id="acme:alice")
+        frame = pd.DataFrame(
+            [
+                {
+                    "agent": "search_agent",
+                    "category": category,
+                    "query": f"request {n}",
+                    "score": score,
+                    "output": "{}",
+                }
+                for category, score in (("high_scoring", 0.9), ("low_scoring", 0.1))
+                for n in range(5)
+            ]
+        )
+
+        with pytest.raises(ValueError) as refused:
+            await learner.learn_from_trigger_dataset(frame)
+
+        assert str(refused.value) == (
+            "no agent serves the scored agent type 'search_agent'"
+        )
+        assert store.records == {}

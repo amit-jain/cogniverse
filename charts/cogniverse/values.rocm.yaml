@@ -92,6 +92,8 @@ inference:
   vllm_asr:
     device: rocm
     gpuCount: 1
+    # Measured on this image: /health answers 102 s after the container starts.
+    startupSeconds: 600
     extraArgs:
       - "--runner"
       - "generate"
@@ -123,6 +125,8 @@ inference:
     enabled: true
     device: rocm
     gpuCount: 1
+    # Measured on this image: /health answers 134 s after the container starts.
+    startupSeconds: 600
     imagesByDevice: *vllmRocmImage
     # Helm replaces lists, so this repeats every base extraArg that applies
     # on the GPU.
@@ -250,7 +254,7 @@ inference:
     # file may lack; tuning one would stall the queued requests.
     tunableOpTuning: false
 
-  # The router's three questions run on the GPU, in the rocm/pytorch image
+  # The router's questions run on the GPU, in the rocm/pytorch image
   # built for it.
   gliclass:
     device: rocm
@@ -371,8 +375,7 @@ inference:
         memory: "7Gi"
       requests:
         memory: "7Gi"
-    livenessProbe:
-      initialDelaySeconds: 900
+    startupSeconds: 1200
 
   # Helm replaces lists, so this repeats every base extraArg.
   vllm_omni_embed:

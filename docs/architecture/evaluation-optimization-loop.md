@@ -212,7 +212,7 @@ Every `--mode` value `python -m cogniverse_runtime.optimization_cli` accepts:
 | `workflow` | Compiles orchestration workflow strategies via `WorkflowIntelligence` |
 | `gateway-thresholds` | Recalibrates `fast_path_confidence_threshold` / `gliner_threshold` from `cogniverse.gateway` spans |
 | `online-routing-eval` | Scores recent `cogniverse.routing` spans (routing outcome + confidence calibration) without compiling anything |
-| `online-eval` | Per-agent-type online span scoring: every domain-span agent (routing, query_enhancement, entity_extraction, profile_selection) scored by its evaluator-registry structural evaluators, persisted as `online_eval.*` annotations |
+| `online-eval` | Per-agent-type online span scoring: every domain-span agent (routing, query_enhancement, entity_extraction, profile_selection, cited_answer, answer_addition) scored by its evaluator-registry structural evaluators, persisted as `online_eval.*` annotations |
 | `profile` | Derives profile labels from ground truth (`--stage labels`), then compiles the search-profile-selection module from them |
 | `entity-extraction` | Compiles `EntityExtractionModule` from the tenant's ground truth and approved synthetic rows |
 | `rollback` | Restores a previously-snapshotted `--prompts-version`/`--demos-version` via `ArtifactManager.rollback_to_version` |
@@ -476,7 +476,7 @@ the quality-monitor Deployment — not by a live in-process RL loop:
 | `DegradedSearchConfig` | `min_requests` | 20 | Fewest gateway requests in a window for a degraded-search warning |
 | `QualityThresholds` | `golden_mrr_drop_pct` | 0.10 | Golden-set MRR drop that flags `OPTIMIZE` |
 | `QualityThresholds` | `live_score_floor` | 0.5 | Live-traffic LLM-judge score floor that flags `OPTIMIZE` |
-| `QualityThresholds` | `cited_answer_accept_floor` | 0.95 | Floor on the answer writer's live score, set from the `OptimizationTriggersConfig` value of the same name |
+| `QualityThresholds` | `cited_answer_accept_floor` | 0.95 | Floor on the live score of the answer writer and of additions to an answer, set from the `OptimizationTriggersConfig` value of the same name |
 | `QualityThresholds` | `min_samples_for_verdict` | 10 | Minimum live samples before a verdict is issued for an agent |
 
 Each batch optimization run (see the diagram above) builds a `dspy.Example` trainset from
@@ -912,7 +912,7 @@ flowchart TD
 ```
 
 - **Golden set evaluation**: runs curated queries against the runtime API, scores with IR metrics (MRR, NDCG@K, Precision@5). When MRR improves, the baseline is updated in Phoenix. Each row names its modality (searched on the tenant's default profile for it) and its set; MRR, nDCG and P@5 are kept per set. Verdict flips to `OPTIMIZE` when the overall MRR or any one set's MRR drops ≥ `golden_mrr_drop_pct` (10%) from the stored baseline.
-- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline. The answer writer is not judged: every `cogniverse.cited_answer` span in the window is scored from its recorded `check` (1.0 accepted, 0.0 rejected), and its verdict flips to `OPTIMIZE` when the accepted share falls below `cited_answer_accept_floor` (0.95). Its accepted answers are the trigger dataset's high-scoring rows and its rejected answers the low-scoring rows, each with the request, the items the writer read and what it wrote.
+- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline. The answer writer is not judged: every `cogniverse.cited_answer` span in the window is scored from its recorded `check` (1.0 accepted, 0.0 rejected), and its verdict flips to `OPTIMIZE` when the accepted share falls below `cited_answer_accept_floor` (0.95). A request whose answer got sentences added after further searches has two of these spans: its first answer, and the answer added to, over every hit the reply holds. The call that added the sentences is scored the same way as its own agent type, `answer_addition`, from its `cogniverse.answer_addition` span, against the same floor; its rows hold the whole call (the answer so far, what it lacked, the items read, `so_far`, the sentences and `missing`). No optimizer compiles `answer_addition` and the writer reads no strategies: additions below the floor store their trigger dataset, and a run is submitted only when it compiles another agent that is due or distils strategies that agent's serving agent reads. Its accepted answers are the trigger dataset's high-scoring rows and its rejected answers the low-scoring rows, each with the request, the items the writer read and what it wrote.
 - **XGBoost `TrainingDecisionModel`**, once trained, then runs on every verdict (not only `OPTIMIZE` ones) and can move it either direction: override a naive `OPTIMIZE` down to `SKIP` when expected improvement is too low, or upgrade a naive `SKIP` up to `OPTIMIZE` when data volume/staleness signals warrant it. While it is untrained the threshold verdicts stand: whether there is enough data to train is each optimizer's population floor (lookback spans plus approved synthetic data), not a live-sample count.
 
 The monitor also **grows the golden set** by promoting high-scoring live queries (score ≥ 0.8) into the curated evaluation dataset.
@@ -959,7 +959,7 @@ Strategies are scoped at two levels:
 - **Org-level**: shared across all users of the same org (org prefix from `tenant_id`, e.g., `"acme"` from `"acme:alice"`)
 - **User-level**: per-`tenant_id` strategies for personalized behavior
 
-Agents retrieve strategies at inference time via `MemoryAwareMixin.get_strategies(query)` in `cogniverse_agents.memory_aware_mixin`, which calls `StrategyLearner.get_strategies_for_agent()` and returns a formatted Markdown string for prompt injection.
+Agents retrieve strategies at inference time via `MemoryAwareMixin.get_strategies(query)` in `cogniverse_agents.memory_aware_mixin`, which calls `StrategyLearner.get_strategies_for_agent()` and returns a formatted Markdown string for prompt injection. A strategy distilled from a scored agent type's trigger rows is stored for the agent that serves the type (`serving_agent`), the name that agent reads under. An agent class with `reads_strategies = False` (the writer, `CitedAnswerAgent`) reads none; `GatewayAgent`, which serves the `gateway` and `routing` types without a model call, holds no memory.
 
 ---
 

@@ -54,7 +54,12 @@ SPAWNED_LABEL = "trigger=annotation-feedback"
 POLL_INTERVAL_S = 5.0
 WORKFLOW_TIMEOUT_S = 600.0
 
-pytestmark = pytest.mark.e2e
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.needs_shipped_settings(
+        "the shipped optimization runner and quality-monitor tenant"
+    ),
+]
 
 
 @pytest.fixture(scope="module", autouse=True)

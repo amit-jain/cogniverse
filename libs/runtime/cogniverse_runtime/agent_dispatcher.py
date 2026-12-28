@@ -249,6 +249,12 @@ RAIL_CHAINS_CACHE_CAPACITY = 64
 # every subsequent request.
 RELOAD_RETRY_COOLDOWN_S = 10.0
 
+# How often the held gateways are checked, and how long before its reload
+# interval ends a held gateway is re-read, so the reload is never left to a
+# request. One check after a failed reload is the retry cooldown.
+GATEWAY_REFRESH_INTERVAL_S = RELOAD_RETRY_COOLDOWN_S
+GATEWAY_REFRESH_LEAD_S = 2 * GATEWAY_REFRESH_INTERVAL_S
+
 
 CONVERSATION_HISTORY_LOADED = "loaded"
 CONVERSATION_HISTORY_INCOMPLETE = "incomplete"
@@ -749,6 +755,13 @@ GENERATION_FAILURE_LOGGED_CHARS = 500
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
+# Seconds from its start a planned request gives the agents the router named
+# for a step. A messaging caller waits 120 s for the whole reply
+# (``RuntimeClient.dispatch_timeout``) and gets nothing from a request that
+# takes longer; what follows the steps took 0.1 to 0.8 s in the served
+# requests of 2026-12-27, and 20 s are kept for it.
+PLANNED_STEPS_BUDGET_S = 100.0
+
 # Reciprocal rank fusion constant for the searches one reply is made of.
 PLANNED_FUSION_K = 60
 
@@ -1045,6 +1058,11 @@ def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
     return f"{source}_search_{'timed_out' if timed_out else 'failed'}"
 
 
+def past_request_budget_reason() -> str:
+    """Why a step of a planned request was not waited for any longer."""
+    return f"no answer within the request's {PLANNED_STEPS_BUDGET_S:g} s"
+
+
 def plan_failure_reason(exc: BaseException) -> str:
     """Why a request's further searches were not planned, as its reply names
     it: no agent is registered to plan (``NO_PLANNER_REASON``), a planner
@@ -1126,6 +1144,73 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
         hit.get("source"),
         next((hit[key] for key in _HIT_ID_KEYS if hit.get(key)), None),
     )
+
+
+def _same_item_key(hit: Dict[str, Any]) -> Tuple[Any, ...]:
+    """What tells one hit from another across two lists of hits: its identity
+    (``hit_identity``), or its source, title and text when its search gave
+    it no id."""
+    source, item_id = hit_identity(hit)
+    if item_id is not None:
+        return (source, item_id)
+    return (source, None, _flatten_search_hit(hit).get("title"), _found_text(hit))
+
+
+def _found_texts(hit: Dict[str, Any]) -> List[str]:
+    """Every different text ``hit`` was found at."""
+    return list(hit.get("passages") or [_found_text(hit)])
+
+
+def hits_since_answer(
+    read: List[Dict[str, Any]],
+    sentences: List[Dict[str, Any]],
+    found: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``(standing, new)`` for an answer whose ``sentences`` cite ``read`` by
+    number, once further searches fused with the first ``found``.
+
+    ``standing`` is ``found`` followed by each hit the answer cites that
+    ``found`` does not hold, in the order read, so every citation still has
+    its hit. ``new`` is what of ``found`` the answer's writer has not read:
+    a hit that is not in ``read``, and a hit found at a text ``read`` does
+    not have it at, with those texts alone as its ``passages``."""
+    held = {_same_item_key(hit) for hit in found}
+    cited = sorted({number for sentence in sentences for number in sentence["cites"]})
+    standing = [
+        *found,
+        *(
+            read[number - 1]
+            for number in cited
+            if _same_item_key(read[number - 1]) not in held
+        ),
+    ]
+    texts_read = {_same_item_key(hit): _found_texts(hit) for hit in read}
+    new = []
+    for hit in found:
+        key = _same_item_key(hit)
+        if key not in texts_read:
+            new.append(hit)
+            continue
+        unread = [text for text in _found_texts(hit) if text not in texts_read[key]]
+        if unread:
+            new.append({**hit, "passages": unread})
+    return standing, new
+
+
+def cited_sources(
+    hits: List[Dict[str, Any]], numbers: Iterable[int]
+) -> List[Dict[str, Any]]:
+    """Each of ``hits`` an answer cites by one of ``numbers``, in ascending
+    order once: its number, source, id and title."""
+    return [
+        {
+            "n": number,
+            "source": hits[number - 1].get("source"),
+            "id": hit_identity(hits[number - 1])[1],
+            "title": found_items([hits[number - 1]])[0].title,
+        }
+        for number in sorted(set(numbers))
+    ]
 
 
 def _similarity_scale(hits: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
@@ -1734,6 +1819,169 @@ class AgentDispatcher:
 
         return await _shared_agent_build(inflight, tenant_id, build)
 
+    async def refresh_due_gateways(self) -> List[str]:
+        """Re-read the artifact and router binding of every held gateway
+        whose reload interval ends within ``GATEWAY_REFRESH_LEAD_S``, in
+        turn. Requests meanwhile are served the values held. A reload that
+        fails keeps the held values and is due again after
+        ``RELOAD_RETRY_COOLDOWN_S`` (``_reload_entry_artifact``). Returns the
+        tenants re-read."""
+        cache = getattr(self, "_gateway_agents", None)
+        if cache is None:
+            return []
+        ttl = getattr(self, "_gateway_artifact_ttl_s", GATEWAY_ARTIFACT_TTL_S)
+        reread: List[str] = []
+        for entry in cache.values():
+            if time.monotonic() - entry.loaded_at >= ttl - GATEWAY_REFRESH_LEAD_S:
+                await self._reload_entry_artifact(entry, ttl)
+                reread.append(entry.agent._artifact_tenant_id)
+        return reread
+
+    async def keep_gateways_fresh(
+        self, interval_s: float = GATEWAY_REFRESH_INTERVAL_S
+    ) -> None:
+        """Run ``refresh_due_gateways`` every ``interval_s`` until cancelled,
+        so no request waits for a held gateway's reload."""
+        while True:
+            await asyncio.sleep(interval_s)
+            await self.refresh_due_gateways()
+
+    async def prepare_gateways(self, tenant_ids: Sequence[str]) -> List[str]:
+        """Build the gateway of each of ``tenant_ids`` in turn, so this
+        worker's first request for one does not wait for the build: the
+        gateway, and its entity extraction client when a service serves the
+        model. A request that arrives meanwhile joins the build under way. A
+        tenant whose gateway cannot be built is logged as an error and left
+        to its first request, which builds it and raises if it still cannot.
+        Returns the tenants prepared."""
+        prepared: List[str] = []
+        for tenant_id in tenant_ids:
+            try:
+                gateway = await self._get_or_build_gateway_agent(tenant_id)
+                if gateway.deps.gliner_inference_url:
+                    await asyncio.to_thread(gateway._ensure_model_loaded)
+            except Exception:
+                logger.exception(
+                    "Gateway of tenant %s was not prepared; its first request "
+                    "builds it",
+                    tenant_id,
+                )
+                continue
+            logger.info("Prepared the gateway of tenant %s", tenant_id)
+            prepared.append(tenant_id)
+        return prepared
+
+    async def prepare_searches(self, tenant_ids: Sequence[str]) -> Dict[str, List[str]]:
+        """Build, for each of ``tenant_ids`` in turn, what its first search on
+        this worker would build (``_prepare_search``), so that request builds
+        nothing. A request that arrives meanwhile joins the build under way
+        or finds it done. Returns the sources prepared for each tenant."""
+        return {
+            tenant_id: await self._prepare_search(tenant_id) for tenant_id in tenant_ids
+        }
+
+    def _preparation_endpoints(self) -> str:
+        """The backend and telemetry endpoints a preparation reaches, for the
+        log line of one that failed. Blocking."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        try:
+            system = self._config_manager.get_system_config()
+            backend = f"{system.backend_url}:{system.backend_port}"
+        except Exception as exc:
+            backend = f"unread, {type(exc).__name__}"
+        telemetry = get_telemetry_manager().provider_endpoints()
+        return (
+            f"backend {backend}, telemetry {telemetry['grpc_endpoint']} "
+            f"and {telemetry['http_endpoint']}"
+        )
+
+    async def _prepared(self, what: str, tenant_id: str, build: Awaitable[Any]) -> Any:
+        """What ``build`` returns. When it fails: None, and an error logged
+        naming the tenant, the failure and the endpoints."""
+        try:
+            return await build
+        except Exception as exc:
+            logger.exception(
+                "The %s of tenant %s was not prepared: %s: %s (%s); its first "
+                "request builds it",
+                what,
+                tenant_id,
+                type(exc).__name__,
+                exc,
+                await asyncio.to_thread(self._preparation_endpoints),
+            )
+            return None
+
+    def _prepare_telemetry(self, tenant_id: str) -> None:
+        """Build ``tenant_id``'s artifact manager with its telemetry provider,
+        and the tracer its request spans are recorded with. Blocking."""
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        if self._artifact_manager_factory is not None:
+            self._artifact_manager_factory(tenant_id)
+        get_telemetry_manager().get_tracer(tenant_id)
+
+    async def _prepare_search(self, tenant_id: str) -> List[str]:
+        """Build what ``tenant_id``'s first search builds: its artifact
+        manager and telemetry, its content rails, its served sources, and for
+        each source the agent of its route with the tenant's profiles,
+        deployed schemas and query encoders (``_prepare_source``). Nothing is
+        searched or encoded. Each part that cannot be built is logged as an
+        error (``_prepared``) and left to the tenant's first request, which
+        builds it and raises if it still cannot. Returns the sources prepared.
+        """
+        started = time.perf_counter()
+        await self._prepared(
+            "telemetry",
+            tenant_id,
+            asyncio.to_thread(self._prepare_telemetry, tenant_id),
+        )
+        await self._prepared(
+            "rails", tenant_id, asyncio.to_thread(self._get_rail_chains, tenant_id)
+        )
+        sources = await self._prepared(
+            "sources", tenant_id, asyncio.to_thread(self._served_sources, tenant_id)
+        )
+        prepared = [
+            source
+            for source in sources or ()
+            if await self._prepared(
+                f"{source} search", tenant_id, self._prepare_source(source, tenant_id)
+            )
+        ]
+        logger.info(
+            "Prepared the search of tenant %s in %s (%.1f ms)",
+            tenant_id,
+            prepared,
+            (time.perf_counter() - started) * 1000,
+        )
+        return prepared
+
+    async def _prepare_source(self, source: str, tenant_id: str) -> bool:
+        """Build what ``tenant_id``'s first search of ``source`` builds, by
+        the builder its route's agent is run with; an agent another process
+        serves builds nothing here. True once done."""
+        name = (await self._tenant_routes(tenant_id)).agent(source)
+        how = await self._how_run(self._registry.get_agent(name), name)
+        if how == SEARCH:
+            profile = await self._resolve_search_profile(None, tenant_id, source)
+            if profile:
+                searcher = await asyncio.to_thread(
+                    self._get_search_agent, profile, tenant_id
+                )
+                await asyncio.to_thread(searcher.prepare, tenant_id)
+            return True
+        build = {
+            IMAGE_SEARCH: self._photo_search_agent,
+            AUDIO_SEARCH: self._audio_search_agent,
+            DOCUMENT_SEARCH: self._document_search_agent,
+        }.get(how)
+        searcher = None if build is None else await build(tenant_id)
+        if searcher is not None:
+            await asyncio.to_thread(searcher.prepare)
+        return True
+
     def _count_sources(self, profile: str, tenant_id: str) -> int:
         """Distinct sources ``tenant_id`` holds in ``profile``, through the
         shared search backend. Blocking."""
@@ -1769,6 +2017,19 @@ class AgentDispatcher:
                 "Graph manager bind skipped for tenant %s: %s", tenant_id, exc
             )
 
+    def _tenant_memory(self, tenant_id: str) -> Any:
+        """The tenant's memory manager with its store built
+        (``memory_init.tenant_memory``): what the agents this dispatcher
+        builds read a tenant's memory through."""
+        from cogniverse_core.memory.schema import build_default_registry
+        from cogniverse_runtime.memory_init import tenant_memory
+
+        return tenant_memory(
+            tenant_id,
+            self._config_manager,
+            knowledge_registry=build_default_registry(),
+        )
+
     def _init_agent_memory(self, agent: Any, agent_name: str, tenant_id: str) -> None:
         """Auto-initialize MemoryAwareMixin for any agent that supports it.
 
@@ -1783,6 +2044,7 @@ class AgentDispatcher:
 
         if not isinstance(agent, MemoryAwareMixin):
             return
+        agent.bind_tenant_memory(self._tenant_memory)
 
         # Always set tenant for instruction lookup, even if full memory init fails.
         try:
@@ -3417,7 +3679,15 @@ class AgentDispatcher:
         if gliner_url and "gliner_inference_url" in deps_cls.model_fields:
             deps_kwargs["gliner_inference_url"] = gliner_url
         deps = deps_cls(**deps_kwargs)
-        agent = agent_cls(deps=deps)
+        import inspect
+
+        constructor = inspect.signature(agent_cls.__init__).parameters
+        collaborators: Dict[str, Any] = {}
+        if "config_manager" in constructor:
+            collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
+        agent = agent_cls(deps=deps, **collaborators)
         await asyncio.to_thread(self._init_agent_memory, agent, agent_name, tenant_id)
         # Bind the per-tenant Vespa knowledge-graph manager so KG-aware agents
         # can consult the shared graph (with cross-document Mention provenance)
@@ -3847,6 +4117,8 @@ class AgentDispatcher:
             collaborators["search_fn"] = search_fn
         if "config_manager" in constructor:
             collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
         agent = agent_cls(deps=deps_cls(**deps_kwargs), **collaborators)
         if agent._config_manager is None:
             agent.bind_config_manager(self._config_manager)
@@ -5138,8 +5410,8 @@ class AgentDispatcher:
         routes = await self._tenant_routes(tenant_id)
         planner = routes.declaring(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
         writer = routes.declaring(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
-        # The tenant's learned plans are read and written under the shipped
-        # planner's name, whichever registered agent plans.
+        # The tenant's outcomes and learned plans are read through the shipped
+        # planner, whichever registered agent plans.
         plans_memory = (
             None
             if planner is None
@@ -5347,6 +5619,40 @@ class AgentDispatcher:
                 ran.step(reporter, since, "written" not in composed)
             return composed
 
+        async def added_to(
+            hits: List[Dict[str, Any]],
+            written: Dict[str, Any],
+            more: List[Dict[str, Any]],
+        ) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
+            """The hits and the answer of the round after ``written``, an
+            answer with sentences written from ``hits``, once the further
+            searches fused into ``more``: the hits that stand
+            (``hits_since_answer``) and ``written`` with what the writer adds
+            from the ones it has not read (``_answer_added_to``), both shown
+            as they are ready. None when ``more`` holds nothing it has not
+            read."""
+            read = citable_hits(hits)
+            standing, new = hits_since_answer(read, written["sentences"], more)
+            if not new:
+                return None
+            await steering.check("written_answer")
+            progress.results(reply_with(standing))
+            since = time.monotonic()
+            added = await self._answer_added_to(
+                asked,
+                read,
+                written,
+                standing,
+                new,
+                tenant_id,
+                session_id,
+                request_seed,
+                writer,
+                progress,
+            )
+            ran.step(writer.name, since, added["status"] != "unavailable")
+            return standing, added
+
         async def rewritten_for_missing(
             hits: List[Dict[str, Any]],
             written: Dict[str, Any],
@@ -5354,9 +5660,12 @@ class AgentDispatcher:
         ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
             """``hits`` and ``written`` after one more round of searches for
             what ``written`` reports missing, the whole request when nothing
-            was found, and whether a plan was made; both unchanged when no
-            further search is planned or the answer written from them is no
-            better."""
+            was found, and whether a plan was made. An answer that has
+            sentences keeps them and gains what the newly found hits add
+            (``added_to``); one that has none is written from every hit.
+            Both are unchanged when no further search is planned, when the
+            searches find nothing the writer has not read, or when the
+            answer after them is no better."""
             missing = written.get("missing", "")
             progress.searching_again(missing or asked)
             try:
@@ -5381,7 +5690,13 @@ class AgentDispatcher:
             refused.extend(again.refused)
             if again.searches:
                 more = await run(again.searches, True)
-                rewritten = await answered_from(more)
+                if written["status"] == "written":
+                    added = await added_to(hits, written, more)
+                    if added is None:
+                        return hits, written, True
+                    more, rewritten = added
+                else:
+                    rewritten = await answered_from(more)
                 if rewritten["status"] == "written" or (
                     rewritten["status"] == "unanswered"
                     and written["status"] in ("unanswered", "not_found")
@@ -5634,8 +5949,10 @@ class AgentDispatcher:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
         ``{agent, status: completed, reply}`` with its own reply, or
         ``{agent, status: unavailable, reason}`` when it fails, answers with
-        an error or does not answer within its registered timeout, recorded
-        as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
+        an error or does not answer in time, recorded as degraded
+        (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``. Its time is its
+        registered timeout, or what is left of ``PLANNED_STEPS_BUDGET_S``
+        since the request began when that is less.
 
         The agent is dispatched with the request as its query and the hits
         as ``search_results``, as ``documents`` (each a ``label`` and its
@@ -5644,7 +5961,9 @@ class AgentDispatcher:
         (``promoted_context``): in this process, or at its registered address
         when another process serves it (``served_elsewhere``)."""
         since = time.monotonic()
-        budget = self._registry.get_agent(agent_name).timeout
+        registered = self._registry.get_agent(agent_name).timeout
+        left = PLANNED_STEPS_BUDGET_S - (since - ran.started)
+        budget = min(registered, left)
         handed = {
             **step_context(tenant_id, context.get("session_id")),
             **({"rlm": context["rlm"]} if "rlm" in context else {}),
@@ -5669,11 +5988,12 @@ class AgentDispatcher:
         except TaskCancelled:
             raise
         except Exception as exc:
-            reason = (
-                past_budget_reason(budget)
-                if isinstance(exc, TimeoutError)
-                else f"{type(exc).__name__}: {exc}"
-            )
+            if not isinstance(exc, TimeoutError):
+                reason = f"{type(exc).__name__}: {exc}"
+            elif registered <= left:
+                reason = past_budget_reason(registered)
+            else:
+                reason = past_request_budget_reason()
             logger.warning(
                 "Planned step %s unavailable for tenant %s: %s",
                 agent_name,
@@ -5893,11 +6213,9 @@ class AgentDispatcher:
         written them all by then."""
         from cogniverse_agents.cited_answer_agent import (
             CitedAnswerAgent,
-            CitedAnswerDeps,
             CitedAnswerInput,
             CitedSentence,
         )
-        from cogniverse_runtime.registered_plan_agents import RegisteredWriter
 
         if not hits:
             return {"status": "not_found"}
@@ -5905,31 +6223,13 @@ class AgentDispatcher:
         if not hits:
             return {"status": "unanswered", "missing": query}
 
-        def sources_of(numbers: Iterable[int]) -> List[Dict[str, Any]]:
-            return [
-                {
-                    "n": number,
-                    "source": hits[number - 1].get("source"),
-                    "id": hit_identity(hits[number - 1])[1],
-                    "title": found_items([hits[number - 1]])[0].title,
-                }
-                for number in sorted(set(numbers))
-            ]
-
         def show(sentence: CitedSentence) -> None:
-            progress.sentence(sentence.model_dump(), sources_of(sentence.cites))
-
-        def unwritten(reason: str) -> Dict[str, Any]:
-            logger.warning(
-                "No written answer for tenant %s; replying with the hits: %s",
-                tenant_id,
-                reason,
+            progress.sentence(
+                sentence.model_dump(), cited_sources(hits, sentence.cites)
             )
-            record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
-            return {"status": "unavailable", "reason": reason}
 
         if writer is None:
-            return unwritten(NO_WRITER_REASON)
+            return self._unwritten(tenant_id, NO_WRITER_REASON)
         task = CitedAnswerInput(
             query=query,
             tenant_id=tenant_id,
@@ -5938,32 +6238,208 @@ class AgentDispatcher:
             on_sentence=show if progress.shown else None,
         )
         try:
-            if runs_here(writer, CitedAnswerAgent):
-                agent = await self._get_or_build_generic_agent(
-                    writer.name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
-                )
-                agent.set_dispatched_artefact(
-                    await self._request_overlay(writer.name, tenant_id, request_seed)
-                )
-                with self._session_context(agent, tenant_id, session_id):
-                    with self._scoped_session(agent, session_id):
-                        answer = await agent.process(task)
-            else:
-                answer = await RegisteredWriter(
-                    writer, self._registered_agents
-                ).process(task)
+            answer = await self._written_by(
+                writer,
+                task,
+                tenant_id,
+                session_id,
+                await self._request_overlay(writer.name, tenant_id, request_seed)
+                if runs_here(writer, CitedAnswerAgent)
+                else None,
+            )
         except TaskCancelled:
             raise
         except Exception as exc:
-            return unwritten(answer_failure_reason(exc))
+            return self._unwritten(tenant_id, answer_failure_reason(exc))
         if not answer.sentences:
             return {"status": "unanswered", "missing": answer.missing}
         return {
             "status": "written",
             "text": answer.text,
             "sentences": [sentence.model_dump() for sentence in answer.sentences],
-            "sources": sources_of(
-                number for sentence in answer.sentences for number in sentence.cites
+            "sources": cited_sources(
+                hits,
+                (number for sentence in answer.sentences for number in sentence.cites),
+            ),
+            "missing": answer.missing,
+        }
+
+    def _unwritten(self, tenant_id: str, reason: str) -> Dict[str, Any]:
+        """The ``written`` block of a reply whose answer was not written for
+        ``reason``, recorded as degraded (``WRITTEN_ANSWER_UNAVAILABLE``)."""
+        logger.warning(
+            "No written answer for tenant %s; replying with the hits: %s",
+            tenant_id,
+            reason,
+        )
+        record_degradation(WRITTEN_ANSWER_UNAVAILABLE, reason)
+        return {"status": "unavailable", "reason": reason}
+
+    async def _written_by(
+        self,
+        writer: AgentEndpoint,
+        task: Any,
+        tenant_id: str,
+        session_id: Optional[str],
+        overlay: Any,
+    ) -> Any:
+        """What ``writer`` answers ``task`` with (``CitedAnswerOutput``):
+        this runtime's own agent, on the trained artefact ``overlay``, or
+        the writer another process serves."""
+        from cogniverse_agents.cited_answer_agent import (
+            CitedAnswerAgent,
+            CitedAnswerDeps,
+        )
+        from cogniverse_runtime.registered_plan_agents import RegisteredWriter
+
+        if not runs_here(writer, CitedAnswerAgent):
+            return await RegisteredWriter(writer, self._registered_agents).process(task)
+        agent = await self._get_or_build_generic_agent(
+            writer.name, tenant_id, CitedAnswerAgent, CitedAnswerDeps
+        )
+        agent.set_dispatched_artefact(overlay)
+        with self._session_context(agent, tenant_id, session_id):
+            with self._scoped_session(agent, session_id):
+                return await agent.process(task)
+
+    async def _answer_added_to(
+        self,
+        query: str,
+        read: List[Dict[str, Any]],
+        written: Dict[str, Any],
+        standing: List[Dict[str, Any]],
+        new: List[Dict[str, Any]],
+        tenant_id: str,
+        session_id: Optional[str],
+        request_seed: str,
+        writer: AgentEndpoint,
+        progress: ReplyProgress = NOTHING_SHOWN,
+    ) -> Dict[str, Any]:
+        """The ``written`` block of a reply after further searches for what
+        ``written`` lacks: its sentences, then the ones ``writer`` adds from
+        ``new``, the hits it has not read.
+
+        ``written`` was written from ``read`` and the reply's hits are now
+        ``standing`` (``hits_since_answer``). The writer is given the
+        sentences so far, what they lack and ``new`` alone
+        (``CitedAnswerInput.answer_so_far``), and its additions pass the
+        citation check a whole answer passes. Every sentence, kept or added,
+        cites ``standing`` by number, and ``missing`` is what the writer
+        still finds unanswered. This runtime's own writer adds on the
+        trained artefact held under ``ANSWER_ADDITION_ARTEFACT``; the
+        writer's own is compiled for a whole answer.
+
+        The answer the reply then holds is recorded as a written answer over
+        ``standing`` (``record_answer_added_to``), beside the writer's own
+        record of the call that added to it.
+
+        A writer that finds ``new`` to contradict the sentences so far
+        (``so_far``) adds nothing to them: the answer is written again from
+        ``standing`` (``_cited_answer``). ``unavailable`` with the reason
+        when the writer failed, recorded as degraded.
+
+        ``progress`` is shown the sentences so far once the writer has said
+        they stand, then each added sentence as it is written."""
+        from cogniverse_agents.cited_answer_agent import (
+            ANSWER_ADDITION_ARTEFACT,
+            SO_FAR_CONTRADICTED,
+            CitedAnswerAgent,
+            CitedAnswerInput,
+            CitedSentence,
+            answer_text,
+            record_answer_added_to,
+        )
+        from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+        place = {_same_item_key(hit): n for n, hit in enumerate(standing, start=1)}
+
+        def placed(
+            text: str, cites: Iterable[int], numbered: List[Dict[str, Any]]
+        ) -> CitedSentence:
+            return CitedSentence(
+                text=text,
+                cites=sorted(
+                    place[_same_item_key(numbered[number - 1])] for number in cites
+                ),
+            )
+
+        kept = [
+            placed(sentence["text"], sentence["cites"], read)
+            for sentence in written["sentences"]
+        ]
+        shown: List[CitedSentence] = []
+
+        def show_placed(sentence: CitedSentence) -> None:
+            shown.append(sentence)
+            progress.sentence(
+                sentence.model_dump(), cited_sources(standing, sentence.cites)
+            )
+
+        def show_kept() -> None:
+            for sentence in kept:
+                show_placed(sentence)
+
+        def show(sentence: CitedSentence) -> None:
+            if not shown:
+                show_kept()
+            show_placed(placed(sentence.text, sentence.cites, new))
+
+        task = CitedAnswerInput(
+            query=query,
+            tenant_id=tenant_id,
+            items=found_items(new),
+            budget_s=CITED_ANSWER_BUDGET_S,
+            answer_so_far=[sentence["text"] for sentence in written["sentences"]],
+            lacking=written["missing"],
+            on_sentence=show if progress.shown else None,
+        )
+        try:
+            answer = await self._written_by(
+                writer,
+                task,
+                tenant_id,
+                session_id,
+                await self._request_overlay(
+                    ANSWER_ADDITION_ARTEFACT, tenant_id, request_seed
+                )
+                if runs_here(writer, CitedAnswerAgent)
+                else None,
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            return self._unwritten(tenant_id, answer_failure_reason(exc))
+        if answer.so_far == SO_FAR_CONTRADICTED:
+            return await self._cited_answer(
+                query, standing, tenant_id, session_id, request_seed, writer, progress
+            )
+        if progress.shown and not shown:
+            show_kept()
+        sentences = [
+            *kept,
+            *(placed(added.text, added.cites, new) for added in answer.sentences),
+        ]
+        try:
+            record_answer_added_to(
+                get_telemetry_manager(),
+                tenant_id,
+                query,
+                found_items(standing),
+                sentences,
+                answer.missing,
+                len(kept),
+            )
+        except Exception as exc:
+            logger.warning(
+                "No record of the answer added to for tenant %s: %s", tenant_id, exc
+            )
+        return {
+            "status": "written",
+            "text": answer_text(sentences),
+            "sentences": [sentence.model_dump() for sentence in sentences],
+            "sources": cited_sources(
+                standing,
+                (number for sentence in sentences for number in sentence.cites),
             ),
             "missing": answer.missing,
         }

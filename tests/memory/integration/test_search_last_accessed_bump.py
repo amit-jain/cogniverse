@@ -60,12 +60,14 @@ class _SpyMemory:
         self._hits = hits
         self.vector_store = _SpyVectorStore()
         self.reembedding_update_calls: List[str] = []
+        self.thresholds: List[Any] = []
 
     @property
     def update_calls(self) -> List[Dict[str, Any]]:
         return self.vector_store.update_calls
 
-    def search(self, query, *, user_id, agent_id, limit, filters):
+    def search(self, query, *, user_id, agent_id, limit, filters, threshold):
+        self.thresholds.append(threshold)
         return {"results": list(self._hits)}
 
     def update(self, memory_id, data=None, metadata=None):
@@ -105,6 +107,7 @@ class TestBumpHelper:
             top_k=5,
         )
         assert len(out) == 3
+        assert spy.thresholds == [None]
         assert spy.vector_store.round_trips == 1, (
             "the bump must batch all hits into one backend round-trip — "
             "per-hit updates cost top_k sequential HTTP calls per search"

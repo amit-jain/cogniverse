@@ -51,11 +51,15 @@ ALL_AGENT_TYPES = {
     "entity_extraction",
     "profile_selection",
     "cited_answer",
+    "answer_addition",
 }
 
 # Agent types whose live score is read from the recorded output, by the
 # structural evaluator named; every other type is scored by the judge.
-RECORDED_SCORE_TYPES = {"cited_answer": "citation_check"}
+RECORDED_SCORE_TYPES = {
+    "cited_answer": "citation_check",
+    "answer_addition": "citation_check",
+}
 
 
 def _routing_span(
@@ -469,6 +473,66 @@ def _writer_output(check):
     return output
 
 
+def _addition_output(check, so_far: str = "stands") -> dict:
+    """What an answer addition span records."""
+    output = {
+        "answer_so_far": ["Ana Ruiz filmed the day clip."],
+        "lacking": "who filmed the night clip",
+        "items": ["[1] document: Credits - Night clip filmed by Bo Lind."],
+        "sentences": [{"text": "Bo Lind filmed the night clip.", "cites": [1]}],
+        "text": "Bo Lind filmed the night clip. [1]",
+        "missing": "",
+        "so_far": so_far,
+    }
+    if check is not None:
+        output["check"] = check
+    return output
+
+
+class TestAnswerAdditionEvaluator:
+    def test_the_entry_scores_the_addition_span_from_its_recorded_check(self):
+        from cogniverse_foundation.telemetry.config import SPAN_NAME_ANSWER_ADDITION
+
+        entry = get_agent_evaluator("answer_addition")
+        assert (
+            entry.span_name,
+            entry.recorded_score,
+            sorted(entry.structural),
+            entry.judge_prompt,
+        ) == (SPAN_NAME_ANSWER_ADDITION, CITATION_CHECK, [CITATION_CHECK], None)
+        assert SPAN_NAME_ANSWER_ADDITION == "cogniverse.answer_addition"
+
+    @pytest.mark.parametrize("so_far", ["stands", "contradicted"])
+    def test_an_accepted_addition_scores_one(self, so_far):
+        entry = get_agent_evaluator("answer_addition")
+        assert entry.score_recorded_output(
+            _addition_output("accepted", so_far)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=1.0,
+            label="accepted",
+            explanation="accepted",
+        )
+
+    def test_a_rejected_addition_scores_zero_and_keeps_the_reason(self):
+        entry = get_agent_evaluator("answer_addition")
+        assert entry.score_recorded_output(
+            _addition_output(REJECTED)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=0.0,
+            label="rejected",
+            explanation=REJECTED,
+        )
+
+    def test_an_addition_without_a_check_raises(self):
+        entry = get_agent_evaluator("answer_addition")
+        with pytest.raises(ValueError) as raised:
+            entry.score_recorded_output(_addition_output(None))
+
+        assert str(raised.value) == "the cited answer span records no check"
+
+
 class TestCitedAnswerEvaluator:
     def test_the_entry_scores_the_writers_span_from_its_recorded_check(self):
         from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
@@ -542,7 +606,9 @@ class TestCitedAnswerEvaluator:
 class TestAnEvaluatorIsJudgedOrRecorded:
     def test_neither_a_judge_nor_a_recorded_score_is_refused(self):
         with pytest.raises(ValueError) as raised:
-            AgentEvaluator(agent_type="x", span_name="cogniverse.x")
+            AgentEvaluator(
+                agent_type="x", span_name="cogniverse.x", served_by="x_agent"
+            )
 
         assert str(raised.value) == (
             "x: an evaluator needs a judge prompt with its payload extractor, "
@@ -552,7 +618,10 @@ class TestAnEvaluatorIsJudgedOrRecorded:
     def test_a_judge_prompt_without_its_payload_extractor_is_refused(self):
         with pytest.raises(ValueError) as raised:
             AgentEvaluator(
-                agent_type="x", span_name="cogniverse.x", judge_prompt=lambda q, p: q
+                agent_type="x",
+                span_name="cogniverse.x",
+                served_by="x_agent",
+                judge_prompt=lambda q, p: q,
             )
 
         assert str(raised.value) == (
@@ -565,6 +634,7 @@ class TestAnEvaluatorIsJudgedOrRecorded:
             AgentEvaluator(
                 agent_type="x",
                 span_name="cogniverse.x",
+                served_by="x_agent",
                 judge_prompt=lambda q, p: q,
                 extract_judge_payload=lambda a, o: o,
                 structural={"s": lambda span, io: None},
@@ -580,6 +650,7 @@ class TestAnEvaluatorIsJudgedOrRecorded:
             AgentEvaluator(
                 agent_type="x",
                 span_name="cogniverse.x",
+                served_by="x_agent",
                 structural={"s": lambda span, io: None},
                 recorded_score="t",
             )
@@ -761,3 +832,33 @@ class TestQualityMonitorDispatchesThroughRegistry:
             "Skipping cited_answer span answer-12: the cited answer span "
             "records no check"
         ]
+
+
+class TestWhichAgentServesEachScoredType:
+    def test_every_scored_type_names_its_serving_agent(self):
+        from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
+
+        assert {
+            agent_type: serving_agent(agent_type) for agent_type in AGENT_EVALUATORS
+        } == {
+            "search": "search_agent",
+            "summary": "summarizer_agent",
+            "report": "detailed_report_agent",
+            "gateway": "gateway_agent",
+            "routing": "gateway_agent",
+            "query_enhancement": "query_enhancement_agent",
+            "entity_extraction": "entity_extraction_agent",
+            "profile_selection": "profile_selection_agent",
+            "cited_answer": "cited_answer_agent",
+            "answer_addition": "cited_answer_agent",
+        }
+
+    def test_a_type_no_entry_scores_is_refused(self):
+        from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
+
+        with pytest.raises(ValueError) as refused:
+            serving_agent("search_agent")
+
+        assert str(refused.value) == (
+            "no agent serves the scored agent type 'search_agent'"
+        )
