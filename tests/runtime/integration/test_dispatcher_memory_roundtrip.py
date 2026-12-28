@@ -10,6 +10,7 @@ memory capability but it was dormant in production. This test exercises
 the production code path through real services.
 """
 
+import asyncio
 import importlib
 import threading
 import time
@@ -237,6 +238,24 @@ class TestReadersAfterTheRegistryEvictsTheTenant:
         assert agent.relevant_memories("when does the Lisbon office close") == [
             TENANT_FACT
         ]
+        assert agent.memory_manager is Mem0MemoryManager(TENANT)
+        assert agent.memory_manager is not bound
+
+    @pytest.mark.asyncio
+    async def test_the_document_agent_a_worker_prepared_reads_after_an_eviction(
+        self, real_dispatcher, stored_facts
+    ):
+        agent = await real_dispatcher._document_search_agent(TENANT)
+        await asyncio.to_thread(agent.prepare)
+        bound = agent.memory_manager
+
+        _evict_every_tenant()
+
+        assert await asyncio.to_thread(
+            agent.relevant_memories,
+            "when does the Lisbon office close",
+            memory_name=SHELF,
+        ) == [TENANT_FACT]
         assert agent.memory_manager is Mem0MemoryManager(TENANT)
         assert agent.memory_manager is not bound
 
