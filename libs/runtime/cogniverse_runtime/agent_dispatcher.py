@@ -755,6 +755,13 @@ GENERATION_FAILURE_LOGGED_CHARS = 500
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
+# Seconds from its start a planned request gives the agents the router named
+# for a step. A messaging caller waits 120 s for the whole reply
+# (``RuntimeClient.dispatch_timeout``) and gets nothing from a request that
+# takes longer; what follows the steps took 0.1 to 0.8 s in the served
+# requests of 2026-12-27, and 20 s are kept for it.
+PLANNED_STEPS_BUDGET_S = 100.0
+
 # Reciprocal rank fusion constant for the searches one reply is made of.
 PLANNED_FUSION_K = 60
 
@@ -1049,6 +1056,11 @@ def search_beside_degraded_reason(source: str, timed_out: bool) -> str:
     it overran its budget or failed: ``<source>_search_timed_out`` or
     ``<source>_search_failed``."""
     return f"{source}_search_{'timed_out' if timed_out else 'failed'}"
+
+
+def past_request_budget_reason() -> str:
+    """Why a step of a planned request was not waited for any longer."""
+    return f"no answer within the request's {PLANNED_STEPS_BUDGET_S:g} s"
 
 
 def plan_failure_reason(exc: BaseException) -> str:
@@ -1938,6 +1950,19 @@ class AgentDispatcher:
                 "Graph manager bind skipped for tenant %s: %s", tenant_id, exc
             )
 
+    def _tenant_memory(self, tenant_id: str) -> Any:
+        """The tenant's memory manager with its store built
+        (``memory_init.tenant_memory``): what the agents this dispatcher
+        builds read a tenant's memory through."""
+        from cogniverse_core.memory.schema import build_default_registry
+        from cogniverse_runtime.memory_init import tenant_memory
+
+        return tenant_memory(
+            tenant_id,
+            self._config_manager,
+            knowledge_registry=build_default_registry(),
+        )
+
     def _init_agent_memory(self, agent: Any, agent_name: str, tenant_id: str) -> None:
         """Auto-initialize MemoryAwareMixin for any agent that supports it.
 
@@ -1952,6 +1977,7 @@ class AgentDispatcher:
 
         if not isinstance(agent, MemoryAwareMixin):
             return
+        agent.bind_tenant_memory(self._tenant_memory)
 
         # Always set tenant for instruction lookup, even if full memory init fails.
         try:
@@ -3586,7 +3612,15 @@ class AgentDispatcher:
         if gliner_url and "gliner_inference_url" in deps_cls.model_fields:
             deps_kwargs["gliner_inference_url"] = gliner_url
         deps = deps_cls(**deps_kwargs)
-        agent = agent_cls(deps=deps)
+        import inspect
+
+        constructor = inspect.signature(agent_cls.__init__).parameters
+        collaborators: Dict[str, Any] = {}
+        if "config_manager" in constructor:
+            collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
+        agent = agent_cls(deps=deps, **collaborators)
         await asyncio.to_thread(self._init_agent_memory, agent, agent_name, tenant_id)
         # Bind the per-tenant Vespa knowledge-graph manager so KG-aware agents
         # can consult the shared graph (with cross-document Mention provenance)
@@ -4016,6 +4050,8 @@ class AgentDispatcher:
             collaborators["search_fn"] = search_fn
         if "config_manager" in constructor:
             collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
         agent = agent_cls(deps=deps_cls(**deps_kwargs), **collaborators)
         if agent._config_manager is None:
             agent.bind_config_manager(self._config_manager)
@@ -5307,8 +5343,8 @@ class AgentDispatcher:
         routes = await self._tenant_routes(tenant_id)
         planner = routes.declaring(SEARCH_PLAN_CAPABILITY, SearchPlanAgent)
         writer = routes.declaring(CITED_ANSWER_CAPABILITY, CitedAnswerAgent)
-        # The tenant's learned plans are read and written under the shipped
-        # planner's name, whichever registered agent plans.
+        # The tenant's outcomes and learned plans are read through the shipped
+        # planner, whichever registered agent plans.
         plans_memory = (
             None
             if planner is None
@@ -5803,8 +5839,10 @@ class AgentDispatcher:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
         ``{agent, status: completed, reply}`` with its own reply, or
         ``{agent, status: unavailable, reason}`` when it fails, answers with
-        an error or does not answer within its registered timeout, recorded
-        as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``.
+        an error or does not answer in time, recorded as degraded
+        (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``. Its time is its
+        registered timeout, or what is left of ``PLANNED_STEPS_BUDGET_S``
+        since the request began when that is less.
 
         The agent is dispatched with the request as its query and the hits
         as ``search_results``, as ``documents`` (each a ``label`` and its
@@ -5813,7 +5851,9 @@ class AgentDispatcher:
         (``promoted_context``): in this process, or at its registered address
         when another process serves it (``served_elsewhere``)."""
         since = time.monotonic()
-        budget = self._registry.get_agent(agent_name).timeout
+        registered = self._registry.get_agent(agent_name).timeout
+        left = PLANNED_STEPS_BUDGET_S - (since - ran.started)
+        budget = min(registered, left)
         handed = {
             **step_context(tenant_id, context.get("session_id")),
             **({"rlm": context["rlm"]} if "rlm" in context else {}),
@@ -5838,11 +5878,12 @@ class AgentDispatcher:
         except TaskCancelled:
             raise
         except Exception as exc:
-            reason = (
-                past_budget_reason(budget)
-                if isinstance(exc, TimeoutError)
-                else f"{type(exc).__name__}: {exc}"
-            )
+            if not isinstance(exc, TimeoutError):
+                reason = f"{type(exc).__name__}: {exc}"
+            elif registered <= left:
+                reason = past_budget_reason(registered)
+            else:
+                reason = past_request_budget_reason()
             logger.warning(
                 "Planned step %s unavailable for tenant %s: %s",
                 agent_name,

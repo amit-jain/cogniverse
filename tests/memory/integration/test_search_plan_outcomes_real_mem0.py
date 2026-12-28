@@ -110,6 +110,60 @@ async def test_a_remembered_plan_comes_back_for_a_similar_request(planner):
     )
 
 
+ROBOTS = (
+    "compare how the documents and the videos describe robot navigation, "
+    "and summarize the differences"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_plan_reaches_only_requests_like_its_own(planner):
+    """The planner's memory holds one outcome. Requests about the same thing
+    read it and requests about something else read nothing, asked together."""
+    planner.remember_plan(
+        ROBOTS,
+        MEMORY_TENANT_ID,
+        [
+            ("document", ROBOTS, 10),
+            ("wiki", ROBOTS, 3),
+            ("document", "robot navigation", 10),
+            ("video", "robot navigation", 10),
+        ],
+    )
+    assert await drain_background_memory_writes(60.0) is True
+    remembered = (
+        f"1. SUCCESS - Successfully answered: {ROBOTS}. The answer was: "
+        f"document for '{ROBOTS}' found 10; wiki for '{ROBOTS}' found 3; "
+        "document for 'robot navigation' found 10; "
+        "video for 'robot navigation' found 10"
+    )
+
+    like = (
+        ROBOTS,
+        "how do the videos and the documents differ on robot navigation",
+    )
+    unlike = (
+        "reranker score ensemble",
+        "what memory does the router sidecar get and how many queries "
+        "fit in one classify request",
+        "turn a start and end date into a timestamp range filter",
+    )
+    asked = (*like, *unlike) * 2
+
+    recalled = await asyncio.gather(
+        *(planner.past_outcomes(request, MEMORY_TENANT_ID) for request in asked)
+    )
+
+    assert (
+        list(zip(asked, recalled))
+        == [
+            *((request, remembered) for request in like),
+            *((request, "") for request in unlike),
+        ]
+        * 2
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_request_that_found_nothing_is_remembered_as_a_failure(planner):
     token = uuid.uuid4().hex[:8]

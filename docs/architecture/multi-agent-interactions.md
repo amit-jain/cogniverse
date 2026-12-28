@@ -406,7 +406,8 @@ has:
 | A step agent the router named | `planned_step_unavailable` | `plan.steps` holds `{agent, status: "unavailable", reason}` |
 
 A step agent that fails, answers with an error, or does not answer within its
-registered timeout is the last row; the rest of the request is unaffected.
+registered timeout or within `PLANNED_STEPS_BUDGET_S` (100 s) of the request's
+start is the last row; the rest of the request is unaffected.
 
 ---
 

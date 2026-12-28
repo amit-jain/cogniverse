@@ -33,40 +33,25 @@ router = APIRouter()
 
 
 def _build_factory(_tid: str):
-    """Lazy memory manager factory — returns the per-tenant singleton.
+    """The tenant's memory manager with its store built
+    (``memory_init.tenant_memory``, which deploys no schema); 503 when the
+    store is unavailable."""
+    from cogniverse_runtime.memory_init import (
+        TenantMemoryUnavailableError,
+        tenant_memory,
+    )
+    from cogniverse_runtime.routers.tenant import _require_config_manager
 
-    Uses the same lazy-init pathway the tenant router relies on so
-    admin routes are reachable on dev/k3d topologies where Mem0 isn't
-    pre-wired at startup.
-    """
-    from cogniverse_core.memory.manager import Mem0MemoryManager
-
-    mm = Mem0MemoryManager(_tid)
-    if not mm.memory:
-        from cogniverse_runtime.memory_init import lazy_init_memory
-        from cogniverse_runtime.routers.tenant import _require_config_manager
-
-        # Read-only routes must not auto-create schemas: a deploy here
-        # triggers a Vespa redeploy that can drop another process's
-        # freshly-fed rows mid-read. Connect to the existing schema only.
-        try:
-            lazy_init_memory(
-                mm, _tid, _require_config_manager(), auto_create_schema=False
-            )
-        except Exception as exc:
-            raise failure_response(
-                503,
-                "memory_unavailable",
-                f"Memory backend not initialised for tenant {_tid}.",
-                exc,
-                tenant_id=_tid,
-            ) from exc
-    if not mm.memory:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Memory backend not initialised for tenant {_tid}",
-        )
-    return mm
+    try:
+        return tenant_memory(_tid, _require_config_manager())
+    except TenantMemoryUnavailableError as exc:
+        raise failure_response(
+            503,
+            "memory_unavailable",
+            f"Memory backend not initialised for tenant {_tid}.",
+            exc,
+            tenant_id=_tid,
+        ) from exc
 
 
 def _build_default_registry():

@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,6 +27,7 @@ import pytest
 import tests.runtime.unit.test_reply_while_it_is_made as planned_search
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
 from cogniverse_agents.search_plan_agent import (
+    LEARNED_PLANS_MEMORY,
     SEARCH_PLAN_AGENT,
     SearchPlanAgent,
     SearchPlanDeps,
@@ -33,7 +35,10 @@ from cogniverse_agents.search_plan_agent import (
     learned_plan_statement,
     remember_learned_plans,
 )
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 from cogniverse_core.registries import WorkflowStoreRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
@@ -134,7 +139,8 @@ def memory(shared_memory_vespa, text_embedder_url, config_manager):
         started = _started_memory(
             shared_memory_vespa, text_embedder_url, config_manager, tenant_id
         )
-        started.clear_agent_memory(tenant_id=tenant_id, agent_name=SEARCH_PLAN_AGENT)
+        for name in (SEARCH_PLAN_AGENT, LEARNED_PLANS_MEMORY):
+            started.clear_agent_memory(tenant_id=tenant_id, agent_name=name)
         return started
 
     emptied(OTHER_TENANT)
@@ -191,12 +197,20 @@ def _template(template_id: str, agents: list, query: str) -> WorkflowTemplate:
     )
 
 
+def _rows(memory, name) -> dict:
+    """The id of every statement the tenant's memory holds under ``name``."""
+    rows = memory.get_all_memories(tenant_id=TENANT, agent_name=name, limit=None)
+    by_statement = {row["memory"]: row["id"] for row in rows}
+    assert len(by_statement) == len(rows), sorted(row["memory"] for row in rows)
+    return by_statement
+
+
 def _held(memory) -> list:
-    """Every statement the planner's memory holds for the tenant, sorted."""
+    """Every learned plan the tenant's memory holds, sorted."""
     return sorted(
         row["memory"]
         for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
+            tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY, limit=None
         )
     )
 
@@ -301,6 +315,61 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
     )
 
 
+@pytest.mark.asyncio
+async def test_a_learned_plan_is_read_whatever_its_distance_and_an_outcome_is_not(
+    shared_memory_vespa, text_embedder_url, config_manager, memory
+):
+    """A learned plan names requests of one kind; a request of another
+    subject still reads it, where the outcome of an unlike request stays
+    out and the outcome of a like one is read before it."""
+    token = uuid.uuid4().hex[:8]
+    crane = f"compare the harbour crane notes with the crane clips {token}"
+    learned = (
+        "LEARNED PLAN - Requests like 'list the tide tables'; 'what do the "
+        f"night shift notes say'; '{crane}' searched video, document: 100% "
+        "completed, 2.0 s on average."
+    )
+    template = _template(
+        "workflow-three", ["search_agent", "document_agent", "search_plan_agent"], crane
+    )
+    template.query_patterns = [
+        "list the tide tables",
+        "what do the night shift notes say",
+        crane,
+    ]
+    assert (
+        learned_plan_statement(template, SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS)
+        == learned
+    )
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [template], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+
+    planner = _started_planner(shared_memory_vespa, text_embedder_url, config_manager)
+    pier = f"find the pier notes {token}"
+    planner.remember_plan(pier, TENANT, [("document", "pier notes", 2)])
+    assert await drain_background_memory_writes(60.0) is True
+    outcome = (
+        f"SUCCESS - Successfully answered: {pier}. The answer was: document for "
+        "'pier notes' found 2"
+    )
+
+    assert [
+        await planner.past_outcomes(asked, TENANT)
+        for asked in (
+            "reranker score ensemble",
+            f"find the notes about the pier {token}",
+        )
+    ] == [f"1. {learned}", f"1. {outcome}\n\n2. {learned}"]
+    assert await planner.past_outcomes("reranker score ensemble", OTHER_TENANT) == ""
+    planner.set_tenant_for_context(TENANT)
+    assert sorted(_rows(planner.memory_manager, SEARCH_PLAN_AGENT)) == [outcome]
+    assert _held(planner.memory_manager) == [learned]
+
+
 def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
     shared_memory_vespa, text_embedder_url, config_manager, memory
 ):
@@ -339,15 +408,11 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 2
     )
-    first = {
-        row["memory"]: row["id"]
-        for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
-        )
-    }
+    outcomes = _rows(memory, SEARCH_PLAN_AGENT)
+    assert sorted(outcomes) == [outcome]
+    first = _rows(memory, LEARNED_PLANS_MEMORY)
     assert sorted(first) == sorted(
         [
-            outcome,
             f"LEARNED PLAN - Requests like 'list the tide clips {token}' searched "
             "video: 100% completed, 2.0 s on average.",
             f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
@@ -361,25 +426,20 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 2
     )
-    second = {
-        row["memory"]: row["id"]
-        for row in memory.get_all_memories(
-            tenant_id=TENANT, agent_name=SEARCH_PLAN_AGENT, limit=None
-        )
-    }
+    second = _rows(memory, LEARNED_PLANS_MEMORY)
     kept = (
         f"LEARNED PLAN - Requests like 'list the crane clips {token}' searched "
         "video: 100% completed, 2.0 s on average."
     )
     assert sorted(second) == sorted(
         [
-            outcome,
             kept,
             f"LEARNED PLAN - Requests like 'what do the notes say {token}' searched "
             "document and ran cited_answer_agent: 100% completed, 2.0 s on average.",
         ]
     )
-    assert (second[kept], second[outcome]) == (first[kept], first[outcome])
+    assert second[kept] == first[kept]
+    assert _rows(memory, SEARCH_PLAN_AGENT) == outcomes
 
     assert (
         remember_learned_plans(
@@ -387,7 +447,8 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
         )
         == 0
     )
-    assert _held(memory) == [outcome]
+    assert _held(memory) == []
+    assert _rows(memory, SEARCH_PLAN_AGENT) == outcomes
 
 
 def test_a_plan_is_learned_from_whichever_registered_agent_planned_it(memory):
@@ -523,6 +584,142 @@ def test_a_write_that_fails_raises_and_leaves_what_was_learned_before(memory):
             "video: 100% completed, 2.0 s on average.",
         ]
     )
+
+
+DROPPED = (
+    f"The memory manager of tenant {TENANT} was dropped from its registry "
+    "and holds no store"
+)
+
+
+def test_a_memory_dropped_during_a_run_fails_it_and_keeps_what_was_learned(
+    shared_memory_vespa, text_embedder_url, config_manager, memory
+):
+    """The registry drops the tenant's manager once a run has stored its new
+    statement and not yet deleted the earlier one: the run raises, both
+    statements are held and the next run leaves the new one. A run through a
+    manager dropped before it reads raises and writes nothing."""
+    token = uuid.uuid4().hex[:8]
+    steps = ["search_agent", "search_plan_agent"]
+    earlier = _template("workflow-earlier", steps, f"list the tide clips {token}")
+    newer = _template("workflow-newer", steps, f"list the crane clips {token}")
+    tide, crane = (
+        f"LEARNED PLAN - Requests like 'list the {what} clips {token}' searched "
+        "video: 100% completed, 2.0 s on average."
+        for what in ("tide", "crane")
+    )
+    assert (
+        remember_learned_plans(
+            memory, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+    add = memory.add_memory
+
+    def dropped_once_written(**kwargs):
+        stored = add(**kwargs)
+        Mem0MemoryManager._instances.clear()
+        return stored
+
+    memory.add_memory = dropped_once_written
+    try:
+        with pytest.raises(MemoryManagerDroppedError) as raised:
+            remember_learned_plans(
+                memory, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+            )
+    finally:
+        del memory.add_memory
+    assert str(raised.value) == DROPPED
+
+    again = _started_memory(shared_memory_vespa, text_embedder_url, config_manager)
+    assert _held(again) == sorted([tide, crane])
+    assert (
+        remember_learned_plans(
+            again, TENANT, [newer], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+        == 1
+    )
+    assert _held(again) == [crane]
+
+    Mem0MemoryManager._instances.clear()
+    with pytest.raises(MemoryManagerDroppedError) as raised:
+        remember_learned_plans(
+            again, TENANT, [earlier], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+        )
+    assert str(raised.value) == DROPPED
+    assert _held(
+        _started_memory(shared_memory_vespa, text_embedder_url, config_manager)
+    ) == [crane]
+
+
+def test_readers_racing_a_dropped_memory_read_the_plan_or_raise(memory):
+    """Eight readers of a tenant's learned plans, listing and searching,
+    while the registry drops its manager: each read before the drop answers
+    the stored plan, each read racing it answers the plan or raises, and
+    each read after it raises. None answers that the tenant holds nothing."""
+    token = uuid.uuid4().hex[:8]
+    request = f"list the crane clips {token}"
+    statement = (
+        f"LEARNED PLAN - Requests like '{request}' searched video: 100% "
+        "completed, 2.0 s on average."
+    )
+    assert (
+        remember_learned_plans(
+            memory,
+            TENANT,
+            [_template("workflow-a", ["search_agent", "search_plan_agent"], request)],
+            SHIPPED_SOURCE_OF_AGENT,
+            SHIPPED_PLANNERS,
+        )
+        == 1
+    )
+    readers = 8
+    rounds = 5
+    all_read_once = threading.Barrier(readers + 1, timeout=120)
+    dropped = threading.Event()
+
+    def listed():
+        rows = memory.get_all_memories(
+            tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY, limit=None
+        )
+        return [row["memory"] for row in rows]
+
+    def nearest():
+        rows = memory.search_memory(
+            query=request, tenant_id=TENANT, agent_name=LEARNED_PLANS_MEMORY
+        )
+        return [row["memory"] for row in rows]
+
+    def outcome(read):
+        try:
+            return read()
+        except MemoryManagerDroppedError as raised:
+            return str(raised)
+
+    def reader(read):
+        before = outcome(read)
+        all_read_once.wait()
+        racing = [outcome(read) for _ in range(rounds)]
+        assert dropped.wait(timeout=120)
+        return before, racing, outcome(read)
+
+    with ThreadPoolExecutor(max_workers=readers) as pool:
+        reads = [
+            pool.submit(reader, read) for read in [listed, nearest] * (readers // 2)
+        ]
+        all_read_once.wait()
+        Mem0MemoryManager._instances.clear()
+        dropped.set()
+        results = [read.result(timeout=300) for read in reads]
+
+    assert [before for before, _, _ in results] == [[statement]] * readers
+    assert [
+        answer
+        for _, racing, _ in results
+        for answer in racing
+        if answer not in ([statement], DROPPED)
+    ] == []
+    assert [after for _, _, after in results] == [DROPPED] * readers
 
 
 @pytest.mark.asyncio

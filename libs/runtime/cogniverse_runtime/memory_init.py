@@ -36,12 +36,57 @@ logger = logging.getLogger(__name__)
 
 MEMORY_BASE_SCHEMA = "agent_memories"
 
+# The name the read that proves a newly built store answers is made under.
+STORE_PROBE_NAME = "_store_probe"
+
+
+class TenantMemoryUnavailableError(RuntimeError):
+    """A tenant's memory store could not be built or did not answer."""
+
+
+def tenant_memory(
+    tenant_id: str,
+    config_manager: ConfigManager,
+    knowledge_registry: Any = None,
+) -> Mem0MemoryManager:
+    """The tenant's memory manager with its store built.
+
+    A manager the registry holds without a store (the tenant's first use in
+    the process, or its first since the registry evicted it) gets one from
+    the system config with no schema deployed, and one read proves the store
+    answers. Raises ``TenantMemoryUnavailableError`` naming the tenant and
+    the store's endpoint when it cannot be built or does not answer.
+    """
+    mgr = Mem0MemoryManager(tenant_id)
+    if mgr.holds_store():
+        return mgr
+    endpoint = "its configured backend"
+    try:
+        system_config = config_manager.get_system_config()
+        if system_config:
+            endpoint = f"{system_config.backend_url}:{system_config.backend_port}"
+        lazy_init_memory(
+            mgr,
+            tenant_id,
+            config_manager,
+            auto_create_schema=False,
+            knowledge_registry=knowledge_registry,
+        )
+        mgr.get_all_memories(tenant_id=tenant_id, agent_name=STORE_PROBE_NAME, limit=1)
+    except Exception as exc:
+        raise TenantMemoryUnavailableError(
+            f"The memory store of tenant {tenant_id} at {endpoint} is "
+            f"unavailable: {exc}"
+        ) from exc
+    return mgr
+
 
 def lazy_init_memory(
     mgr: Mem0MemoryManager,
     tenant_id: str,
     config_manager: ConfigManager,
     auto_create_schema: bool = True,
+    knowledge_registry: Any = None,
 ) -> bool:
     """Initialise ``mgr`` for ``tenant_id`` from the system config.
 
@@ -102,6 +147,7 @@ def lazy_init_memory(
             auto_create_schema=auto_create_schema,
             config_manager=config_manager,
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            knowledge_registry=knowledge_registry,
         )
         mgr.initialize(**init_kwargs)
     except Exception as exc:

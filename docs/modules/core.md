@@ -1486,6 +1486,27 @@ whether the tenant partition schema is deployed. `get_all_memories()`
 uses it to return an empty result for schema-less tenants before any
 store read runs.
 
+The registry of managers drops one when it evicts or clears its tenants and
+releases the store the manager held. A call through a dropped manager raises
+`MemoryManagerDroppedError` (a `RuntimeError`): reads never answer it as a
+tenant with no memories, and deletes, clears, updates and restores never
+answer it as nothing to change. A read already past that check when the drop
+happens finishes on the store it started with. `holds_store()` says whether a
+manager is initialized and raises the same error for a dropped one;
+`Mem0MemoryManager(tenant_id)` is always the tenant's current manager.
+
+In the runtime, `tenant_memory(tenant_id, config_manager)`
+(`cogniverse_runtime.memory_init`) returns the tenant's current manager with
+its store built: a manager without one gets it from the system config with no
+schema deployed, and one read proves the store answers. It raises
+`TenantMemoryUnavailableError` naming the tenant and the store's endpoint when
+the store cannot be built or does not answer. The knowledge routes, the admin
+list of linked chats and the dispatcher read through it; the dispatcher hands
+it to the agents it builds as their `memory_manager_factory` and through
+`bind_tenant_memory`, so an agent whose manager the registry dropped takes the
+tenant's current one on its next memory call, and an agent reading the org
+trunk builds the trunk's manager itself.
+
 #### Text embedder adapter
 
 The manager configures Mem0's embedder with the `cogniverse_text_embedder`

@@ -90,10 +90,10 @@ flowchart TD
 `libs/runtime/cogniverse_runtime/routers/knowledge.py` exposes nine
 `/admin/tenants/{tenant_id}/knowledge/...` POST routes, one per
 knowledge agent. Every route resolves the per-tenant Mem0 instance
-through `_build_factory(tenant_id)` which constructs
-`Mem0MemoryManager(tenant_id)` and calls
-`lazy_init_memory(mm, tenant_id, _require_config_manager())` when
-`mm.memory` is not yet wired. The same factory is either passed as
+through `_build_factory(tenant_id)`, which returns
+`tenant_memory(tenant_id, _require_config_manager())`: the tenant's
+manager with its store built, and a 503 when the store is unavailable.
+The same factory is either passed as
 `memory_manager_factory=` or attached via `_inject_memory(...)` (which
 sets `agent.memory_manager`, `_memory_initialized`,
 `_memory_tenant_id`, `_memory_agent_name`).
@@ -130,7 +130,7 @@ the agent returns its mem0-only answer.
 flowchart LR
     Client["<span style='color:#000'>HTTP POST /admin/tenants/{t}/knowledge/&lt;route&gt;</span>"]
     Router["<span style='color:#000'>knowledge.py router</span>"]
-    Factory["<span style='color:#000'>_build_factory(tenant_id)<br/>Mem0MemoryManager(t)<br/>lazy_init_memory(mm, t, cfg_mgr)</span>"]
+    Factory["<span style='color:#000'>_build_factory(tenant_id)<br/>tenant_memory(t, cfg_mgr)</span>"]
     Graph["<span style='color:#000'>_bind_graph(agent, t)<br/>get_graph_manager(t)<br/>→ shared Vespa GraphManager</span>"]
 
     Audit["<span style='color:#000'>AuditExplanationAgent<br/>audit/explain</span>"]

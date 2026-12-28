@@ -169,6 +169,7 @@ class TestContextRetrieval:
             tenant_id="acme",
             agent_name="test",
             top_k=5,
+            min_score=None,
         )
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")

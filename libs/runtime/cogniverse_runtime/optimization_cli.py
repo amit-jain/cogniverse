@@ -5250,8 +5250,8 @@ async def remember_workflow_plans(
     tenant_id: str, *, schemas_dir: Path, config_manager=None
 ) -> int:
     """Write what the tenant's stored workflow templates say of planned
-    searches into the search planner's memory
-    (``search_plan_agent.remember_learned_plans``), where the planner recalls
+    searches into the tenant's memory under ``LEARNED_PLANS_MEMORY``
+    (``search_plan_agent.remember_learned_plans``), where the planner reads
     it beside the outcomes of its own requests. Returns how many learned
     plans the memory holds. Raises when the store or the memory cannot be
     reached."""
