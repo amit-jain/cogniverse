@@ -760,14 +760,20 @@ class TestStrategyDistillationEntry:
         assert result == {
             "strategy_distillation": {"status": "success", "strategies_distilled": 2}
         }
-        assert {row["content"] for row in stored} == {
-            "I prefer the following approach for search: Object queries (what, "
-            "show, find) perform well with current search configuration (100% "
-            "score above threshold). I use this when Query contains object "
-            "keywords.",
-            "I prefer the following approach for search: High-scoring searches "
-            "return an average of 3 results. Adjust top_k accordingly. I use "
-            "this when Configuring search result count.",
+        assert {(row["agent_name"], row["content"]) for row in stored} == {
+            (
+                "_strategy_store_search_agent",
+                "I prefer the following approach for search_agent: Object queries "
+                "(what, show, find) perform well with current search configuration "
+                "(100% score above threshold). I use this when Query contains "
+                "object keywords.",
+            ),
+            (
+                "_strategy_store_search_agent",
+                "I prefer the following approach for search_agent: High-scoring "
+                "searches return an average of 3 results. Adjust top_k "
+                "accordingly. I use this when Configuring search result count.",
+            ),
         }
         [kwargs] = initialized
         schema_loader = kwargs.pop("schema_loader")

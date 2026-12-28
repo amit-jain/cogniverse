@@ -59,6 +59,7 @@ from cogniverse_core.durable import (
     PipelineCheckpointStatus,
     PipelineCheckpointStorage,
 )
+from cogniverse_evaluation.evaluators.agent_evaluators import serving_agent
 from cogniverse_foundation.config.text_embedding import text_embedder
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ENTITY_EXTRACTION,
@@ -3252,11 +3253,15 @@ def _reflective_compile(
 # overlay resolves artefacts under, and the predictor attribute on that
 # agent's DSPy module whose instructions the overlay swaps.
 CITED_ANSWER = "cited_answer"
+_SERVE_PREDICTOR = {
+    "search": "search_optimizer",
+    "summary": "summarizer",
+    "report": "report_generator",
+    CITED_ANSWER: "writer",
+}
 _SERVE_TARGET = {
-    "search": ("search_agent", "search_optimizer"),
-    "summary": ("summarizer_agent", "summarizer"),
-    "report": ("detailed_report_agent", "report_generator"),
-    CITED_ANSWER: ("cited_answer_agent", "writer"),
+    agent_name: (serving_agent(agent_name), predictor)
+    for agent_name, predictor in _SERVE_PREDICTOR.items()
 }
 
 
@@ -3264,6 +3269,30 @@ def compiled_by_triggered_run(agent_name: str) -> bool:
     """Whether a triggered run compiles ``agent_name``: it has a serve
     target. For any other agent the run reports ``no_signature_for_<name>``."""
     return agent_name in _SERVE_TARGET
+
+
+def distilled_for_by_triggered_run(agent_name: str) -> bool:
+    """Whether the strategies a triggered run distils from ``agent_name``'s
+    trigger rows are read: the agent that serves it holds memory and reads
+    the strategies learned for it (``MemoryAwareMixin.reads_strategies``)."""
+    import importlib
+
+    from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    module_path, class_name = ConfigLoader.AGENT_CLASSES[
+        serving_agent(agent_name)
+    ].split(":")
+    agent_cls = getattr(importlib.import_module(module_path), class_name)
+    return issubclass(agent_cls, MemoryAwareMixin) and agent_cls.reads_strategies
+
+
+def served_by_triggered_run(agent_name: str) -> bool:
+    """Whether a triggered run does anything for ``agent_name``: compiles it,
+    or distils strategies its serving agent reads."""
+    return compiled_by_triggered_run(agent_name) or distilled_for_by_triggered_run(
+        agent_name
+    )
 
 
 # Held-out eval wiring per agent, matching the signatures the runtime SERVES:

@@ -119,6 +119,7 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 7. **Per-Agent Evaluator Registry** (`evaluators/agent_evaluators.py`)
    - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer, answer_addition
+   - Each entry names the agent that serves the type (`served_by`, read through `serving_agent(agent_type)`): the name its compiled artefact is served under and its distilled strategies are stored under
    - Each entry carries the agent's LLM-judge prompt builder, its judge-payload extraction (search-result list vs summary/report string vs domain dict), and named no-LLM structural evaluators (e.g. `routing_outcome`, `confidence_calibration`, `enhancement_effect`, `extraction_yield`, `profile_confidence_calibration`)
    - The search judge is shown the query and the first `SEARCH_JUDGE_RESULTS` (5) results, each by its title (or its source's id) and the first `SEARCH_JUDGE_TEXT_CHARS` (1500) characters of its recorded text (`build_search_judge_prompt`)
    - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation. A request whose answer got sentences added has two such spans, its first answer and the answer added to. `answer_addition` scores each `cogniverse.answer_addition` span, the call that added the sentences, by the same check
@@ -1851,8 +1852,9 @@ branch again at its next scheduled interval so a later upload is visible;
 were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
 dataset that was not created; no workflow is submitted when a triggered run
-compiles none of the agents due for optimization (`compiled_by_triggered_run`),
-and their dataset is stored all the same; a span-read outage during `evaluate_live_traffic`
+neither compiles any of the agents due for optimization nor distils strategies
+the agent serving one of them reads (`served_by_triggered_run`), and their
+dataset is stored all the same; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
 
 **Degraded searches:** `run()` starts `_watch_degraded_searches` beside its

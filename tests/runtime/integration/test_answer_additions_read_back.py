@@ -458,8 +458,9 @@ async def test_additions_below_the_floor_submit_a_run_once_one_compiles_them(
     real_telemetry, monkeypatch, caplog
 ):
     """Additions alone below the floor: the share is reported and their rows
-    are stored, and no run is submitted while a triggered run compiles no
-    addition. Given a serve target, the same share submits a run for them."""
+    are stored, and no run is submitted while a triggered run neither compiles
+    an addition nor distils strategies the writer reads. Given a serve target,
+    the same share submits a run for them."""
     tenant_id = _tenant(real_telemetry, "trigger")
     await _answered_and_added(real_telemetry, tenant_id, ADDITIONS)
     monitor = _monitor(
@@ -496,8 +497,8 @@ async def test_additions_below_the_floor_submit_a_run_once_one_compiles_them(
     assert unsubmitted == []
     assert refused == [
         "Optimization needed for ['answer_addition'] but a triggered run "
-        f"compiles none of them; trigger dataset {stored} is stored and no run "
-        "is submitted"
+        "neither compiles nor distils strategies for any of them; trigger "
+        f"dataset {stored} is stored and no run is submitted"
     ]
     assert sorted(
         (row["query"], row["agent"], row["category"], float(row["score"]))

@@ -2386,7 +2386,8 @@ class MemoryAwareMixin:
     async def inject_context_into_prompt_async(self, prompt: str, query: str) -> str:
         """inject_context_into_prompt on a worker thread; use it from async code."""
     def get_strategies(self, query: str, top_k: int = 5) -> Optional[str]:
-        """Learned org and user strategies for the query."""
+        """Learned org and user strategies for the query; None for a class
+        whose reads_strategies is False (CitedAnswerAgent)."""
     def enable_org_trunk_federation(self, enabled: bool = True) -> None:
         """Also read the org trunk, deduplicated by subject_key (tenant wins)."""
     def get_memory_state(self) -> Optional[Dict[str, Any]]: ...

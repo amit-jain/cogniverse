@@ -3,9 +3,11 @@
 import asyncio
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from cogniverse_runtime.quality_monitor import (
@@ -2110,6 +2112,7 @@ class TestBaselineReads:
         evaluator = AgentEvaluator(
             agent_type="search",
             span_name="SearchAgent.process",
+            served_by="search_agent",
             judge_prompt=lambda query, payload: f"judge:{query}",
             extract_judge_payload=lambda attributes, outputs: outputs,
         )
@@ -3009,18 +3012,43 @@ class TestDegradedSearchWindow:
         assert window.warns is warns
 
 
-class TestWhichAgentsATriggeredRunCompiles:
-    def test_the_scored_agents_with_a_serve_target(self):
-        from cogniverse_runtime.optimization_cli import compiled_by_triggered_run
+class TestWhatATriggeredRunDoesForEachAgent:
+    def test_which_agents_it_compiles_and_which_it_distils_for(self):
+        from cogniverse_runtime import optimization_cli
 
-        assert [
-            agent.value for agent in AgentType if compiled_by_triggered_run(agent.value)
-        ] == ["search", "summary", "report", "cited_answer"]
+        assert {
+            agent.value: (
+                optimization_cli.compiled_by_triggered_run(agent.value),
+                optimization_cli.distilled_for_by_triggered_run(agent.value),
+            )
+            for agent in AgentType
+        } == {
+            "search": (True, True),
+            "summary": (True, True),
+            "report": (True, True),
+            "gateway": (False, False),
+            "routing": (False, False),
+            "query_enhancement": (False, True),
+            "entity_extraction": (False, True),
+            "profile_selection": (False, True),
+            "cited_answer": (True, False),
+            "answer_addition": (False, False),
+        }
+
+    def test_the_serve_targets_name_the_agents_the_registry_names(self):
+        from cogniverse_runtime import optimization_cli
+
+        assert optimization_cli._SERVE_TARGET == {
+            "search": ("search_agent", "search_optimizer"),
+            "summary": ("summarizer_agent", "summarizer"),
+            "report": ("detailed_report_agent", "report_generator"),
+            "cited_answer": ("cited_answer_agent", "writer"),
+        }
 
     def test_an_agent_given_a_serve_target_is_compiled(self, monkeypatch):
         from cogniverse_runtime import optimization_cli
 
-        before = optimization_cli.compiled_by_triggered_run("answer_addition")
+        before = optimization_cli.served_by_triggered_run("answer_addition")
         monkeypatch.setitem(
             optimization_cli._SERVE_TARGET,
             "answer_addition",
@@ -3030,4 +3058,134 @@ class TestWhichAgentsATriggeredRunCompiles:
         assert (
             before,
             optimization_cli.compiled_by_triggered_run("answer_addition"),
-        ) == (False, True)
+            optimization_cli.served_by_triggered_run("answer_addition"),
+        ) == (False, True, True)
+
+    def test_an_agent_whose_serving_agent_reads_strategies_is_distilled_for(
+        self, monkeypatch
+    ):
+        from cogniverse_agents.cited_answer_agent import CitedAnswerAgent
+        from cogniverse_runtime import optimization_cli
+
+        before = optimization_cli.served_by_triggered_run("answer_addition")
+        monkeypatch.setattr(CitedAnswerAgent, "reads_strategies", True)
+
+        assert (
+            before,
+            optimization_cli.distilled_for_by_triggered_run("answer_addition"),
+            optimization_cli.served_by_triggered_run("answer_addition"),
+        ) == (False, True, True)
+
+
+class TestARunIsSubmittedOnlyForAnAgentItServes:
+    """A due agent's trigger dataset is always stored; its run is submitted
+    when a triggered run compiles it or distils strategies its serving agent
+    reads."""
+
+    @staticmethod
+    def _live(agent: AgentType) -> LiveEvalResult:
+        return LiveEvalResult(
+            timestamp=datetime.utcnow(),
+            tenant_id="test_tenant",
+            agent_results={
+                agent: AgentEvalResult(
+                    agent=agent,
+                    score=0.3,
+                    baseline_score=0.7,
+                    degradation_pct=0.57,
+                    sample_count=20,
+                    low_scoring_examples=[{"query": "a bad one", "score": 0.2}],
+                    high_scoring_examples=[{"query": "a good one", "score": 0.9}],
+                )
+            },
+        )
+
+    @staticmethod
+    def _answer_as_argo(monitor) -> list:
+        requests: list = []
+
+        def accept(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={"metadata": {"name": "accepted"}})
+
+        monitor._argo_client = httpx.AsyncClient(transport=httpx.MockTransport(accept))
+        return requests
+
+    @pytest.mark.parametrize(
+        "agent, submitted",
+        [
+            (AgentType.SEARCH, True),
+            (AgentType.SUMMARY, True),
+            (AgentType.REPORT, True),
+            (AgentType.GATEWAY, False),
+            (AgentType.ROUTING, False),
+            (AgentType.QUERY_ENHANCEMENT, True),
+            (AgentType.ENTITY_EXTRACTION, True),
+            (AgentType.PROFILE_SELECTION, True),
+            (AgentType.CITED_ANSWER, True),
+            (AgentType.ANSWER_ADDITION, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_each_scored_agent_due_alone(self, monitor, caplog, agent, submitted):
+        requests = self._answer_as_argo(monitor)
+
+        with caplog.at_level(
+            logging.WARNING, logger="cogniverse_runtime.quality_monitor"
+        ):
+            await monitor._trigger_optimization([agent], None, self._live(agent))
+
+        (dataset,) = monitor._dataset_store._frames
+        stored = monitor._dataset_store._frames[dataset]
+        assert sorted(zip(stored["agent"], stored["category"], stored["query"])) == [
+            (agent.value, "high_scoring", "a good one"),
+            (agent.value, "low_scoring", "a bad one"),
+        ]
+        assert [
+            [
+                parameter["value"]
+                for parameter in json.loads(request.content)["workflow"]["spec"][
+                    "arguments"
+                ]["parameters"]
+                if parameter["name"] in ("agents", "trigger-dataset")
+            ]
+            for request in requests
+        ] == ([[agent.value, dataset]] if submitted else [])
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.funcName == "_trigger_optimization"
+        ] == (
+            []
+            if submitted
+            else [
+                f"Optimization needed for ['{agent.value}'] but a triggered run "
+                "neither compiles nor distils strategies for any of them; trigger "
+                f"dataset {dataset} is stored and no run is submitted"
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_agent_it_serves_carries_the_others_into_its_run(self, monitor):
+        requests = self._answer_as_argo(monitor)
+        live = self._live(AgentType.ANSWER_ADDITION)
+        live.agent_results.update(self._live(AgentType.PROFILE_SELECTION).agent_results)
+
+        await monitor._trigger_optimization(
+            [AgentType.ANSWER_ADDITION, AgentType.PROFILE_SELECTION], None, live
+        )
+
+        (dataset,) = monitor._dataset_store._frames
+        (request,) = requests
+        assert {
+            parameter["name"]: parameter["value"]
+            for parameter in json.loads(request.content)["workflow"]["spec"][
+                "arguments"
+            ]["parameters"]
+        } == {
+            "mode": "triggered",
+            "tenant-id": "test_tenant:test_tenant",
+            "lookback-hours": "4.0",
+            "agents": "answer_addition,profile_selection",
+            "trigger-dataset": dataset,
+        }

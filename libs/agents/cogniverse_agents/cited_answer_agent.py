@@ -523,6 +523,10 @@ class CitedAnswerAgent(
     """Writes a request's answer from the items found, each sentence cited,
     or the sentences more items add to an answer already written."""
 
+    # Every input of a call is on its span, so a recorded call asks the
+    # served prompt again; a strategy read at call time would not be on it.
+    reads_strategies = False
+
     def __init__(self, deps: CitedAnswerDeps) -> None:
         self.answer_module = CitedAnswerModule()
         self.addition_module = AnswerAdditionModule()

@@ -695,10 +695,25 @@ confidence calibration), persisting scores as telemetry annotations for drift de
 
 Invoked by `QualityMonitor` (not an on-demand submission — `triggered` is excluded from `_MANUAL_OPTIMIZE_MODES`)
 when golden/live evaluation detects degradation and no trigger hold stands (`hold-quality-triggers`).
-A run is submitted only when it compiles one of the agents due for optimization
-(`compiled_by_triggered_run`: `search`, `summary`, `report`, `cited_answer`, the agents with a
-serve target). When none of them is, the trigger dataset is stored and no run is submitted; in a
-run submitted for others, an agent without a serve target is reported
+A run is submitted only when it does something for one of the agents due for optimization
+(`served_by_triggered_run`): it compiles the agent (`compiled_by_triggered_run`: the agents with a
+serve target) or distils strategies the agent serving it reads (`distilled_for_by_triggered_run`:
+the serving agent is a `MemoryAwareMixin` whose `reads_strategies` is true).
+
+| Agent type | Served by | Compiled | Strategies read |
+|------------|-----------|----------|-----------------|
+| `search` | `search_agent` | yes | yes |
+| `summary` | `summarizer_agent` | yes | yes |
+| `report` | `detailed_report_agent` | yes | yes |
+| `query_enhancement` | `query_enhancement_agent` | no | yes |
+| `entity_extraction` | `entity_extraction_agent` | no | yes |
+| `profile_selection` | `profile_selection_agent` | no | yes |
+| `cited_answer` | `cited_answer_agent` | yes | no |
+| `answer_addition` | `cited_answer_agent` | no | no |
+| `gateway`, `routing` | `gateway_agent` | no | no |
+
+When the run does neither for any due agent, the trigger dataset is stored and no run is submitted;
+in a run submitted for others, an agent without a serve target is reported
 `{"status": "skipped", "reason": "no_signature_for_<agent>"}`.
 `QualityMonitor` submits a `Workflow` referencing the shared `cogniverse-optimization-runner`
 `WorkflowTemplate`, running:
@@ -806,8 +821,10 @@ come from the tenant's teacher endpoint:
 
 The sentences a writer adds to an answer come from a module of their own (`AnswerAdditionModule`,
 predictor `adder`), served on the artefact published under `answer_addition`
-(`ANSWER_ADDITION_ARTEFACT`). No optimizer compiles one: the quality monitor scores the additions
-as agent type `answer_addition` and stores each scored call in the trigger dataset.
+(`ANSWER_ADDITION_ARTEFACT`). No optimizer compiles one and the writer reads no strategies
+(`CitedAnswerAgent.reads_strategies` is false: every input of a writer call is on its span, so a
+recorded call asks the served prompt again): the quality monitor scores the additions as agent
+type `answer_addition` and stores each scored call in the trigger dataset.
 
 A published run returns `{"status": "success", "training_examples", "holdout_examples",
 "negative_probes", "examples", "served"}`. The skips are `served_score_at_ceiling`
@@ -916,9 +933,19 @@ Two distillation paths:
 `learn_from_trigger_dataset(trigger_df)` is the entry point, called from `run_triggered_optimization`
 (mode `triggered`) after per-agent DSPy compilation. `get_strategies_for_agent` / `rank_strategies_with_decay`
 support retrieval-side confidence decay; `format_strategies_for_context` renders retrieved strategies as
-prompt context (used by `MemoryAwareMixin`). `_store_strategy` deduplicates near-identical strategies
-(`DEDUP_SIMILARITY_THRESHOLD = 0.9`) by bumping `confirmation_count` on the existing record instead of
-inserting a duplicate; a failed de-duplication read raises and nothing is written.
+prompt context (used by `MemoryAwareMixin`). A near-identical stored strategy
+(`DEDUP_SIMILARITY_THRESHOLD = 0.9`) is replaced by a copy with `confirmation_count` one higher,
+added before the stored record is deleted; a failed de-duplication read raises and nothing is written.
+
+A pass stores all of its strategies or none: when a store fails, the records the pass added are
+deleted, the records they replaced are restored, and `StrategyStoreError` names the strategy that
+failed and any record that could not be withdrawn. The triggered run reports it as a failed
+`strategy_distillation`.
+
+The `agent` column of a trigger row is a scored agent type. A strategy distilled from its rows is
+held for the agent that serves the type — `serving_agent(agent_type)`, the `served_by` of its
+`AGENT_EVALUATORS` entry, the name the dispatcher binds that agent's memory under — so the agent
+reads it into its prompt. Rows of a type the registry does not score raise `ValueError`.
 
 Strategies live in one Mem0 namespace per agent, `_strategy_store_<agent>`. `get_strategies_for_agent(query,
 agent_name, top_k)` searches that namespace at user and org level. With `agent_name` `None` or `"*"` it reads

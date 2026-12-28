@@ -879,9 +879,10 @@ class QualityMonitor:
     ) -> None:
         """Store the trigger dataset and submit its run, unless a trigger hold
         stands (``quality_trigger_hold``). The run is submitted only when it
-        compiles one of ``agents_to_optimize`` (``compiled_by_triggered_run``);
-        the dataset is stored either way."""
-        from cogniverse_runtime.optimization_cli import compiled_by_triggered_run
+        compiles one of ``agents_to_optimize`` or distils strategies its
+        serving agent reads (``served_by_triggered_run``); the dataset is
+        stored either way."""
+        from cogniverse_runtime.optimization_cli import served_by_triggered_run
 
         holds = await asyncio.to_thread(self._active_trigger_holds)
         if holds:
@@ -901,12 +902,15 @@ class QualityMonitor:
                 f"but no trigger examples were collected; "
                 f"skipping submission this cycle"
             )
-        elif not any(
-            compiled_by_triggered_run(agent.value) for agent in agents_to_optimize
+        elif not await asyncio.to_thread(
+            lambda: any(
+                served_by_triggered_run(agent.value) for agent in agents_to_optimize
+            )
         ):
             logger.warning(
-                "Optimization needed for %s but a triggered run compiles none of "
-                "them; trigger dataset %s is stored and no run is submitted",
+                "Optimization needed for %s but a triggered run neither compiles "
+                "nor distils strategies for any of them; trigger dataset %s is "
+                "stored and no run is submitted",
                 [agent.value for agent in agents_to_optimize],
                 dataset_name,
             )
