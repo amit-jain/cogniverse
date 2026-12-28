@@ -1826,7 +1826,7 @@ window of the model the call is sent to — on a routed LM every endpoint the
 router may serve it from (`docs/modules/foundation.md`). The summary's
 `content` takes its results most relevant first, then the key themes and
 visual insights; the report's `content` takes `Total Results: N`, then its
-first ten results in order; the deep-research `evidence` takes one line per
+first `max_results_to_analyze` results in order; the deep-research `evidence` takes one line per
 hit, `[<sub-question>] <title> (<content_type>, relevance N.NN): <text>`, in
 rank order across sub-questions — every sub-question's first hit, then every
 second — with a sub-question that found nothing as `[<sub-question>] No
@@ -3135,6 +3135,12 @@ projection exceeds 75% of `RLMOptions.context_threshold` (default
 so the agent runs through `RLMInference` instead of stuffing
 everything into a single prompt.
 
+`detailed_report_agent` decides for itself: it is handed
+`rlm = {"enabled": False, "auto_detect": True, "context_threshold": 37_500}`
+whatever the payload, and its RLM runs only when the text it would read (each
+result's title, score and content, up to `max_results_to_analyze`) is longer
+than that. The report itself is written from the same results in one call.
+
 Eligible agents (their input schema accepts an `rlm` field):
 `search_agent`, `deep_research_agent`, `detailed_report_agent`,
 `coding_agent`.
@@ -3149,7 +3155,7 @@ via `configure_rlm_promotion`; the promotion module itself reads no env.
 
 `promoted_context(agent_name, query, context)` measures the request
 and the hits under `search_results` once and sets `context["rlm"]` at that
-cutoff. `AgentDispatcher._report_from` applies it to the report agent's
+cutoff, or hands the report agent the cutoff. `AgentDispatcher._report_from` applies it to the report agent's
 context and `AgentDispatcher._planned_step` to each agent a plan has take a
 step; a step is also handed the request's own `rlm` setting. The agent reads
 the setting as its declared `rlm` input.

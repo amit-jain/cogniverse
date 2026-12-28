@@ -19,15 +19,19 @@ from unittest.mock import Mock, patch
 import dspy
 import pytest
 
+from cogniverse_agents import _rlm_promotion
+from cogniverse_agents._rlm_promotion import promoted_context
 from cogniverse_agents.deep_research_agent import DeepResearchAgent, DeepResearchDeps
 from cogniverse_agents.detailed_report_agent import (
     DetailedReportAgent,
     DetailedReportDeps,
+    DetailedReportInput,
     ReportRequest,
 )
 from cogniverse_agents.detailed_report_agent import (
     ThinkingPhase as ReportThinking,
 )
+from cogniverse_agents.inference.rlm_inference import RLMResult
 from cogniverse_agents.summarizer_agent import (
     SummarizerAgent,
     SummarizerDeps,
@@ -35,6 +39,7 @@ from cogniverse_agents.summarizer_agent import (
     ThinkingPhase,
 )
 from cogniverse_core.agents.base import PromptLines
+from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.semantic_router import create_routed_lm
 from cogniverse_foundation.config.token_budget import (
     ContextWindowUnavailableError,
@@ -48,6 +53,7 @@ from cogniverse_foundation.config.unified_config import (
 )
 from cogniverse_foundation.dspy import LenientJSONAdapter
 from tests.utils.llm_endpoint_stub import serve_llm_endpoint
+from tests.utils.memory_store import InMemoryConfigStore
 
 pytestmark = [pytest.mark.unit]
 
@@ -373,18 +379,72 @@ def _report_line(hit: dict) -> str:
     return f"- {hit['title']} (wiki, score: {hit['score']:.2f}): {hit['description']}"
 
 
+def _reporter() -> DetailedReportAgent:
+    with (
+        patch("cogniverse_agents.detailed_report_agent.VLMInterface"),
+        patch.object(DetailedReportAgent, "_initialize_vlm_client"),
+    ):
+        return DetailedReportAgent(
+            deps=DetailedReportDeps(multimodal_generation_enabled=False),
+            config_manager=Mock(),
+        )
+
+
+def _read_recursively(agent: DetailedReportAgent) -> list:
+    """The text of each recursive read ``agent`` makes, which answer at
+    once."""
+    read: list = []
+
+    def process_with_rlm(*, query, context, rlm_options, tenant_id):
+        read.append((query, context))
+        return RLMResult(
+            answer="Read recursively.",
+            depth_reached=1,
+            total_calls=1,
+            tokens_used=1,
+            latency_ms=1.0,
+        )
+
+    agent.process_with_rlm = process_with_rlm
+    return read
+
+
+@pytest.fixture
+def report_endpoint():
+    """The one endpoint a report agent of a deployment without a semantic
+    router counts on and writes with."""
+    served = serve_llm_endpoint(context_window=WINDOW, reply=REPORT_REPLY)
+    yield served
+    served.close()
+
+
+async def _reported(agent, served, hits, **asked):
+    store = InMemoryConfigStore()
+    store.initialize()
+    agent._config_manager = ConfigManager(store=store)
+    agent._llm_config = LLMEndpointConfig(
+        model=STUDENT, api_base=served.api_base, max_tokens=RESERVED, num_retries=0
+    )
+    with dspy.context(adapter=LenientJSONAdapter()):
+        return await agent._process_impl(
+            DetailedReportInput(
+                query="which clip shows the harbour", search_results=hits, **asked
+            )
+        )
+
+
+def _handed_rlm(hits: list) -> dict | None:
+    """The ``rlm`` setting a planned search hands the report agent."""
+    return promoted_context("detailed_report_agent", "q", {"search_results": hits}).get(
+        "rlm"
+    )
+
+
 class TestTheReportFitsTheWindowItIsSentTo:
     @pytest.mark.parametrize("endpoints", [REPORT_REPLY], indirect=True)
     async def test_an_overflowing_report_keeps_its_leading_results(self, endpoints):
         student, router = endpoints
-        with (
-            patch("cogniverse_agents.detailed_report_agent.VLMInterface"),
-            patch.object(DetailedReportAgent, "_initialize_vlm_client"),
-        ):
-            agent = DetailedReportAgent(
-                deps=DetailedReportDeps(multimodal_generation_enabled=False),
-                config_manager=Mock(),
-            )
+        agent = _reporter()
         hits = OVERFLOWING_HITS
         request = ReportRequest(
             query="summarize what machine learning is", search_results=hits
@@ -415,6 +475,133 @@ class TestTheReportFitsTheWindowItIsSentTo:
         )
         assert _word_count(sent["messages"]) == ALLOWANCE
         assert summary == "Report."
+
+    async def test_a_report_of_thirteen_results_is_one_call_that_reads_them_all(
+        self, report_endpoint
+    ):
+        """Only the twelfth result answers the request. Its line reaches the
+        model, and nothing is read recursively."""
+        hits = [_hit(index, 30) for index in range(13)]
+        hits[11]["description"] = "A crew rows a gig across the harbour."
+        agent = _reporter()
+        read = _read_recursively(agent)
+
+        report = await _reported(agent, report_endpoint, hits, rlm=_handed_rlm(hits))
+
+        [sent] = report_endpoint.posted("/v1/chat/completions")
+        lines = _field(sent, "content").split("\n")
+        assert lines == ["Total Results: 13", *map(_report_line, hits)]
+        assert lines[12] == (
+            "- wiki page 11 (wiki, score: 0.79): A crew rows a gig across the harbour."
+        )
+        assert read == []
+        assert (report.executive_summary, report.rlm_synthesis) == ("Report.", None)
+
+    async def test_no_result_past_the_most_it_analyses_is_read(self, report_endpoint):
+        hits = [_hit(index, 5) for index in range(22)]
+
+        await _reported(_reporter(), report_endpoint, hits)
+        await _reported(_reporter(), report_endpoint, hits, max_results_to_analyze=3)
+
+        assert [
+            _field(sent, "content").split("\n")
+            for sent in report_endpoint.posted("/v1/chat/completions")
+        ] == [
+            ["Total Results: 22", *map(_report_line, hits[:20])],
+            ["Total Results: 22", *map(_report_line, hits[:3])],
+        ]
+
+    async def test_twenty_results_that_fit_are_sent_whole(self, report_endpoint):
+        hits = [_hit(index, 300) for index in range(20)]
+
+        await _reported(_reporter(), report_endpoint, hits)
+
+        [sent] = report_endpoint.posted("/v1/chat/completions")
+        assert _field(sent, "content").split("\n") == [
+            "Total Results: 20",
+            *map(_report_line, hits),
+        ]
+
+    async def test_twenty_long_results_are_cut_to_the_window(self, report_endpoint):
+        hits = [_hit(index, 680) for index in range(20)]
+
+        report = await _reported(_reporter(), report_endpoint, hits)
+
+        [sent] = report_endpoint.posted("/v1/chat/completions")
+        eleventh = _report_line(hits[10])
+        assert _field(sent, "content").split("\n") == [
+            "Total Results: 20",
+            *map(_report_line, hits[:10]),
+            eleventh[:604] + line_cut_notice(604, 5475),
+        ]
+        assert len(eleventh) == 5475
+        assert _word_count(sent["messages"]) == WINDOW - RESERVED
+        assert report.executive_summary == "Report."
+
+
+class TestTheReportsRecursiveReadIsDecidedByItsText:
+    """The text the recursive read would be given is measured, not what the
+    results carry beside it."""
+
+    @pytest.fixture(autouse=True)
+    def _shipped_knobs(self, monkeypatch):
+        monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", True)
+        monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", 0.75)
+
+    @staticmethod
+    def _of(chars: int) -> tuple:
+        """One result and the text a recursive read of it is given, ``chars``
+        characters long."""
+        head = "Result 1: port (score: 0.90)\n"
+        body = "x" * (chars - len(head))
+        return [{"title": "port", "score": 0.9, "description": body}], head + body
+
+    @pytest.mark.parametrize("chars, reads", [(37_500, 0), (37_501, 1)])
+    async def test_it_starts_one_character_past_the_cutoff(
+        self, report_endpoint, chars, reads
+    ):
+        hits, text = self._of(chars)
+        agent = _reporter()
+        read = _read_recursively(agent)
+
+        report = await _reported(agent, report_endpoint, hits, rlm=_handed_rlm(hits))
+
+        assert len(text) == chars
+        assert read == [("which clip shows the harbour", text)] * reads
+        assert report.rlm_synthesis == ("Read recursively." if reads else None)
+        assert len(report_endpoint.posted("/v1/chat/completions")) == 1
+
+    async def test_what_a_result_carries_beside_its_text_does_not_start_it(
+        self, report_endpoint
+    ):
+        hits, _ = self._of(200)
+        hits[0]["metadata"] = {"embedding": "0" * 200_000}
+        agent = _reporter()
+        read = _read_recursively(agent)
+
+        report = await _reported(agent, report_endpoint, hits, rlm=_handed_rlm(hits))
+
+        assert (read, report.rlm_synthesis) == ([], None)
+
+    @pytest.mark.parametrize(
+        "chars, asked, reads",
+        [
+            (200, {"enabled": True}, 1),
+            (60_000, {"enabled": False}, 0),
+            (60_000, None, 0),
+        ],
+        ids=["asked for", "refused", "none named"],
+    )
+    async def test_the_callers_own_setting_decides(
+        self, report_endpoint, chars, asked, reads
+    ):
+        hits, text = self._of(chars)
+        agent = _reporter()
+        read = _read_recursively(agent)
+
+        await _reported(agent, report_endpoint, hits, rlm=asked)
+
+        assert read == [("which clip shows the harbour", text)] * reads
 
 
 class TestTheSynthesisCoversEverySubQuestionFirst:

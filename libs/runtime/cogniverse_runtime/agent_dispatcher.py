@@ -6098,9 +6098,9 @@ class AgentDispatcher:
         report agent's own reply under ``downstream_result``, its report under
         ``result`` and its ``message``. With no hits there is no report and
         ``written`` is ``not_found``. When the report cannot be written
-        ``written`` is ``unavailable`` with the reason; the hits stand. Hits
-        large enough have the report agent read them through its RLM
-        (``promoted_context``)."""
+        ``written`` is ``unavailable`` with the reason; the hits stand. The
+        report agent reads the hits through its RLM when their text is large
+        enough (``promoted_context``)."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:

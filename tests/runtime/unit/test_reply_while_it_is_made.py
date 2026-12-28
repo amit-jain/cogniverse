@@ -3281,11 +3281,9 @@ class TestLargeHitsAreReadThroughRlm:
         dispatcher._execute_downstream_agent = recorded
         return contexts
 
-    @pytest.mark.parametrize(
-        "fraction, named", [(0.005, {"rlm": RLM_PROMOTED}), (0.75, {})]
-    )
-    async def test_the_report_agent_reads_large_hits_through_its_rlm(
-        self, served, cutoff, fraction, named
+    @pytest.mark.parametrize("fraction, limit", [(0.005, 250), (0.75, 37_500)])
+    async def test_the_report_agent_is_handed_the_cutoff_its_text_is_measured_by(
+        self, served, cutoff, fraction, limit
     ):
         cutoff(fraction)
         dispatcher = served(REPORT)
@@ -3298,7 +3296,11 @@ class TestLargeHitsAreReadThroughRlm:
                 "tenant_id": TENANT,
                 "detected_modalities": ["document"],
                 "search_results": reply["results"],
-                **named,
+                "rlm": {
+                    "enabled": False,
+                    "auto_detect": True,
+                    "context_threshold": limit,
+                },
             }
         ]
 
@@ -3356,15 +3358,15 @@ class TestLargeHitsAreReadThroughRlm:
         ]
 
     @pytest.mark.parametrize(
-        "agent_name, input_cls, overrides",
+        "agent_name, input_cls, overrides, enabled, limit",
         [
-            ("detailed_report_agent", DetailedReportInput, {}),
-            ("deep_research_agent", DeepResearchInput, {}),
-            (CODER, CodingInput, {"task": QUESTION}),
+            ("detailed_report_agent", DetailedReportInput, {}, False, 250),
+            ("deep_research_agent", DeepResearchInput, {}, True, 50_000),
+            (CODER, CodingInput, {"task": QUESTION}, True, 50_000),
         ],
     )
     def test_the_setting_reaches_the_agents_own_input(
-        self, cutoff, agent_name, input_cls, overrides
+        self, cutoff, agent_name, input_cls, overrides, enabled, limit
     ):
         """Each agent a step or the report can promote reads the context's
         ``rlm`` as its declared ``rlm`` input."""
@@ -3378,7 +3380,7 @@ class TestLargeHitsAreReadThroughRlm:
         )
 
         assert typed.rlm == RLMOptions(
-            enabled=True, auto_detect=True, context_threshold=50_000
+            enabled=enabled, auto_detect=True, context_threshold=limit
         )
 
 

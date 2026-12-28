@@ -814,14 +814,14 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         The report signature produces both; returning the recommendations here
         lets the report use the LM's actionable list instead of the canned
         template (with a fallback to the template when the LM produced none).
-        The first ten results are kept, in order, while they fit the model's
-        context window (``PromptLines``)."""
+        The first ``max_results_to_analyze`` results are kept, in order, while
+        they fit the model's context window (``PromptLines``)."""
         total_results = thinking_phase.content_analysis.get(
             "total_results", len(request.search_results)
         )
 
         content_parts = []
-        for result in request.search_results[:10]:
+        for result in request.search_results[: request.max_results_to_analyze]:
             title = result.get("title", result.get("video_id", "Unknown"))
             content_type = result.get("content_type", "video")
             score = result.get("score", result.get("relevance", 0))

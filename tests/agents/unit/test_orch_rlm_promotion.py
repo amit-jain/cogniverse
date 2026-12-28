@@ -117,7 +117,6 @@ class TestPromotionDecision:
         [
             "search_agent",
             "deep_research_agent",
-            "detailed_report_agent",
             "coding_agent",
         ],
     )
@@ -129,6 +128,11 @@ class TestPromotionDecision:
 
 
 PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
+MEASURES_ITS_OWN = {
+    "enabled": False,
+    "auto_detect": True,
+    "context_threshold": 37_500,
+}
 
 
 class TestPromotedContext:
@@ -151,7 +155,7 @@ class TestPromotedContext:
         hits = self._hits(37_499)
         context = {"tenant_id": "acme:prod", "search_results": hits}
 
-        promoted = promoted_context("detailed_report_agent", "q", context)
+        promoted = promoted_context("coding_agent", "q", context)
 
         assert promoted == {
             "tenant_id": "acme:prod",
@@ -162,7 +166,28 @@ class TestPromotedContext:
 
     def test_found_items_one_character_under_the_cutoff_are_left(self):
         context = {"search_results": self._hits(37_498)}
-        assert promoted_context("detailed_report_agent", "q", context) is context
+        assert promoted_context("coding_agent", "q", context) is context
+
+    @pytest.mark.parametrize("chars", [20, 60_000])
+    def test_the_report_agent_is_handed_the_cutoff_whatever_the_size(self, chars):
+        hits = self._hits(chars)
+        context = {"tenant_id": "acme:prod", "search_results": hits}
+
+        assert promoted_context("detailed_report_agent", "q", context) == {
+            "tenant_id": "acme:prod",
+            "search_results": hits,
+            "rlm": MEASURES_ITS_OWN,
+        }
+        assert context == {"tenant_id": "acme:prod", "search_results": hits}
+
+    def test_the_cutoff_the_report_agent_is_handed_follows_the_fraction(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", 0.1)
+        assert promoted_context("detailed_report_agent", "q", {})["rlm"] == {
+            **MEASURES_ITS_OWN,
+            "context_threshold": 5_000,
+        }
 
     def test_the_found_items_are_measured_once_however_often_they_are_handed(self):
         """A step is handed its hits as hits, as documents and as text."""
@@ -175,10 +200,11 @@ class TestPromotedContext:
         }
         assert promoted_context("coding_agent", "q", context) is context
 
-    @pytest.mark.parametrize("named", [None, {"enabled": False}])
-    def test_a_context_that_names_its_own_rlm_is_left(self, named):
+    @pytest.mark.parametrize("named", [None, {"enabled": False}, {"enabled": True}])
+    @pytest.mark.parametrize("agent", ["deep_research_agent", "detailed_report_agent"])
+    def test_a_context_that_names_its_own_rlm_is_left(self, agent, named):
         context = {"search_results": self._hits(60_000), "rlm": named}
-        assert promoted_context("deep_research_agent", "q", context) is context
+        assert promoted_context(agent, "q", context) is context
 
     def test_an_agent_with_no_rlm_input_is_left(self):
         context = {"search_results": self._hits(60_000)}
