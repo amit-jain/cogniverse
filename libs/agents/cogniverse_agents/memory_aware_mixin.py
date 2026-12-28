@@ -25,7 +25,10 @@ from opentelemetry import trace as _otel_trace
 
 from cogniverse_agents.background_memory_writes import get_background_memory_writer
 from cogniverse_core.agents.base import ConfigManagerAware
-from cogniverse_core.memory.manager import Mem0MemoryManager
+from cogniverse_core.memory.manager import (
+    Mem0MemoryManager,
+    MemoryManagerDroppedError,
+)
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.text_embedding import (
     DEFAULT_TEXT_EMBEDDING_MODEL,
@@ -174,6 +177,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         # pulls from both tenant and the org trunk and dedups by
         # subject_key. Off by default (tenant-only reads).
         self._memory_federation_enabled: bool = False
+        self._tenant_memory: Optional[Callable[[str], Mem0MemoryManager]] = None
         # Per-request session id + dispatched artefact overlay live in
         # module-level ContextVars (see top of file), not instance attrs, so a
         # dispatcher-shared agent instance doesn't bleed one request's state
@@ -205,7 +209,39 @@ class MemoryAwareMixin(ConfigManagerAware):
                 MemoryBinding(None, default.agent_name, tenant_id),
             )
 
+    def bind_tenant_memory(
+        self, tenant_memory: Callable[[str], Mem0MemoryManager]
+    ) -> None:
+        """Take the runtime's way to a tenant's manager with its store built.
+        The agent reads the org trunk through it, and takes its own tenant's
+        manager again once the registry has dropped the one it was bound to."""
+        self._tenant_memory = tenant_memory
+
     def _request_memory_binding(self) -> MemoryBinding:
+        """The binding of one memory operation (``_resolved_memory_binding``),
+        with the tenant's current manager when the registry dropped the one
+        bound and ``bind_tenant_memory`` gave the way to it."""
+        binding = self._resolved_memory_binding()
+        manager = binding.memory_manager
+        tenant_memory = self.__dict__.get("_tenant_memory")
+        if manager is None or tenant_memory is None or binding.tenant_id is None:
+            return binding
+        try:
+            manager.holds_store()
+            return binding
+        except MemoryManagerDroppedError:
+            current = binding._replace(memory_manager=tenant_memory(binding.tenant_id))
+        self.__dict__.setdefault("_memory_bindings", {})[
+            _tenant_key(binding.tenant_id)
+        ] = current
+        default = self.__dict__.get("_memory_default_binding")
+        if default is not None and default.memory_manager is manager:
+            self._memory_default_binding = default._replace(
+                memory_manager=current.memory_manager
+            )
+        return current
+
+    def _resolved_memory_binding(self) -> MemoryBinding:
         """Manager, agent name and tenant for one memory operation, together.
 
         A background write's pinned binding first. With a request tenant, the
@@ -553,11 +589,9 @@ class MemoryAwareMixin(ConfigManagerAware):
     ) -> List[Dict[str, Any]]:
         """Merge tenant search hits with org-trunk memories, tenant wins on subject.
 
-        Org trunk searched via the Mem0MemoryManager singleton for the
-        org-trunk tenant_id; that singleton must be initialised
-        elsewhere (typically by an admin bootstrap that registers the
-        org-trunk schema). When it isn't, the federation falls back to
-        tenant-only — federation is opt-in, not load-bearing.
+        The org trunk is searched through its own manager, built by
+        ``bind_tenant_memory``'s way when the agent has one; an org without a
+        trunk partition leaves the tenant's hits as they are.
         """
         binding = binding or self._request_memory_binding()
         registry = getattr(binding.memory_manager, "_knowledge_registry", None)
@@ -576,11 +610,19 @@ class MemoryAwareMixin(ConfigManagerAware):
         from cogniverse_core.memory.manager import Mem0MemoryManager
 
         trunk_tenant = org_trunk_tenant_id(binding.tenant_id)
-        trunk_mm = Mem0MemoryManager(trunk_tenant)
-        if not getattr(trunk_mm, "memory", None):
-            # Org trunk not initialised in this deployment — silently
-            # degrade to tenant-only retrieval.
-            return tenant_results
+        tenant_memory = self.__dict__.get("_tenant_memory")
+        if tenant_memory is not None:
+            trunk_mm = tenant_memory(trunk_tenant)
+            if not trunk_mm.tenant_partition_schema_exists(
+                canonical_tenant_id(trunk_tenant)
+            ):
+                return tenant_results
+        else:
+            trunk_mm = Mem0MemoryManager(trunk_tenant)
+            if not getattr(trunk_mm, "memory", None):
+                # An agent no runtime built reads the trunk only when
+                # something else initialised its manager.
+                return tenant_results
 
         trunk_rows = trunk_mm.search_memory(
             query=query,

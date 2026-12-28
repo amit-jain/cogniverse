@@ -1781,6 +1781,19 @@ class AgentDispatcher:
                 "Graph manager bind skipped for tenant %s: %s", tenant_id, exc
             )
 
+    def _tenant_memory(self, tenant_id: str) -> Any:
+        """The tenant's memory manager with its store built
+        (``memory_init.tenant_memory``): what the agents this dispatcher
+        builds read a tenant's memory through."""
+        from cogniverse_core.memory.schema import build_default_registry
+        from cogniverse_runtime.memory_init import tenant_memory
+
+        return tenant_memory(
+            tenant_id,
+            self._config_manager,
+            knowledge_registry=build_default_registry(),
+        )
+
     def _init_agent_memory(self, agent: Any, agent_name: str, tenant_id: str) -> None:
         """Auto-initialize MemoryAwareMixin for any agent that supports it.
 
@@ -1795,6 +1808,7 @@ class AgentDispatcher:
 
         if not isinstance(agent, MemoryAwareMixin):
             return
+        agent.bind_tenant_memory(self._tenant_memory)
 
         # Always set tenant for instruction lookup, even if full memory init fails.
         try:
@@ -3429,7 +3443,15 @@ class AgentDispatcher:
         if gliner_url and "gliner_inference_url" in deps_cls.model_fields:
             deps_kwargs["gliner_inference_url"] = gliner_url
         deps = deps_cls(**deps_kwargs)
-        agent = agent_cls(deps=deps)
+        import inspect
+
+        constructor = inspect.signature(agent_cls.__init__).parameters
+        collaborators: Dict[str, Any] = {}
+        if "config_manager" in constructor:
+            collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
+        agent = agent_cls(deps=deps, **collaborators)
         await asyncio.to_thread(self._init_agent_memory, agent, agent_name, tenant_id)
         # Bind the per-tenant Vespa knowledge-graph manager so KG-aware agents
         # can consult the shared graph (with cross-document Mention provenance)
@@ -3859,6 +3881,8 @@ class AgentDispatcher:
             collaborators["search_fn"] = search_fn
         if "config_manager" in constructor:
             collaborators["config_manager"] = self._config_manager
+        if "memory_manager_factory" in constructor:
+            collaborators["memory_manager_factory"] = self._tenant_memory
         agent = agent_cls(deps=deps_cls(**deps_kwargs), **collaborators)
         if agent._config_manager is None:
             agent.bind_config_manager(self._config_manager)

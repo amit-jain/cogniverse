@@ -983,3 +983,160 @@ class TestTenantInstructionsFaultContract:
             spans["dispatch-acme:up"].attributes["enrichment.tenant_instructions"]
             == "loaded"
         )
+
+
+class _Reader(MemoryAwareMixin):
+    """The mixin alone, bound to a manager as ``initialize_memory`` binds it."""
+
+
+def _reader(manager, tenant_id="acme:prod"):
+    reader = _Reader()
+    reader.memory_manager = manager
+    reader._memory_tenant_id = tenant_id
+    reader._memory_agent_name = "reader"
+    reader._memory_initialized = True
+    reader.set_tenant_for_context(tenant_id)
+    return reader
+
+
+def _manager(rows, registry=None):
+    manager = MagicMock()
+    manager.search_memory.return_value = rows
+    manager._knowledge_registry = registry
+    return manager
+
+
+class TestAnAgentWhoseManagerTheRegistryDropped:
+    def _dropped(self):
+        from cogniverse_core.memory.manager import MemoryManagerDroppedError
+
+        dropped = _manager([])
+        dropped.holds_store.side_effect = MemoryManagerDroppedError("dropped")
+        dropped.search_memory.side_effect = MemoryManagerDroppedError("dropped")
+        return dropped
+
+    def test_it_takes_the_tenants_manager_again_and_reads_its_memories(self):
+        dropped = self._dropped()
+        current = _manager([{"id": "m1", "memory": "kept"}])
+        tenant_memory = MagicMock(return_value=current)
+        reader = _reader(dropped)
+        reader.bind_tenant_memory(tenant_memory)
+
+        assert reader.relevant_memories("what is kept") == ["kept"]
+        assert reader.relevant_memories("what is kept") == ["kept"]
+
+        assert tenant_memory.call_args_list == [call("acme:prod")]
+        assert dropped.search_memory.call_count == 0
+        assert reader.memory_manager is current
+        assert (
+            current.search_memory.call_args_list
+            == [
+                call(
+                    query="what is kept",
+                    tenant_id="acme:prod",
+                    agent_name="reader",
+                    top_k=5,
+                    min_score=None,
+                )
+            ]
+            * 2
+        )
+
+    def test_readers_together_all_read_through_the_tenants_manager(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        dropped = self._dropped()
+        current = _manager([{"id": "m1", "memory": "kept"}])
+        tenant_memory = MagicMock(return_value=current)
+        reader = _reader(dropped)
+        reader.bind_tenant_memory(tenant_memory)
+        readers = 8
+        together = threading.Barrier(readers, timeout=30)
+
+        def read():
+            reader.set_tenant_for_context("acme:prod")
+            together.wait()
+            return reader.relevant_memories("what is kept")
+
+        with ThreadPoolExecutor(max_workers=readers) as pool:
+            answers = [
+                future.result(timeout=30)
+                for future in [pool.submit(read) for _ in range(readers)]
+            ]
+
+        assert answers == [["kept"]] * readers
+        assert dropped.search_memory.call_count == 0
+        assert current.search_memory.call_count == readers
+        assert {c.args for c in tenant_memory.call_args_list} == {("acme:prod",)}
+
+    def test_a_tenant_store_that_cannot_be_built_fails_the_read(self):
+        reader = _reader(self._dropped())
+        reader.bind_tenant_memory(
+            MagicMock(side_effect=RuntimeError("store of acme:prod is unavailable"))
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            reader.relevant_memories("what is kept")
+        assert str(raised.value) == "store of acme:prod is unavailable"
+
+    def test_without_a_way_to_the_tenants_manager_the_read_raises(self):
+        from cogniverse_core.memory.manager import MemoryManagerDroppedError
+
+        reader = _reader(self._dropped())
+
+        with pytest.raises(MemoryManagerDroppedError) as raised:
+            reader.relevant_memories("what is kept")
+        assert str(raised.value) == "dropped"
+
+
+class TestTheOrgTrunkIsReadThroughItsOwnBuiltManager:
+    TRUNK = "acme:_org_trunk"
+
+    def _reader(self, trunk):
+        from cogniverse_core.memory.federation import org_trunk_tenant_id
+
+        assert org_trunk_tenant_id("acme:prod") == self.TRUNK
+        tenant = _manager(
+            [{"id": "t1", "memory": "the tenant's own"}], registry=MagicMock()
+        )
+        tenant_memory = MagicMock(return_value=trunk)
+        reader = _reader(tenant)
+        reader.bind_tenant_memory(tenant_memory)
+        reader.enable_org_trunk_federation(True)
+        return reader, tenant_memory
+
+    def test_the_trunks_memories_follow_the_tenants(self):
+        trunk = _manager([{"id": "o1", "memory": "the org's"}])
+        trunk.tenant_partition_schema_exists.return_value = True
+        reader, tenant_memory = self._reader(trunk)
+
+        assert reader.relevant_memories("whose") == ["the tenant's own", "the org's"]
+        assert tenant_memory.call_args_list == [call(self.TRUNK)]
+        assert trunk.tenant_partition_schema_exists.call_args_list == [call(self.TRUNK)]
+        assert trunk.search_memory.call_args_list == [
+            call(
+                query="whose",
+                tenant_id=self.TRUNK,
+                agent_name="reader",
+                top_k=5,
+                min_score=None,
+            )
+        ]
+
+    def test_an_org_without_a_trunk_partition_reads_the_tenants_only(self):
+        trunk = _manager([{"id": "o1", "memory": "the org's"}])
+        trunk.tenant_partition_schema_exists.return_value = False
+        reader, tenant_memory = self._reader(trunk)
+
+        assert reader.relevant_memories("whose") == ["the tenant's own"]
+        assert tenant_memory.call_args_list == [call(self.TRUNK)]
+        assert trunk.search_memory.call_count == 0
+
+    def test_a_trunk_store_that_cannot_be_built_fails_the_read(self):
+        reader, tenant_memory = self._reader(_manager([]))
+        tenant_memory.side_effect = RuntimeError("store of the trunk is unavailable")
+
+        with pytest.raises(RuntimeError) as raised:
+            reader.relevant_memories("whose")
+        assert str(raised.value) == "store of the trunk is unavailable"

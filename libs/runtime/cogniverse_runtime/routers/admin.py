@@ -1290,23 +1290,15 @@ def _resolve_telegram_chat_ids(tenant_id: str) -> List[str]:
     Reverses the user↔tenant mapping the gateway wrote into the SYSTEM mem0
     partition (agent_name ``_messaging_gateway``). ``get_all_memories`` raises
     on a backend outage, so an outage propagates (the route turns it into 503)
-    rather than being read as "no linked chats". A never-initialised store (the
-    gateway never ran) returns [] — a genuine no-mappings state.
+    rather than being read as "no linked chats". The SYSTEM store is built on
+    first use (``tenant_memory``); a store that cannot be built raises.
     """
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-    from cogniverse_core.memory.manager import Mem0MemoryManager
+    from cogniverse_runtime.memory_init import tenant_memory
+    from cogniverse_runtime.routers.tenant import _require_config_manager
 
     target = canonical_tenant_id(tenant_id)
-    mgr = Mem0MemoryManager(SYSTEM_TENANT_ID)
-    if not mgr.memory:
-        from cogniverse_runtime.memory_init import lazy_init_memory
-        from cogniverse_runtime.routers.tenant import _require_config_manager
-
-        lazy_init_memory(
-            mgr, SYSTEM_TENANT_ID, _require_config_manager(), auto_create_schema=False
-        )
-    if not mgr.memory:
-        return []
+    mgr = tenant_memory(SYSTEM_TENANT_ID, _require_config_manager())
 
     # Walk every page (limit=None): the target tenant's mappings can sit
     # past the store's 100-row page when other tenants share the SYSTEM

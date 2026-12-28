@@ -2403,6 +2403,9 @@ class MemoryAwareMixin:
         """Learned org and user strategies for the query."""
     def enable_org_trunk_federation(self, enabled: bool = True) -> None:
         """Also read the org trunk, deduplicated by subject_key (tenant wins)."""
+    def bind_tenant_memory(self, tenant_memory: Callable[[str], Mem0MemoryManager]) -> None:
+        """The runtime's way to a tenant's manager with its store built: used
+        for the org trunk and after the registry drops the bound manager."""
     def get_memory_state(self) -> Optional[Dict[str, Any]]: ...
     def get_memory_stats(self) -> Optional[Dict[str, Any]]: ...
     def clear_memory(self) -> bool: ...

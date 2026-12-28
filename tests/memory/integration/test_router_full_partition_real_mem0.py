@@ -25,6 +25,7 @@ from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
+from cogniverse_runtime import memory_init
 from cogniverse_runtime.routers import admin, tenant
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
@@ -260,3 +261,61 @@ def test_list_and_clear_category_cover_every_match_past_the_page(wired_routers):
         params={"type": "preference", "category": keep_cat, "limit": 200},
     )
     assert survivors.json()["count"] == 4
+
+
+@pytest.mark.integration
+def test_send_reaches_the_linked_chats_after_the_system_manager_is_evicted(
+    wired_routers, shared_memory_vespa, monkeypatch
+):
+    """The route builds the SYSTEM manager's store itself once the registry
+    has evicted the manager the mappings were written through."""
+    app, system_mgr, _ = wired_routers
+    run = uuid.uuid4().hex[:8]
+    target_tenant = f"acme:{run}"
+    chat_ids = [f"{run}-e{i}" for i in range(2)]
+    mapper = UserTenantMapper(system_mgr)
+    for cid in chat_ids:
+        assert mapper.register_user("telegram", cid, target_tenant) is True
+    assert mapper.register_user("telegram", f"{run}-other", f"globex:{run}") is True
+
+    def _run_rows(manager):
+        return [
+            row
+            for row in manager.get_all_memories(
+                tenant_id=SYSTEM_TENANT_ID, agent_name=GATEWAY_AGENT_NAME, limit=None
+            )
+            if run in str((row.get("metadata") or {}).get("external_user_id", ""))
+        ]
+
+    assert len(_poll_and_return(lambda: _run_rows(system_mgr), 3)) == 3
+    monkeypatch.setattr(
+        memory_init,
+        "get_config",
+        lambda tenant_id, config_manager: {
+            "llm_config": {
+                "primary": {"model": get_llm_model(), "api_base": get_llm_base_url()}
+            }
+        },
+    )
+    monkeypatch.setenv("VESPA_CONFIG_PORT", str(shared_memory_vespa["config_port"]))
+    Mem0MemoryManager._instances.clear()
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/admin/messaging/send",
+            json={"tenant_id": target_tenant, "message": "job done"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"enqueued": 2}
+
+        drained = client.get("/admin/messaging/outbound/drain").json()["messages"]
+        assert sorted((m["chat_id"], m["text"]) for m in drained) == sorted(
+            (cid, "job done") for cid in chat_ids
+        )
+        current = Mem0MemoryManager(SYSTEM_TENANT_ID)
+        assert current is not system_mgr
+        assert current.holds_store() is True
+    finally:
+        current = memory_init.tenant_memory(SYSTEM_TENANT_ID, tenant._config_manager)
+        for row in _run_rows(current):
+            current.delete_memory(str(row["id"]), SYSTEM_TENANT_ID, GATEWAY_AGENT_NAME)
