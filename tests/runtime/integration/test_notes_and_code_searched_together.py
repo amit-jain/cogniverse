@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -631,6 +632,84 @@ async def test_every_text_search_reports_how_similar_its_hits_are(stack):
         sorted(key for key in hit["metadata"] if key.endswith("features"))
         for hit in code["results"]
     ] == [[], []]
+
+
+async def test_a_report_rates_hits_by_the_similarity_every_one_of_them_reports(
+    stack, tmp_path, monkeypatch
+):
+    """Notes, code and wiki pages are measured alike, so a report on them says
+    how relevant they are. With one hit found by its page alone, which reports
+    no similarity, it says so of none."""
+    dispatcher = _dispatcher(stack)
+    notes = await _notes_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    code = await _code_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    wiki = await dispatcher._execute_search_task(
+        ALL_NOTES_QUERY, ALL, 2, modality="wiki", agent_name="wiki_search_agent"
+    )
+    hits = [*notes["results"], *code["results"], *wiki["results"]]
+    unmeasured = [{**hits[0], "similarity": None}, *hits[1:]]
+    values = [hit["similarity"]["value"] for hit in hits]
+    requests: list = []
+    reports = []
+    written = json.dumps(
+        {
+            "executive_summary": "The gauge polls every minute.",
+            "key_findings": ["The notes name the gauge."],
+            "recommendations": ["Read the notes."],
+        }
+    )
+    with recorded_completion_lm(written, requests, context_window=8192) as lm:
+        primary = {
+            "model": lm.model,
+            "api_base": lm.kwargs["api_base"],
+            "api_key": "not-required",
+            "max_tokens": 256,
+            "num_retries": 0,
+        }
+        config = tmp_path / "config.json"
+        config.write_text(json.dumps({**_SHIPPED, "llm_config": {"primary": primary}}))
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(config))
+        for found in (hits, unmeasured):
+            reply = await dispatcher._execute_detailed_report_task(
+                ALL_NOTES_QUERY, ALL, {"search_results": found}
+            )
+            reports.append(reply["result"])
+
+    def stated(request: dict) -> list:
+        """What each hit's line says beside its kind."""
+        return re.findall(
+            r"^- .* \(\w+((?:, [^()]*)?)\): ",
+            request["messages"][1]["content"],
+            re.MULTILINE,
+        )
+
+    assert [stated(request) for request in requests] == [
+        [f", relevance: {value:.2f}" for value in values],
+        [""] * 5,
+    ]
+    average = sum(values) / 5
+    rest = {"completeness": 0.25, "visual_analysis": 0.3, "technical_analysis": 0.6}
+    assert [report["confidence_assessment"] for report in reports] == [
+        {
+            # A quarter of 20 results, no picture, and one technical aspect.
+            "overall": pytest.approx(average * 0.4 + 0.05 + 0.06 + 0.12),
+            "data_quality": pytest.approx(average),
+            **rest,
+        },
+        rest,
+    ]
+    assert [
+        sorted(report["thinking_process"]["content_analysis"]) for report in reports
+    ] == [
+        [
+            "avg_relevance",
+            "content_types",
+            "duration_distribution",
+            "quality_metrics",
+            "total_results",
+        ],
+        ["content_types", "duration_distribution", "total_results"],
+    ]
 
 
 async def test_a_notes_query_merges_the_notes_and_the_code_most_similar_first(stack):

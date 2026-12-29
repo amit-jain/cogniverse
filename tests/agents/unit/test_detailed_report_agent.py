@@ -28,6 +28,10 @@ from cogniverse_core.agents.base import (
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_foundation.dspy import LenientJSONAdapter, LMOutputIncomplete
+from cogniverse_vespa.search_backend import (
+    EMBEDDING_CLOSENESS_FEATURE,
+    FLOAT_BINARY_SIMILARITY_FEATURE,
+)
 from tests.utils.llm_endpoint_stub import served_dspy_lm
 from tests.utils.recorded_endpoints import recorded_completion_lm
 
@@ -65,6 +69,15 @@ _GATEWAY_TEST_ENDPOINT = LLMEndpointConfig(
 )
 
 
+def _similarity(
+    value: float,
+    measure: str = EMBEDDING_CLOSENESS_FEATURE,
+    model: str = "google/embeddinggemma-2",
+) -> dict:
+    """How close a search measured a result to the query, as its hit carries it."""
+    return {"model": model, "measure": measure, "value": value}
+
+
 @pytest.fixture
 def sample_search_results():
     """Sample search results for testing"""
@@ -74,6 +87,7 @@ def sample_search_results():
             "title": "Sample Video 1",
             "description": "Description 1",
             "score": 0.9,
+            "similarity": _similarity(0.9),
             "duration": 120,
             "thumbnail": "/path/to/thumb1.jpg",
             "format": "mp4",
@@ -85,6 +99,7 @@ def sample_search_results():
             "title": "Sample Video 2",
             "description": "Description 2",
             "score": 0.7,
+            "similarity": _similarity(0.7),
             "duration": 300,
             "thumbnail": "/path/to/thumb2.jpg",
             "format": "mp4",
@@ -96,6 +111,7 @@ def sample_search_results():
             "title": "Sample Image 1",
             "description": "Description 3",
             "score": 0.6,
+            "similarity": _similarity(0.6),
             "image_path": "/path/to/image1.jpg",
             "content_type": "image",
         },
@@ -324,7 +340,9 @@ class TestDetailedReportAgent:
         # Create report request
         request = ReportRequest(
             query="test query",
-            search_results=[{"id": "1", "title": "Test", "score": 0.8}],
+            search_results=[
+                {"id": "1", "title": "Test", "similarity": _similarity(0.8)}
+            ],
             report_type="comprehensive",
             include_visual_analysis=False,  # Skip visual analysis for speed
         )
@@ -922,8 +940,8 @@ class TestDetailedReportDepsConfiguration:
         "total_results": 1,
         "content_types": {},
         "duration_distribution": {"short": 0, "medium": 0, "long": 0},
-        "quality_metrics": {"high": 0, "medium": 0, "low": 0},
-        "avg_relevance": 0.0,
+        "quality_metrics": {"high": 0, "medium": 1, "low": 0},
+        "avg_relevance": 0.8,
     }
 
     def _make_agent(self, deps: DetailedReportDeps) -> DetailedReportAgent:
@@ -944,7 +962,7 @@ class TestDetailedReportDepsConfiguration:
                     "id": "1",
                     "title": "AI Demo",
                     "content_type": "video",
-                    "score": 0.8,
+                    "similarity": _similarity(0.8),
                     "duration": 120,
                 }
             ],
@@ -957,7 +975,8 @@ class TestDetailedReportDepsConfiguration:
     @pytest.mark.asyncio
     async def test_thinking_disabled_skips_thinking_phase(self):
         """thinking_enabled=False bypasses _thinking_phase entirely and carries
-        a neutral ThinkingPhase (empty analyses, zeroed metrics) to the result."""
+        a neutral ThinkingPhase (empty analyses, the measured relevance) to the
+        result."""
         agent = self._make_agent(DetailedReportDeps(thinking_enabled=False))
         agent.call_dspy = AsyncMock(return_value=_written("Report without thinking."))
 
@@ -981,7 +1000,6 @@ class TestDetailedReportDepsConfiguration:
         assert result.thinking_phase.reasoning == ""
         # Downstream sections still assemble from the neutral phase.
         assert result.recommendations == [
-            "Consider refining the search query to improve result relevance",
             "Expand result set to identify more meaningful patterns",
         ]
         assert [d["category"] for d in result.technical_details] == [
@@ -1088,6 +1106,245 @@ class TestDetailedReportDepsConfiguration:
             "low": 0,
         }
         assert result.metadata["technical_analysis_enabled"] is True
+
+
+def _on(content_type: str, title: str, similarity=None) -> dict:
+    """A found result whose rank score is on a scale of its own."""
+    hit = {
+        "id": title,
+        "title": title,
+        "content_type": content_type,
+        "score": 2000000.99,
+        "description": f"about {title}",
+    }
+    return hit if similarity is None else {**hit, "similarity": similarity}
+
+
+NOT_COMPARABLE = {
+    "two measures": [
+        _on("code", "a.py", _similarity(0.9)),
+        _on("video", "clip", _similarity(0.9, FLOAT_BINARY_SIMILARITY_FEATURE)),
+    ],
+    "two models": [
+        _on("code", "a.py", _similarity(0.9)),
+        _on("code", "b.py", _similarity(0.9, model="pplx-embed-v2")),
+    ],
+    "one result without a measure": [
+        _on("document", "guide", _similarity(0.9)),
+        _on("document", "scan"),
+    ],
+    "one measure that is not 0 to 1": [
+        _on("video", "clip", _similarity(0.9, FLOAT_BINARY_SIMILARITY_FEATURE)),
+        _on("video", "reel", _similarity(12.2, FLOAT_BINARY_SIMILARITY_FEATURE)),
+    ],
+    "a similarity of no named model": [
+        {**_on("code", "a.py", 0.9), "similarity_measure": EMBEDDING_CLOSENESS_FEATURE}
+    ],
+    "rank scores alone": [_on("audio", "talk"), _on("audio", "song")],
+    "no results": [],
+}
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestRelevanceIsStatedOnlyOnOneScale:
+    """A report rates its results when a search measured every one of them on
+    the same 0 to 1 scale. Otherwise no number, count, pattern, significance
+    or recommendation says how relevant they are, and the rank score is read
+    nowhere."""
+
+    @pytest.fixture
+    def agent(self):
+        with (
+            patch("cogniverse_agents.detailed_report_agent.VLMInterface"),
+            patch.object(DetailedReportAgent, "_initialize_vlm_client"),
+        ):
+            agent = DetailedReportAgent(
+                deps=DetailedReportDeps(), config_manager=Mock()
+            )
+        agent._llm_config = _GATEWAY_TEST_ENDPOINT
+        return agent
+
+    @staticmethod
+    async def _reported(
+        agent, results: list, monkeypatch, thinking: bool = True
+    ) -> tuple:
+        """The report on ``results``, the lines its LM read, and the text its
+        recursive read would be given."""
+        agent.thinking_enabled = thinking
+        # The LM makes no recommendation, so the report carries the derived ones.
+        agent.call_dspy = AsyncMock(return_value=_written("Report."))
+        measured = []
+        monkeypatch.setattr(
+            agent,
+            "should_use_rlm_for_query",
+            lambda rlm, context: measured.append(context),
+        )
+        report = await agent._process_impl(
+            DetailedReportInput(
+                query="q", search_results=results, include_visual_analysis=False
+            )
+        )
+        return report, agent.call_dspy.await_args.kwargs["content"].lines, measured[0]
+
+    @pytest.mark.asyncio
+    async def test_results_on_one_scale_are_rated_by_it(self, agent, monkeypatch):
+        report, lines, recursive = await self._reported(
+            agent,
+            [
+                _on("code", "a.py", _similarity(0.9)),
+                _on("wiki", "page", _similarity(0.75)),
+                _on("document", "guide", _similarity(0.45)),
+            ],
+            monkeypatch,
+        )
+
+        assert lines == [
+            "- a.py (code, relevance: 0.90): about a.py",
+            "- page (wiki, relevance: 0.75): about page",
+            "- guide (document, relevance: 0.45): about guide",
+        ]
+        assert recursive == (
+            "Result 1: a.py (relevance: 0.90)\nabout a.py\n\n"
+            "Result 2: page (relevance: 0.75)\nabout page\n\n"
+            "Result 3: guide (relevance: 0.45)\nabout guide"
+        )
+        analysis = report.thinking_process["content_analysis"]
+        assert analysis == {
+            "total_results": 3,
+            "content_types": {"code": 1, "wiki": 1, "document": 1},
+            "duration_distribution": {"short": 3, "medium": 0, "long": 0},
+            "quality_metrics": {"high": 1, "medium": 1, "low": 1},
+            "avg_relevance": pytest.approx(0.7),
+        }
+        assert report.confidence_assessment == {
+            # 0.7 * 0.4 + 3 / 20 * 0.2 + 0.3 * 0.2 + 0.6 * 0.2
+            "overall": pytest.approx(0.49),
+            "data_quality": pytest.approx(0.7),
+            "completeness": 0.15,
+            "visual_analysis": 0.3,
+            "technical_analysis": 0.6,
+        }
+        assert report.thinking_process["reasoning"].split("\n")[1:6] == [
+            '- Query: "q"',
+            "- Results: 3 items analyzed",
+            "- Average relevance: 0.70",
+            "- Visual content: Not available",
+            "- Technical findings: 1 aspects identified",
+        ]
+        assert report.technical_details[1] == {
+            "category": "Quality Metrics",
+            "metrics": {"high": 1, "medium": 1, "low": 1},
+            "analysis": "Quality distribution of search results",
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "value, significance, patterns, recommended",
+        [
+            (
+                0.9,
+                "high",
+                ["High average relevance across results"],
+                ["High relevance scores indicate good query formulation"],
+            ),
+            (0.6, "medium", [], []),
+            (
+                0.2,
+                "medium",
+                ["Low average relevance - may need query refinement"],
+                ["Consider refining the search query to improve result relevance"],
+            ),
+        ],
+    )
+    async def test_what_is_said_of_them_follows_that_scale(
+        self,
+        agent,
+        monkeypatch,
+        value,
+        significance,
+        patterns,
+        recommended,
+    ):
+        report, _, _ = await self._reported(
+            agent, [_on("code", "a.py", _similarity(value))], monkeypatch
+        )
+
+        assert report.detailed_findings[0]["significance"] == significance
+        assert report.thinking_process["patterns"] == patterns
+        assert report.recommendations == [
+            *recommended,
+            "Consider incorporating visual content for richer analysis",
+            "Expand result set to identify more meaningful patterns",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("thinking", [True, False])
+    @pytest.mark.parametrize("name", NOT_COMPARABLE)
+    async def test_results_on_no_one_scale_are_not_rated(
+        self, agent, monkeypatch, name, thinking
+    ):
+        results = NOT_COMPARABLE[name]
+        kinds = [hit["content_type"] for hit in results]
+
+        report, lines, recursive = await self._reported(
+            agent, results, monkeypatch, thinking
+        )
+
+        assert lines == [
+            f"- {hit['title']} ({hit['content_type']}): about {hit['title']}"
+            for hit in results
+        ]
+        assert recursive == "\n\n".join(
+            f"Result {n}: {hit['title']}\nabout {hit['title']}"
+            for n, hit in enumerate(results, start=1)
+        )
+        types = {kind: kinds.count(kind) for kind in kinds} if thinking else {}
+        analysis = {
+            "total_results": len(results),
+            "content_types": types,
+            "duration_distribution": {
+                "short": len(results) if thinking else 0,
+                "medium": 0,
+                "long": 0,
+            },
+        }
+        assert report.thinking_process["content_analysis"] == analysis
+        assert report.confidence_assessment == {
+            "completeness": len(results) / 20,
+            "visual_analysis": 0.3,
+            "technical_analysis": 0.6,
+        }
+        assert report.detailed_findings[0] == {
+            "category": "Content Analysis",
+            "finding": f"Analyzed {len(results)} results",
+            "details": analysis,
+        }
+        assert report.technical_details == [
+            {
+                "category": "Content Distribution",
+                "metrics": types,
+                "analysis": "Distribution of content types across results",
+            }
+        ]
+        mixed = len(types) > 1
+        assert report.thinking_process["patterns"] == (
+            ["Diverse content types (2 different types)"] if mixed else []
+        )
+        assert report.recommendations == [
+            *(
+                ["Consider incorporating visual content for richer analysis"]
+                if thinking
+                else []
+            ),
+            "Expand result set to identify more meaningful patterns",
+        ]
+        if thinking:
+            assert report.thinking_process["reasoning"].split("\n")[1:4] == [
+                '- Query: "q"',
+                f"- Results: {len(results)} items analyzed",
+                "- Visual content: Not available",
+            ]
 
 
 class TestEnforceMaxLength:

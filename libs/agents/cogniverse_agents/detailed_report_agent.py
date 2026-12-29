@@ -42,6 +42,7 @@ from cogniverse_foundation.dspy import (
     StructuredJSONAdapter,
 )
 from cogniverse_foundation.telemetry.context import request_trace_context
+from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,11 @@ class DetailedReportOutput(AgentOutput):
         default_factory=list, description="Recommendations"
     )
     confidence_assessment: Dict[str, float] = Field(
-        default_factory=dict, description="Confidence assessment"
+        default_factory=dict,
+        description=(
+            "Confidence per dimension; overall and data_quality only when "
+            "every result was measured against the query on one 0 to 1 scale"
+        ),
     )
     thinking_process: Dict[str, Any] = Field(
         default_factory=dict, description="Thinking phase details"
@@ -200,7 +205,7 @@ class ReportGenerationSignature(dspy.Signature):
     keyframes: list[dspy.Image] = dspy.InputField(
         desc=(
             "Key frames from the top video results. Ground the report in what "
-            "these frames actually show, not only the titles and scores."
+            "these frames actually show, not only the text of the results."
         )
     )
 
@@ -380,6 +385,49 @@ class WrittenReport:
                 for text in self.recommendations
             ),
         ]
+
+
+def _relevances(results: List[Dict[str, Any]]) -> Optional[List[float]]:
+    """How close each of ``results`` is to the query, from 0 to 1, in order.
+
+    None when there are none, or when any of them was not measured by the
+    closeness of the same embedding model: their ``score``, and similarities
+    on other scales, say nothing beside each other."""
+    measured = [result.get("similarity") for result in results]
+    if not measured or not all(isinstance(each, dict) for each in measured):
+        return None
+    if {each["measure"] for each in measured} != {EMBEDDING_CLOSENESS_FEATURE}:
+        return None
+    if len({each["model"] for each in measured}) > 1:
+        return None
+    return [each["value"] for each in measured]
+
+
+def _relevance_labels(results: List[Dict[str, Any]]) -> List[str]:
+    """``relevance: 0.56`` for each of ``results``, or empty for them all when
+    they have no relevance on one scale."""
+    relevances = _relevances(results)
+    if relevances is None:
+        return [""] * len(results)
+    return [f"relevance: {relevance:.2f}" for relevance in relevances]
+
+
+def _relevance_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The average relevance of ``results`` and how many are of high, medium
+    and low relevance; empty when they have none on one scale."""
+    relevances = _relevances(results)
+    if relevances is None:
+        return {}
+    high = sum(relevance > 0.8 for relevance in relevances)
+    low = sum(relevance <= 0.5 for relevance in relevances)
+    return {
+        "quality_metrics": {
+            "high": high,
+            "medium": len(relevances) - high - low,
+            "low": low,
+        },
+        "avg_relevance": sum(relevances) / len(relevances),
+    }
 
 
 @dataclass
@@ -665,8 +713,7 @@ class DetailedReportAgent(
                 "total_results": len(request.search_results),
                 "content_types": {},
                 "duration_distribution": {"short": 0, "medium": 0, "long": 0},
-                "quality_metrics": {"high": 0, "medium": 0, "low": 0},
-                "avg_relevance": 0.0,
+                **_relevance_metrics(request.search_results),
             },
             visual_assessment={
                 "has_visual_content": False,
@@ -698,7 +745,6 @@ class DetailedReportAgent(
         """Analyze the structure and composition of content"""
         content_types = {}
         duration_distribution = {"short": 0, "medium": 0, "long": 0}
-        quality_metrics = {"high": 0, "medium": 0, "low": 0}
 
         for result in results:
             # Categorize content type
@@ -714,26 +760,11 @@ class DetailedReportAgent(
             else:
                 duration_distribution["long"] += 1
 
-            # Assess quality based on score/relevance
-            score = result.get("score", result.get("relevance", 0))
-            if score > 0.8:
-                quality_metrics["high"] += 1
-            elif score > 0.5:
-                quality_metrics["medium"] += 1
-            else:
-                quality_metrics["low"] += 1
-
         return {
             "total_results": len(results),
             "content_types": content_types,
             "duration_distribution": duration_distribution,
-            "quality_metrics": quality_metrics,
-            "avg_relevance": (
-                sum(r.get("score", r.get("relevance", 0)) for r in results)
-                / len(results)
-                if results
-                else 0
-            ),
+            **_relevance_metrics(results),
         }
 
     def _assess_visual_content(self, results: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -799,14 +830,10 @@ class DetailedReportAgent(
             patterns.append("Temporal data available for trend analysis")
 
         # Quality patterns
-        avg_score = (
-            sum(r.get("score", r.get("relevance", 0)) for r in results) / len(results)
-            if results
-            else 0
-        )
-        if avg_score > 0.7:
+        avg_relevance = _relevance_metrics(results).get("avg_relevance")
+        if avg_relevance is not None and avg_relevance > 0.7:
             patterns.append("High average relevance across results")
-        elif avg_score < 0.3:
+        elif avg_relevance is not None and avg_relevance < 0.3:
             patterns.append("Low average relevance - may need query refinement")
 
         # Content diversity
@@ -851,11 +878,16 @@ class DetailedReportAgent(
         gaps: List[str],
     ) -> str:
         """Generate reasoning for the report approach"""
+        avg_relevance = content_analysis.get("avg_relevance")
+        relevance_line = (
+            ""
+            if avg_relevance is None
+            else f"\n- Average relevance: {avg_relevance:.2f}"
+        )
         reasoning = f"""
 Report Generation Strategy:
 - Query: "{request.query}"
-- Results: {content_analysis["total_results"]} items analyzed
-- Average relevance: {content_analysis["avg_relevance"]:.2f}
+- Results: {content_analysis["total_results"]} items analyzed{relevance_line}
 - Visual content: {"Available" if visual_assessment["has_visual_content"] else "Not available"}
 - Technical findings: {len(technical_findings)} aspects identified
 - Patterns detected: {len(patterns)}
@@ -945,12 +977,14 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         )
 
         content_parts = []
-        for result in request.search_results[: request.max_results_to_analyze]:
+        labels = _relevance_labels(request.search_results)
+        for result, label in zip(
+            request.search_results[: request.max_results_to_analyze], labels
+        ):
             title = result.get("title", result.get("video_id", "Unknown"))
             content_type = result.get("content_type", "video")
-            score = result.get("score", result.get("relevance", 0))
             description = result.get("description", result.get("text_content", ""))
-            line = f"- {title} ({content_type}, score: {score:.2f})"
+            line = f"- {title} ({', '.join(filter(None, (content_type, label)))})"
             if description:
                 line += f": {description}"
             content_parts.append(line)
@@ -1055,19 +1089,16 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         """Generate detailed findings section"""
         findings = []
 
-        # Content analysis finding
-        findings.append(
-            {
-                "category": "Content Analysis",
-                "finding": f"Analyzed {thinking_phase.content_analysis['total_results']} results",
-                "details": thinking_phase.content_analysis,
-                "significance": (
-                    "high"
-                    if thinking_phase.content_analysis["avg_relevance"] > 0.7
-                    else "medium"
-                ),
-            }
-        )
+        # Content analysis finding, as significant as its results are relevant
+        content = {
+            "category": "Content Analysis",
+            "finding": f"Analyzed {thinking_phase.content_analysis['total_results']} results",
+            "details": thinking_phase.content_analysis,
+        }
+        avg_relevance = thinking_phase.content_analysis.get("avg_relevance")
+        if avg_relevance is not None:
+            content["significance"] = "high" if avg_relevance > 0.7 else "medium"
+        findings.append(content)
 
         # Pattern findings
         if thinking_phase.patterns_identified:
@@ -1112,13 +1143,14 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         )
 
         # Quality metrics
-        technical_details.append(
-            {
-                "category": "Quality Metrics",
-                "metrics": thinking_phase.content_analysis["quality_metrics"],
-                "analysis": "Quality distribution of search results",
-            }
-        )
+        if "quality_metrics" in thinking_phase.content_analysis:
+            technical_details.append(
+                {
+                    "category": "Quality Metrics",
+                    "metrics": thinking_phase.content_analysis["quality_metrics"],
+                    "analysis": "Quality distribution of search results",
+                }
+            )
 
         return technical_details
 
@@ -1132,12 +1164,12 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         recommendations = []
 
         # Based on quality metrics
-        avg_relevance = thinking_phase.content_analysis["avg_relevance"]
-        if avg_relevance < 0.5:
+        avg_relevance = thinking_phase.content_analysis.get("avg_relevance")
+        if avg_relevance is not None and avg_relevance < 0.5:
             recommendations.append(
                 "Consider refining the search query to improve result relevance"
             )
-        elif avg_relevance > 0.8:
+        elif avg_relevance is not None and avg_relevance > 0.8:
             recommendations.append(
                 "High relevance scores indicate good query formulation"
             )
@@ -1165,10 +1197,9 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
     def _calculate_confidence_assessment(
         self, request: ReportRequest, thinking_phase: ThinkingPhase
     ) -> Dict[str, float]:
-        """Calculate multi-dimensional confidence assessment"""
-        # Data quality confidence
-        data_quality = thinking_phase.content_analysis["avg_relevance"]
-
+        """Confidence per dimension. ``data_quality`` is the average relevance
+        of the results and part of ``overall``, so both are left out when the
+        results have no relevance on one scale."""
         # Completeness confidence
         completeness = min(
             1.0, len(request.search_results) / request.max_results_to_analyze
@@ -1184,20 +1215,23 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
             0.9 if len(thinking_phase.technical_findings) > 2 else 0.6
         )
 
-        # Overall confidence
-        overall = (
-            data_quality * 0.4
-            + completeness * 0.2
-            + visual_confidence * 0.2
-            + technical_confidence * 0.2
-        )
-
-        return {
-            "overall": overall,
-            "data_quality": data_quality,
+        assessment = {
             "completeness": completeness,
             "visual_analysis": visual_confidence,
             "technical_analysis": technical_confidence,
+        }
+        data_quality = thinking_phase.content_analysis.get("avg_relevance")
+        if data_quality is None:
+            return assessment
+        return {
+            "overall": (
+                data_quality * 0.4
+                + completeness * 0.2
+                + visual_confidence * 0.2
+                + technical_confidence * 0.2
+            ),
+            "data_quality": data_quality,
+            **assessment,
         }
 
     async def _process_impl(self, input: DetailedReportInput) -> DetailedReportOutput:
@@ -1250,10 +1284,15 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
 
         # Build results context for optional RLM synthesis
         results_context = "\n\n".join(
-            f"Result {i + 1}: {r.get('title', r.get('video_id', 'Unknown'))} "
-            f"(score: {r.get('score', r.get('relevance', 0)):.2f})\n"
+            f"Result {i + 1}: {r.get('title', r.get('video_id', 'Unknown'))}"
+            f"{label and f' ({label})'}\n"
             f"{r.get('description', r.get('text', ''))}"
-            for i, r in enumerate(input.search_results[: input.max_results_to_analyze])
+            for i, (r, label) in enumerate(
+                zip(
+                    input.search_results[: input.max_results_to_analyze],
+                    _relevance_labels(input.search_results),
+                )
+            )
         )
 
         rlm_synthesis = None

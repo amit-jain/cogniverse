@@ -1195,10 +1195,7 @@ class TestJobExecutorRoundTrip:
             for request in served.lm.posted("/v1/chat/completions")
         ] == [
             {
-                "content": (
-                    "Total Results: 1\n"
-                    f"- weekly news (text, score: 1.00): {PREVIOUS_TEXT}"
-                ),
+                "content": (f"Total Results: 1\n- weekly news (text): {PREVIOUS_TEXT}"),
                 "query": action,
             }
         ]
@@ -1208,7 +1205,6 @@ class TestJobExecutorRoundTrip:
             "Recommendations:\n- read both\n\n"
             "About the results:\n"
             "- Content Analysis: Analyzed 1 results\n"
-            "- Patterns Identified: 1 patterns detected\n"
             "- Technical Analysis: 1 technical aspects identified"
         )
         assert [saved["response"] for saved in served.delivered] == [{"answer": result}]

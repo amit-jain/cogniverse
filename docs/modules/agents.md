@@ -1471,7 +1471,7 @@ class DetailedReportAgent(
 | `visual_analysis` | List[Dict] | VLM visual insights |
 | `technical_details` | List[Dict] | Technical breakdown |
 | `recommendations` | List[str] | At most three next steps, one sentence per entry; derived from the counts when the LM writes none, empty when `include_recommendations` is false |
-| `confidence_assessment` | Dict[str, float] | Per-dimension confidence scores (keys: overall, data_quality, completeness, visual_analysis, technical_analysis) |
+| `confidence_assessment` | Dict[str, float] | Per-dimension confidence scores: `completeness`, `visual_analysis`, `technical_analysis`, and `overall` and `data_quality` when the results have a relevance on one scale (below) |
 | `thinking_process` | Dict | Thinking phase details |
 | `metadata` | Dict | Additional metadata |
 
@@ -1498,8 +1498,9 @@ result = await agent.process(DetailedReportInput(
     include_visual_analysis=True,
 ))
 print(result.executive_summary)
-# Access overall confidence:
-print(result.confidence_assessment.get("overall", 0.0))
+# Absent when the results were not measured on one scale:
+if "overall" in result.confidence_assessment:
+    print(result.confidence_assessment["overall"])
 ```
 
 **The written report:**
@@ -1513,9 +1514,21 @@ hands each finished part to `on_part`; the parts handed over are the ones the
 report ends with. A compiled module state published for other fields does not
 load (`load_compiled_module_state` raises `ValueError`).
 
+**How relevant the results are:**
+
+A result's relevance is its `similarity` value, never its `score`, and a report
+states it only when every result carries one measured by
+`closeness(field,embedding)`, which runs from 0 to 1, under one embedding
+`model`. The LM then reads `relevance: N.NN` beside each result, as does the RLM
+context; `content_analysis` holds `avg_relevance` and the high, medium and low
+counts (`quality_metrics`); `data_quality` is that average, and `overall`,
+the content finding's `significance`, the relevance pattern and the derived
+recommendations follow from it. When any result lacks one, or their models or
+measures differ, or there are no results, every one of these is left out.
+
 **Multimodal generation (keyframe injection):**
 
-By default the report LLM sees only text (titles, scores). When
+By default the report LLM sees only text (titles, descriptions). When
 `multimodal_generation_enabled` is set, the agent also attaches the top-K
 retrieved keyframes to the LLM so it grounds the report in the frames
 themselves rather than their filenames. Each keyframe is located through the
