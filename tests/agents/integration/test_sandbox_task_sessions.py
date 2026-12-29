@@ -39,6 +39,20 @@ def _config_manager() -> ConfigManager:
     return ConfigManager(store=store)
 
 
+def _reply(prompt: str, fields: dict) -> str:
+    """``fields`` in the form the prompt asks for: marked plain text, else JSON."""
+    if "[[ ## completed ## ]]" not in prompt:
+        return json.dumps(fields)
+    return (
+        "".join(
+            f"[[ ## {name} ## ]]\n{value}\n\n"
+            for name, value in fields.items()
+            if name != "reasoning"
+        )
+        + "[[ ## completed ## ]]"
+    )
+
+
 class _LMHandler(BaseHTTPRequestHandler):
     """Chat-completions endpoint with fixed answers for each DSPy signature.
 
@@ -73,13 +87,13 @@ class _LMHandler(BaseHTTPRequestHandler):
             if self.generation_barrier is not None:
                 self.generation_barrier.wait()
             output = {
-                "reasoning": "The task names the file.",
+                "decisions": "The task names the file.",
                 "code": f"print({named.group(1)})",
                 "file_name": named.group(2),
             }
         elif "file_name" in prompt:
             output = {
-                "reasoning": "Emit the requested failure.",
+                "decisions": "Emit the requested failure.",
                 "code": FAILING_CODE,
                 "file_name": "failing.py",
             }
@@ -96,7 +110,7 @@ class _LMHandler(BaseHTTPRequestHandler):
                         "index": 0,
                         "message": {
                             "role": "assistant",
-                            "content": json.dumps(output),
+                            "content": _reply(prompt, output),
                         },
                         "finish_reason": "stop",
                     }

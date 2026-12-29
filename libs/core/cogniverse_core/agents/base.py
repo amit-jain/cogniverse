@@ -841,7 +841,8 @@ def _require_streamed_output(
     Streaming assembles the prediction from the token stream, so a response
     the adapter could not turn into the field leaves it unset instead of
     raising. That is the same incomplete generation, and it reaches the
-    caller as the same error.
+    caller as the same error. A blank answer to a field declared with a default
+    is an answer, as it is to the adapter.
     """
     from cogniverse_foundation.dspy import LMOutputIncomplete
 
@@ -855,6 +856,8 @@ def _require_streamed_output(
             f"Streamed module {type(module).__name__} produced no {output_field} "
             "and declares no signature to name what it should have produced"
         )
+    if value is not None and not signature.output_fields[output_field].is_required():
+        return
     produced = {
         name: field
         for name, field in prediction.toDict().items()
@@ -1161,15 +1164,19 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                         include_final_prediction_in_output_stream=True,
                     )
                     final = None
-                    async for chunk in streaming_fn(**kwargs):
-                        if isinstance(chunk, dspy.Prediction):
-                            final = chunk
-                        elif isinstance(chunk, dspy.streaming.StreamResponse):
-                            serving_loop.call_soon_threadsafe(
-                                pieces.put_nowait, chunk.chunk
-                            )
-                        elif on_output is not None and (text := _chunk_text(chunk)):
-                            serving_loop.call_soon_threadsafe(pieces.put_nowait, text)
+                    # The listener reads the bound adapter's markers.
+                    with dspy.context(adapter=adapter):
+                        async for chunk in streaming_fn(**kwargs):
+                            if isinstance(chunk, dspy.Prediction):
+                                final = chunk
+                            elif isinstance(chunk, dspy.streaming.StreamResponse):
+                                serving_loop.call_soon_threadsafe(
+                                    pieces.put_nowait, chunk.chunk
+                                )
+                            elif on_output is not None and (text := _chunk_text(chunk)):
+                                serving_loop.call_soon_threadsafe(
+                                    pieces.put_nowait, text
+                                )
                     return final
 
                 raw = ""

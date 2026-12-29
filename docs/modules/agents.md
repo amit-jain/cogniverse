@@ -2086,6 +2086,26 @@ joined by `---`. A tenant that selects no code profile, or whose code
 profile has no schema deployed, gets no context; any other search failure raises `CodeContextUnavailable` (with
 `tenant_id`, `profile` and the chained cause) and fails the task.
 
+The plan and the program are each one `CodingStep` LM call whose reply is the
+output fields alone, as plain text between markers (`TextFieldsAdapter`), so a
+program is never escaped into a JSON string. The program's reply opens with
+`decisions`, a few sentences settling what the plan leaves open, and an attempt
+after a failed one is given the program that failed with its error; the evaluation
+and workspace steps reason first. The planner is told what its plan can change
+(`carried_out_in`): one new stand-alone file for a sandbox run
+(`SANDBOX_PROGRAM`), or the files behind the client's tools
+(`CLIENT_WORKSPACE`). Every call asks for the reply room its prompt leaves in
+the serving window, up to `CODING_MAX_OUTPUT_TOKENS` (4096) and never less than
+the endpoint's own `max_tokens`, which also applies when the window is unknown.
+A request's `max_output_tokens` still caps it.
+
+A reply the output limit cuts is never run. A program reply that is cut, or
+lacks a field, fails its iteration and the next one is told so; after
+`MAX_INCOMPLETE_GENERATIONS` (2) the task ends with `success=False`, its plan and
+the reason in `error`. A cut plan ends the dispatch with `Agent 'coding_agent' generation for request
+'<request id, or the start of the task>' produced no complete plan: the reply
+was cut off at its output limit`.
+
 Code generation also yields `file_name`: the file name the task asks for, or a
 name the model picks when the task names none. `validate_file_name(file_name,
 language)` accepts only a bare name (no directory parts or `..`; letters,

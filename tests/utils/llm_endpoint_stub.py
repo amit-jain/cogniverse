@@ -4,8 +4,9 @@ Serves ``GET /v1/models`` (with ``max_model_len`` when ``context_window`` is
 set), ``POST /tokenize`` (four template tokens per message plus one per
 whitespace-separated word, ``stub_token_count``) and
 ``POST /v1/chat/completions`` (answers ``reply``, or ``reply(request body)``
-when it is callable, or ``chat_error`` as ``(status, error body)``). Every
-request body is appended to ``received`` as ``(path, body)``. With
+when it is callable, the text alone or with its finish reason, or ``chat_error`` as ``(status, error body)``, also from
+the request body when it is callable; a request with ``stream`` gets the reply
+as server-sent chunks of eight characters). Every request body is appended to ``received`` as ``(path, body)``. With
 ``hold_until`` set, each chat completion is held until that many are in
 flight at once (or ``hold_timeout_s`` passes); ``max_in_flight`` records the
 most seen together.
@@ -50,8 +51,10 @@ def serve_llm_endpoint(
     *,
     model: str = "google/gemma-4-e4b-it",
     context_window: int | None = None,
-    reply: str | Callable[[dict[str, Any]], str] = "ok",
-    chat_error: tuple[int, dict[str, Any]] | None = None,
+    reply: str | Callable[[dict[str, Any]], str | tuple[str, str]] = "ok",
+    chat_error: tuple[int, dict[str, Any]]
+    | Callable[[dict[str, Any]], tuple[int, dict[str, Any]] | None]
+    | None = None,
     hold_until: int | None = None,
     hold_timeout_s: float = 3.0,
 ) -> LLMEndpointStub:
@@ -84,8 +87,9 @@ def serve_llm_endpoint(
                     200, {"count": stub_token_count(body["messages"]), "tokens": []}
                 )
                 return
-            if chat_error is not None:
-                self._answer(*chat_error)
+            error = chat_error(body) if callable(chat_error) else chat_error
+            if error is not None:
+                self._answer(*error)
                 return
             with arrivals:
                 in_flight["now"] += 1
@@ -101,7 +105,38 @@ def serve_llm_endpoint(
                 with arrivals:
                     in_flight["now"] -= 1
 
+        def _stream_completion(self, content: str, ended: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            deltas = [
+                *(
+                    ({"role": "assistant", "content": content[i : i + 8]}, None)
+                    for i in range(0, len(content), 8)
+                ),
+                ({}, ended),
+            ]
+            for delta, finish_reason in deltas:
+                chunk = {
+                    "id": "chatcmpl-stub",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                    ],
+                }
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
         def _answer_completion(self, body: dict[str, Any]) -> None:
+            answered = reply(body) if callable(reply) else reply
+            content, ended = (
+                answered if isinstance(answered, tuple) else (answered, "stop")
+            )
+            if body.get("stream"):
+                self._stream_completion(content, ended)
+                return
             self._answer(
                 200,
                 {
@@ -114,9 +149,9 @@ def serve_llm_endpoint(
                             "index": 0,
                             "message": {
                                 "role": "assistant",
-                                "content": reply(body) if callable(reply) else reply,
+                                "content": content,
                             },
-                            "finish_reason": "stop",
+                            "finish_reason": ended,
                         }
                     ],
                     "usage": {

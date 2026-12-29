@@ -28,11 +28,36 @@ from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.agents.rlm_options import RLMOptions
+from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+from cogniverse_foundation.config.token_budget import (
+    ContextWindowUnavailableError,
+    TokenCountUnavailableError,
+)
+from cogniverse_foundation.dspy import (
+    LMOutputIncomplete,
+    LMReplyCutOff,
+    TextFieldsAdapter,
+)
 
 logger = logging.getLogger(__name__)
 
 WORKSPACE_MAX_ROUNDS = 8
 WORKSPACE_ACTION_MAX_ATTEMPTS = 3
+# The most one LM reply of a coding task may write: a program, or a file a
+# workspace tool is given, is one reply. About 400 lines of Python.
+CODING_MAX_OUTPUT_TOKENS = 4096
+# What a plan can change: the one program of a sandbox run, or the files behind
+# the client's tools.
+SANDBOX_PROGRAM = (
+    "one new file that runs alone in an empty sandbox; no existing file can be "
+    "changed or imported"
+)
+CLIENT_WORKSPACE = (
+    "the user's workspace, whose files the client's tools read and change"
+)
+# Program replies that may come back cut or without a field before the task
+# gives up.
+MAX_INCOMPLETE_GENERATIONS = 2
 
 
 class CodingInput(AgentInput):
@@ -117,21 +142,40 @@ class CodingDeps(AgentDeps):
 
 
 class TaskPlanningSignature(dspy.Signature):
-    """Plan an implementation given a coding task and relevant code context."""
+    """Plan the least code that does the task.
+
+    The code context is what a search for the task found. It shows names, units
+    and rules to follow; it is not a list of things to rebuild, and code already
+    in it does not make the task done.
+    """
 
     task: str = dspy.InputField(desc="Coding task description")
     code_context: str = dspy.InputField(
         desc="Relevant code snippets from semantic search"
     )
     language: str = dspy.InputField(desc="Primary programming language")
+    carried_out_in: str = dspy.InputField(
+        desc="Where the plan is carried out, and so what it can change"
+    )
     plan: str = dspy.OutputField(
-        desc="Step-by-step implementation plan with file paths and changes"
+        desc="At most five short steps, each naming a function or file and what it "
+        "does. Leave out every class, caller and feature of the code context that "
+        "the task does not ask for. No code"
     )
 
 
 class CodeGenerationSignature(dspy.Signature):
     """Generate code implementing the plan, and the name of the file it is saved
-    as and run from."""
+    as and run from.
+
+    The file is new and runs alone, with the language's standard library only:
+    nothing in the code context can be imported or changed. A method the task
+    needs from it becomes a plain function; the class, file and callers it
+    comes from are left out. No mocks, placeholders or stand-ins, and every
+    name is defined above the line that uses it. When run, the file does what
+    the task asks, on a small example of its own when the task gives no input,
+    and prints the result.
+    """
 
     task: str = dspy.InputField(desc="Coding task description")
     plan: str = dspy.InputField(desc="Implementation plan")
@@ -143,13 +187,71 @@ class CodeGenerationSignature(dspy.Signature):
     previous_error: str = dspy.InputField(
         desc="Error from previous attempt, empty if first attempt"
     )
-    code: str = dspy.OutputField(desc="Complete implementation code as a single file")
+    previous_code: str = dspy.InputField(
+        desc="The program previous_error is about, to correct; empty if none"
+    )
+    decisions: str = dspy.OutputField(
+        desc="One to four sentences settling what the plan leaves open, such as "
+        "what a helper that is called but not shown must return. No code"
+    )
     file_name: str = dspy.OutputField(
         desc="Bare file name the code is saved as: exactly the file name the task "
         "asks for when it names one, otherwise a short descriptive snake_case "
         "name. Only letters, digits, '_', '-' and '.'; no directory, quotes or "
         "backticks; ends with file_extension. Example: reverse_string.py"
     )
+    code: str = dspy.OutputField(
+        desc="The shortest complete single file that does the task: only what "
+        "the task asks for and what that calls. Comments say what the code "
+        "does; they never weigh options, those are settled in decisions"
+    )
+
+
+def _reply_room(lm: Any, messages: List[Dict[str, Any]]) -> Dict[str, int]:
+    """The ``max_tokens`` a coding call asks for: what the context window has
+    left beside ``messages``, up to ``CODING_MAX_OUTPUT_TOKENS`` and never less
+    than the LM's own. Empty, the LM's own, when the window is not known."""
+    if not isinstance(lm, BodyBoundedLM):
+        return {}
+    try:
+        allowance = lm.prompt_allowance_for(messages)
+        if allowance is None:
+            return {}
+        used = allowance.count_tokens(messages)
+    except (ContextWindowUnavailableError, TokenCountUnavailableError) as exc:
+        logger.warning("coding reply keeps the LM's own output limit: %s", exc)
+        return {}
+    left = allowance.budget.context_window - used
+    return {
+        "max_tokens": max(
+            allowance.budget.reserved_output, min(CODING_MAX_OUTPUT_TOKENS, left)
+        )
+    }
+
+
+class CodingStep(dspy.Module):
+    """One LM call of a coding task, given the reply room its prompt leaves.
+
+    With ``reasoning`` the model reasons before the outputs, under the bound
+    adapter. Without, the reply is the outputs alone as plain text, and one the
+    output limit cut raises ``LMReplyCutOff``: half a program is never run.
+    """
+
+    def __init__(self, signature: type[dspy.Signature], *, reasoning: bool) -> None:
+        super().__init__()
+        if reasoning:
+            self.predict = dspy.ChainOfThought(signature).predict
+            self.dspy_adapter = None
+        else:
+            self.predict = dspy.Predict(signature)
+            self.dspy_adapter = TextFieldsAdapter()
+
+    def forward(self, **inputs: Any) -> dspy.Prediction:
+        adapter = self.dspy_adapter or dspy.settings.adapter or dspy.ChatAdapter()
+        messages = adapter.format(self.predict.signature, self.predict.demos, inputs)
+        room = _reply_room(dspy.settings.lm, messages)
+        with dspy.context(adapter=adapter):
+            return self.predict(config=room, **inputs)
 
 
 _FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
@@ -332,10 +434,10 @@ class CodingAgent(
         # Enables the RLM path (RLMAwareMixin) to route its LM through the
         # gateway for this tenant.
         self.bind_config_manager(config_manager)
-        self._planner = dspy.ChainOfThought(TaskPlanningSignature)
-        self._generator = dspy.ChainOfThought(CodeGenerationSignature)
-        self._evaluator = dspy.ChainOfThought(OutputEvaluationSignature)
-        self._workspace_step = dspy.ChainOfThought(WorkspaceStepSignature)
+        self._planner = CodingStep(TaskPlanningSignature, reasoning=False)
+        self._generator = CodingStep(CodeGenerationSignature, reasoning=False)
+        self._evaluator = CodingStep(OutputEvaluationSignature, reasoning=True)
+        self._workspace_step = CodingStep(WorkspaceStepSignature, reasoning=True)
 
     async def _process_impl(self, input: CodingInput) -> CodingOutput:
         if input.external_tools:
@@ -356,13 +458,16 @@ class CodingAgent(
 
         # 2. Plan implementation
         self.emit_progress("plan", "Planning implementation...")
-        plan = await self._plan(enriched_task, code_context, input.language)
+        plan = await self._plan(
+            enriched_task, code_context, input.language, SANDBOX_PROGRAM
+        )
 
         all_code_changes: List[Dict[str, str]] = []
         all_exec_results: List[Dict[str, Any]] = []
         files_modified: List[str] = []
-        previous_error = ""
+        previous_error = previous_code = ""
         iteration = 0
+        incomplete_generations = 0
         success = False
         workspace_dir = tempfile.mkdtemp(prefix=f"coding_{uuid.uuid4().hex[:8]}_")
         try:
@@ -377,9 +482,34 @@ class CodingAgent(
                         f"Iteration {iteration}: generating code...",
                     )
 
-                    code, file_name = await self._generate_code(
-                        input.task, plan, code_context, input.language, previous_error
-                    )
+                    try:
+                        code, file_name = await self._generate_code(
+                            input.task,
+                            plan,
+                            code_context,
+                            input.language,
+                            previous_error,
+                            previous_code,
+                        )
+                    except LMOutputIncomplete as exc:
+                        incomplete_generations += 1
+                        previous_code = ""
+                        previous_error = (
+                            "The reply was cut off at its output limit before "
+                            "the program was complete. Write a shorter complete "
+                            "program."
+                            if isinstance(exc, LMReplyCutOff)
+                            else f"The reply had no {', '.join(exc.missing_fields)}."
+                        )
+                        self.emit_progress(
+                            "generate_failed",
+                            f"Iteration {iteration}: {previous_error}",
+                            data={"iteration": iteration},
+                        )
+                        if incomplete_generations == MAX_INCOMPLETE_GENERATIONS:
+                            break
+                        continue
+                    previous_code = code
                     try:
                         validate_file_name(file_name, input.language)
                     except ValueError as exc:
@@ -559,7 +689,9 @@ class CodingAgent(
         if not plan:
             self.emit_progress("plan", "Planning workspace actions...")
             code_context = await self._search_code_context(input.task, input.tenant_id)
-            plan = await self._plan(enriched_task, code_context, input.language)
+            plan = await self._plan(
+                enriched_task, code_context, input.language, CLIENT_WORKSPACE
+            )
         tools = {
             tool["function"]["name"]: tool["function"] for tool in input.external_tools
         }
@@ -634,7 +766,9 @@ class CodingAgent(
 
         return "\n\n---\n\n".join(context_parts)
 
-    async def _plan(self, task: str, code_context: str, language: str) -> str:
+    async def _plan(
+        self, task: str, code_context: str, language: str, carried_out_in: str
+    ) -> str:
         """Create implementation plan via DSPy."""
         result = await self.call_dspy(
             self._planner,
@@ -642,6 +776,7 @@ class CodingAgent(
             task=task,
             code_context=code_context or "No existing code context available.",
             language=language,
+            carried_out_in=carried_out_in,
         )
         return str(result.plan)
 
@@ -652,6 +787,7 @@ class CodingAgent(
         code_context: str,
         language: str,
         previous_error: str,
+        previous_code: str,
     ) -> tuple[str, str]:
         """Generate code and the file name it is saved as."""
         result = await self.call_dspy(
@@ -663,6 +799,7 @@ class CodingAgent(
             language=language,
             file_extension=f".{self._ext(language)}",
             previous_error=previous_error or "First attempt.",
+            previous_code=previous_code or "None.",
         )
         code = self._strip_markdown_fences(str(result.code))
         file_name = str(result.file_name).strip()

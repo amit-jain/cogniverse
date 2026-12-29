@@ -125,10 +125,11 @@ class TestCodingAgentUnit:
 
         gen_fields = set(CodeGenerationSignature.model_fields.keys())
         assert "code" in gen_fields
-        assert CodeGenerationSignature.output_fields.keys() == {
-            "code",
+        assert list(CodeGenerationSignature.output_fields) == [
+            "decisions",
             "file_name",
-        }
+            "code",
+        ]
         assert "file_extension" in CodeGenerationSignature.input_fields
 
         eval_fields = set(OutputEvaluationSignature.model_fields.keys())
@@ -880,3 +881,116 @@ class TestCodingAgentWithRealLM:
             coding_sandbox, ["python3", "-c", change["content"]], timeout_seconds=30
         )
         assert verify == {"stdout": "120\n", "stderr": "", "exit_code": 0}
+
+
+_WRITE_FILE = "import sys; open(sys.argv[1], 'w').write(sys.argv[2])"
+
+# Real requests, and what each program must do when another program imports it.
+WHOLE_PROGRAM_REQUESTS = [
+    pytest.param(
+        "Write a python script distinct_videos.py that counts distinct videos per "
+        "tenant from CSV lines with the columns tenant,video,seconds. Put the "
+        "counting in a function count_videos(lines) that takes the lines as "
+        "read from a file, header first, and returns a dict. When run, print "
+        "the counts for a small built-in sample.",
+        "from distinct_videos import count_videos\n"
+        "rows = 'tenant,video,seconds\\na,v1,3\\na,v1,4\\na,v2,1\\nb,v1,9\\n'\n"
+        "print(sorted(count_videos(rows.splitlines(True)).items()))\n",
+        "[('a', 2), ('b', 1)]\n",
+        id="distinct-videos",
+    ),
+    pytest.param(
+        "Write a python module lru_ttl.py with a class LruTtlCache(capacity, "
+        "ttl_seconds, clock=time.monotonic) with get(key, default=None), "
+        "put(key, value) and __len__, evicting the least recently used entry and "
+        "dropping entries older than ttl_seconds, also from __len__. When run, "
+        "demonstrate each behaviour with asserts.",
+        "from lru_ttl import LruTtlCache\n"
+        "now = [0]\n"
+        "cache = LruTtlCache(2, 10, clock=lambda: now[0])\n"
+        "cache.put('a', 1); cache.put('b', 2); cache.get('a'); cache.put('c', 3)\n"
+        "print(cache.get('a'), cache.get('b'), cache.get('c'), len(cache))\n"
+        "now[0] = 11\n"
+        "print(cache.get('a', 'gone'), len(cache))\n",
+        "1 None 3 2\ngone 0\n",
+        id="lru-cache-with-expiry",
+    ),
+    pytest.param(
+        "Write a single-file python command-line todo app todo.py using only the "
+        "standard library: commands add, list, done, remove and search, stored "
+        "in a JSON file given by --file, atomic writes, and exit code 2 with a "
+        "clear message for an unknown id. It has a class TodoStore(path) with "
+        "add(text) returning the int id, done(id), remove(id), search(term) and "
+        "items(), the last two returning lists of dicts with id, text and done. "
+        "Run without arguments, it runs unittest tests for every command and "
+        "exits 0 when they pass.",
+        "import os, tempfile\n"
+        "from todo import TodoStore\n"
+        "path = os.path.join(tempfile.mkdtemp(), 'todo.json')\n"
+        "store = TodoStore(path)\n"
+        "milk, bob = store.add('buy milk'), store.add('call bob')\n"
+        "store.done(milk)\n"
+        "kept = TodoStore(path)\n"
+        "print([(i['text'], i['done']) for i in kept.items()])\n"
+        "print([i['id'] == bob for i in kept.search('bob')])\n"
+        "kept.remove(milk)\n"
+        "print([i['text'] for i in TodoStore(path).items()])\n",
+        "[('buy milk', True), ('call bob', False)]\n[True]\n['call bob']\n",
+        id="todo-app",
+    ),
+]
+
+
+@skip_if_no_lm
+class TestWholeProgramsFromTheServedModel:
+    """Served chat model + real OpenShell sandbox: the program delivered for a
+    real request is complete, runs, and does what the request names."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("task", "check", "printed"), WHOLE_PROGRAM_REQUESTS)
+    async def test_the_delivered_program_runs_and_does_what_was_asked(
+        self, ensure_served_llms, coding_sandbox, task, check, printed
+    ):
+        import dspy
+
+        from cogniverse_agents.coding_agent import CodingAgent, CodingDeps, CodingInput
+        from cogniverse_foundation.config.llm_factory import create_dspy_lm
+        from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+        from cogniverse_foundation.dspy import LenientJSONAdapter
+        from tests.fixtures.llm import (
+            resolve_api_key,
+            resolve_base_url,
+            resolve_prefixed_model,
+        )
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id=_SANDBOX_TENANT),
+            sandbox_manager=coding_sandbox,
+            config_manager=_memory_config_manager(),
+        )
+        request = CodingInput(task=task, tenant_id=_SANDBOX_TENANT)
+        lm = create_dspy_lm(
+            LLMEndpointConfig(
+                model=resolve_prefixed_model(),
+                api_base=resolve_base_url(),
+                api_key=resolve_api_key(),
+            )
+        )
+        with dspy.context(lm=lm, adapter=LenientJSONAdapter()):
+            result = await agent.process(request)
+
+        assert (result.success, result.error) == (True, None), result
+        change = _assert_single_solution(result, request.max_iterations)
+        file_name = os.path.basename(change["file_path"])
+        async with coding_sandbox.task_session(
+            "coding_agent", _SANDBOX_TENANT
+        ) as session:
+            for name, source in ((file_name, change["content"]), ("check.py", check)):
+                written = await session.exec(
+                    ["python3", "-c", _WRITE_FILE, f"/tmp/{name}", source], 30
+                )
+                assert written["exit_code"] == 0, written
+            ran = await session.exec(["python3", "/tmp/check.py"], timeout_seconds=30)
+        assert ran == {"stdout": printed, "stderr": "", "exit_code": 0}, change[
+            "content"
+        ]
