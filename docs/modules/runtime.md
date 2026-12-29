@@ -1699,7 +1699,7 @@ Generated examples the confidence extractor did not auto-approve wait in the ten
 
 ### Tenant Orchestration Reviews
 
-Each planned gateway request (pattern `planned_search`) and each orchestrator run is recorded as a `cogniverse.orchestration` span in the tenant's project: the query in `input.value`, the workflow in `output.value`. A review is stored as the span's `orchestration_quality` annotation.
+Each gateway request that was planned or searched again (pattern `planned_search`), or ended before its plan (`typed_search`), and each orchestrator run is recorded as a `cogniverse.orchestration` span in the tenant's project: the query in `input.value`, the workflow in `output.value`. A review is stored as the span's `orchestration_quality` annotation.
 
 **GET /admin/tenant/{tenant_id}/orchestration-workflows** — Workflows of the last `lookback_hours` (1–720, default 24), newest first, at most `limit` (1–500, default 50). Response: `{workflows: [{span_id, start_time, query, workflow_id, pattern, agent_sequence, execution_order, execution_time, tasks_completed, success, error_summary, review}, ...]}`, where `review` is the latest `{annotator, label, score, annotation_source, pattern_is_optimal, agents_are_correct, execution_order_is_optimal, improvement_notes}` or `null`. A telemetry read failure answers **502** `telemetry_unavailable`.
 

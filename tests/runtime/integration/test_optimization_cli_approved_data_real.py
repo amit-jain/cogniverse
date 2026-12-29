@@ -121,6 +121,7 @@ def _workflow_state(label: str):
                 template_id=f"{label}-template-a",
                 name=f"{label} workflow A",
                 description=f"First {label} workflow",
+                pattern="sequential",
                 query_patterns=[f"find {label} evidence"],
                 task_sequence=[
                     {
@@ -137,6 +138,7 @@ def _workflow_state(label: str):
                 template_id=f"{label}-template-b",
                 name=f"{label} workflow B",
                 description=f"Second {label} workflow",
+                pattern="sequential",
                 query_patterns=[f"summarize {label} evidence"],
                 task_sequence=[
                     {

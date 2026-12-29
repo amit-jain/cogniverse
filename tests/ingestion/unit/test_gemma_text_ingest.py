@@ -295,6 +295,84 @@ def test_each_code_chunk_is_embedded_behind_its_file_and_name(omni, tmp_path):
         assert (vector.shape, np.flatnonzero(vector).tolist()) == ((768,), [index])
 
 
+CACHED_COPY = (
+    "/tmp/cogniverse-media-cache/acme/prod/media/ae/"
+    + "ae" * 32
+    + "/"
+    + "a7" * 32
+    + ".py"
+)
+
+
+@pytest.mark.parametrize(
+    "uploaded, read_from, filed_under",
+    [
+        ({"original_filename": "store.py"}, CACHED_COPY, "store.py"),
+        ({"original_filename": "pkg/io/store.py"}, CACHED_COPY, "store.py"),
+        ({}, "/src/store.py", "/src/store.py"),
+        ({"original_filename": "  "}, "/src/store.py", "/src/store.py"),
+    ],
+    ids=["uploaded", "uploaded with folders", "read in place", "blank upload name"],
+)
+def test_a_code_chunk_is_filed_under_the_name_its_file_was_uploaded_as(
+    omni, tmp_path, uploaded, read_from, filed_under
+):
+    """The cache copy an upload is read from is named by its hash; what a
+    search hit shows is the uploaded name."""
+    url, _, _ = omni
+    generator, backend = _generator(url, "code_embeddinggemma2_sv")
+
+    result = generator.generate_embeddings(
+        {
+            "video_id": "store",
+            **uploaded,
+            "code_files": [
+                {**_chunk("save", "def save():\n    return 1\n"), "path": read_from}
+            ],
+        },
+        tmp_path,
+    )
+
+    assert (result.documents_fed, result.errors) == (1, [])
+    [doc] = backend.fed
+    assert (doc.metadata["file_path"], doc.metadata["chunk_name"]) == (
+        filed_under,
+        "save",
+    )
+
+
+def test_two_uploads_of_one_file_name_stay_two_items(omni, tmp_path):
+    """An item is told apart by its content id, never by its file's name."""
+    url, _, _ = omni
+    generator, backend = _generator(url, "code_embeddinggemma2_sv")
+
+    for content_id, source in (("a1", "return 1"), ("b2", "return 2")):
+        chunk = _chunk("save", f"def save():\n    {source}\n")
+        result = generator.generate_embeddings(
+            {
+                "video_id": content_id,
+                "original_filename": "store.py",
+                "code_files": [
+                    {
+                        **chunk,
+                        "document_id": f"{content_id}_save_3",
+                        "path": CACHED_COPY,
+                    }
+                ],
+            },
+            tmp_path,
+        )
+        assert (result.documents_fed, result.errors) == (1, [])
+
+    assert [
+        (doc.id, doc.content_id, doc.metadata["code_id"], doc.metadata["file_path"])
+        for doc in backend.fed
+    ] == [
+        ("a1_a1_save_3_w0000", "a1", "a1_save_3", "store.py"),
+        ("b2_b2_save_3_w0000", "b2", "b2_save_3", "store.py"),
+    ]
+
+
 def test_a_refused_code_chunk_fails_alone(omni, tmp_path):
     url, _, refuse = omni
     refuse.add("poison")

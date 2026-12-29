@@ -899,6 +899,11 @@ def test_vllm_llm_student_allows_keyframe_images():
     assert args[args.index("--limit-mm-per-prompt") + 1] == '{"video":0,"image":4}'
 
 
+# Every chat engine writes a schema-bound reply as one line of JSON.
+_ONE_LINE_JSON_ARGS = [
+    "--structured-outputs-config",
+    '{"backend":"xgrammar","disable_any_whitespace":true}',
+]
 _STUDENT_DRAFT_ARGS = [
     "--speculative-config",
     json.dumps(
@@ -1015,6 +1020,7 @@ def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_ar
         "--port",
         "8000",
         "--enable-server-load-tracking",
+        *_ONE_LINE_JSON_ARGS,
         *serving_args,
     ]
 
@@ -2926,6 +2932,36 @@ def test_vllm_chat_serve_args_pin_the_revision():
     ]
 
 
+def test_only_the_chat_engines_write_schema_bound_replies_as_one_line():
+    """Each chat pod is told once, right after its load tracking flag, to
+    write JSON without layout whitespace on the xgrammar backend; no other
+    engine carries the option."""
+    docs = _render(
+        "inference.vllm_llm_student.enabled=true",
+        "inference.vllm_llm_teacher.enabled=true",
+        "inference.vllm_llm_pro.enabled=true",
+        "inference.vllm_colpali.enabled=true",
+        "inference.denseon.enabled=true",
+        values="values.rocm.yaml",
+    )
+    told = {}
+    for name, deployment in _inference_deployments(docs).items():
+        args = deployment["spec"]["template"]["spec"]["containers"][0].get("args") or []
+        if "--structured-outputs-config" in args:
+            at = args.index("--enable-server-load-tracking")
+            told[name] = args[at + 1 : at + 3]
+            assert args.count("--structured-outputs-config") == 1
+    assert told == {
+        "vllm_llm_student": _ONE_LINE_JSON_ARGS,
+        "vllm_llm_teacher": _ONE_LINE_JSON_ARGS,
+        "vllm_llm_pro": _ONE_LINE_JSON_ARGS,
+    }
+    assert json.loads(_ONE_LINE_JSON_ARGS[1]) == {
+        "backend": "xgrammar",
+        "disable_any_whitespace": True,
+    }
+
+
 def test_vllm_embed_serve_args_pin_the_revision():
     """denseon serves the pinned DenseOn artifact; the revision precedes the
     engine's own conversion flags."""
@@ -3043,6 +3079,7 @@ def test_the_teacher_is_served_text_only_with_its_overlay_arguments(
         "--port",
         "8000",
         "--enable-server-load-tracking",
+        *_ONE_LINE_JSON_ARGS,
         *serving_args,
     ]
     assert c["resources"]["limits"]["memory"] == memory
@@ -3585,6 +3622,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
         "--port",
         "8000",
         "--enable-server-load-tracking",
+        *_ONE_LINE_JSON_ARGS,
         "--max-model-len",
         "16384",
         "--gpu-memory-utilization",

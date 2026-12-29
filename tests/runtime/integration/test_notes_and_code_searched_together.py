@@ -35,6 +35,10 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.telemetry.request_degradation import (
+    collecting_degradations,
+)
+from cogniverse_runtime.a2a_executor import stream_agent_events
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
     CITABLE_WIKI_FILTERS,
@@ -1816,9 +1820,23 @@ async def test_the_planner_reads_the_wiki_beside_and_the_wiki_stays_its_own_bloc
     ]
 
 
+# What the first notes hit alone does not say, and the second one does.
+HEAP_MISSING = "the two gigabyte heap the Vespa config server is given"
+HEAP_FOUND = {"query": HEAP_MISSING, "source": "document", "results_count": 1}
 PORT_PLAN = _plan_answer("written", (PORT_SEARCH, "code"))
-HEAP_PLAN = _plan_answer("written", (HEAP_SEARCH, "code"))
 NOTES_PLAN = _plan_answer("written")
+PORT_SOURCE = {
+    "n": 1,
+    "source": "document",
+    "id": "both_port_notes",
+    "title": "Web Client Notes",
+}
+HEAP_SOURCE = {
+    "n": 1,
+    "source": "document",
+    "id": "both_heap_notes",
+    "title": "Vespa Sizing Notes",
+}
 PORT_ANSWER = {
     "status": "written",
     "text": "The web client's server listens on port 8090. [1]",
@@ -1833,7 +1851,7 @@ PORT_ANSWER = {
             "title": "Web Client Notes",
         }
     ],
-    "missing": "the heap the code sets",
+    "missing": HEAP_MISSING,
 }
 ONE_ROUND = [
     ("document", "both_port_notes"),
@@ -1847,12 +1865,15 @@ TWO_ROUNDS = [
     ("code", WEB_SERVER),
     ("document", "both_heap_notes"),
 ]
-NOTES_THEN_HEAP = [
-    ("code", VESPA_SIZING),
-    ("document", "both_port_notes"),
-    ("document", "both_heap_notes"),
-    ("code", WEB_SERVER),
-]
+# The searches of a request whose code search was planned and whose answer was
+# then missing ``HEAP_MISSING``.
+HEAP_SEARCHED_AGAIN = (
+    (PORT_COMPARISON, "document"),
+    (PORT_SEARCH, "code"),
+    (HEAP_MISSING, "document"),
+    (HEAP_MISSING, "code"),
+)
+HEAP_THEN_PORT = [("document", "both_heap_notes"), ("document", "both_port_notes")]
 ADDS_PROMPT_END = (
     "Respond with a JSON object in the following order of fields: `so_far` "
     "(must be formatted as a valid Python Literal['stands', 'contradicted']), "
@@ -1861,10 +1882,44 @@ ADDS_PROMPT_END = (
 )
 
 
-def _port_answer(missing: str = "the heap the code sets", item: int = 1) -> str:
+# Where the router sends what an answer is missing, read after the answer's
+# sentences: the heap to the notes, the start function to the code. It has no
+# answer about the restart time.
+START_MISSING = "the function that starts the web client's server"
+RESTART_MISSING = "how long the web client's server takes to restart"
+ANSWERS.update(
+    {
+        f"{ROUTER_QUERY_PREFIX}{HEAP_MISSING}": {"document": 0.95, "code": 0.05},
+        f"{ROUTER_QUERY_PREFIX}{PORT_ANSWER['sentences'][0]['text']} {HEAP_MISSING}": {
+            "document": 0.95,
+            "code": 0.05,
+        },
+        f"{ROUTER_QUERY_PREFIX}{PORT_ANSWER['sentences'][0]['text']} {START_MISSING}": {
+            "document": 0.04,
+            "code": 0.96,
+        },
+    }
+)
+
+
+def _port_answer(missing: str = HEAP_MISSING, item: int = 1) -> str:
     return _written_answer(
         ("The web client's server listens on port 8090.", (item,)), missing=missing
     )
+
+
+async def _most_similar_first(dispatcher, *searches: tuple) -> list:
+    """The tagged ids of ``(query, source)`` searches run on their own, each
+    item at the search it is most similar to."""
+    best: dict = {}
+    for query, source in searches:
+        alone = _notes_alone if source == "document" else _code_alone
+        hits = (await alone(dispatcher, query, BOTH))["results"]
+        ids = _notes_ids(hits) if source == "document" else _code_ids(hits)
+        for item, hit in zip(ids, hits):
+            value = hit["similarity"]["value"]
+            best[source, item] = max(value, best.get((source, item), value))
+    return sorted(best, key=lambda item: -best[item])
 
 
 def _remembered_plans(monkeypatch) -> list:
@@ -1881,56 +1936,54 @@ def _remembered_plans(monkeypatch) -> list:
     return remembered
 
 
-async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_sentences(
+async def test_an_answer_missing_a_piece_gets_one_more_search_and_sentences(
     stack, monkeypatch
 ):
+    """What the answer is missing is searched for as the writer put it, in the
+    source the request searched, with no second plan."""
     import dspy
 
     requests: list = []
     events: list = []
     remembered = _remembered_plans(monkeypatch)
-    heap = "The code gives the config server a two gigabyte heap."
+    heap = "The config server has a two gigabyte heap."
     answer = _lane_lm(
-        [NOTES_PLAN, HEAP_PLAN],
+        [NOTES_PLAN],
         [_port_answer(), _added_answer((heap, (1,)))],
         events,
     )
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
-    heap_code = await _code_alone(dispatcher, HEAP_SEARCH, BOTH)
-    assert _code_ids(heap_code["results"]) == [VESPA_SIZING, WEB_SERVER]
+    first = await _notes_alone(dispatcher, PORT_COMPARISON, BOTH, 1)
+    second = await _notes_alone(dispatcher, HEAP_MISSING, BOTH, 1)
+    assert (_notes_ids(first["results"]), _notes_ids(second["results"])) == (
+        ["both_port_notes"],
+        ["both_heap_notes"],
+    )
     dispatcher.searches.clear()
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
-        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH, 1)
 
-    assert events == [("plan",), ("write",), ("plan",), ("write",)]
-    assert dispatcher.searches == [
-        (BOTH, "document", "document_agent", 10),
-        (BOTH, "code", "code_search_agent", 10),
-    ]
-    again = requests[2]["messages"][1]["content"]
-    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
-    assert found == FOUND_NOTES
-    assert "[[ ## missing ## ]]\nthe heap the code sets\n\nRespond with" in again
-    # The writer is sent its sentence, what it lacks and the code alone: the
-    # notes it has read are not sent again.
-    assert requests[3]["messages"][1]["content"] == (
+    assert events == [("plan",), ("write",), ("write",)]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 1)] * 2
+    # The writer is sent its sentence, what it lacks and the new note alone:
+    # the one it has read is not sent again.
+    assert requests[2]["messages"][1]["content"] == (
         f"[[ ## request ## ]]\n{PORT_COMPARISON}\n\n"
         "[[ ## answer_so_far ## ]]\n"
         "The web client's server listens on port 8090.\n\n"
-        "[[ ## lacking ## ]]\nthe heap the code sets\n\n"
+        f"[[ ## lacking ## ]]\n{HEAP_MISSING}\n\n"
         "[[ ## items ## ]]\n"
-        f"[1] code: {_code_title(heap_code['results'][0])} - {VESPA_SIZING_TEXT}\n"
-        f"[2] code: {_code_title(heap_code['results'][1])} - {WEB_SERVER_TEXT}\n\n"
+        f"[1] {FOUND_NOTES.split(chr(10))[1][4:]}\n\n"
         f"{ADDS_PROMPT_END}"
     )
     assert reply["plan"] == {
         "status": "planned",
         "wants": "written",
-        "searches": [{"query": HEAP_SEARCH, "source": "code", "results_count": 2}],
+        "searches": [HEAP_FOUND],
         "refused": [],
     }
-    assert _tagged_ids(reply["results"]) == NOTES_THEN_HEAP
+    assert _tagged_ids(reply["results"]) == HEAP_THEN_PORT
     assert reply["written"] == {
         "status": "written",
         "text": f"The web client's server listens on port 8090. [2] {heap} [1]",
@@ -1938,22 +1991,14 @@ async def test_an_answer_missing_a_piece_gets_one_more_plan_search_and_sentences
             {"text": "The web client's server listens on port 8090.", "cites": [2]},
             {"text": heap, "cites": [1]},
         ],
-        "sources": [
-            _code_source(1, heap_code["results"][0]),
-            {
-                "n": 2,
-                "source": "document",
-                "id": "both_port_notes",
-                "title": "Web Client Notes",
-            },
-        ],
+        "sources": [HEAP_SOURCE, {**PORT_SOURCE, "n": 2}],
         "missing": "",
     }
     assert remembered == [
         (
             PORT_COMPARISON,
             BOTH,
-            [("document", PORT_COMPARISON, 2), ("code", HEAP_SEARCH, 2)],
+            [("document", PORT_COMPARISON, 1), ("document", HEAP_MISSING, 1)],
         )
     ]
 
@@ -1966,34 +2011,37 @@ async def test_further_searches_that_find_nothing_unread_leave_the_first_answer(
     requests: list = []
     events: list = []
     remembered = _remembered_plans(monkeypatch)
-    # The second plan searches the code the first plan's search already found.
-    answer = _lane_lm([PORT_PLAN, HEAP_PLAN], [_port_answer()], events)
+    # The two searches of the first round found every note and code chunk.
+    answer = _lane_lm([PORT_PLAN], [_port_answer()], events)
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
-    assert events == [("plan",), ("write",), ("plan",)]
-    assert dispatcher.searches == [
-        (BOTH, "document", "document_agent", 10),
-        (BOTH, "code", "code_search_agent", 10),
-        (BOTH, "code", "code_search_agent", 10),
-    ]
-    again = requests[2]["messages"][1]["content"]
-    found = again.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
-    assert [line.split(": ")[0] for line in found.split("\n")] == [
+    assert events == [("plan",), ("write",)]
+    # What the writer had read, so the further searches bring it nothing.
+    items = _section(requests[1]["messages"][1]["content"], "items")
+    assert [line.split(": ")[0] for line in items] == [
         "[1] document",
         "[2] code",
         "[3] document",
         "[4] code",
     ]
-    assert "[[ ## missing ## ]]\nthe heap the code sets\n\nRespond with" in again
+    assert dispatcher.searches[:2] == [
+        (BOTH, "document", "document_agent", 10),
+        (BOTH, "code", "code_search_agent", 10),
+    ]
+    assert sorted(dispatcher.searches[2:]) == [
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "document", "document_agent", 10),
+    ]
     assert reply["plan"] == {
         "status": "planned",
         "wants": "written",
         "searches": [
             {"query": PORT_SEARCH, "source": "code", "results_count": 2},
-            {"query": HEAP_SEARCH, "source": "code", "results_count": 2},
+            {"query": HEAP_MISSING, "source": "document", "results_count": 2},
+            {"query": HEAP_MISSING, "source": "code", "results_count": 2},
         ],
         "refused": [],
     }
@@ -2006,7 +2054,8 @@ async def test_further_searches_that_find_nothing_unread_leave_the_first_answer(
             [
                 ("document", PORT_COMPARISON, 2),
                 ("code", PORT_SEARCH, 2),
-                ("code", HEAP_SEARCH, 2),
+                ("document", HEAP_MISSING, 2),
+                ("code", HEAP_MISSING, 2),
             ],
         )
     ]
@@ -2017,17 +2066,17 @@ async def test_an_answer_still_missing_a_piece_after_one_more_round_names_it(sta
 
     requests: list = []
     answer = _lane_lm(
-        [NOTES_PLAN, HEAP_PLAN, _plan_answer("written", ("heap again", "code"))],
+        [NOTES_PLAN, _plan_answer("written", ("heap again", "code"))],
         [_port_answer(), _added_answer(missing="who chose the heap"), _port_answer()],
     )
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
-        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH, 1)
 
-    assert [_is_writer(request) for request in requests] == [False, True, False, True]
-    assert len(dispatcher.searches) == 2
-    assert _tagged_ids(reply["results"]) == NOTES_THEN_HEAP
+    assert [_is_writer(request) for request in requests] == [False, True, True]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 1)] * 2
+    assert _tagged_ids(reply["results"]) == HEAP_THEN_PORT
     assert reply["written"] == {
         "status": "written",
         "text": "The web client's server listens on port 8090. [2]",
@@ -2050,95 +2099,91 @@ async def test_hits_that_answer_nothing_get_one_more_round_and_then_an_answer(st
     import dspy
 
     requests: list = []
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    ranked = await _most_similar_first(dispatcher, *HEAP_SEARCHED_AGAIN)
+    # The function documented as giving that heap is nearer to what is missing
+    # than the note, which also speaks of the content nodes.
+    assert ranked[0] == ("code", VESPA_SIZING)
+    note = ranked.index(("document", "both_heap_notes")) + 1
     answer = _lane_lm(
-        [PORT_PLAN, HEAP_PLAN],
+        [PORT_PLAN],
         [
-            _written_answer(missing="vespa config server heap"),
-            _written_answer(("The notes give a two gigabyte heap.", (4,))),
+            _written_answer(missing=HEAP_MISSING),
+            _written_answer(("The notes give a two gigabyte heap.", (note,))),
         ],
     )
-    dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
-    assert [_is_writer(request) for request in requests] == [False, True, False, True]
-    assert (
-        "[[ ## missing ## ]]\nvespa config server heap\n\nRespond with"
-        in requests[2]["messages"][1]["content"]
-    )
-    assert _tagged_ids(reply["results"]) == TWO_ROUNDS
+    assert [_is_writer(request) for request in requests] == [False, True, True]
+    items = _section(requests[2]["messages"][1]["content"], "items")
+    assert [line.split(": ")[0] for line in items] == [
+        f"[{number}] {source}" for number, (source, _) in enumerate(ranked, start=1)
+    ]
+    assert items[note - 1] == f"[{note}] {FOUND_NOTES.split(chr(10))[1][4:]}"
+    assert _tagged_ids(reply["results"]) == ranked
     assert reply["written"] == {
         "status": "written",
-        "text": "The notes give a two gigabyte heap. [4]",
-        "sentences": [{"text": "The notes give a two gigabyte heap.", "cites": [4]}],
-        "sources": [
-            {
-                "n": 4,
-                "source": "document",
-                "id": "both_heap_notes",
-                "title": "Vespa Sizing Notes",
-            }
-        ],
+        "text": f"The notes give a two gigabyte heap. [{note}]",
+        "sentences": [{"text": "The notes give a two gigabyte heap.", "cites": [note]}],
+        "sources": [{**HEAP_SOURCE, "n": note}],
         "missing": "",
     }
 
 
 @pytest.mark.parametrize(
-    "second, written, hits",
+    "second, missing, searched_again",
     [
-        (
-            _written_answer(missing="who chose the heap"),
-            {"status": "unanswered", "missing": "who chose the heap"},
-            TWO_ROUNDS,
-        ),
-        (
-            RECORDED_REFUSAL,
-            {"status": "unanswered", "missing": "vespa config server heap"},
-            ONE_ROUND,
-        ),
+        (_written_answer(missing="who chose the heap"), "who chose the heap", True),
+        (RECORDED_REFUSAL, HEAP_MISSING, False),
     ],
 )
 async def test_hits_that_still_answer_nothing_name_what_is_missing(
-    stack, second, written, hits
+    stack, second, missing, searched_again
 ):
     import dspy
 
-    answer = _lane_lm(
-        [PORT_PLAN, HEAP_PLAN],
-        [_written_answer(missing="vespa config server heap"), second],
-    )
+    answer = _lane_lm([PORT_PLAN], [_written_answer(missing=HEAP_MISSING), second])
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    ranked = await _most_similar_first(dispatcher, *HEAP_SEARCHED_AGAIN)
+    dispatcher.searches.clear()
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
-    assert len(dispatcher.searches) == 3
-    assert reply["written"] == written
-    assert _tagged_ids(reply["results"]) == hits
+    assert sorted(dispatcher.searches) == [
+        *[(BOTH, "code", "code_search_agent", 10)] * 2,
+        *[(BOTH, "document", "document_agent", 10)] * 2,
+    ]
+    assert reply["written"] == {"status": "unanswered", "missing": missing}
+    assert _tagged_ids(reply["results"]) == (ranked if searched_again else ONE_ROUND)
     assert reply["message"] == f"Found 4 results for '{PORT_COMPARISON}'"
 
 
 async def test_a_second_plan_with_nothing_new_to_search_leaves_the_first_answer(stack):
+    """An answer missing what was already searched for asks the planner, whose
+    repeat of that search is not run."""
     import dspy
 
     requests: list = []
-    answer = _lane_lm([PORT_PLAN, PORT_PLAN], [_port_answer(), _port_answer("never")])
+    repeat = _plan_answer("written", (PORT_COMPARISON, "document"))
+    answer = _lane_lm(
+        [NOTES_PLAN, repeat], [_port_answer(PORT_COMPARISON), _port_answer("never")]
+    )
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
         reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
 
     assert [_is_writer(request) for request in requests] == [False, True, False]
-    assert dispatcher.searches == [
-        (BOTH, "document", "document_agent", 10),
-        (BOTH, "code", "code_search_agent", 10),
-    ]
-    assert reply["plan"]["searches"] == [
-        {"query": PORT_SEARCH, "source": "code", "results_count": 2}
-    ]
-    assert _tagged_ids(reply["results"]) == ONE_ROUND
-    assert reply["written"] == PORT_ANSWER
+    again = requests[2]["messages"][1]["content"]
+    assert "\n".join(_section(again, "found")) == FOUND_NOTES
+    assert f"[[ ## missing ## ]]\n{PORT_COMPARISON}\n\nRespond with" in again
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert reply["plan"]["searches"] == []
+    assert _tagged_ids(reply["results"]) == PORT_NOTES
+    assert reply["written"] == {**PORT_ANSWER, "missing": PORT_COMPARISON}
 
 
 @pytest.mark.parametrize(
@@ -2147,7 +2192,7 @@ async def test_a_second_plan_with_nothing_new_to_search_leaves_the_first_answer(
         (RECORDED_REFUSAL, "the writer answered outside its schema"),
         (
             _added_answer(("The heap is two gigabytes.", (7,))),
-            "the answer was not cited: a sentence cites [7] outside the 2 "
+            "the answer was not cited: a sentence cites [7] outside the 1 "
             "items given: 'The heap is two gigabytes.'",
         ),
         (
@@ -2161,18 +2206,16 @@ async def test_a_second_answer_that_fails_leaves_the_first_answer_and_its_hits(
 ):
     import dspy
 
-    answer = _lane_lm([NOTES_PLAN, HEAP_PLAN], [_port_answer(), second])
+    answer = _lane_lm([NOTES_PLAN], [_port_answer(), second])
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
         with caplog.at_level(logging.WARNING, logger="cogniverse_runtime"):
-            reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+            reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH, 1)
 
-    assert len(dispatcher.searches) == 2
-    assert reply["plan"]["searches"] == [
-        {"query": HEAP_SEARCH, "source": "code", "results_count": 2},
-    ]
-    assert _tagged_ids(reply["results"]) == PORT_NOTES
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 1)] * 2
+    assert reply["plan"]["searches"] == [HEAP_FOUND]
+    assert _tagged_ids(reply["results"]) == PORT_NOTES[:1]
     assert reply["written"] == PORT_ANSWER
     assert _answer_warnings(caplog) == [
         f"No written answer for tenant {BOTH}; replying with the hits: {why}"
@@ -2368,6 +2411,8 @@ def _section(prompt: str, name: str) -> list:
 
 
 async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack):
+    """What the answer is missing is the request itself, searched already, so
+    the planner is asked again."""
     import dspy
 
     prompts: list = []
@@ -2377,7 +2422,7 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
         user = request["messages"][-1]["content"]
         if _is_writer(request):
             prompts.append(("write", user))
-            return _written_answer((gauge, (1,)), missing="the code's interval")
+            return _written_answer((gauge, (1,)), missing=TIDE_COMPARISON)
         if "[[ ## found ## ]]" not in user:
             # The wiki search's own query rewrite.
             return RECORDED_REFUSAL
@@ -2418,7 +2463,7 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
                 "title": "Harbour Office Notes",
             }
         ],
-        "missing": "the code's interval",
+        "missing": TIDE_COMPARISON,
     }
 
 
@@ -2525,12 +2570,6 @@ async def test_only_filed_and_index_pages_are_unanswered_without_the_writer(stac
 
 ANSWERED_REPLY_KEYS = DOCUMENT_REPLY_KEYS | {"written"}
 PORT_NOTES = [("document", "both_port_notes"), ("document", "both_heap_notes")]
-PORT_SOURCE = {
-    "n": 1,
-    "source": "document",
-    "id": "both_port_notes",
-    "title": "Web Client Notes",
-}
 
 
 def _asked(reply: dict) -> tuple:
@@ -2585,7 +2624,7 @@ async def test_a_question_is_answered_from_its_one_search_with_no_plan(
     assert remembered == []
 
 
-async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
+async def test_a_question_missing_a_piece_gets_a_search_and_sentences_with_no_plan(
     stack, monkeypatch
 ):
     import dspy
@@ -2593,80 +2632,142 @@ async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
     requests: list = []
     events: list = []
     remembered = _remembered_plans(monkeypatch)
-    answer = _lane_lm(
-        [PORT_PLAN],
-        [
-            _port_answer("the port the code binds"),
-            _added_answer(("The code binds the same port.", (1,))),
-        ],
-        events,
-    )
+    heap = "The config server has a two gigabyte heap."
+    answer = _lane_lm([], [_port_answer(), _added_answer((heap, (1,)))], events)
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
-    port_code = await _code_alone(dispatcher, PORT_SEARCH, BOTH)
-    assert _code_ids(port_code["results"]) == [WEB_SERVER, VESPA_SIZING]
+    first = await _notes_alone(dispatcher, PORT_QUESTION, BOTH, 1)
+    second = await _notes_alone(dispatcher, HEAP_MISSING, BOTH, 1)
+    assert (_notes_ids(first["results"]), _notes_ids(second["results"])) == (
+        ["both_port_notes"],
+        ["both_heap_notes"],
+    )
     dispatcher.searches.clear()
 
     with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
-        reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH)
+        reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH, 1)
 
-    assert events == [("write",), ("plan",), ("write",)]
-    assert dispatcher.searches == [
-        (BOTH, "document", "document_agent", 10),
-        (BOTH, "code", "code_search_agent", 10),
+    assert events == [("write",), ("write",)]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 1)] * 2
+    # The answer added to was written from the one note the request found.
+    assert _section(requests[0]["messages"][-1]["content"], "items") == [
+        FOUND_NOTES.split("\n")[0]
     ]
-    planner = requests[1]["messages"][1]["content"]
-    found = planner.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## past_outcomes")[0]
-    assert [line.split(": ")[0] for line in found.split("\n")] == [
-        "[1] document",
-        "[2] document",
-    ]
-    assert "[[ ## missing ## ]]\nthe port the code binds\n\nRespond with" in planner
-    assert requests[2]["messages"][1]["content"] == (
+    assert requests[1]["messages"][1]["content"] == (
         f"[[ ## request ## ]]\n{PORT_QUESTION}\n\n"
         "[[ ## answer_so_far ## ]]\n"
         "The web client's server listens on port 8090.\n\n"
-        "[[ ## lacking ## ]]\nthe port the code binds\n\n"
+        f"[[ ## lacking ## ]]\n{HEAP_MISSING}\n\n"
         "[[ ## items ## ]]\n"
-        f"[1] code: {_code_title(port_code['results'][0])} - {WEB_SERVER_TEXT}\n"
-        f"[2] code: {_code_title(port_code['results'][1])} - {VESPA_SIZING_TEXT}\n\n"
+        f"[1] {FOUND_NOTES.split(chr(10))[1][4:]}\n\n"
         f"{ADDS_PROMPT_END}"
     )
     assert set(reply) == ANSWERED_REPLY_KEYS | {"plan"}
     assert reply["plan"] == {
-        "status": "planned",
+        "status": "searched_again",
         "wants": "written",
-        "searches": [{"query": PORT_SEARCH, "source": "code", "results_count": 2}],
+        "searches": [HEAP_FOUND],
         "refused": [],
     }
-    assert _tagged_ids(reply["results"]) == [
-        ("code", WEB_SERVER),
-        ("document", "both_port_notes"),
-        ("document", "both_heap_notes"),
-        ("code", VESPA_SIZING),
-    ]
+    assert _tagged_ids(reply["results"]) == HEAP_THEN_PORT
     assert reply["written"] == {
         "status": "written",
-        "text": (
-            "The web client's server listens on port 8090. [2] "
-            "The code binds the same port. [1]"
-        ),
+        "text": f"The web client's server listens on port 8090. [2] {heap} [1]",
         "sentences": [
             {"text": "The web client's server listens on port 8090.", "cites": [2]},
-            {"text": "The code binds the same port.", "cites": [1]},
+            {"text": heap, "cites": [1]},
         ],
-        "sources": [
-            _code_source(1, port_code["results"][0]),
-            {**PORT_SOURCE, "n": 2},
-        ],
+        "sources": [HEAP_SOURCE, {**PORT_SOURCE, "n": 2}],
         "missing": "",
     }
     assert remembered == [
         (
             PORT_QUESTION,
             BOTH,
-            [("document", PORT_QUESTION, 2), ("code", PORT_SEARCH, 2)],
+            [("document", PORT_QUESTION, 1), ("document", HEAP_MISSING, 1)],
         )
     ]
+
+
+async def test_what_a_question_is_missing_is_searched_where_the_router_sends_it_too(
+    stack,
+):
+    """The notes were searched; the router reads the answer and what it is
+    missing and sends it to the code."""
+    import dspy
+
+    starts = "The code starts it with serve_web_client."
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, START_MISSING, BOTH, 1)
+    assert _code_ids(code["results"]) == [WEB_SERVER]
+    again = await _notes_alone(dispatcher, START_MISSING, BOTH, 1)
+    assert _notes_ids(again["results"]) == ["both_port_notes"]
+    dispatcher.searches.clear()
+    answer = _lane_lm([], [_port_answer(START_MISSING), _added_answer((starts, (1,)))])
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH, 1)
+
+    assert collected == []
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 1),
+        (BOTH, "document", "document_agent", 1),
+        (BOTH, "document", "document_agent", 1),
+    ]
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [
+            {"query": START_MISSING, "source": "document", "results_count": 1},
+            {"query": START_MISSING, "source": "code", "results_count": 1},
+        ],
+        "refused": [],
+    }
+    assert sorted(_tagged_ids(reply["results"])) == [
+        ("code", WEB_SERVER),
+        ("document", "both_port_notes"),
+    ]
+    assert [sentence["text"] for sentence in reply["written"]["sentences"]] == [
+        PORT_ANSWER["sentences"][0]["text"],
+        starts,
+    ]
+    cited = {
+        source["n"]: (source["source"], source["id"])
+        for source in reply["written"]["sources"]
+    }
+    assert [
+        cited[n]
+        for sentence in reply["written"]["sentences"]
+        for n in sentence["cites"]
+    ] == [
+        ("document", "both_port_notes"),
+        ("code", code["results"][0]["document_id"]),
+    ]
+
+
+async def test_a_router_that_fails_for_what_is_missing_leaves_the_searched_sources(
+    stack,
+):
+    """The router service answers the request and drops the question about
+    what its answer is missing."""
+    import dspy
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    answer = _lane_lm([], [_port_answer(RESTART_MISSING), _added_answer(missing="")])
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH, 2)
+
+    assert [entry.reason for entry in collected] == ["missing_source_unavailable"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 2)] * 2
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [
+            {"query": RESTART_MISSING, "source": "document", "results_count": 2}
+        ],
+        "refused": [],
+    }
+    assert reply["written"]["sentences"] == PORT_ANSWER["sentences"]
 
 
 async def test_a_description_of_items_calls_neither_the_writer_nor_the_planner(stack):
@@ -2716,9 +2817,8 @@ async def test_a_planner_that_fails_for_what_is_missing_leaves_the_first_answer(
 
     remembered = _remembered_plans(monkeypatch)
     events: list = []
-    answer = _lane_lm(
-        [RECORDED_REFUSAL], [_port_answer("the port the code binds")], events
-    )
+    # Searched already, so the planner is asked for something else to search.
+    answer = _lane_lm([RECORDED_REFUSAL], [_port_answer(PORT_QUESTION)], events)
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
 
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
@@ -2735,7 +2835,7 @@ async def test_a_planner_that_fails_for_what_is_missing_leaves_the_first_answer(
             {"text": "The web client's server listens on port 8090.", "cites": [1]}
         ],
         "sources": [PORT_SOURCE],
-        "missing": "the port the code binds",
+        "missing": PORT_QUESTION,
     }
     assert _tagged_ids(reply["results"]) == PORT_NOTES
     assert [
@@ -2744,7 +2844,7 @@ async def test_a_planner_that_fails_for_what_is_missing_leaves_the_first_answer(
         if record.getMessage().startswith("No further search plan")
     ] == [
         f"No further search plan for tenant {BOTH}, searching again for "
-        "'the port the code binds': the planner answered outside its schema"
+        f"'{PORT_QUESTION}': the planner answered outside its schema"
     ]
     assert remembered == []
 
@@ -2905,18 +3005,20 @@ async def test_a_streamed_second_round_shows_its_hits_the_answer_and_what_it_add
 
     _remembered_plans(monkeypatch)
     answer = _lane_lm(
-        [PORT_PLAN],
-        [
-            _port_answer("the port the code binds"),
-            _added_answer(("The code binds the same port.", (1,))),
-        ],
+        [], [_port_answer(), _added_answer(("The heap is two gigabytes.", (1,)))]
     )
     dispatcher = _dispatcher(stack)
     with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
         events = [
             event
-            async for event in dispatcher.dispatch_stream(
-                "gateway_agent", PORT_QUESTION, {"tenant_id": BOTH, "learn": False}
+            async for event in stream_agent_events(
+                dispatcher,
+                "gateway_agent",
+                PORT_QUESTION,
+                BOTH,
+                {"learn": False},
+                "",
+                1,
             )
         ]
 
@@ -2932,19 +3034,17 @@ async def test_a_streamed_second_round_shows_its_hits_the_answer_and_what_it_add
         ("answer_sentence", 2, None),
     ]
     reply = events[-1]["data"]
-    assert steps[2]["data"]["missing"] == "the port the code binds"
-    assert _tagged_ids(steps[3]["data"]["reply"]["results"]) == [
-        ("code", WEB_SERVER),
-        ("document", "both_port_notes"),
-        ("document", "both_heap_notes"),
-        ("code", VESPA_SIZING),
-    ]
+    assert steps[2]["data"]["missing"] == HEAP_MISSING
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [HEAP_FOUND],
+        "refused": [],
+    }
+    assert _tagged_ids(steps[3]["data"]["reply"]["results"]) == HEAP_THEN_PORT
     assert steps[3]["data"]["reply"]["results"] == reply["results"]
-    code_source, notes_source = reply["written"]["sources"]
-    assert (code_source, notes_source) == (
-        _code_source(1, reply["results"][0]),
-        {**PORT_SOURCE, "n": 2},
-    )
+    heap_source, port_source = reply["written"]["sources"]
+    assert (heap_source, port_source) == (HEAP_SOURCE, {**PORT_SOURCE, "n": 2})
     assert [
         (step["data"]["index"], step["data"]["sentence"], step["data"]["sources"])
         for step in steps[4:]
@@ -2952,9 +3052,9 @@ async def test_a_streamed_second_round_shows_its_hits_the_answer_and_what_it_add
         (
             0,
             {"text": "The web client's server listens on port 8090.", "cites": [2]},
-            [notes_source],
+            [port_source],
         ),
-        (1, {"text": "The code binds the same port.", "cites": [1]}, [code_source]),
+        (1, {"text": "The heap is two gigabytes.", "cites": [1]}, [heap_source]),
     ]
     assert reply["written"]["sentences"] == [
         step["data"]["sentence"] for step in steps[4:]

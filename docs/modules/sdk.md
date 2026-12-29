@@ -613,6 +613,7 @@ class WorkflowTemplate:
     template_id: str
     name: str
     description: str
+    pattern: Optional[str]  # the recorded workflows' pattern; None if none ran
     query_patterns: List[str]
     task_sequence: List[Dict[str, Any]]
     expected_execution_time: float

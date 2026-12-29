@@ -2623,6 +2623,136 @@ class TestDecideStepAgent:
 
 
 @pytest.mark.asyncio
+class TestTheSourcesOfAText:
+    """``GatewayAgent.sources_of``: where to search for what an answer lacks."""
+
+    TEXT = "The coach called it a clean and jerk. the lift itself"
+    PROBS = {"video": 0.95, "image": 0.03, "audio": 0.01, "document": 0.01}
+
+    @pytest.mark.parametrize("adapter", [ROUTER_ADAPTER, None])
+    async def test_the_base_model_is_asked_that_one_question(self, adapter):
+        """Whether or not an adapter chooses the source of a request."""
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import recorded_gliclass_router
+
+        probs = {"video": 0.18, "image": 0.01, "audio": 0.79, "document": 0.02}
+        with (
+            recorded_gliclass_router({_prefixed(self.TEXT): probs}) as (client, sent),
+            collecting_degradations() as collected,
+        ):
+            agent = _routed_gateway(client, None, adapter=adapter)
+            ranked = await agent.sources_of(self.TEXT)
+
+        assert sent == [
+            _router_request(
+                self.TEXT, _source_question(_router_labels(*ALL_INDEXES), None)
+            )
+        ]
+        assert list(ranked.items()) == [
+            ("audio", 0.79),
+            ("video", 0.18),
+            ("document", 0.02),
+            ("image", 0.01),
+        ]
+        assert collected == []
+
+    @pytest.mark.parametrize("router", ["none", "off", "one source"])
+    async def test_a_router_with_nothing_to_choose_is_not_asked(self, router):
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import recorded_gliclass_router
+
+        with (
+            recorded_gliclass_router({}) as (client, sent),
+            collecting_degradations() as collected,
+        ):
+            agent = _routed_gateway(
+                None if router == "off" else client,
+                None,
+                labels=_router_labels("video") if router == "one source" else None,
+            )
+            if router == "none":
+                agent.set_router(None)
+            ranked = await agent.sources_of(self.TEXT)
+
+        assert (ranked, sent, collected) == (None, [], [])
+
+    async def test_a_router_that_is_down_gives_no_source_and_says_so(self):
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import GLICLASS_MODEL
+
+        client = RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL)
+        with collecting_degradations() as collected:
+            ranked = await _routed_gateway(client, None).sources_of(self.TEXT)
+
+        assert ranked == {}
+        assert [(d.reason, d.detail.split(":")[0]) for d in collected] == [
+            ("missing_source_unavailable", "ConnectionError")
+        ]
+
+    async def test_a_router_that_hangs_is_left_once_its_budget_is_spent(
+        self, monkeypatch
+    ):
+        import threading
+
+        from cogniverse_agents import gateway_agent
+        from cogniverse_foundation.telemetry.request_degradation import (
+            Degradation,
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import recorded_gliclass_router
+
+        monkeypatch.setattr(gateway_agent, "MISSING_SOURCE_BUDGET_S", 0.3)
+        release = threading.Event()
+        with (
+            recorded_gliclass_router(
+                {_prefixed(self.TEXT): self.PROBS},
+                on_request=lambda: release.wait(20.0),
+            ) as (client, _),
+            collecting_degradations() as collected,
+        ):
+            started = time.monotonic()
+            try:
+                ranked = await _routed_gateway(client, None).sources_of(self.TEXT)
+                waited = time.monotonic() - started
+            finally:
+                release.set()
+
+        assert ranked == {}
+        assert collected == [
+            Degradation("missing_source_unavailable", "no answer within 0.3 s")
+        ]
+        assert waited < 5.0
+
+    async def test_texts_asked_about_at_once_each_get_their_own_source(self):
+        """The router holds every request until all four have arrived, so the
+        loop is never blocked by one of them."""
+        import threading
+
+        from tests.utils.recorded_endpoints import recorded_gliclass_router
+
+        barrier = threading.Barrier(len(ALL_INDEXES), timeout=10.0)
+        answers = {
+            _prefixed(f"the {source} itself"): {
+                label: 0.97 if label == source else 0.01 for label in ALL_INDEXES
+            }
+            for source in ALL_INDEXES
+        }
+        with recorded_gliclass_router(answers, on_request=barrier.wait) as (client, _):
+            agent = _routed_gateway(client, None)
+            ranked = await asyncio.gather(
+                *(agent.sources_of(f"the {source} itself") for source in ALL_INDEXES)
+            )
+
+        assert [next(iter(sources)) for sources in ranked] == list(ALL_INDEXES)
+
+
 class TestTheRouterNamesAStepAgent:
     SOURCES = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
 

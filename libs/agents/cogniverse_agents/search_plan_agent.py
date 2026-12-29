@@ -10,7 +10,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Collection, Iterable, List, Literal, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Collection,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import dspy
 from pydantic import BaseModel, Field
@@ -26,8 +36,11 @@ from cogniverse_core.common.router_vocabulary import (
 from cogniverse_foundation.config.lm_deadline import LMCallDeadline
 from cogniverse_foundation.config.semantic_router import routed_lm_context_for_async
 from cogniverse_foundation.dspy import StructuredJSONAdapter
+from cogniverse_foundation.telemetry.config import SPAN_NAME_MISSING_SEARCH
 from cogniverse_foundation.telemetry.span_contract import (
+    OP_MISSING_SEARCH,
     OP_SEARCH_PLAN,
+    PLANNED_SEARCH_PATTERN,
     record_span_io,
 )
 
@@ -38,6 +51,12 @@ SEARCH_PLAN_SPAN = "cogniverse.search_plan"
 
 # Further searches one plan may run.
 MAX_PLANNED_SEARCHES = 4
+
+# Where what an answer is missing is searched for beside the sources already
+# searched: at most this many of the router's best, each of at least this
+# probability.
+MISSING_SOURCES = 2
+MISSING_SOURCE_FLOOR = 0.1
 
 # Characters of an item's text the planner reads.
 FOUND_ITEM_TEXT_CHARS = 200
@@ -84,6 +103,54 @@ class PlannedSearch(BaseModel):
 
     query: str
     source: RouterSource
+
+
+def searches_for_missing(
+    missing: str, searched: List[Tuple[str, str]]
+) -> List[PlannedSearch]:
+    """``missing``, the query an answer gives for what it lacks, as one
+    search of each source in ``searched``, the ``(source, query)`` pairs a
+    request has run, in the order the sources were first searched. A source
+    already searched for ``missing``, in whatever case and spacing, gets
+    none; blank ``missing`` gives none."""
+    query = " ".join(missing.split())
+    if not query:
+        return []
+    seen = {(source, " ".join(asked.lower().split())) for source, asked in searched}
+    return [
+        PlannedSearch(query=query, source=source)
+        for source in dict.fromkeys(source for source, _ in searched)
+        if (source, query.lower()) not in seen
+    ]
+
+
+def missing_text(written: Mapping[str, Any]) -> str:
+    """What the router reads to send a search for what the answer ``written``
+    is missing: the answer's sentences, then its ``missing``, so that words
+    like "the clip itself" stand beside what they are about."""
+    return " ".join(
+        [
+            *(sentence["text"] for sentence in written.get("sentences") or ()),
+            written["missing"],
+        ]
+    )
+
+
+def searches_where_sent(
+    ranked: Mapping[str, float],
+    searches: Sequence[PlannedSearch],
+    searched: Iterable[Tuple[str, str]],
+) -> List[PlannedSearch]:
+    """The searches a round of ``searches`` gains from ``ranked``, the
+    router's probability of each source for it, best first: the round's own
+    query in each of the ``MISSING_SOURCES`` best that reaches
+    ``MISSING_SOURCE_FLOOR`` and that the request has not ``searched``."""
+    done = {source for source, _ in searched}
+    return [
+        PlannedSearch(query=searches[0].query, source=source)
+        for source in list(ranked)[:MISSING_SOURCES]
+        if ranked[source] >= MISSING_SOURCE_FLOOR and source not in done
+    ]
 
 
 def found_lines(
@@ -296,6 +363,49 @@ def record_plan(
         )
 
 
+def record_missing_search(
+    *,
+    tenant_id: str,
+    request: str,
+    found: List[FoundItem],
+    missing: str,
+    searches: Sequence[Mapping[str, Any]],
+    routed: Optional[Mapping[str, float]],
+    answer_changed: bool,
+) -> None:
+    """One ``cogniverse.missing_search`` span for a round of searches made
+    with no plan: the items the answer to ``request`` was written from, what
+    it was ``missing``, each search made for that (its ``query``, ``source``
+    and ``results_count`` or ``degraded``), the router's probability of each
+    source for it (``routed``: None when it was not asked, empty when it gave
+    no answer), and whether the
+    answer's sentences changed. One that cannot be recorded is logged."""
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+    try:
+        with get_telemetry_manager().span(
+            name=SPAN_NAME_MISSING_SEARCH, tenant_id=tenant_id
+        ) as span:
+            record_span_io(
+                span,
+                input_value=request,
+                output={
+                    "found": found_lines(found),
+                    "missing": missing,
+                    "searches": [dict(search) for search in searches],
+                    "routed": None if routed is None else dict(routed),
+                    "answer_changed": answer_changed,
+                },
+                operation=OP_MISSING_SEARCH,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Failed to emit missing search telemetry: tenant=%s error=%s",
+            tenant_id,
+            exc,
+        )
+
+
 def learned_plan_statement(
     template: Any, source_of_agent: Mapping[str, str], planners: Collection[str]
 ) -> str:
@@ -346,11 +456,12 @@ def remember_learned_plans(
 ) -> int:
     """Have the memory of ``tenant_id`` hold, under ``LEARNED_PLANS_MEMORY``,
     one statement (``learned_plan_statement``) for each of ``templates`` that
-    a planned search produced (one of ``planners``, the agents that plan the
-    tenant's searches, ``planning_agents``, took a step of it), and none
-    learned before: a statement it already holds stays, a new one is written,
-    and the earlier ones are deleted once every new one is stored. Returns
-    how many statements the templates make.
+    planned searches produced (``PLANNED_SEARCH_PATTERN``: a planner took a
+    step, or what an answer was missing was searched for with no plan), and
+    none learned before: a statement it already holds stays, a new one is
+    written, and the earlier ones are deleted once every new one is stored.
+    ``planners`` are the agents that plan the tenant's searches
+    (``planning_agents``). Returns how many statements the templates make.
 
     ``memory`` is the tenant's ``Mem0MemoryManager``. Raises when it cannot
     be read or written, with every statement it held before still there."""
@@ -358,7 +469,7 @@ def remember_learned_plans(
         dict.fromkeys(
             learned_plan_statement(template, source_of_agent, planners)
             for template in templates
-            if any(task["agent"] in planners for task in template.task_sequence)
+            if template.pattern == PLANNED_SEARCH_PATTERN
         )
     )
     earlier = memory.get_all_memories(

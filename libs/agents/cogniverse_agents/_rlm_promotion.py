@@ -34,6 +34,9 @@ _RLM_PROMOTABLE_AGENTS = frozenset(
         "coding_agent",
     }
 )
+# Agents that build the text their RLM reads after they are dispatched: they
+# are handed the cutoff and measure that text against it themselves.
+_RLM_AGENTS_MEASURING_THEIR_OWN_TEXT = frozenset({"detailed_report_agent"})
 
 
 def _projected_payload_chars(agent_input: Dict[str, Any]) -> int:
@@ -55,6 +58,10 @@ def _projected_payload_chars(agent_input: Dict[str, Any]) -> int:
 def maybe_promote_to_rlm(agent_name: str, agent_input: Dict[str, Any]) -> None:
     """Stamp ``agent_input["rlm"]`` to enable RLM when payload is large.
 
+    An agent of ``_RLM_AGENTS_MEASURING_THEIR_OWN_TEXT`` is stamped whatever
+    the payload, with the cutoff as its ``context_threshold``: its RLM runs
+    when the text it would read is longer.
+
     Idempotent: if the caller already supplied an ``rlm`` field (any value,
     including ``None`` for explicit opt-out), this is a no-op. Disabled
     entirely via ``configure_rlm_promotion(enabled=False, ...)``.
@@ -70,6 +77,14 @@ def maybe_promote_to_rlm(agent_name: str, agent_input: Dict[str, Any]) -> None:
         return
 
     cutoff = int(_RLM_PROMOTION_DEFAULT_THRESHOLD * _promotion_fraction)
+
+    if canonical in _RLM_AGENTS_MEASURING_THEIR_OWN_TEXT:
+        agent_input["rlm"] = {
+            "enabled": False,
+            "auto_detect": True,
+            "context_threshold": cutoff,
+        }
+        return
 
     projected = _projected_payload_chars(agent_input)
     if projected < cutoff:
@@ -93,8 +108,9 @@ def promoted_context(
 ) -> Dict[str, Any]:
     """``context`` for a dispatch that hands ``agent_name`` the items a
     request found under ``search_results``: with ``rlm`` set
-    (``maybe_promote_to_rlm``) when ``query`` and those items are large. A
-    context that names its own ``rlm`` is returned as it is."""
+    (``maybe_promote_to_rlm``) when ``query`` and those items are large, or
+    with the cutoff an agent that measures its own text decides by. A context
+    that names its own ``rlm`` is returned as it is."""
     if "rlm" in context:
         return context
     measured: Dict[str, Any] = {

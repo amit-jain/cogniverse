@@ -779,6 +779,7 @@ class TestSimplifiedWorkflowIntelligence:
             template_id="t1",
             name="test",
             description="test template",
+            pattern="sequential",
             query_patterns=["test"],
             task_sequence=[],
             expected_execution_time=1.0,

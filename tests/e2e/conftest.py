@@ -168,7 +168,16 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     assert plan["status"] == "planned", plan
     assert plan["wants"] in ("list", "written"), plan
     assert plan["refused"] == [], plan
-    assert len(plan["searches"]) <= 4, plan
+    # The plan names at most four searches; what the answer was then missing
+    # is one query, searched once in each source searched by then.
+    named = plan["searches"][:4]
+    further = plan["searches"][4:]
+    if further:
+        last = further[-1]["query"]
+        while named and named[-1]["query"] == last:
+            further.insert(0, named.pop())
+        assert {search["query"] for search in further} == {last}, plan
+        assert len({search["source"] for search in further}) == len(further), plan
     for search in plan["searches"]:
         assert set(search) == {"query", "source", "results_count"}, search
         assert search["source"] in SHIPPED_RETRIEVAL_AGENT, search

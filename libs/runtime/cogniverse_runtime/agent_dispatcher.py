@@ -135,6 +135,10 @@ from cogniverse_foundation.telemetry.request_degradation import (
     record_gateway_request,
     take_reply_degradations,
 )
+from cogniverse_foundation.telemetry.span_contract import (
+    PLANNED_SEARCH_PATTERN,
+    TYPED_SEARCH_PATTERN,
+)
 from cogniverse_sdk.document import HIT_TEXT_FIELDS
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -743,6 +747,10 @@ def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
 # Wiki hits a gateway reply routed to another source carries under "wiki".
 WIKI_BESIDE_TOP_K = 3
 
+# Hits taken from a source searched only because the router sent what an
+# answer is missing to it.
+MISSING_SOURCE_TOP_K = 3
+
 # What a wiki search beside the routed one, or planned for an answer, is held
 # to: the pages saved on purpose, the only wiki pages an answer may cite.
 CITABLE_WIKI_FILTERS = {"origin": WIKI_ORIGIN_SAVED}
@@ -1005,9 +1013,12 @@ class PlannedRun:
     """What one planned request ran, for its workflow record
     (``AgentDispatcher.record_planned_run``): each step's agent, seconds and
     whether it completed, in the order the steps ended, and each search with
-    what it found. ``stepping`` holds the agents still taking a step for it."""
+    what it found. ``stepping`` holds the agents still taking a step for it.
+    ``pattern`` is ``PLANNED_SEARCH_PATTERN`` once a planner took a step or
+    what an answer was missing was searched for."""
 
     planned: bool
+    pattern: str = TYPED_SEARCH_PATTERN
     started: float = dataclasses.field(default_factory=time.monotonic)
     started_ns: int = dataclasses.field(default_factory=time.time_ns)
     steps: List[Tuple[str, float, bool]] = dataclasses.field(default_factory=list)
@@ -1021,6 +1032,11 @@ class PlannedRun:
         for task in self.stepping.values():
             task.cancel()
         await asyncio.gather(*self.stepping.values(), return_exceptions=True)
+
+    def searches_further(self) -> None:
+        """A planner is asked, or what an answer is missing is searched for."""
+        self.planned = True
+        self.pattern = PLANNED_SEARCH_PATTERN
 
     def step(self, agent: str, since: float, completed: bool) -> None:
         """One step of ``agent`` that began at ``since`` (``time.monotonic()``)."""
@@ -1159,6 +1175,11 @@ def _same_item_key(hit: Dict[str, Any]) -> Tuple[Any, ...]:
 def _found_texts(hit: Dict[str, Any]) -> List[str]:
     """Every different text ``hit`` was found at."""
     return list(hit.get("passages") or [_found_text(hit)])
+
+
+def _sentence_texts(written: Dict[str, Any]) -> List[str]:
+    """The sentences of an answer, without what each cites."""
+    return [sentence["text"] for sentence in written.get("sentences", ())]
 
 
 def hits_since_answer(
@@ -1305,6 +1326,33 @@ def fuse_hits(
         if len(texts.get(key, ())) > 1
         else hits[key]
         for key in ranked[:top_k]
+    ]
+
+
+def fuse_hits_beside(
+    searches: List[Tuple[str, Dict[str, Any]]],
+    sent: List[Tuple[str, Dict[str, Any]]],
+    top_k: int,
+    citable_only: bool = False,
+) -> List[Dict[str, Any]]:
+    """The best ``top_k`` hits of ``searches`` (``fuse_hits``) and, beside
+    them, every hit of ``sent``, the searches of sources the request had not
+    searched: in the order all of them fuse to, so a sent hit can stand
+    before a searched one and takes the place of none."""
+    stand = fuse_hits(searches, top_k, citable_only)
+    if not sent:
+        return stand
+    kept = {_same_item_key(hit) for hit in stand}
+    sources = {source for source, _ in sent}
+    together = [*searches, *sent]
+    return [
+        hit
+        for hit in fuse_hits(
+            together,
+            sum(len(reply["results"]) for _, reply in together),
+            citable_only,
+        )
+        if hit["source"] in sources or _same_item_key(hit) in kept
     ]
 
 
@@ -4986,7 +5034,14 @@ class AgentDispatcher:
             routed_to = (await self._tenant_routes(tenant_id)).agent(source)
         elif wants_deep_synthesis(context):
             final = await self._execute_planned_search(
-                result, query, context, tenant_id, top_k, progress, deep=True
+                result,
+                gateway_agent.sources_of,
+                query,
+                context,
+                tenant_id,
+                top_k,
+                progress,
+                deep=True,
             )
             routed_to = await self._planner_name(tenant_id) or (
                 await self._tenant_routes(tenant_id)
@@ -4994,6 +5049,7 @@ class AgentDispatcher:
         elif result.complexity == "complex":
             final = await self._execute_planned_search(
                 result,
+                gateway_agent.sources_of,
                 query,
                 context,
                 tenant_id,
@@ -5010,6 +5066,7 @@ class AgentDispatcher:
         ) and result.generation_type == "raw_results":
             final = await self._execute_planned_search(
                 result,
+                gateway_agent.sources_of,
                 query,
                 context,
                 tenant_id,
@@ -5247,6 +5304,7 @@ class AgentDispatcher:
     async def _execute_planned_search(
         self,
         result: Any,
+        sources_of: Callable[[str], Awaitable[Optional[Dict[str, float]]]],
         query: str,
         context: Dict[str, Any],
         tenant_id: str,
@@ -5263,7 +5321,7 @@ class AgentDispatcher:
 
         A request in a session accepts messages for that session while it
         runs (``RequestSteering``); what they did is under the reply's
-        ``steering``."""
+        ``steering``. ``sources_of`` is the gateway's (``GatewayAgent.sources_of``)."""
         ran = PlannedRun(planned=not answer_first)
         steering = await RequestSteering.open(
             context.get("session_id"),
@@ -5273,6 +5331,7 @@ class AgentDispatcher:
         try:
             reply = await self._planned_search_reply(
                 result,
+                sources_of,
                 query,
                 context,
                 tenant_id,
@@ -5303,19 +5362,19 @@ class AgentDispatcher:
         error: Optional[BaseException] = None,
     ) -> None:
         """Record what a planned request ran as its workflow record
-        (``span_contract.record_workflow``, pattern
-        ``PLANNED_SEARCH_PATTERN``): the agent of each source searched, the
+        (``span_contract.record_workflow``, pattern ``PLANNED_SEARCH_PATTERN``,
+        or ``TYPED_SEARCH_PATTERN`` for one that got neither a plan nor a
+        further search): the agent of each source searched, the
         planner, and whichever of the writer, the report agent and deep
         synthesis ran, each step with its seconds and whether it completed,
         and every search with what it found. The sources searched as typed
-        ran together and each carries that search's seconds. A request no
-        plan was asked for is not recorded. A record that cannot be written
-        is logged and the reply stands."""
+        ran together and each carries that search's seconds. An answer-first
+        request that searched no further is not recorded. A record that
+        cannot be written is logged and the reply stands."""
         if not ran.planned:
             return
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
         from cogniverse_foundation.telemetry.span_contract import (
-            PLANNED_SEARCH_PATTERN,
             WORKFLOW_ERROR_SUMMARY_MAX_CHARS,
             record_workflow,
         )
@@ -5333,8 +5392,8 @@ class AgentDispatcher:
                 get_telemetry_manager(),
                 tenant_id=tenant_id,
                 query=query,
-                workflow_id=f"{PLANNED_SEARCH_PATTERN}_{uuid.uuid4().hex}",
-                pattern=PLANNED_SEARCH_PATTERN,
+                workflow_id=f"{ran.pattern}_{uuid.uuid4().hex}",
+                pattern=ran.pattern,
                 agent_sequence=agents,
                 execution_order=[agent for agent, _, _ in ran.steps],
                 execution_time=time.monotonic() - ran.started,
@@ -5359,6 +5418,7 @@ class AgentDispatcher:
     async def _planned_search_reply(
         self,
         result: Any,
+        sources_of: Callable[[str], Awaitable[Optional[Dict[str, float]]]],
         query: str,
         context: Dict[str, Any],
         tenant_id: str,
@@ -5386,8 +5446,19 @@ class AgentDispatcher:
 
         ``answer_first``, a one-search query that asks a question: the answer
         is written from its search as typed and the wiki's hits beside it,
-        with no plan. Further searches are planned only for what that answer
-        reports missing, and ``plan`` is in the reply only then.
+        with no plan. What that answer reports missing is searched for in
+        the sources the request has searched and where the router sends it,
+        and ``plan`` is in the reply
+        only then, ``searched_again`` with those searches.
+
+        An answer's ``missing`` is the query of the round after it
+        (``searches_for_missing``). The planner makes that round's searches
+        instead when the answer names nothing to search for that the request
+        has not searched, and when the session asked for something no plan
+        has read. ``sources_of`` is asked where to search for what is missing
+        while those searches run, unless the request fixed its source; a
+        source it sends that to (``searches_where_sent``) that the request has
+        not searched is searched too.
 
         ``progress`` is shown each round's hits before the planner or the
         writer reads them, and the answer as it is written. Every step is
@@ -5404,6 +5475,10 @@ class AgentDispatcher:
             SearchPlanAgent,
             SearchPlanDeps,
             SearchPlanInput,
+            missing_text,
+            record_missing_search,
+            searches_for_missing,
+            searches_where_sent,
         )
         from cogniverse_runtime.registered_plan_agents import RegisteredPlanner
 
@@ -5474,7 +5549,7 @@ class AgentDispatcher:
         async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
             if planner is None:
                 raise NoPlannerRegisteredError()
-            ran.planned = True
+            ran.searches_further()
             since, made = time.monotonic(), False
             asked_for = steering.constraints()
             missing = "; ".join([*asked_for, *([missing] if missing else [])])
@@ -5521,14 +5596,14 @@ class AgentDispatcher:
         planned: List[Tuple[Any, Dict[str, Any]]] = []
         refused: List[Any] = []
 
-        async def searched_for(search: Any) -> Dict[str, Any]:
+        async def searched_for(search: Any, most: int = top_k) -> Dict[str, Any]:
             since = time.monotonic()
             searcher = routes.agent(search.source)
             reply = await self._search_beside(
                 search.source,
                 search.query,
                 tenant_id,
-                top_k,
+                most,
                 None,
                 context,
                 enrichment={"enhanced_query": search.query},
@@ -5537,26 +5612,48 @@ class AgentDispatcher:
             ran.searched(search.source, search.query, reply, since, searcher)
             return reply
 
-        async def run(searches: List[Any], written: bool) -> List[Dict[str, Any]]:
-            replies = await asyncio.gather(
-                *(searched_for(search) for search in searches)
+        async def run(
+            searches: List[Any],
+            written: bool,
+            joining: Optional[Awaitable[List[Any]]] = None,
+        ) -> List[Dict[str, Any]]:
+            """Run ``searches`` together, and those ``joining`` gives as soon
+            as it gives them; every hit found so far, fused, with the
+            ``MISSING_SOURCE_TOP_K`` best of each joining one beside them
+            (``fuse_hits_beside``)."""
+
+            async def joined() -> Tuple[List[Any], List[Dict[str, Any]]]:
+                more = await joining if joining is not None else []
+                return more, await asyncio.gather(
+                    *(
+                        searched_for(search, min(top_k, MISSING_SOURCE_TOP_K))
+                        for search in more
+                    )
+                )
+
+            *replies, (more, more_replies) = await asyncio.gather(
+                *(searched_for(search) for search in searches), joined()
             )
+            searches, replies = [*searches, *more], [*replies, *more_replies]
             planned.extend(zip(searches, replies))
             searched.extend((search.source, search.query) for search in searches)
             # The wiki's hits beside the routed search stay under ``wiki``,
             # as in a reply with no plan; an answer is also written from
             # those it may cite, so a written reply's results hold them too.
             beside = wiki_beside if written else []
-            return fuse_hits(
+            found = [
+                (search.source, reply)
+                for search, reply in planned
+                if "degraded" not in reply
+            ]
+            joined_in = {search.source for search in more}
+            return fuse_hits_beside(
                 [
                     *typed,
                     *beside,
-                    *(
-                        (search.source, reply)
-                        for search, reply in planned
-                        if "degraded" not in reply
-                    ),
+                    *(search for search in found if search[0] not in joined_in),
                 ],
+                [search for search in found if search[0] in joined_in],
                 top_k + (WIKI_BESIDE_TOP_K if beside else 0),
                 citable_only=written,
             )
@@ -5653,26 +5750,118 @@ class AgentDispatcher:
             ran.step(writer.name, since, added["status"] != "unavailable")
             return standing, added
 
+        def searches_run(since: int = 0) -> List[Dict[str, Any]]:
+            """Each further search from the ``since``-th on, with how many
+            items it found or why it degraded."""
+            return [
+                {
+                    "query": search.query,
+                    "source": search.source,
+                    **(
+                        {"degraded": reply["degraded"]}
+                        if "degraded" in reply
+                        else {"results_count": reply["results_count"]}
+                    ),
+                }
+                for search, reply in planned[since:]
+            ]
+
+        async def after_searching(
+            searches: List[Any],
+            hits: List[Dict[str, Any]],
+            written: Dict[str, Any],
+            joining: Optional[Awaitable[List[Any]]] = None,
+        ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+            """``hits`` and ``written`` once ``searches``, and those
+            ``joining`` gives (``run``), ran: an answer that
+            has sentences keeps them and gains what the newly found hits add
+            (``added_to``); one that has none is written from every hit. Both
+            are unchanged when the searches find nothing the writer has not
+            read, or when the answer after them is no better."""
+            more = await run(searches, True, joining)
+            if written["status"] == "written":
+                added = await added_to(hits, written, more)
+                if added is None:
+                    return hits, written
+                more, rewritten = added
+            else:
+                rewritten = await answered_from(more)
+            if rewritten["status"] == "written" or (
+                rewritten["status"] == "unanswered"
+                and written["status"] in ("unanswered", "not_found")
+            ):
+                return more, rewritten
+            progress.restore_earlier(
+                rewritten.get("reason", "the further searches gave no better answer")
+            )
+            return hits, written
+
+        async def searched_for_missing(
+            searches: List[Any],
+            hits: List[Dict[str, Any]],
+            written: Dict[str, Any],
+        ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+            """``after_searching`` for searches no plan made, joined by those
+            where the router sends what is missing that the request has not
+            searched (``searches_where_sent``), recorded as one ``cogniverse.missing_search``
+            span (``record_missing_search``), also when the session stopped
+            the request before the answer was added to."""
+            ran.searches_further()
+            read, since = found_items(citable_hits(hits)), len(planned)
+            after, ranked = written, None
+
+            async def sent() -> List[Any]:
+                nonlocal ranked
+                if result.router_decision == "fixed":
+                    return []
+                ranked = await sources_of(missing_text(written))
+                return searches_where_sent(ranked or {}, searches, searched)
+
+            try:
+                hits, after = await after_searching(searches, hits, written, sent())
+                return hits, after
+            finally:
+                if len(planned) > since:
+                    record_missing_search(
+                        tenant_id=tenant_id,
+                        request=asked,
+                        found=read,
+                        missing=written["missing"],
+                        searches=searches_run(since),
+                        routed=ranked,
+                        answer_changed=_sentence_texts(after)
+                        != _sentence_texts(written),
+                    )
+
         async def rewritten_for_missing(
             hits: List[Dict[str, Any]],
             written: Dict[str, Any],
-            outcomes: Awaitable[str],
+            outcomes: Callable[[], Awaitable[str]],
         ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
             """``hits`` and ``written`` after one more round of searches for
-            what ``written`` reports missing, the whole request when nothing
-            was found, and whether a plan was made. An answer that has
-            sentences keeps them and gains what the newly found hits add
-            (``added_to``); one that has none is written from every hit.
-            Both are unchanged when no further search is planned, when the
-            searches find nothing the writer has not read, or when the
-            answer after them is no better."""
+            what ``written`` reports missing, and whether the round was asked
+            for. Its searches are ``written``'s ``missing`` in each source the
+            request has searched (``searches_for_missing``) and where the router
+            sends it, with no plan
+            (``searched_for_missing``); the planner makes them from
+            ``outcomes()`` when that names none, or when the session asked
+            for something no plan has read. Both are unchanged when the round
+            has no search or ``after_searching`` leaves them so."""
             missing = written.get("missing", "")
             progress.searching_again(missing or asked)
+            searches = (
+                []
+                if steering.constraints()
+                else searches_for_missing(missing, searched)
+            )
+            if searches:
+                hits, written = await searched_for_missing(searches, hits, written)
+                return hits, written, True
             try:
                 again = await plan_from(
                     found_items(citable_hits(hits)),
                     missing,
-                    await outcomes,
+                    await outcomes(),
                 )
             except TaskCancelled:
                 raise
@@ -5689,24 +5878,7 @@ class AgentDispatcher:
                 return hits, written, False
             refused.extend(again.refused)
             if again.searches:
-                more = await run(again.searches, True)
-                if written["status"] == "written":
-                    added = await added_to(hits, written, more)
-                    if added is None:
-                        return hits, written, True
-                    more, rewritten = added
-                else:
-                    rewritten = await answered_from(more)
-                if rewritten["status"] == "written" or (
-                    rewritten["status"] == "unanswered"
-                    and written["status"] in ("unanswered", "not_found")
-                ):
-                    return more, rewritten, True
-                progress.restore_earlier(
-                    rewritten.get(
-                        "reason", "the further searches gave no better answer"
-                    )
-                )
+                hits, written = await after_searching(again.searches, hits, written)
             return hits, written, True
 
         written: Optional[Dict[str, Any]] = None
@@ -5720,7 +5892,7 @@ class AgentDispatcher:
                 if written.get("missing") or written["status"] == "not_found":
                     await steering.check("search_plan")
                     hits, written, was_planned = await rewritten_for_missing(
-                        hits, written, past_outcomes()
+                        hits, written, past_outcomes
                     )
             else:
                 progress.results(final)
@@ -5778,10 +5950,10 @@ class AgentDispatcher:
                     if written.get("missing"):
                         await steering.check("search_plan")
                         hits, written, _ = await rewritten_for_missing(
-                            hits, written, remembered
+                            hits, written, lambda: remembered
                         )
         except RequestStopped:
-            was_planned = bool(plans)
+            was_planned = bool(plans or planned)
             if remembered is not None and not remembered.done():
                 remembered.cancel()
 
@@ -5792,38 +5964,28 @@ class AgentDispatcher:
         if not was_planned:
             return final
         final["plan"] = {
-            "status": "planned",
+            "status": "planned" if plans else "searched_again",
             "wants": wants,
-            "searches": [
-                {
-                    "query": search.query,
-                    "source": search.source,
-                    **(
-                        {"degraded": reply["degraded"]}
-                        if "degraded" in reply
-                        else {"results_count": reply["results_count"]}
-                    ),
-                }
-                for search, reply in planned
-            ],
+            "searches": searches_run(),
             "refused": [search.model_dump() for search in refused],
         }
         if steering.stopped_before is None:
-            plans_memory.remember_plan(
-                query,
-                tenant_id,
-                [
-                    *(
-                        (source, asked, len(reply["results"]))
-                        for source, reply in first
-                    ),
-                    *(
-                        (search.source, search.query, reply["results_count"])
-                        for search, reply in planned
-                        if "degraded" not in reply
-                    ),
-                ],
-            )
+            if plans_memory is not None:
+                plans_memory.remember_plan(
+                    query,
+                    tenant_id,
+                    [
+                        *(
+                            (source, asked, len(reply["results"]))
+                            for source, reply in first
+                        ),
+                        *(
+                            (search.source, search.query, reply["results_count"])
+                            for search, reply in planned
+                            if "degraded" not in reply
+                        ),
+                    ],
+                )
             if reported or deep:
                 try:
                     final = await composed_from(final)
@@ -6020,9 +6182,9 @@ class AgentDispatcher:
         report agent's own reply under ``downstream_result``, its report under
         ``result`` and its ``message``. With no hits there is no report and
         ``written`` is ``not_found``. When the report cannot be written
-        ``written`` is ``unavailable`` with the reason; the hits stand. Hits
-        large enough have the report agent read them through its RLM
-        (``promoted_context``)."""
+        ``written`` is ``unavailable`` with the reason; the hits stand. The
+        report agent reads the hits through its RLM when their text is large
+        enough (``promoted_context``)."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:

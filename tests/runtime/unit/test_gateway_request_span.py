@@ -513,7 +513,7 @@ async def test_a_plan_that_could_not_be_made_is_recorded(recorded):
 
     with collecting_degradations() as collected:
         reply = await dispatcher._execute_planned_search(
-            decision, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5
+            decision, routed.sources_of, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5
         )
 
     assert reply["plan"] == {
@@ -525,19 +525,15 @@ async def test_a_plan_that_could_not_be_made_is_recorded(recorded):
     ]
 
 
-async def test_a_further_plan_after_a_partial_answer_that_could_not_be_made_is_recorded(
+async def test_a_plan_after_an_answer_that_found_nothing_that_could_not_be_made_is_recorded(
     recorded,
 ):
-    """A one-search question is answered first; when its answer reports a part
-    missing and no further search can be planned, the answer stands and the
-    fallback is recorded."""
+    """A one-search question is answered first; when nothing found answers it
+    and no further search can be planned, that reply stands and the fallback
+    is recorded."""
     manager, exporter = recorded
     dispatcher = _dispatcher(manager, entities=VIDEO_ENTITIES)
-    partial = {
-        "status": "written",
-        "text": "The video shows pasta [1].",
-        "missing": "the cooking time",
-    }
+    nothing = {"status": "not_found"}
 
     class _Planner:
         async def past_outcomes(self, query, tenant_id):
@@ -556,7 +552,7 @@ async def test_a_further_plan_after_a_partial_answer_that_could_not_be_made_is_r
         return {**SEARCH_REPLY, "downstream_result": SEARCH_REPLY}
 
     async def _written(*args, **kwargs):
-        return dict(partial)
+        return dict(nothing)
 
     dispatcher._get_or_build_generic_agent = _planner
     dispatcher._routed_reply = _routed
@@ -568,11 +564,17 @@ async def test_a_further_plan_after_a_partial_answer_that_could_not_be_made_is_r
 
     with collecting_degradations() as collected:
         reply = await dispatcher._execute_planned_search(
-            decision, VIDEO_QUERY, {"tenant_id": TENANT}, TENANT, 5, answer_first=True
+            decision,
+            routed.sources_of,
+            VIDEO_QUERY,
+            {"tenant_id": TENANT},
+            TENANT,
+            5,
+            answer_first=True,
         )
 
     assert (reply["written"], sorted(reply)) == (
-        partial,
+        nothing,
         [
             "agent",
             "downstream_result",

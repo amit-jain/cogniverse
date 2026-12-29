@@ -1123,7 +1123,7 @@ which key is present in `video_data`, checked in this order):
 
 - `_process_document_visual_segments()` - `document_pages` present: page-image embeddings for PDF pages, with the profile's model
 - `_process_document_segments()` - `document_files` present: one vector per text piece (EmbeddingGemma 2, pplx-embed) or ColBERT per-token multi-vector embeddings
-- `_process_code_segments()` - `code_files` present: one EmbeddingGemma 2 vector or LateOn-Code-edge per-token multi-vector embeddings per source-code chunk
+- `_process_code_segments()` - `code_files` present: one EmbeddingGemma 2 vector or LateOn-Code-edge per-token multi-vector embeddings per source-code chunk. `file_path` holds the name the file was uploaded as, or the path it was read from when it was not uploaded; items are told apart by content id, so two uploads of one file name stay two items
 - `_process_audio_segments()` - `audio_files` present: CLAP 512-dim acoustic plus EmbeddingGemma 2 or ColBERT transcript embeddings for audio
 - `_process_single_document()` / `_process_multi_documents()` - fallback for frame/chunk/window segments, chosen by `storage_mode`
 

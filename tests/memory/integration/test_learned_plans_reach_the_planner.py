@@ -11,6 +11,7 @@ request and its prompt carries it.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import threading
@@ -43,7 +44,15 @@ from cogniverse_core.registries import WorkflowStoreRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_foundation.telemetry.config import SPAN_NAME_ORCHESTRATION
+from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_MISSING_SEARCH,
+    SPAN_NAME_ORCHESTRATION,
+)
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_MISSING_SEARCH,
+    PLANNED_SEARCH_PATTERN,
+    TYPED_SEARCH_PATTERN,
+)
 from cogniverse_sdk.interfaces.workflow_store import WorkflowTemplate
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.recorded_endpoints import recorded_completion_lm
@@ -183,11 +192,14 @@ def workflow_records(phoenix_container):
     get_telemetry_registry().clear_cache()
 
 
-def _template(template_id: str, agents: list, query: str) -> WorkflowTemplate:
+def _template(
+    template_id: str, agents: list, query: str, pattern: str = PLANNED_SEARCH_PATTERN
+) -> WorkflowTemplate:
     return WorkflowTemplate(
         template_id=template_id,
         name="general planned_search workflow",
         description="Workflow learned from checked orchestration outcomes",
+        pattern=pattern,
         query_patterns=[query],
         task_sequence=[
             {"agent": agent, "task": "process", "dependencies": []} for agent in agents
@@ -215,6 +227,29 @@ def _held(memory) -> list:
     )
 
 
+async def _spans_of(workflow_records, name: str, query: str, count: int):
+    """The ``count`` spans named ``name`` the tenant's project holds of
+    requests for ``query``, once Phoenix shows them all."""
+    workflow_records.force_flush(timeout_millis=10000)
+    provider = workflow_records.get_provider(tenant_id=TENANT)
+    project = workflow_records.config.get_project_name(TENANT)
+    deadline = time.monotonic() + 30
+    while True:
+        end_time = datetime.now(timezone.utc)
+        spans = await provider.traces.get_all_spans(
+            project=project,
+            start_time=end_time - timedelta(hours=1),
+            end_time=end_time,
+            filters={"name": name},
+        )
+        if len(spans):
+            spans = spans[spans["attributes.input.value"] == query]
+        if len(spans) == count:
+            return spans
+        assert time.monotonic() < deadline, f"Phoenix shows {len(spans)} of {count}"
+        await asyncio.sleep(0.25)
+
+
 @pytest.mark.asyncio
 async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
     workflow_records,
@@ -236,23 +271,8 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
             await dispatcher.dispatch(
                 planned_search.GATEWAY, query, {"tenant_id": TENANT}
             )
-    workflow_records.force_flush(timeout_millis=10000)
-
     provider = workflow_records.get_provider(tenant_id=TENANT)
-    project = workflow_records.config.get_project_name(TENANT)
-    deadline = time.monotonic() + 30
-    while True:
-        end_time = datetime.now(timezone.utc)
-        spans = await provider.traces.get_all_spans(
-            project=project,
-            start_time=end_time - timedelta(hours=1),
-            end_time=end_time,
-            filters={"name": SPAN_NAME_ORCHESTRATION},
-        )
-        if len(spans) == 3:
-            break
-        assert time.monotonic() < deadline, f"Phoenix shows {len(spans)} of 3 workflows"
-        await asyncio.sleep(0.25)
+    await _spans_of(workflow_records, SPAN_NAME_ORCHESTRATION, query, 3)
 
     WorkflowStoreRegistry.clear_cache()
     store = WorkflowStoreRegistry.get(
@@ -313,6 +333,85 @@ async def test_what_the_optimizer_learned_reaches_a_restarted_planners_prompt(
         "'written']), then `searches` (must be formatted as a valid Python "
         "list[PlannedSearch])."
     )
+
+
+@pytest.mark.asyncio
+async def test_a_second_round_no_planner_made_is_recorded_and_learned(
+    workflow_records,
+    workflow_state_redis_url,
+    config_manager,
+    memory,
+    monkeypatch,
+):
+    """Three answers whose missing part is searched for with no plan: each
+    round is a span in the tenant's own project, and the workflow job learns
+    from the workflows. A request that only searched as typed teaches
+    nothing."""
+    from cogniverse_runtime.optimization_cli import run_workflow_learning
+
+    token = uuid.uuid4().hex[:8]
+    query = f"what do the harbour crane notes say {token}"
+    answers = [
+        planned_search._answer(planned_search.PORT, missing=planned_search.MISSING),
+        planned_search._addition(planned_search.CODE_ADDED),
+    ] * 3
+    lanes = planned_search._lanes(
+        [], [*answers, planned_search._answer(planned_search.PORT)]
+    )
+    dispatcher = planned_search.serving(monkeypatch)()
+    with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+        # Equal requests would share one call; each round has to be made.
+        lm.response_cache_enabled = False
+        for asked in (query, query, query, f"what is typed {token}"):
+            await dispatcher.dispatch(
+                planned_search.GATEWAY, asked, {"tenant_id": TENANT}
+            )
+
+    rounds = await _spans_of(workflow_records, SPAN_NAME_MISSING_SEARCH, query, 3)
+    assert list(rounds["attributes.operation"]) == [OP_MISSING_SEARCH] * 3
+    assert [json.loads(value) for value in rounds["attributes.output.value"]] == [
+        {
+            "found": planned_search.NOTES_WITH_TEXT.split("\n"),
+            "missing": planned_search.MISSING,
+            "searches": [
+                {
+                    "query": planned_search.MISSING,
+                    "source": "document",
+                    "results_count": 1,
+                }
+            ],
+            "routed": None,
+            "answer_changed": True,
+        }
+    ] * 3
+    await _spans_of(workflow_records, SPAN_NAME_ORCHESTRATION, query, 3)
+
+    provider = workflow_records.get_provider(tenant_id=TENANT)
+    WorkflowStoreRegistry.clear_cache()
+    store = WorkflowStoreRegistry.get(
+        name="telemetry",
+        config={"telemetry_provider": provider, "redis_url": workflow_state_redis_url},
+    )
+    await run_workflow_learning(
+        tenant_id=TENANT,
+        lookback_hours=1,
+        schemas_dir=SCHEMAS,
+        config_manager=config_manager,
+    )
+    [template] = [
+        template
+        for template in await store.load_templates(TENANT)
+        if query in template.query_patterns
+    ]
+    assert (
+        template.pattern,
+        [task["agent"] for task in template.task_sequence],
+    ) == (PLANNED_SEARCH_PATTERN, ["document_agent", "cited_answer_agent"])
+    assert [statement for statement in _held(memory) if token in statement] == [
+        f"LEARNED PLAN - Requests like '{query}' searched document and ran "
+        "cited_answer_agent: 100% completed, "
+        f"{template.expected_execution_time:.1f} s on average."
+    ]
 
 
 @pytest.mark.asyncio
@@ -380,7 +479,10 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
     notes = _template("workflow-notes", answered, f"what do the notes say {token}")
     older = _template("workflow-older", searched, f"list the tide clips {token}")
     unplanned = _template(
-        "workflow-unplanned", ["search_agent", "summarizer_agent"], f"sum up {token}"
+        "workflow-unplanned",
+        ["search_agent", "summarizer_agent"],
+        f"sum up {token}",
+        pattern=TYPED_SEARCH_PATTERN,
     )
     planner = SearchPlanAgent(deps=SearchPlanDeps())
     planner.bind_config_manager(config_manager)
@@ -452,31 +554,27 @@ def test_a_later_run_replaces_what_was_learned_before_and_nothing_else(
 
 
 def test_a_plan_is_learned_from_whichever_registered_agent_planned_it(memory):
-    """A planned search another planner's step is in is learned once that
-    agent is among those that plan, and is no plan before."""
+    """A search another planner planned is learned; that planner's step is
+    left out of what is learned once it is among the agents that plan."""
     token = uuid.uuid4().hex[:8]
     steps = ["document_agent", "notes_planner", "cited_answer_agent"]
     planned = _template("workflow-notes", steps, f"what do the pier notes say {token}")
-    planners = SHIPPED_PLANNERS | {"notes_planner"}
+    requests = f"LEARNED PLAN - Requests like 'what do the pier notes say {token}' "
 
-    assert (
-        remember_learned_plans(
-            memory, TENANT, [planned], SHIPPED_SOURCE_OF_AGENT, SHIPPED_PLANNERS
+    for planners, ran in (
+        (SHIPPED_PLANNERS, "notes_planner, cited_answer_agent"),
+        (SHIPPED_PLANNERS | {"notes_planner"}, "cited_answer_agent"),
+    ):
+        assert (
+            remember_learned_plans(
+                memory, TENANT, [planned], SHIPPED_SOURCE_OF_AGENT, planners
+            )
+            == 1
         )
-        == 0
-    )
-    assert _held(memory) == []
-    assert (
-        remember_learned_plans(
-            memory, TENANT, [planned], SHIPPED_SOURCE_OF_AGENT, planners
-        )
-        == 1
-    )
-    assert _held(memory) == [
-        f"LEARNED PLAN - Requests like 'what do the pier notes say {token}' "
-        "searched document and ran cited_answer_agent: 100% completed, 2.0 s on "
-        "average."
-    ]
+        assert _held(memory) == [
+            f"{requests}searched document and ran {ran}: 100% completed, 2.0 s on "
+            "average."
+        ]
 
 
 def test_runs_that_overlap_never_leave_the_planner_without_what_was_learned(

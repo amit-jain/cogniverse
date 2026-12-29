@@ -232,6 +232,13 @@ therefore pins a build that rebuilds `response_format` from the client bytes,
 and `test_json_schema_response_format_survives_the_router` asserts the schema
 the stub upstream receives is the payload production built, field for field.
 
+Every chat engine (`vllm_chat`) starts with `--structured-outputs-config
+{"backend":"xgrammar","disable_any_whitespace":true}`, so a schema-bound
+reply is one line of JSON with no layout whitespace: fewer tokens to wait for
+on every planner, writer and extraction call. The backend is fixed, so a
+schema xgrammar cannot compile is refused with 400 and never written under
+another backend.
+
 The `SemanticRouterConfig` dataclass defaults to disabled, so unconfigured
 library use is a no-op — but `cogniverse up` turns routing on by default
 (`semanticRouter.enabled: true`). Opt out with

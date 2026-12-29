@@ -75,6 +75,11 @@ ROUTER_UNAVAILABLE = "router_unavailable"
 ROUTER_ADAPTER_UNAVAILABLE = "router_adapter_unavailable"
 # The router could not be asked which agent takes a step; none takes one.
 STEP_DECISION_UNAVAILABLE = "step_decision_unavailable"
+# The router could not be asked where to search for what an answer is missing;
+# only the sources already searched are searched for it.
+MISSING_SOURCE_UNAVAILABLE = "missing_source_unavailable"
+# How long a round of searches waits for that answer.
+MISSING_SOURCE_BUDGET_S = 2.0
 
 # ---------------------------------------------------------------------------
 # GLiNER label mappings
@@ -883,6 +888,37 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             fixed,
             step,
         )
+
+    async def sources_of(self, text: str) -> Optional[Dict[str, float]]:
+        """The router's probability of each of the tenant's sources for
+        ``text``, best first: asked that question alone of the router's base
+        model, since the adapter that chooses a request's source is trained
+        on requests. None, with no call, when the router is off or the tenant
+        has one source. A call that fails, or gives no answer within
+        ``MISSING_SOURCE_BUDGET_S``, gives no source and is recorded as
+        degraded (``MISSING_SOURCE_UNAVAILABLE``)."""
+        binding = self._router
+        if binding is None or binding.client is None or len(binding.labels) == 1:
+            return None
+        try:
+            ((probabilities,),) = await asyncio.wait_for(
+                asyncio.to_thread(
+                    binding.client.classify_questions,
+                    [f"{ROUTER_QUERY_PREFIX}{text}"],
+                    [GliclassQuestion(ROUTER_INSTRUCTION, binding.labels)],
+                ),
+                MISSING_SOURCE_BUDGET_S,
+            )
+        except Exception as exc:
+            reason = (
+                f"no answer within {MISSING_SOURCE_BUDGET_S:g} s"
+                if isinstance(exc, asyncio.TimeoutError)
+                else f"{type(exc).__name__}: {exc}"
+            )
+            logger.error("Router unavailable; it names no source: %s", reason)
+            record_degradation(MISSING_SOURCE_UNAVAILABLE, reason)
+            return {}
+        return dict(sorted(probabilities.items(), key=lambda item: -item[1]))
 
     @staticmethod
     def _step_agent_question(binding: RouterBinding, query: str) -> GliclassQuestion:

@@ -39,6 +39,7 @@ from cogniverse_foundation.telemetry.registry import get_telemetry_registry
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     PLANNED_SEARCH_PATTERN,
+    TYPED_SEARCH_PATTERN,
     read_span_io,
 )
 from cogniverse_runtime.routers import orchestration_annotations
@@ -593,7 +594,7 @@ async def test_a_planned_request_that_fails_is_listed_with_its_error(
         if key not in {"span_id", "start_time", "workflow_id", "execution_time"}
     } == {
         "query": planned_search.QUESTION,
-        "pattern": PLANNED_SEARCH_PATTERN,
+        "pattern": TYPED_SEARCH_PATTERN,
         "agent_sequence": [],
         "execution_order": [],
         "tasks_completed": 0,
