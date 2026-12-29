@@ -95,6 +95,7 @@ flowchart TB
     subgraph DspyFiles["<span style='color:#000'><b>dspy/ files</b></span>"]
         LenientAdapter["<span style='color:#000'>lenient_json_adapter.py<br/>LenientJSONAdapter</span>"]
         StructuredAdapter["<span style='color:#000'>structured_json_adapter.py<br/>StructuredJSONAdapter, signature_response_format</span>"]
+        TextFieldsAdapterFile["<span style='color:#000'>text_fields_adapter.py<br/>TextFieldsAdapter, LMReplyCutOff</span>"]
         ModelFormat["<span style='color:#000'>model_format.py<br/>bare_model_name, ensure_provider_prefix</span>"]
     end
 
@@ -161,6 +162,7 @@ flowchart TB
     style ProvidersDir fill:#ba68c8,stroke:#7b1fa2,color:#000
     style TenantLru fill:#64b5f6,stroke:#1565c0,color:#000
     style LenientAdapter fill:#64b5f6,stroke:#1565c0,color:#000
+    style TextFieldsAdapterFile fill:#64b5f6,stroke:#1565c0,color:#000
     style ModelFormat fill:#64b5f6,stroke:#1565c0,color:#000
     style TenantUtilsFile fill:#64b5f6,stroke:#1565c0,color:#000
     style DspyModuleRegistryFile fill:#64b5f6,stroke:#1565c0,color:#000
@@ -1299,6 +1301,15 @@ import dspy
 with dspy.context(adapter=StructuredJSONAdapter()):
     prediction = module(query="...")
 ```
+
+**`TextFieldsAdapter`** (`cogniverse_foundation.dspy.text_fields_adapter`) — a
+`ChatAdapter` subclass for values JSON escaping damages, such as programs: the
+reply is each output field as plain text under its `[[ ## name ## ]]` marker,
+closed by `[[ ## completed ## ]]`, and the request shows that form with the
+outputs alone. A reply without the closing marker raises **`LMReplyCutOff`** (an
+`LMOutputIncomplete` subclass) naming every output field and keeping none; a
+finished reply with an absent or blank field raises `LMOutputIncomplete`. It
+never asks again as JSON.
 
 **`bare_model_name(model)`** / **`ensure_provider_prefix(model, default_provider="openai")`**
 (`cogniverse_foundation.dspy.model_format`) — strip or add a litellm provider
