@@ -222,8 +222,8 @@ BATCH1=(
   tests/e2e/test_config_history_export_e2e.py
   tests/e2e/test_ingress_routing_e2e.py
   tests/e2e/test_lm_truncation_contract_e2e.py
-  tests/e2e/test_one_line_schema_replies_e2e.py
   tests/e2e/test_preprocessing_call_budget_e2e.py
+  tests/e2e/test_schema_bound_replies_e2e.py
   tests/e2e/test_telemetry_circuit_breaker_e2e.py
   tests/e2e/test_telemetry_tracer_expiry_e2e.py
 )

@@ -1512,10 +1512,6 @@ spec:
           # GET /load counts the requests in flight, which the liveness
           # check reads.
           - "--enable-server-load-tracking"
-          # A schema-bound reply is written as one line of JSON: every
-          # layout newline and indent is a token the caller waits for.
-          - "--structured-outputs-config"
-          - {{ dict "backend" "xgrammar" "disable_any_whitespace" true | toJson | quote }}
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
           {{- end }}
