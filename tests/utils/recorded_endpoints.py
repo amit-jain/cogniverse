@@ -12,11 +12,12 @@ from __future__ import annotations
 import json
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from tests.utils.llm_endpoint_stub import stub_token_count
+from tests.utils.stand_in_server import stand_in_server
 
 # Characters of each chunk a recorded answer is streamed in.
 STREAMED_CHUNK_CHARS = 8
@@ -119,12 +120,6 @@ def _handler(content, requests, hung_up, context_window=None):
     return Handler
 
 
-def _bound_server(handler) -> ThreadingHTTPServer:
-    """A server bound to a port the kernel picks at bind time, so servers
-    started at once never contend for one port."""
-    return ThreadingHTTPServer(("127.0.0.1", 0), handler)
-
-
 def _agent_handler(answer, requests):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -163,7 +158,7 @@ def registered_agent_service(answer):
     ``(status, body bytes)``, or with ``answer(request)`` when it is callable;
     the call runs in the request's own thread, so it may wait."""
     requests: list = []
-    server = _bound_server(_agent_handler(answer, requests))
+    server = stand_in_server(_agent_handler(answer, requests))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -199,7 +194,7 @@ def recorded_completion_lm(
 
     With ``context_window`` the endpoint publishes it and counts tokens, for
     a call that fits its prompt to the window."""
-    server = _bound_server(
+    server = stand_in_server(
         _handler(
             content,
             [] if requests is None else requests,
@@ -259,7 +254,7 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
     )
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    server = _bound_server(_gliner_handler(entities))
+    server = stand_in_server(_gliner_handler(entities))
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -408,7 +403,7 @@ def recorded_gliclass_router(
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []
-    server = _bound_server(
+    server = stand_in_server(
         _gliclass_handler(
             answers,
             requests,
@@ -442,7 +437,7 @@ def recorded_gliner_client(
     each request arrives, before it is read."""
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    server = _bound_server(_gliner_handler(entities, on_request))
+    server = stand_in_server(_gliner_handler(entities, on_request))
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

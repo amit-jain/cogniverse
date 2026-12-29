@@ -1,14 +1,15 @@
-"""Recorded test services started at the same moment each get their own port."""
+"""Every recorded test service of a test process gets a port of its own."""
 
 from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
-from tests.utils.recorded_endpoints import _bound_server
+from tests.utils import stand_in_server as module
+from tests.utils.stand_in_server import stand_in_server
 
 SERVERS = 64
 
@@ -30,7 +31,7 @@ def test_servers_started_at_once_bind_distinct_ports_and_answer_on_them():
 
     def start(_index):
         barrier.wait(timeout=30)
-        server = _bound_server(_Named)
+        server = stand_in_server(_Named)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
@@ -46,3 +47,27 @@ def test_servers_started_at_once_bind_distinct_ports_and_answer_on_them():
         for server in servers:
             server.shutdown()
             server.server_close()
+
+
+def test_a_port_the_kernel_offers_again_is_not_handed_out_again(monkeypatch):
+    held = [ThreadingHTTPServer(("127.0.0.1", 0), _Named) for _ in range(2)]
+    used, fresh = [server.server_address[1] for server in held]
+    for server in held:
+        server.server_close()
+    offered = iter([used, used, fresh])
+
+    class Offered(ThreadingHTTPServer):
+        def __init__(self, address, handler):
+            super().__init__((address[0], next(offered)), handler)
+
+    monkeypatch.setattr(module, "_handed_out", set())
+    monkeypatch.setattr(module, "ThreadingHTTPServer", Offered)
+
+    first = stand_in_server(_Named)
+    first.server_close()
+    second = stand_in_server(_Named)
+    second.server_close()
+
+    assert [first.server_address[1], second.server_address[1]] == [used, fresh]
+    # The one refused was closed: its port can be bound.
+    ThreadingHTTPServer(("127.0.0.1", used), _Named).server_close()
