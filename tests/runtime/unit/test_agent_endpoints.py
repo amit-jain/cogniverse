@@ -660,7 +660,7 @@ class TestAnAgentIsRunByTheRunnerOfItsClass:
                 (
                     "_execute_detailed_report_task",
                     (RUN_QUERY, RUN_TENANT),
-                    {"context": context},
+                    {"context": context, "on_part": None},
                 )
             ],
             "summarizer_agent": [
@@ -783,7 +783,7 @@ class TestAnAgentIsRunByTheRunnerOfItsClass:
                 (
                     "_execute_detailed_report_task",
                     (RUN_QUERY, RUN_TENANT),
-                    {"context": context},
+                    {"context": context, "on_part": None},
                 )
             ],
             "summarizer_agent": [

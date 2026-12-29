@@ -77,9 +77,24 @@ interface Progress {
   draft: string;
   /** The sentences of the answer being written. */
   answer: string[];
+  /** The parts of the report being written. */
+  report: ReportPart[];
 }
 
-const NO_PROGRESS: Progress = { message: '', themes: [], draft: '', answer: [] };
+/** One part of a report: its summary, or one of its findings or
+ * recommendations. */
+export interface ReportPart {
+  kind: 'summary' | 'finding' | 'recommendation';
+  text: string;
+}
+
+const NO_PROGRESS: Progress = { message: '', themes: [], draft: '', answer: [], report: [] };
+
+/** Whether a step of the reply takes what was written of it off the screen: a
+ * round's hits or a withdrawal. */
+function clears(phase: unknown): boolean {
+  return phase === 'results' || phase === 'answer_withdrawn';
+}
 
 /** The sentences on screen after one step of the reply: a sentence is added,
  * a round's hits or a withdrawal clear them, and a further search leaves
@@ -88,7 +103,48 @@ export function answerAfter(answer: string[], step: unknown): string[] {
   const { phase, sentence } = step as { phase?: unknown; sentence?: { text: string; cites: number[] } };
   if (phase === 'answer_sentence' && sentence)
     return [...answer, `${sentence.text} ${sentence.cites.map((cite) => `[${cite}]`).join('')}`];
-  return phase === 'results' || phase === 'answer_withdrawn' ? [] : answer;
+  return clears(phase) ? [] : answer;
+}
+
+/** The parts of a report on screen after one step of the reply. */
+export function reportAfter(report: ReportPart[], step: unknown): ReportPart[] {
+  const { phase, part } = step as { phase?: unknown; part?: ReportPart };
+  if (phase === 'report_part' && part) return [...report, part];
+  return clears(phase) ? [] : report;
+}
+
+/** What the status line says at one step of the reply. */
+function stepMessage(step: { phase: string; message: string }): string {
+  if (step.phase === 'answer_sentence') return 'Writing the answer';
+  if (step.phase === 'report_part') return 'Writing the report';
+  return step.message;
+}
+
+function ReportBeingWritten({ parts }: { parts: ReportPart[] }) {
+  const texts = (kind: ReportPart['kind']) => parts.filter((part) => part.kind === kind).map((part) => part.text);
+  const lists: [string, string[]][] = [
+    ['Key findings', texts('finding')],
+    ['Recommendations', texts('recommendation')],
+  ];
+  return (
+    <div className="draft-summary" aria-label="Report being written">
+      {texts('summary').map((text) => (
+        <p key={text}>{text}</p>
+      ))}
+      {lists
+        .filter(([, entries]) => entries.length > 0)
+        .map(([heading, entries]) => (
+          <section key={heading} aria-label={heading}>
+            <h4>{heading}</h4>
+            <ul>
+              {entries.map((entry, index) => (
+                <li key={index}>{entry}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+    </div>
+  );
 }
 
 /** The chat input while a conversation's history loads: it sends nothing,
@@ -146,8 +202,9 @@ export function AgentWorkspace({
           const step = event.value as { phase: string; message: string };
           setProgress((previous) => ({
             ...previous,
-            message: step.phase === 'answer_sentence' ? 'Writing the answer' : step.message,
+            message: stepMessage(step),
             answer: answerAfter(previous.answer, step),
+            report: reportAfter(previous.report, step),
           }));
           return;
         }
@@ -170,7 +227,7 @@ export function AgentWorkspace({
         setLatencyMs(undefined);
       },
       onTextMessageStartEvent: () => {
-        setProgress((previous) => ({ ...previous, answer: [] }));
+        setProgress((previous) => ({ ...previous, answer: [], report: [] }));
       },
       onRunFinishedEvent: () => {
         ended = true;
@@ -245,7 +302,10 @@ export function AgentWorkspace({
         </button>
       </header>
       <SessionBar threadId={threadId} turns={userTurns} settings={settings} onSettings={onSettings} />
-      {(progress.themes.length > 0 || progress.draft || progress.answer.length > 0) && (
+      {(progress.themes.length > 0 ||
+        progress.draft ||
+        progress.answer.length > 0 ||
+        progress.report.length > 0) && (
         <div className="progress-detail" aria-label="Progress">
           {progress.themes.length > 0 && <p className="status">{`Themes: ${progress.themes.slice(0, 3).join(', ')}`}</p>}
           {progress.draft && <p className="draft-summary">{progress.draft}</p>}
@@ -254,6 +314,7 @@ export function AgentWorkspace({
               {progress.answer.join(' ')}
             </p>
           )}
+          {progress.report.length > 0 && <ReportBeingWritten parts={progress.report} />}
         </div>
       )}
       <div className="workspace-body">

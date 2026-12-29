@@ -743,7 +743,8 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
    `SummarizationModule`, `ReportGenerationModule`) with `BootstrapFewShot` on the trainset, scoped
    inside `dspy.context(lm=optimizer.lm)` (`initialize_language_model` only sets `optimizer.lm`; the
    compile reads the LM from the task-local binding). Training examples carry the served signature's
-   own input and output fields (`_served_example` / `_served_inputs`).
+   own input and output fields (`_served_example` / `_served_inputs`). A recorded report labels
+   `key_findings` and `recommendations` only when it recorded them.
 3. Scores the currently-active baseline before the compile (`_score_served_or_skip`) and the compiled
    candidate after it, each with one `_probe_set_score` pass over the same probes (`_probe_score`):
    held-out positives contribute token-F1 of the served output field

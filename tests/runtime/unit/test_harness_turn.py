@@ -92,10 +92,14 @@ class TestShippedOutputCoverage:
             ("deep_research_agent", "DeepResearchOutput"): ("summary",),
             ("detailed_report_agent", "DetailedReportOutput"): (
                 "executive_summary",
+                "key_findings",
+                "recommendations",
                 "detailed_findings",
             ),
             ("detailed_report_agent", "ReportResult"): (
                 "executive_summary",
+                "key_findings",
+                "recommendations",
                 "detailed_findings",
             ),
             ("document_agent", "DocumentResult"): (),
@@ -300,11 +304,12 @@ class TestAnswerGoldens:
             "(confidence 0.95)."
         )
 
-    def test_detailed_report_joins_summary_and_findings(self):
+    def test_detailed_report_joins_what_was_written_and_what_was_counted(self):
         from cogniverse_agents.detailed_report_agent import DetailedReportOutput
 
         output = DetailedReportOutput(
             executive_summary="Throughput fell 12% after the June rollout.",
+            key_findings=["The June log shows batches of 512.", "Retries doubled."],
             detailed_findings=[
                 {
                     "category": "Content Analysis",
@@ -329,6 +334,12 @@ class TestAnswerGoldens:
         }
         assert extract_answer_text(envelope) == (
             "Throughput fell 12% after the June rollout.\n\n"
+            "Key findings:\n"
+            "- The June log shows batches of 512.\n"
+            "- Retries doubled.\n\n"
+            "Recommendations:\n"
+            "- Roll back the batch size change.\n\n"
+            "About the results:\n"
             "- Content Analysis: Latency p95 doubled on the ingest path\n"
             "- Patterns Identified: 2 patterns detected"
         )

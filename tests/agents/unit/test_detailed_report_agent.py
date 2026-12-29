@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -9,16 +10,30 @@ import pytest
 from cogniverse_agents.detailed_report_agent import (
     DetailedReportAgent,
     DetailedReportDeps,
+    DetailedReportInput,
+    ReportGenerationModule,
     ReportGenerationSignature,
+    ReportReader,
+    ReportReplyAdapter,
     ReportRequest,
     ReportResult,
     ThinkingPhase,
     VLMInterface,
+    WrittenReport,
+)
+from cogniverse_core.agents.base import (
+    load_compiled_module_state,
+    serialize_compiled_module,
 )
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_foundation.dspy import LenientJSONAdapter, LMOutputIncomplete
+from cogniverse_vespa.search_backend import (
+    EMBEDDING_CLOSENESS_FEATURE,
+    FLOAT_BINARY_SIMILARITY_FEATURE,
+)
 from tests.utils.llm_endpoint_stub import served_dspy_lm
+from tests.utils.recorded_endpoints import recorded_completion_lm
 
 
 def _incomplete_generation() -> LMOutputIncomplete:
@@ -33,10 +48,34 @@ def _incomplete_generation() -> LMOutputIncomplete:
     raise AssertionError("the adapter accepted a report with no summary")
 
 
+def _written(
+    summary: str,
+    findings: tuple[str, ...] = ("one finding",),
+    recommendations: tuple[str, ...] = (),
+):
+    """What the report module returns for a report the LM wrote."""
+    import dspy
+
+    return dspy.Prediction(
+        executive_summary=summary,
+        key_findings=list(findings),
+        recommendations=list(recommendations),
+    )
+
+
 # Endpoint the agent routes per request when _initialize_vlm_client is mocked.
 _GATEWAY_TEST_ENDPOINT = LLMEndpointConfig(
     model="openai/test-model", api_base="http://cogniverse-vllm-llm-student:8000/v1"
 )
+
+
+def _similarity(
+    value: float,
+    measure: str = EMBEDDING_CLOSENESS_FEATURE,
+    model: str = "google/embeddinggemma-2",
+) -> dict:
+    """How close a search measured a result to the query, as its hit carries it."""
+    return {"model": model, "measure": measure, "value": value}
 
 
 @pytest.fixture
@@ -48,6 +87,7 @@ def sample_search_results():
             "title": "Sample Video 1",
             "description": "Description 1",
             "score": 0.9,
+            "similarity": _similarity(0.9),
             "duration": 120,
             "thumbnail": "/path/to/thumb1.jpg",
             "format": "mp4",
@@ -59,6 +99,7 @@ def sample_search_results():
             "title": "Sample Video 2",
             "description": "Description 2",
             "score": 0.7,
+            "similarity": _similarity(0.7),
             "duration": 300,
             "thumbnail": "/path/to/thumb2.jpg",
             "format": "mp4",
@@ -70,6 +111,7 @@ def sample_search_results():
             "title": "Sample Image 1",
             "description": "Description 3",
             "score": 0.6,
+            "similarity": _similarity(0.6),
             "image_path": "/path/to/image1.jpg",
             "content_type": "image",
         },
@@ -252,6 +294,7 @@ class TestDetailedReportAgent:
 
         result = ReportResult(
             executive_summary="Summary",
+            key_findings=["finding"],
             detailed_findings=[{"finding": "test"}],
             visual_analysis=[{"analysis": "visual"}],
             technical_details=[{"detail": "tech"}],
@@ -262,6 +305,7 @@ class TestDetailedReportAgent:
         )
 
         assert result.executive_summary == "Summary"
+        assert result.key_findings == ["finding"]
         assert len(result.detailed_findings) == 1
         assert len(result.recommendations) == 2
         assert result.confidence_assessment["overall"] == 0.8
@@ -284,16 +328,21 @@ class TestDetailedReportAgent:
         # output is carried verbatim into the result (was unstubbed, so the
         # old test silently exercised the fallback path).
         agent.call_dspy = AsyncMock(
-            return_value=Mock(
-                executive_summary="report for test query",
-                recommendations="deepen coverage\nadd benchmarks",
+            return_value=_written(
+                "report for test query",
+                recommendations=(
+                    "deepen coverage",
+                    "add benchmarks",
+                ),
             )
         )
 
         # Create report request
         request = ReportRequest(
             query="test query",
-            search_results=[{"id": "1", "title": "Test", "score": 0.8}],
+            search_results=[
+                {"id": "1", "title": "Test", "similarity": _similarity(0.8)}
+            ],
             report_type="comprehensive",
             include_visual_analysis=False,  # Skip visual analysis for speed
         )
@@ -308,6 +357,7 @@ class TestDetailedReportAgent:
         assert isinstance(result.detailed_findings, list) and result.detailed_findings
         # The LM's recommendations reach the report — not the canned templates.
         assert result.recommendations == ["deepen coverage", "add benchmarks"]
+        assert result.key_findings == ["one finding"]
         assert isinstance(result.confidence_assessment, dict)
         # A real grounded report is NOT flagged degraded.
         assert result.metadata["report_degraded"] is False
@@ -374,8 +424,6 @@ class TestDetailedReportAgent:
         """Degradation is for LM/boundary failures only: a TypeError in OUR
         recommendation parsing must surface as an error, not ship a 200
         stub labelled degraded that hides the bug."""
-        from types import SimpleNamespace
-
         mock_vlm_class.return_value = Mock()
         with patch.object(DetailedReportAgent, "_initialize_vlm_client"):
             agent = DetailedReportAgent(
@@ -384,11 +432,9 @@ class TestDetailedReportAgent:
             agent._llm_config = _GATEWAY_TEST_ENDPOINT
 
         agent.call_dspy = AsyncMock(
-            return_value=SimpleNamespace(
-                executive_summary="grounded", recommendations="a\nb"
-            )
+            return_value=_written("grounded", recommendations=("a", "b"))
         )
-        agent._parse_llm_list = Mock(side_effect=TypeError("our parsing bug"))
+        agent._checked_report = Mock(side_effect=TypeError("our parsing bug"))
 
         request = ReportRequest(
             query="test query",
@@ -407,8 +453,6 @@ class TestDetailedReportAgent:
     ):
         """The standalone A2A app serves one module-level agent, so a failed
         request and a successful sibling must keep independent outcomes."""
-        from types import SimpleNamespace
-
         mock_vlm_class.return_value = Mock()
         with patch.object(DetailedReportAgent, "_initialize_vlm_client"):
             agent = DetailedReportAgent(
@@ -420,7 +464,7 @@ class TestDetailedReportAgent:
             if "bad" in kwargs["query"]:
                 raise RuntimeError("boom")
             await asyncio.sleep(0.1)
-            return SimpleNamespace(executive_summary="grounded", recommendations="")
+            return _written("grounded")
 
         agent.call_dspy = fake_call_dspy
 
@@ -461,13 +505,13 @@ class TestDetailedReportAgent:
             )
             agent._llm_config = _GATEWAY_TEST_ENDPOINT
 
-        # _generate_executive_summary calls call_dspy even for empty results, so
+        # _written_report calls call_dspy even for empty results, so
         # pin it — else the assertion passed identically whether the DSPy path
         # ran or connection-errored into the fabricated fallback string.
         agent.call_dspy = AsyncMock(
-            return_value=Mock(
-                executive_summary="no results found for test query",
-                recommendations="broaden the query",
+            return_value=_written(
+                "no results found for test query",
+                recommendations=("broaden the query",),
             )
         )
 
@@ -507,9 +551,8 @@ class TestDetailedReportAgentEdgeCases:
         # Pin the exec-summary DSPy step so the assertion proves the DSPy output
         # is carried through, not the fabricated LM-down fallback string.
         agent.call_dspy = AsyncMock(
-            return_value=Mock(
-                executive_summary="empty report for test query",
-                recommendations="add more sources",
+            return_value=_written(
+                "empty report for test query", recommendations=("add more sources",)
             )
         )
 
@@ -675,7 +718,7 @@ class TestDetailedReportAgentCoreFunctionality:
         # pin it so the assertion is deterministic and proves the wiring carries
         # the DSPy output through to the result.
         agent.call_dspy = AsyncMock(
-            return_value=Mock(executive_summary="3 results analyzed for test query")
+            return_value=_written("3 results analyzed for test query")
         )
 
         result = await agent._generate_report(sample_report_request)
@@ -713,10 +756,10 @@ class TestDetailedReportAgentCoreFunctionality:
 
     @pytest.mark.ci_fast
     @pytest.mark.asyncio
-    async def test_generate_executive_summary_logic(
+    async def test_what_the_lm_writes_is_the_report(
         self, agent_with_mocks, sample_report_request
     ):
-        """Test executive summary generation with actual content"""
+        """The LM's summary and lists, blank entries dropped, one line each."""
         agent = agent_with_mocks
 
         # Create a mock thinking phase with all required fields
@@ -734,27 +777,23 @@ class TestDetailedReportAgentCoreFunctionality:
             reasoning="Comprehensive analysis completed",
         )
 
-        # Mock DSPy module to return proper result instead of using fallback
-        mock_dspy_result = Mock()
-        mock_dspy_result.executive_summary = "Comprehensive analysis of 3 results for test query, covering key topics in HD quality with educational content"
-        mock_dspy_result.recommendations = "expand coverage\nadd benchmarks"
-
+        written = _written(
+            "Three results cover the test query.",
+            findings=("Sample Video 1 is the longest clip.", " two\nlines ", " "),
+            recommendations=("expand coverage", "add benchmarks"),
+        )
         with (
             served_dspy_lm() as endpoint,
-            patch.object(agent.report_module, "forward", return_value=mock_dspy_result),
+            patch.object(agent.report_module, "forward", return_value=written),
         ):
-            summary, recommendations = await agent._generate_executive_summary(
-                sample_report_request, thinking_phase
-            )
+            report = await agent._written_report(sample_report_request, thinking_phase)
         assert len(endpoint.posted("/tokenize")) == 1
 
-        assert isinstance(summary, str)
-        assert len(summary) > 30  # Should be substantive
-        assert (
-            "3" in summary or "three" in summary.lower()
-        )  # Should mention result count
-        # The LM's recommendations come back parsed alongside the summary.
-        assert recommendations == ["expand coverage", "add benchmarks"]
+        assert report == WrittenReport(
+            executive_summary="Three results cover the test query.",
+            key_findings=["Sample Video 1 is the longest clip.", "two lines"],
+            recommendations=["expand coverage", "add benchmarks"],
+        )
 
     @pytest.mark.ci_fast
     def test_generate_detailed_findings_logic(
@@ -855,8 +894,6 @@ class TestDetailedReportAgentCoreFunctionality:
         threads preprocessing outputs onto the input."""
         agent = agent_with_mocks
 
-        from cogniverse_agents.detailed_report_agent import DetailedReportInput
-
         # Capture the ReportRequest the agent assembles so we can prove the
         # enrichment fields were actually folded in (not merely accepted).
         captured = {}
@@ -867,9 +904,7 @@ class TestDetailedReportAgentCoreFunctionality:
             return await real_generate_report(request)
 
         agent._generate_report = _spy_generate_report
-        agent.call_dspy = AsyncMock(
-            return_value=Mock(executive_summary="enriched report for AI")
-        )
+        agent.call_dspy = AsyncMock(return_value=_written("enriched report for AI"))
 
         input_data = DetailedReportInput(
             tenant_id="test_tenant",
@@ -905,8 +940,8 @@ class TestDetailedReportDepsConfiguration:
         "total_results": 1,
         "content_types": {},
         "duration_distribution": {"short": 0, "medium": 0, "long": 0},
-        "quality_metrics": {"high": 0, "medium": 0, "low": 0},
-        "avg_relevance": 0.0,
+        "quality_metrics": {"high": 0, "medium": 1, "low": 0},
+        "avg_relevance": 0.8,
     }
 
     def _make_agent(self, deps: DetailedReportDeps) -> DetailedReportAgent:
@@ -927,7 +962,7 @@ class TestDetailedReportDepsConfiguration:
                     "id": "1",
                     "title": "AI Demo",
                     "content_type": "video",
-                    "score": 0.8,
+                    "similarity": _similarity(0.8),
                     "duration": 120,
                 }
             ],
@@ -940,11 +975,10 @@ class TestDetailedReportDepsConfiguration:
     @pytest.mark.asyncio
     async def test_thinking_disabled_skips_thinking_phase(self):
         """thinking_enabled=False bypasses _thinking_phase entirely and carries
-        a neutral ThinkingPhase (empty analyses, zeroed metrics) to the result."""
+        a neutral ThinkingPhase (empty analyses, the measured relevance) to the
+        result."""
         agent = self._make_agent(DetailedReportDeps(thinking_enabled=False))
-        agent.call_dspy = AsyncMock(
-            return_value=Mock(executive_summary="Report without thinking.")
-        )
+        agent.call_dspy = AsyncMock(return_value=_written("Report without thinking."))
 
         with patch.object(
             DetailedReportAgent, "_thinking_phase", autospec=True
@@ -966,7 +1000,6 @@ class TestDetailedReportDepsConfiguration:
         assert result.thinking_phase.reasoning == ""
         # Downstream sections still assemble from the neutral phase.
         assert result.recommendations == [
-            "Consider refining the search query to improve result relevance",
             "Expand result set to identify more meaningful patterns",
         ]
         assert [d["category"] for d in result.technical_details] == [
@@ -980,9 +1013,7 @@ class TestDetailedReportDepsConfiguration:
         """thinking_enabled=True (default) awaits _thinking_phase exactly once
         and carries its result through verbatim."""
         agent = self._make_agent(DetailedReportDeps(thinking_enabled=True))
-        agent.call_dspy = AsyncMock(
-            return_value=Mock(executive_summary="Report with thinking.")
-        )
+        agent.call_dspy = AsyncMock(return_value=_written("Report with thinking."))
 
         thinking = ThinkingPhase(
             content_analysis={
@@ -1017,7 +1048,7 @@ class TestDetailedReportDepsConfiguration:
         boundary within max_report_length, with an ellipsis appended."""
         agent = self._make_agent(DetailedReportDeps(max_report_length=50))
         long_summary = ("word " * 40).strip()  # 199 chars
-        agent.call_dspy = AsyncMock(return_value=Mock(executive_summary=long_summary))
+        agent.call_dspy = AsyncMock(return_value=_written(long_summary))
 
         result = await agent._generate_report(self._request())
 
@@ -1031,9 +1062,7 @@ class TestDetailedReportDepsConfiguration:
     async def test_max_report_length_passes_short_summary_verbatim(self):
         """An executive summary within max_report_length is returned untouched."""
         agent = self._make_agent(DetailedReportDeps(max_report_length=50))
-        agent.call_dspy = AsyncMock(
-            return_value=Mock(executive_summary="Fits in the limit.")
-        )
+        agent.call_dspy = AsyncMock(return_value=_written("Fits in the limit."))
 
         result = await agent._generate_report(self._request())
 
@@ -1045,7 +1074,7 @@ class TestDetailedReportDepsConfiguration:
         """technical_analysis_enabled=False suppresses the technical section
         even when the request asks for it, and metadata reports it disabled."""
         agent = self._make_agent(DetailedReportDeps(technical_analysis_enabled=False))
-        agent.call_dspy = AsyncMock(return_value=Mock(executive_summary="Report."))
+        agent.call_dspy = AsyncMock(return_value=_written("Report."))
 
         result = await agent._generate_report(
             self._request(include_technical_details=True)
@@ -1060,7 +1089,7 @@ class TestDetailedReportDepsConfiguration:
         """technical_analysis_enabled=True + include_technical_details=True
         produces the two technical subsections."""
         agent = self._make_agent(DetailedReportDeps(technical_analysis_enabled=True))
-        agent.call_dspy = AsyncMock(return_value=Mock(executive_summary="Report."))
+        agent.call_dspy = AsyncMock(return_value=_written("Report."))
 
         result = await agent._generate_report(
             self._request(include_technical_details=True)
@@ -1077,6 +1106,245 @@ class TestDetailedReportDepsConfiguration:
             "low": 0,
         }
         assert result.metadata["technical_analysis_enabled"] is True
+
+
+def _on(content_type: str, title: str, similarity=None) -> dict:
+    """A found result whose rank score is on a scale of its own."""
+    hit = {
+        "id": title,
+        "title": title,
+        "content_type": content_type,
+        "score": 2000000.99,
+        "description": f"about {title}",
+    }
+    return hit if similarity is None else {**hit, "similarity": similarity}
+
+
+NOT_COMPARABLE = {
+    "two measures": [
+        _on("code", "a.py", _similarity(0.9)),
+        _on("video", "clip", _similarity(0.9, FLOAT_BINARY_SIMILARITY_FEATURE)),
+    ],
+    "two models": [
+        _on("code", "a.py", _similarity(0.9)),
+        _on("code", "b.py", _similarity(0.9, model="pplx-embed-v2")),
+    ],
+    "one result without a measure": [
+        _on("document", "guide", _similarity(0.9)),
+        _on("document", "scan"),
+    ],
+    "one measure that is not 0 to 1": [
+        _on("video", "clip", _similarity(0.9, FLOAT_BINARY_SIMILARITY_FEATURE)),
+        _on("video", "reel", _similarity(12.2, FLOAT_BINARY_SIMILARITY_FEATURE)),
+    ],
+    "a similarity of no named model": [
+        {**_on("code", "a.py", 0.9), "similarity_measure": EMBEDDING_CLOSENESS_FEATURE}
+    ],
+    "rank scores alone": [_on("audio", "talk"), _on("audio", "song")],
+    "no results": [],
+}
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestRelevanceIsStatedOnlyOnOneScale:
+    """A report rates its results when a search measured every one of them on
+    the same 0 to 1 scale. Otherwise no number, count, pattern, significance
+    or recommendation says how relevant they are, and the rank score is read
+    nowhere."""
+
+    @pytest.fixture
+    def agent(self):
+        with (
+            patch("cogniverse_agents.detailed_report_agent.VLMInterface"),
+            patch.object(DetailedReportAgent, "_initialize_vlm_client"),
+        ):
+            agent = DetailedReportAgent(
+                deps=DetailedReportDeps(), config_manager=Mock()
+            )
+        agent._llm_config = _GATEWAY_TEST_ENDPOINT
+        return agent
+
+    @staticmethod
+    async def _reported(
+        agent, results: list, monkeypatch, thinking: bool = True
+    ) -> tuple:
+        """The report on ``results``, the lines its LM read, and the text its
+        recursive read would be given."""
+        agent.thinking_enabled = thinking
+        # The LM makes no recommendation, so the report carries the derived ones.
+        agent.call_dspy = AsyncMock(return_value=_written("Report."))
+        measured = []
+        monkeypatch.setattr(
+            agent,
+            "should_use_rlm_for_query",
+            lambda rlm, context: measured.append(context),
+        )
+        report = await agent._process_impl(
+            DetailedReportInput(
+                query="q", search_results=results, include_visual_analysis=False
+            )
+        )
+        return report, agent.call_dspy.await_args.kwargs["content"].lines, measured[0]
+
+    @pytest.mark.asyncio
+    async def test_results_on_one_scale_are_rated_by_it(self, agent, monkeypatch):
+        report, lines, recursive = await self._reported(
+            agent,
+            [
+                _on("code", "a.py", _similarity(0.9)),
+                _on("wiki", "page", _similarity(0.75)),
+                _on("document", "guide", _similarity(0.45)),
+            ],
+            monkeypatch,
+        )
+
+        assert lines == [
+            "- a.py (code, relevance: 0.90): about a.py",
+            "- page (wiki, relevance: 0.75): about page",
+            "- guide (document, relevance: 0.45): about guide",
+        ]
+        assert recursive == (
+            "Result 1: a.py (relevance: 0.90)\nabout a.py\n\n"
+            "Result 2: page (relevance: 0.75)\nabout page\n\n"
+            "Result 3: guide (relevance: 0.45)\nabout guide"
+        )
+        analysis = report.thinking_process["content_analysis"]
+        assert analysis == {
+            "total_results": 3,
+            "content_types": {"code": 1, "wiki": 1, "document": 1},
+            "duration_distribution": {"short": 3, "medium": 0, "long": 0},
+            "quality_metrics": {"high": 1, "medium": 1, "low": 1},
+            "avg_relevance": pytest.approx(0.7),
+        }
+        assert report.confidence_assessment == {
+            # 0.7 * 0.4 + 3 / 20 * 0.2 + 0.3 * 0.2 + 0.6 * 0.2
+            "overall": pytest.approx(0.49),
+            "data_quality": pytest.approx(0.7),
+            "completeness": 0.15,
+            "visual_analysis": 0.3,
+            "technical_analysis": 0.6,
+        }
+        assert report.thinking_process["reasoning"].split("\n")[1:6] == [
+            '- Query: "q"',
+            "- Results: 3 items analyzed",
+            "- Average relevance: 0.70",
+            "- Visual content: Not available",
+            "- Technical findings: 1 aspects identified",
+        ]
+        assert report.technical_details[1] == {
+            "category": "Quality Metrics",
+            "metrics": {"high": 1, "medium": 1, "low": 1},
+            "analysis": "Quality distribution of search results",
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "value, significance, patterns, recommended",
+        [
+            (
+                0.9,
+                "high",
+                ["High average relevance across results"],
+                ["High relevance scores indicate good query formulation"],
+            ),
+            (0.6, "medium", [], []),
+            (
+                0.2,
+                "medium",
+                ["Low average relevance - may need query refinement"],
+                ["Consider refining the search query to improve result relevance"],
+            ),
+        ],
+    )
+    async def test_what_is_said_of_them_follows_that_scale(
+        self,
+        agent,
+        monkeypatch,
+        value,
+        significance,
+        patterns,
+        recommended,
+    ):
+        report, _, _ = await self._reported(
+            agent, [_on("code", "a.py", _similarity(value))], monkeypatch
+        )
+
+        assert report.detailed_findings[0]["significance"] == significance
+        assert report.thinking_process["patterns"] == patterns
+        assert report.recommendations == [
+            *recommended,
+            "Consider incorporating visual content for richer analysis",
+            "Expand result set to identify more meaningful patterns",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("thinking", [True, False])
+    @pytest.mark.parametrize("name", NOT_COMPARABLE)
+    async def test_results_on_no_one_scale_are_not_rated(
+        self, agent, monkeypatch, name, thinking
+    ):
+        results = NOT_COMPARABLE[name]
+        kinds = [hit["content_type"] for hit in results]
+
+        report, lines, recursive = await self._reported(
+            agent, results, monkeypatch, thinking
+        )
+
+        assert lines == [
+            f"- {hit['title']} ({hit['content_type']}): about {hit['title']}"
+            for hit in results
+        ]
+        assert recursive == "\n\n".join(
+            f"Result {n}: {hit['title']}\nabout {hit['title']}"
+            for n, hit in enumerate(results, start=1)
+        )
+        types = {kind: kinds.count(kind) for kind in kinds} if thinking else {}
+        analysis = {
+            "total_results": len(results),
+            "content_types": types,
+            "duration_distribution": {
+                "short": len(results) if thinking else 0,
+                "medium": 0,
+                "long": 0,
+            },
+        }
+        assert report.thinking_process["content_analysis"] == analysis
+        assert report.confidence_assessment == {
+            "completeness": len(results) / 20,
+            "visual_analysis": 0.3,
+            "technical_analysis": 0.6,
+        }
+        assert report.detailed_findings[0] == {
+            "category": "Content Analysis",
+            "finding": f"Analyzed {len(results)} results",
+            "details": analysis,
+        }
+        assert report.technical_details == [
+            {
+                "category": "Content Distribution",
+                "metrics": types,
+                "analysis": "Distribution of content types across results",
+            }
+        ]
+        mixed = len(types) > 1
+        assert report.thinking_process["patterns"] == (
+            ["Diverse content types (2 different types)"] if mixed else []
+        )
+        assert report.recommendations == [
+            *(
+                ["Consider incorporating visual content for richer analysis"]
+                if thinking
+                else []
+            ),
+            "Expand result set to identify more meaningful patterns",
+        ]
+        if thinking:
+            assert report.thinking_process["reasoning"].split("\n")[1:4] == [
+                '- Query: "q"',
+                f"- Results: {len(results)} items analyzed",
+                "- Visual content: Not available",
+            ]
 
 
 class TestEnforceMaxLength:
@@ -1109,50 +1377,262 @@ LIVE_RECOMMENDATIONS = (
 )
 
 
-def _served_recommendations(value: str) -> list:
-    """``value`` as the report's recommendations, parsed by the shipped
-    adapter from the LM's answer and then by the agent."""
-    parsed = LenientJSONAdapter().parse(
-        ReportGenerationSignature,
-        json.dumps(
-            {
-                "reasoning": "r",
-                "executive_summary": "s",
-                "key_findings": "k",
-                "recommendations": value,
-                "confidence_score": "0.8",
-            }
-        ),
+def _reply(**fields) -> str:
+    """A report as the LM writes it."""
+    return json.dumps(
+        {
+            "executive_summary": "s",
+            "key_findings": ["k"],
+            "recommendations": [],
+            **fields,
+        }
     )
-    return DetailedReportAgent._parse_llm_list(parsed["recommendations"])
 
 
 @pytest.mark.unit
 @pytest.mark.ci_fast
-class TestRecommendationItems:
-    def test_the_signature_asks_for_one_recommendation_per_line(self):
-        assert (
-            ReportGenerationSignature.output_fields[
-                "recommendations"
-            ].json_schema_extra["desc"]
-            == "Recommendations, one per line; a recommendation never spans lines"
+class TestTheReportSignature:
+    def test_the_lm_is_asked_for_a_summary_and_two_lists(self):
+        assert {
+            name: (field.annotation, field.json_schema_extra["desc"])
+            for name, field in ReportGenerationSignature.output_fields.items()
+        } == {
+            "executive_summary": (
+                str,
+                "Two or three sentences that answer the query",
+            ),
+            "key_findings": (
+                list[str],
+                "What the results show about it, one fact per item in one "
+                "sentence, each naming its result; do not repeat the summary",
+            ),
+            "recommendations": (
+                list[str],
+                "At most three next steps that follow from the findings, one "
+                "short sentence per item",
+            ),
+        }
+
+    def test_a_recommendation_with_commas_is_one_item(self):
+        parsed = ReportReplyAdapter().parse(
+            ReportGenerationSignature, _reply(recommendations=[LIVE_RECOMMENDATIONS])
         )
+        assert parsed == {
+            "executive_summary": "s",
+            "key_findings": ["k"],
+            "recommendations": [LIVE_RECOMMENDATIONS],
+        }
 
-    def test_a_line_with_commas_is_one_recommendation(self):
-        assert _served_recommendations(LIVE_RECOMMENDATIONS) == [LIVE_RECOMMENDATIONS]
+    @pytest.mark.parametrize(
+        ("reply", "missing"),
+        [
+            (_reply(executive_summary=" "), ("executive_summary",)),
+            (
+                '{"executive_summary": "The harb',
+                ("key_findings", "recommendations"),
+            ),
+            (
+                '{"executive_summary": "s", "key_findings": ["one", "tw',
+                ("recommendations",),
+            ),
+            (
+                '{"executive_summary": "s", "key_findings": ["one"], '
+                '"recommendations": ["first", "sec',
+                ("recommendations",),
+            ),
+            (
+                '{"executive_summary": "s", "key_findings": ["one"], '
+                '"recommendations": ["first"',
+                ("recommendations",),
+            ),
+        ],
+    )
+    def test_a_reply_that_is_blank_or_breaks_off_is_refused(self, reply, missing):
+        with pytest.raises(LMOutputIncomplete) as raised:
+            ReportReplyAdapter().parse(ReportGenerationSignature, reply)
+        assert raised.value.missing_fields == missing
 
-    def test_parentheses_and_commas_stay_inside_their_line(self):
-        assert _served_recommendations(
-            "- Narrow the query (e.g. 'castle fire, night'), then compare the "
-            "top clips\n"
-            "2. Add the 'Game of Thrones' title, if known, to the query\n"
-            "\n"
-            "* Review clips 3, 4 and 7 (low relevance) by hand"
-        ) == [
-            "Narrow the query (e.g. 'castle fire, night'), then compare the top clips",
-            "Add the 'Game of Thrones' title, if known, to the query",
-            "Review clips 3, 4 and 7 (low relevance) by hand",
+
+def _report_agent(**deps) -> DetailedReportAgent:
+    """The served agent, writing with the LM the test binds."""
+    with patch.object(DetailedReportAgent, "_initialize_vlm_client"):
+        agent = DetailedReportAgent(
+            deps=DetailedReportDeps(multimodal_generation_enabled=False, **deps),
+            config_manager=Mock(),
+        )
+    agent._llm_config = _GATEWAY_TEST_ENDPOINT
+    return agent
+
+
+@contextmanager
+def _writing(reply, requests: list | None = None):
+    """Bind an LM that writes ``reply``, under the runtime's own adapter."""
+    import dspy
+
+    async def bound_lm(*_args, **_kwargs):
+        return dspy.context()
+
+    with (
+        patch(
+            "cogniverse_agents.detailed_report_agent.routed_lm_context_for_async",
+            bound_lm,
+        ),
+        recorded_completion_lm(reply, requests, context_window=32768) as lm,
+        dspy.context(lm=lm, adapter=LenientJSONAdapter()),
+    ):
+        yield
+
+
+ONE_HIT = [{"id": "1", "title": "Port notes", "score": 0.8, "description": "8090"}]
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestAReportIsHandedOverAsItIsWritten:
+    WHOLE = _reply(
+        executive_summary='Port "8090", {as noted}: [1].',
+        key_findings=["One, two.", "  spread\n over lines ", " ", "]}"],
+        recommendations=["Check \\ it."],
+    )
+    PARTS = [
+        ("summary", 'Port "8090", {as noted}: [1].'),
+        ("finding", "One, two."),
+        ("finding", "spread over lines"),
+        ("finding", "]}"),
+        ("recommendation", "Check \\ it."),
+    ]
+
+    @pytest.mark.parametrize("step", [1, 7, 10_000])
+    def test_each_part_is_handed_over_once_however_the_reply_arrives(self, step):
+        handed: list = []
+        reader = ReportReader(lambda part: handed.append((part.kind, part.text)))
+        for end in range(step, len(self.WHOLE) + step, step):
+            reader.read(self.WHOLE[:end])
+        assert handed == self.PARTS
+        assert reader.unfinished is None
+
+    def test_a_line_break_the_lm_did_not_escape_stays_in_its_part(self):
+        reply = _reply(key_findings=["spread over"]).replace("over", "\n over")
+        handed: list = []
+        ReportReader(lambda part: handed.append(part.text)).read(reply)
+        assert handed == ["s", "spread over"]
+        parsed = ReportReplyAdapter().parse(ReportGenerationSignature, reply)
+        assert parsed["key_findings"] == ["spread \n over"]
+
+    def test_a_part_is_handed_over_the_moment_it_ends(self):
+        handed: list = []
+        reader = ReportReader(lambda part: handed.append(part.text))
+        ends = self.WHOLE.index("One, two.") + len("One, two.")
+        reader.read(self.WHOLE[:ends])
+        assert (handed[1:], reader.unfinished) == ([], "key_findings")
+        reader.read(self.WHOLE[: ends + 1])
+        assert handed[1:] == ["One, two."]
+
+    async def _shown(self, agent, reply, **asked):
+        shown: list = []
+        with _writing(reply):
+            output = await agent._process_impl(
+                DetailedReportInput(
+                    query="which port",
+                    search_results=ONE_HIT,
+                    include_visual_analysis=False,
+                    on_part=lambda part: shown.append((part.kind, part.text)),
+                    **asked,
+                )
+            )
+        final = [
+            ("summary", output.executive_summary),
+            *(("finding", text) for text in output.key_findings),
+            *(("recommendation", text) for text in output.recommendations),
         ]
+        return shown, final
+
+    @pytest.mark.asyncio
+    async def test_what_was_handed_over_is_the_report(self):
+        shown, final = await self._shown(_report_agent(), self.WHOLE)
+        assert shown == self.PARTS
+        assert final == self.PARTS
+
+    @pytest.mark.asyncio
+    async def test_a_long_summary_is_handed_over_cut_as_the_report_has_it(self):
+        reply = _reply(executive_summary="word " * 40)
+        shown, final = await self._shown(_report_agent(max_report_length=50), reply)
+        assert shown == [("summary", "word " * 9 + "word…"), ("finding", "k")] + [
+            ("recommendation", text)
+            for text in (
+                "Consider incorporating visual content for richer analysis",
+                "Expand result set to identify more meaningful patterns",
+            )
+        ]
+        assert final == shown
+
+    @pytest.mark.asyncio
+    async def test_a_report_without_recommendations_hands_none_over(self):
+        shown, final = await self._shown(
+            _report_agent(), self.WHOLE, include_recommendations=False
+        )
+        assert shown == self.PARTS[:-1]
+        assert final == self.PARTS[:-1]
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_report_still_sends_its_summary_as_tokens(self):
+        requests: list = []
+        with _writing(self.WHOLE, requests):
+            events = [
+                event
+                async for event in await _report_agent().process(
+                    DetailedReportInput(
+                        query="which port",
+                        search_results=ONE_HIT,
+                        include_visual_analysis=False,
+                    ),
+                    stream=True,
+                )
+            ]
+        tokens = [event for event in events if event.get("phase") == "token"]
+        assert "".join(token["message"] for token in tokens) == self.PARTS[0][1]
+        assert {token["data"]["output_field"] for token in tokens} == {
+            "executive_summary"
+        }
+        assert events[-1]["data"]["key_findings"] == [
+            "One, two.",
+            "spread over lines",
+            "]}",
+        ]
+        assert [
+            request["response_format"]["json_schema"]["schema"]["required"]
+            for request in requests
+        ] == [["executive_summary", "key_findings", "recommendations"]]
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestAStoredReportPrompt:
+    def test_a_compiled_report_module_round_trips(self):
+        import dspy
+
+        compiled = ReportGenerationModule()
+        compiled.report_generator.demos = [
+            dspy.Example(
+                content="c",
+                query="q",
+                report_type="comprehensive",
+                executive_summary="s",
+                key_findings=["one", "two"],
+                recommendations=["next"],
+            )
+        ]
+        served = ReportGenerationModule()
+        load_compiled_module_state(served, serialize_compiled_module(compiled))
+        assert served.dump_state() == compiled.dump_state()
+
+    def test_one_compiled_for_other_fields_is_refused(self):
+        published = json.loads(serialize_compiled_module(ReportGenerationModule()))
+        published["state"] = {
+            "report_generator.predict": published["state"]["report_generator"]
+        }
+        with pytest.raises(ValueError, match="is not loadable by dspy"):
+            load_compiled_module_state(ReportGenerationModule(), json.dumps(published))
 
 
 VISUAL_REPLY = (

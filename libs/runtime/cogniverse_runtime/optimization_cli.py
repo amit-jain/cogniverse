@@ -2577,7 +2577,9 @@ def _served_inputs(agent_name: str, query: str, output: dict) -> dict:
 
 
 def _served_labels(agent_name: str, query: str, output: dict, score) -> dict:
-    """The served signature's output fields for one recorded row."""
+    """The served signature's output fields for one recorded row. A report's
+    lists are labels only when its row recorded them: an empty one would teach
+    reports without findings."""
     if agent_name == "search":
         return {"enhanced_query": str(output.get("enhanced_query") or query)}
     if agent_name == "summary":
@@ -2589,9 +2591,11 @@ def _served_labels(agent_name: str, query: str, output: dict, score) -> dict:
     if agent_name == "report":
         return {
             "executive_summary": str(output.get("executive_summary", "")),
-            "key_findings": str(output.get("key_findings", [])),
-            "recommendations": str(output.get("recommendations", [])),
-            "confidence_score": str(score),
+            **{
+                name: [str(entry) for entry in output[name]]
+                for name in ("key_findings", "recommendations")
+                if isinstance(output.get(name), list)
+            },
         }
     raise KeyError(f"no served labels for agent {agent_name!r}")
 

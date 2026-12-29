@@ -27,6 +27,7 @@ from cogniverse_agents.detailed_report_agent import (
     DetailedReportDeps,
     DetailedReportInput,
     ReportRequest,
+    WrittenReport,
 )
 from cogniverse_agents.detailed_report_agent import (
     ThinkingPhase as ReportThinking,
@@ -76,11 +77,9 @@ SUMMARY_REPLY = json.dumps(
 )
 REPORT_REPLY = json.dumps(
     {
-        "reasoning": "r",
         "executive_summary": "Report.",
-        "key_findings": "f",
-        "recommendations": "r",
-        "confidence_score": "0.9",
+        "key_findings": ["f"],
+        "recommendations": ["r"],
     }
 )
 SYNTHESIS_REPLY = json.dumps({"reasoning": "r", "summary": "Synthesis."})
@@ -376,7 +375,7 @@ class TestTheSummaryBudgetFaultContract:
 
 
 def _report_line(hit: dict) -> str:
-    return f"- {hit['title']} (wiki, score: {hit['score']:.2f}): {hit['description']}"
+    return f"- {hit['title']} (wiki): {hit['description']}"
 
 
 def _reporter() -> DetailedReportAgent:
@@ -461,20 +460,22 @@ class TestTheReportFitsTheWindowItIsSentTo:
             lm=_routed(student.api_base, router.api_base, "detailed_report_agent"),
             adapter=LenientJSONAdapter(),
         ):
-            summary, _ = await agent._generate_executive_summary(request, thinking)
+            written = await agent._written_report(request, thinking)
 
         [sent] = router.posted("/v1/chat/completions")
         tenth = _report_line(hits[9])
-        assert len(tenth) == 6330
+        assert len(tenth) == 6317
         assert _field(sent, "content") == "\n".join(
             [
                 "Total Results: 10",
                 *map(_report_line, hits[:9]),
-                tenth[:5843] + line_cut_notice(5843, 6330),
+                tenth[:5030] + line_cut_notice(5030, 6317),
             ]
         )
         assert _word_count(sent["messages"]) == ALLOWANCE
-        assert summary == "Report."
+        assert written == WrittenReport(
+            executive_summary="Report.", key_findings=["f"], recommendations=["r"]
+        )
 
     async def test_a_report_of_thirteen_results_is_one_call_that_reads_them_all(
         self, report_endpoint
@@ -492,7 +493,7 @@ class TestTheReportFitsTheWindowItIsSentTo:
         lines = _field(sent, "content").split("\n")
         assert lines == ["Total Results: 13", *map(_report_line, hits)]
         assert lines[12] == (
-            "- wiki page 11 (wiki, score: 0.79): A crew rows a gig across the harbour."
+            "- wiki page 11 (wiki): A crew rows a gig across the harbour."
         )
         assert read == []
         assert (report.executive_summary, report.rlm_synthesis) == ("Report.", None)
@@ -528,13 +529,13 @@ class TestTheReportFitsTheWindowItIsSentTo:
         report = await _reported(_reporter(), report_endpoint, hits)
 
         [sent] = report_endpoint.posted("/v1/chat/completions")
-        eleventh = _report_line(hits[10])
+        tenth = _report_line(hits[9])
         assert _field(sent, "content").split("\n") == [
             "Total Results: 20",
-            *map(_report_line, hits[:10]),
-            eleventh[:604] + line_cut_notice(604, 5475),
+            *map(_report_line, hits[:9]),
+            tenth[:5286] + line_cut_notice(5286, 5461),
         ]
-        assert len(eleventh) == 5475
+        assert len(tenth) == 5461
         assert _word_count(sent["messages"]) == WINDOW - RESERVED
         assert report.executive_summary == "Report."
 
@@ -552,7 +553,7 @@ class TestTheReportsRecursiveReadIsDecidedByItsText:
     def _of(chars: int) -> tuple:
         """One result and the text a recursive read of it is given, ``chars``
         characters long."""
-        head = "Result 1: port (score: 0.90)\n"
+        head = "Result 1: port\n"
         body = "x" * (chars - len(head))
         return [{"title": "port", "score": 0.9, "description": body}], head + body
 

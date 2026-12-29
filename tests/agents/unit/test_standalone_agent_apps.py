@@ -146,6 +146,7 @@ def test_detailed_report_process_happy_path_returns_envelope(
 
     result = SimpleNamespace(
         executive_summary="exec",
+        key_findings=["k1", "k2"],
         detailed_findings="findings",
         visual_analysis="visuals",
         technical_details="tech",
@@ -171,6 +172,7 @@ def test_detailed_report_process_happy_path_returns_envelope(
     body = r.json()
     assert body["status"] == "completed"
     assert body["executive_summary"] == "exec"
+    assert body["key_findings"] == ["k1", "k2"]
     assert body["detailed_findings"] == "findings"
     assert body["recommendations"] == ["r1", "r2"]
     assert body["confidence_assessment"] == "high"
@@ -363,6 +365,7 @@ def test_detailed_report_generate_happy_path_envelope(
     fake.generate_report = AsyncMock(
         return_value=dr_module.ReportResult(
             executive_summary="exec",
+            key_findings=["k1"],
             detailed_findings=[{"finding": "f1"}],
             visual_analysis=[{"visual": "v1"}],
             technical_details=[{"tech": "t1"}],
@@ -388,11 +391,13 @@ def test_detailed_report_generate_happy_path_envelope(
     assert r.status_code == 200
     body = r.json()
     assert body["executive_summary"] == "exec"
+    assert body["key_findings"] == ["k1"]
     assert body["detailed_findings"] == [{"finding": "f1"}]
     assert body["recommendations"] == ["do x"]
     assert body["confidence_assessment"] == {"overall": 0.9}
     assert set(body.keys()) == {
         "executive_summary",
+        "key_findings",
         "detailed_findings",
         "visual_analysis",
         "technical_details",

@@ -13,6 +13,7 @@ gap for the detailed-report agent:
 
 from __future__ import annotations
 
+import json
 import threading
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -301,27 +302,32 @@ def _count_image_parts(messages) -> int:
 
 
 class _CapturingLM(dspy.LM):
-    """Captures the litellm message payload and returns a completion carrying
-    every output field of both the report and summary signatures, so one LM
-    serves both modules (dspy ignores the markers a given signature doesn't
-    declare)."""
+    """Captures the litellm message payload and returns ``completion``."""
 
-    def __init__(self):
+    def __init__(self, completion):
         super().__init__(model="capturing")
+        self.completion = completion
         self.messages = []
 
     def __call__(self, prompt=None, messages=None, **kw):
         self.messages.append(messages or prompt)
-        return [
-            "[[ ## reasoning ## ]]\nbecause\n"
-            "[[ ## executive_summary ## ]]\nA summary.\n"
-            "[[ ## key_findings ## ]]\none\n"
-            "[[ ## recommendations ## ]]\ndo x\n"
-            "[[ ## summary ## ]]\nA summary.\n"
-            "[[ ## key_points ## ]]\none, two\n"
-            "[[ ## confidence_score ## ]]\n0.8\n"
-            "[[ ## completed ## ]]"
-        ]
+        return [self.completion]
+
+
+REPORT_COMPLETION = json.dumps(
+    {
+        "executive_summary": "A summary.",
+        "key_findings": ["one"],
+        "recommendations": ["do x"],
+    }
+)
+SUMMARY_COMPLETION = (
+    "[[ ## reasoning ## ]]\nbecause\n"
+    "[[ ## summary ## ]]\nA summary.\n"
+    "[[ ## key_points ## ]]\none, two\n"
+    "[[ ## confidence_score ## ]]\n0.8\n"
+    "[[ ## completed ## ]]"
+)
 
 
 @pytest.mark.unit
@@ -329,7 +335,7 @@ class TestReportModuleEmitsImageParts:
     """The signature+module actually send image_url parts to the LM."""
 
     def test_two_frames_produce_two_image_parts(self, jpg_path):
-        lm = _CapturingLM()
+        lm = _CapturingLM(REPORT_COMPLETION)
         dspy.configure(lm=lm)
         module = ReportGenerationModule()
         frames = [dspy.Image.from_path(jpg_path), dspy.Image.from_path(jpg_path)]
@@ -339,7 +345,7 @@ class TestReportModuleEmitsImageParts:
         assert _count_image_parts(lm.messages[-1]) == 2
 
     def test_no_frames_produce_zero_image_parts(self):
-        lm = _CapturingLM()
+        lm = _CapturingLM(REPORT_COMPLETION)
         dspy.configure(lm=lm)
         module = ReportGenerationModule()
         module.forward(
@@ -385,8 +391,12 @@ class TestReportAgentAssemblyGate:
     """The assembly forwards exactly the frames the gate allows to call_dspy."""
 
     async def _run(self, agent, request):
-        agent.call_dspy = AsyncMock(return_value=Mock(executive_summary="ok"))
-        await agent._generate_executive_summary(request, _thinking_phase())
+        agent.call_dspy = AsyncMock(
+            return_value=dspy.Prediction(
+                executive_summary="ok", key_findings=[], recommendations=[]
+            )
+        )
+        await agent._written_report(request, _thinking_phase())
         return agent.call_dspy.call_args.kwargs["keyframes"]
 
     async def test_enabled_forwards_k_frames(self, report_agent):
@@ -439,7 +449,7 @@ class TestSummaryModuleEmitsImageParts:
     """The summarizer signature+module send image_url parts to the LM."""
 
     def test_two_frames_produce_two_image_parts(self, jpg_path):
-        lm = _CapturingLM()
+        lm = _CapturingLM(SUMMARY_COMPLETION)
         dspy.configure(lm=lm)
         SummarizationModule().forward(
             content="c",
@@ -450,7 +460,7 @@ class TestSummaryModuleEmitsImageParts:
         assert _count_image_parts(lm.messages[-1]) == 2
 
     def test_no_frames_produce_zero_image_parts(self):
-        lm = _CapturingLM()
+        lm = _CapturingLM(SUMMARY_COMPLETION)
         dspy.configure(lm=lm)
         SummarizationModule().forward(
             content="c", query="q", summary_type="brief", keyframes=[]
@@ -537,7 +547,7 @@ class TestSynthesisModuleEmitsImageParts:
     """The deep-research synthesis signature sends image_url parts to the LM."""
 
     def test_two_frames_produce_two_image_parts(self, jpg_path):
-        lm = _CapturingLM()
+        lm = _CapturingLM(SUMMARY_COMPLETION)
         dspy.configure(lm=lm)
         dspy.ChainOfThought(SynthesisSignature)(
             query="q",
@@ -547,7 +557,7 @@ class TestSynthesisModuleEmitsImageParts:
         assert _count_image_parts(lm.messages[-1]) == 2
 
     def test_no_frames_produce_zero_image_parts(self):
-        lm = _CapturingLM()
+        lm = _CapturingLM(SUMMARY_COMPLETION)
         dspy.configure(lm=lm)
         dspy.ChainOfThought(SynthesisSignature)(query="q", evidence="e", keyframes=[])
         assert _count_image_parts(lm.messages[-1]) == 0
@@ -705,11 +715,15 @@ class TestCollectRunsOffTheEventLoop:
     async def test_report_agent_collects_off_loop(self, report_agent, jpg_path):
         locator = _ThreadRecordingLocator(jpg_path)
         report_agent._keyframe_resolver = KeyframeImageResolver(locator)
-        report_agent.call_dspy = AsyncMock(return_value=Mock(executive_summary="ok"))
+        report_agent.call_dspy = AsyncMock(
+            return_value=dspy.Prediction(
+                executive_summary="ok", key_findings=[], recommendations=[]
+            )
+        )
         req = ReportRequest(
             query="q", search_results=[_video_hit(1)], include_visual_analysis=True
         )
-        await report_agent._generate_executive_summary(req, _thinking_phase())
+        await report_agent._written_report(req, _thinking_phase())
         loop_thread = threading.get_ident()
         assert locator.threads, "no keyframe was fetched"
         assert all(t != loop_thread for t in locator.threads)

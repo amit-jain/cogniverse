@@ -576,6 +576,13 @@ function ReportPanel({ tenant }: { tenant: string }) {
       {summary && (
         <div aria-label="Report">
           <p className="report-text">{summary.summary}</p>
+          {summary.findings.length > 0 && (
+            <ul aria-label="Key findings">
+              {summary.findings.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
           {summary.recommendations.length > 0 && (
             <ul aria-label="Recommendations">
               {summary.recommendations.map((item) => (
