@@ -63,7 +63,7 @@ def _feed_clips(shared_vespa, tenant: str, prefix: str) -> None:
                     "audio_id": audio_id,
                     "audio_title": f"{name} recording",
                     "source_url": f"s3://corpus/audio/{audio_id}.wav",
-                    "audio_transcript": "",
+                    "audio_transcript": f"This is the {name}.",
                     "audio_duration": 8.0,
                     "audio_language": "en",
                     "chunk_index": 0,
@@ -187,6 +187,25 @@ def test_an_audio_search_ranks_the_clip_it_describes_first_on_its_span(stack, sp
     )
     assert search_spans(spans, AUDIO_SPAN) == [
         _span(tenant, "a red tram on a hill", answer)
+    ]
+
+
+def test_an_answer_reads_each_found_clip_as_audio_with_its_words(stack):
+    dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
+    query = "a red tram on a hill"
+
+    async def read():
+        found = await dispatcher._execute_audio_search_task(query, tenant, 5)
+        return await dispatcher._resolve_answer_search_results(
+            query, tenant, {"search_results": found["results"]}, top_k=5
+        )
+
+    assert [
+        (hit["title"], hit["content_type"], hit["description"])
+        for hit in asyncio.run(read()).hits
+    ] == [
+        (f"{name} recording", "audio", f"This is the {name}.")
+        for name in ("tram", "lighthouse", "orchard")
     ]
 
 

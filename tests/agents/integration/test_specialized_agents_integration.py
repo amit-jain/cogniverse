@@ -129,7 +129,8 @@ class TestSummarizerAgentDSPyIntegration:
             assert result.summary is not None
             assert len(result.summary) > 10
             assert len(result.key_points) >= 1
-            assert result.confidence_score > 0
+            # No similarity to the query, so the confidence is not known.
+            assert result.confidence_score is None
             assert result.metadata["summary_type"] == "brief"
 
     @pytest.mark.integration
@@ -160,7 +161,8 @@ class TestSummarizerAgentDSPyIntegration:
 
             assert result.summary is not None
             assert len(result.summary) > 10
-            assert result.confidence_score > 0
+            # No similarity to the query, so the confidence is not known.
+            assert result.confidence_score is None
 
 
 @pytest.mark.requires_lm
@@ -391,8 +393,8 @@ class TestDSPyLMConfigurationIntegration:
         assert len(result_small.summary) > 10
         assert result_medium.summary is not None
         assert len(result_medium.summary) > 10
-        assert result_small.confidence_score > 0
-        assert result_medium.confidence_score > 0
+        assert result_small.confidence_score is None
+        assert result_medium.confidence_score is None
 
     @pytest.mark.integration
     @pytest.mark.asyncio

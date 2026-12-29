@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from tests.utils.stand_in_server import stand_in_server
+
 
 @dataclass
 class LLMEndpointStub:
@@ -165,7 +167,7 @@ def serve_llm_endpoint(
         def log_message(self, *args):
             return
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = stand_in_server(Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return LLMEndpointStub(
         server=server,

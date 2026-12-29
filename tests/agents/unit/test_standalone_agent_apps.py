@@ -75,8 +75,9 @@ def test_summarizer_summarize_503_when_not_initialised(
     assert r.status_code == 503
 
 
+@pytest.mark.parametrize("confidence", [0.8, None])
 def test_summarizer_process_happy_path_returns_envelope(
-    summarizer_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    summarizer_client: TestClient, monkeypatch: pytest.MonkeyPatch, confidence
 ) -> None:
     fake = MagicMock()
     fake.summarize = AsyncMock(
@@ -84,7 +85,7 @@ def test_summarizer_process_happy_path_returns_envelope(
             summary="the answer",
             key_points=["a", "b"],
             visual_insights=[],
-            confidence_score=0.8,
+            confidence_score=confidence,
             thinking_phase=sm_module.ThinkingPhase(
                 key_themes=["t1"],
                 content_categories=["c1"],
@@ -103,7 +104,7 @@ def test_summarizer_process_happy_path_returns_envelope(
     assert body["summary"] == "the answer"
     assert body["key_points"] == ["a", "b"]
     assert body["visual_insights"] == []
-    assert body["confidence_score"] == 0.8
+    assert body["confidence_score"] == confidence
     assert body["metadata"] == {"x": 1}
     assert body["thinking_process"] == {
         "themes": ["t1"],
