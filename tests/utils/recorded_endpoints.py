@@ -16,19 +16,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+from tests.utils.llm_endpoint_stub import stub_token_count
 
 # Characters of each chunk a recorded answer is streamed in.
 STREAMED_CHUNK_CHARS = 8
 
 
-def _handler(content, requests, hung_up):
+def _handler(content, requests, hung_up, context_window=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802 (http.server API)
+            if context_window is None:
+                self.send_error(501)
+                return
+            entry = {
+                "id": "recorded",
+                "object": "model",
+                "max_model_len": context_window,
+            }
+            self._json({"object": "list", "data": [entry]})
 
         def do_POST(self):  # noqa: N802 (http.server API)
             request = json.loads(
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             )
+            if context_window is not None and self.path == "/tokenize":
+                count = stub_token_count(request["messages"])
+                self._json({"count": count, "tokens": []})
+                return
             requests.append(request)
             answer = content(request) if callable(content) else content
             if request.get("stream"):
@@ -36,7 +52,7 @@ def _handler(content, requests, hung_up):
                 return
             if not isinstance(answer, str):
                 answer = "".join(answer)
-            body = json.dumps(
+            self._json(
                 {
                     "id": "chatcmpl-recorded",
                     "object": "chat.completion",
@@ -55,7 +71,10 @@ def _handler(content, requests, hung_up):
                         "total_tokens": 2,
                     },
                 }
-            ).encode()
+            )
+
+        def _json(self, payload):
+            body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -163,7 +182,10 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 
 @contextmanager
 def recorded_completion_lm(
-    content, requests: list | None = None, hung_up: list | None = None
+    content,
+    requests: list | None = None,
+    hung_up: list | None = None,
+    context_window: int | None = None,
 ):
     """Yield the LM ``create_dspy_lm`` builds for a configured endpoint, the
     class every served call goes through. It answers every call with ``content``,
@@ -173,12 +195,16 @@ def recorded_completion_lm(
     A streamed call gets the answer in chunks of ``STREAMED_CHUNK_CHARS``, or
     in the pieces of an answer that is an iterable of strings, each sent as
     the iterable yields it; the body of one whose caller hung up before the
-    end is appended to ``hung_up``."""
+    end is appended to ``hung_up``.
+
+    With ``context_window`` the endpoint publishes it and counts tokens, for
+    a call that fits its prompt to the window."""
     server = _bound_server(
         _handler(
             content,
             [] if requests is None else requests,
             [] if hung_up is None else hung_up,
+            context_window,
         )
     )
     port = server.server_address[1]

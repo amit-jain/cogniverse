@@ -2,7 +2,7 @@
 import type { ServerResponse } from 'node:http';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { answerAfter } from '../src/client/AgentWorkspace';
+import { answerAfter, reportAfter, type ReportPart } from '../src/client/AgentWorkspace';
 import { App } from '../src/client/App';
 import { resetTenant } from '../src/client/tenant';
 import { createApp } from '../src/server/app';
@@ -14,6 +14,13 @@ const realFetch = globalThis.fetch;
 
 const PORT = { text: 'The notes give port 8090.', cites: [1] };
 const CODE = { text: 'The code binds it too.', cites: [1, 2] };
+
+const PARTS: ReportPart[] = [
+  { kind: 'summary', text: 'The server uses port 8090.' },
+  { kind: 'finding', text: 'The notes name the port.' },
+  { kind: 'finding', text: 'The code binds it.' },
+  { kind: 'recommendation', text: 'Open it in the firewall.' },
+];
 
 const hit = (title: string) => ({ document_id: title, title, content_preview: `about ${title}`, score: 0.8 });
 
@@ -88,6 +95,9 @@ const textarea = () => document.querySelector<HTMLTextAreaElement>('[data-testid
 const page = () => ({
   hits: [...document.querySelectorAll('.result-title')].map((title) => title.textContent),
   answer: document.querySelector('[aria-label="Answer being written"]')?.textContent,
+  report: [...document.querySelectorAll('[aria-label="Report being written"] :is(p, h4, li)')].map(
+    (line) => line.textContent,
+  ),
   status: document.querySelector('.workspace-header .status')?.textContent,
   messages: [...document.querySelectorAll('[data-message-id]')].map((message) => message.textContent),
 });
@@ -145,6 +155,7 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
       expect(page()).toEqual({
         hits: ['Port notes'],
         answer: undefined,
+        report: [],
         status: "Found 1 results for 'which port'",
         messages: ['which port'],
       }),
@@ -155,6 +166,7 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
       expect(page()).toEqual({
         hits: ['Port notes'],
         answer: 'The notes give port 8090. [1]',
+        report: [],
         status: 'Writing the answer',
         messages: ['which port'],
       }),
@@ -171,6 +183,7 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
       expect(page()).toEqual({
         hits: ['Port notes', 'serve()'],
         answer: 'The code binds it too. [1][2]',
+        report: [],
         status: 'Writing the answer',
         messages: ['which port'],
       }),
@@ -182,6 +195,7 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
       expect(page()).toEqual({
         hits: ['Port notes', 'serve()'],
         answer: undefined,
+        report: [],
         status: undefined,
         messages: ['which port', 'The code binds it too. [1][2]'],
       }),
@@ -209,12 +223,69 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
       expect(page()).toEqual({
         hits: ['Port notes'],
         answer: undefined,
+        report: [],
         status: 'Answer withdrawn: no answer within 30 s',
         messages: ['which port'],
       }),
     );
     runtime.finish('Found 1 results');
     await until(() => expect(page().messages).toEqual(['which port', 'Found 1 results']));
+  });
+
+  it('shows a report growing under its headings, takes a withdrawn one off, and ends on the reply', async () => {
+    const runtime = await gatewayRuntime();
+    await open();
+    ask('which port');
+    await until(() => expect(runtime.forwarded.length).toBe(1));
+    const write = (...parts: ReportPart[]) =>
+      parts.forEach((part, index) =>
+        runtime.reply({ phase: 'report_part', message: part.text, round: 1, index, part }),
+      );
+    runtime.reply({ phase: 'results', message: 'Found 1 results', round: 1, replaces: null });
+    runtime.hits('Port notes');
+    write(PARTS[0], PARTS[1]);
+    await until(() =>
+      expect(page()).toEqual({
+        hits: ['Port notes'],
+        answer: undefined,
+        report: ['The server uses port 8090.', 'Key findings', 'The notes name the port.'],
+        status: 'Writing the report',
+        messages: ['which port'],
+      }),
+    );
+
+    runtime.reply({
+      phase: 'answer_withdrawn',
+      message: 'Report withdrawn: the model stopped',
+      round: 1,
+      reason: 'the model stopped',
+      restores: null,
+    });
+    await until(() => expect(page().status).toBe('Report withdrawn: the model stopped'));
+    expect([page().report, page().hits]).toEqual([[], ['Port notes']]);
+
+    write(...PARTS);
+    await until(() =>
+      expect(page().report).toEqual([
+        'The server uses port 8090.',
+        'Key findings',
+        'The notes name the port.',
+        'The code binds it.',
+        'Recommendations',
+        'Open it in the firewall.',
+      ]),
+    );
+
+    runtime.finish('The server uses port 8090.');
+    await until(() =>
+      expect(page()).toEqual({
+        hits: ['Port notes'],
+        answer: undefined,
+        report: [],
+        status: undefined,
+        messages: ['which port', 'The server uses port 8090.'],
+      }),
+    );
   });
 
   it('sends the answer setting chosen in the session bar, and remembers it', async () => {
@@ -252,5 +323,16 @@ describe('answerAfter', () => {
     expect(answerAfter(one, { phase: 'searching_again' })).toEqual(one);
     expect(answerAfter(one, { phase: 'results' })).toEqual([]);
     expect(answerAfter(one, { phase: 'answer_withdrawn' })).toEqual([]);
+  });
+});
+
+describe('reportAfter', () => {
+  it('adds a part, keeps the report through other steps, and clears it on hits or a withdrawal', () => {
+    const one = reportAfter([], { phase: 'report_part', part: PARTS[0] });
+    expect(one).toEqual([PARTS[0]]);
+    expect(reportAfter(one, { phase: 'report_part', part: PARTS[1] })).toEqual([PARTS[0], PARTS[1]]);
+    expect(reportAfter(one, { phase: 'searching_again' })).toEqual(one);
+    expect(reportAfter(one, { phase: 'results' })).toEqual([]);
+    expect(reportAfter(one, { phase: 'answer_withdrawn' })).toEqual([]);
   });
 });

@@ -152,12 +152,16 @@ describe('reportProgress', () => {
 
 describe('reportSummary', () => {
   it('reads a streamed report and an answer envelope alike', () => {
-    expect(reportSummary({ executive_summary: 'Streamed.', recommendations: ['a', 3, 'b'] })).toEqual({
+    expect(
+      reportSummary({ executive_summary: 'Streamed.', key_findings: ['f', null], recommendations: ['a', 3, 'b'] }),
+    ).toEqual({
       summary: 'Streamed.',
+      findings: ['f'],
       recommendations: ['a', 'b'],
     });
     expect(reportSummary({ status: 'success', result: { executive_summary: 'Nothing to search.' } })).toEqual({
       summary: 'Nothing to search.',
+      findings: [],
       recommendations: [],
     });
   });

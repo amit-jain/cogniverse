@@ -472,7 +472,7 @@ class TestARunIsFiledOnce:
         _checked_by(dispatcher, support)
         _register(dispatcher, "detailed_report_agent", ["detailed_report"])
 
-        async def execute(query, tenant_id, context=None):
+        async def execute(query, tenant_id, context=None, on_part=None):
             return {
                 "status": "success",
                 "agent": "detailed_report_agent",
@@ -565,7 +565,7 @@ class TestARunIsFiledOnce:
         together = asyncio.Barrier(8)
         seen: Dict[str, bool] = {}
 
-        async def held(query, tenant_id, context=None):
+        async def held(query, tenant_id, context=None, on_part=None):
             seen[query] = request_learns()
             if not query.startswith("nested"):
                 await together.wait()
@@ -676,7 +676,7 @@ class TestARunIsFiledOnce:
         steps = 8
         together = asyncio.Barrier(steps + 1)
 
-        async def report(query, tenant_id, context=None):
+        async def report(query, tenant_id, context=None, on_part=None):
             await together.wait()
             return {
                 "status": "success",

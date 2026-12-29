@@ -175,15 +175,24 @@ export function reportProgress(progress: ReportProgress, event: ReportEvent): Re
   return progress;
 }
 
-/** The executive summary and recommendations of a finished report. */
-export function reportSummary(report: Record<string, unknown>): { summary: string; recommendations: string[] } {
+export interface ReportSummary {
+  summary: string;
+  findings: string[];
+  recommendations: string[];
+}
+
+/** What was written of a finished report. */
+export function reportSummary(report: Record<string, unknown>): ReportSummary {
   const body = (
     typeof report.executive_summary === 'string' ? report : (report.result as Record<string, unknown> | undefined) ?? {}
   ) as Record<string, unknown>;
-  const recommendations = Array.isArray(body.recommendations)
-    ? body.recommendations.filter((item): item is string => typeof item === 'string')
-    : [];
-  return { summary: typeof body.executive_summary === 'string' ? body.executive_summary : '', recommendations };
+  const texts = (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  return {
+    summary: typeof body.executive_summary === 'string' ? body.executive_summary : '',
+    findings: texts(body.key_findings),
+    recommendations: texts(body.recommendations),
+  };
 }
 
 /** ``optimization_report_YYYYMMDD_HHMMSS.json`` for local time ``at``. */

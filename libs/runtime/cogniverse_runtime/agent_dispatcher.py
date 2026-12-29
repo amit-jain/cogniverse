@@ -2935,6 +2935,7 @@ class AgentDispatcher:
         modality: str,
         image_b64: Optional[str],
         routed: bool,
+        on_report_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """The reply to ``query`` of the ``agent`` registered as ``name``,
         from wherever its registration says it runs (``_how_run``); what it
@@ -2944,7 +2945,9 @@ class AgentDispatcher:
         holds it; ``task_context`` is the whole task as an agent that takes
         one gets it, and an agent another process serves is sent it with
         ``elsewhere_context``. ``routed`` is a request the gateway routed, which
-        ``DISPATCH_ONLY_RUNNERS`` do not run.
+        ``DISPATCH_ONLY_RUNNERS`` do not run. ``on_report_part`` gets each
+        part of a report this runtime writes, as it is written; one another
+        process serves hands over none.
 
         Raises:
             ValueError: ``agent`` has no class here and is not served
@@ -3004,7 +3007,7 @@ class AgentDispatcher:
             )
         if how == DETAILED_REPORT:
             return await self._execute_detailed_report_task(
-                query, tenant_id, context=context
+                query, tenant_id, context=context, on_part=on_report_part
             )
         if how == SUMMARY:
             return await self._execute_summarization_task(
@@ -5727,7 +5730,7 @@ class AgentDispatcher:
                 routes.agent(routed, "detailed_report") if reply["results"] else None
             )
             composed = await self._report_from(
-                reply, asked, tenant_id, context, reporter
+                reply, asked, tenant_id, context, reporter, progress
             )
             if reporter is not None:
                 ran.step(reporter, since, "written" not in composed)
@@ -6192,6 +6195,7 @@ class AgentDispatcher:
         tenant_id: str,
         context: Dict[str, Any],
         agent_name: Optional[str],
+        progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """``reply`` with the detailed report ``agent_name`` writes from its
         hits (the agent the tenant's reports of the routed source go to,
@@ -6201,7 +6205,11 @@ class AgentDispatcher:
         ``written`` is ``not_found``. When the report cannot be written
         ``written`` is ``unavailable`` with the reason; the hits stand. The
         report agent reads the hits through its RLM when their text is large
-        enough (``promoted_context``)."""
+        enough (``promoted_context``).
+
+        ``progress`` is shown the summary, then each finding and each
+        recommendation, as it is written; what it was shown is withdrawn when
+        the report cannot be written or the request is cancelled."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:
@@ -6214,8 +6222,14 @@ class AgentDispatcher:
                     query,
                     {**context, "search_results": reply["results"]},
                 ),
+                on_report_part=(
+                    (lambda part: progress.report_part(part.model_dump()))
+                    if progress.shown
+                    else None
+                ),
             )
-        except TaskCancelled:
+        except TaskCancelled as exc:
+            progress.answered({"status": "unavailable", "reason": str(exc)})
             raise
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
@@ -6225,7 +6239,9 @@ class AgentDispatcher:
                 reason,
             )
             record_degradation(DETAILED_REPORT_UNAVAILABLE, reason)
-            return {**reply, "written": {"status": "unavailable", "reason": reason}}
+            written = {"status": "unavailable", "reason": reason}
+            progress.answered(written)
+            return {**reply, "written": written}
         return {
             **reply,
             "message": report["message"],
@@ -6836,10 +6852,12 @@ class AgentDispatcher:
         context: Optional[Dict[str, Any]] = None,
         modality: Optional[str] = None,
         agent: Optional[AgentEndpoint] = None,
+        on_report_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """The reply of the agent the gateway routed a request to, run as
-        ``_run_agent`` runs it: ``agent`` when the caller holds its
-        registration, else the one registered as ``agent_name``.
+        ``_run_agent`` runs it, ``on_report_part`` included: ``agent`` when the
+        caller holds its registration, else the one registered as
+        ``agent_name``.
 
         ``conversation_history`` is passed through for query rewrite, the
         router's ``enrichment`` to the search runner, a supplied query image
@@ -6872,6 +6890,7 @@ class AgentDispatcher:
             modality=modality or "video",
             image_b64=image_b64,
             routed=True,
+            on_report_part=on_report_part,
         )
 
     def _get_vespa_endpoint(self, tenant_id: str) -> str:
@@ -7016,7 +7035,11 @@ class AgentDispatcher:
         }
 
     async def _execute_detailed_report_task(
-        self, query: str, tenant_id: str, context: Optional[Dict[str, Any]] = None
+        self,
+        query: str,
+        tenant_id: str,
+        context: Optional[Dict[str, Any]] = None,
+        on_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         from cogniverse_agents.detailed_report_agent import (
             DetailedReportAgent,
@@ -7052,6 +7075,7 @@ class AgentDispatcher:
             tenant_id=tenant_id,
             context=context,
             search_results=grounding.hits,
+            on_part=on_part,
         )
         from cogniverse_foundation.config.semantic_router import (
             routed_lm_context_for_async,

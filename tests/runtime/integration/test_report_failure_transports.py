@@ -129,11 +129,11 @@ class _ReportProvider:
                         mode,
                         json.dumps(
                             {
-                                "reasoning": "The fixed evidence directly answers the query.",
                                 "executive_summary": GROUNDED_SUMMARY,
-                                "key_findings": "ORBIT-42 is the recorded evidence code",
-                                "recommendations": "Retain the launch review",
-                                "confidence_score": "0.91",
+                                "key_findings": [
+                                    "ORBIT-42 is the recorded evidence code"
+                                ],
+                                "recommendations": ["Retain the launch review"],
                             }
                         ),
                     ),
@@ -788,6 +788,10 @@ async def test_concurrent_tenants_keep_failure_and_success_metadata_independent(
     assert type(failed).__name__ == "ServiceUnavailableError"
     assert succeeded["status"] == "success"
     assert succeeded["result"]["executive_summary"] == GROUNDED_SUMMARY
+    assert (
+        succeeded["result"]["key_findings"],
+        succeeded["result"]["recommendations"],
+    ) == (["ORBIT-42 is the recorded evidence code"], ["Retain the launch review"])
     assert succeeded["result"]["metadata"]["report_degraded"] is False
     assert succeeded["result"]["metadata"]["report_degraded_reason"] == ""
     assert conversations[FAILING_TENANT].turns == []

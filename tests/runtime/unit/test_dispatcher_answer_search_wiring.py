@@ -1292,8 +1292,8 @@ class TestDownstreamDispatchThreadsRequestContext:
     async def test_downstream_report_dispatch_threads_request_context(self, dispatcher):
         captured = {}
 
-        async def _spy(query, tenant_id, context=None):
-            captured["context"] = context
+        async def _spy(query, tenant_id, context=None, on_part=None):
+            captured.update(context=context, on_part=on_part)
             return {"status": "success", "agent": "detailed_report_agent"}
 
         dispatcher._execute_detailed_report_task = _spy
@@ -1306,7 +1306,9 @@ class TestDownstreamDispatchThreadsRequestContext:
             query="q",
             tenant_id="acme:acme",
             context=ctx,
+            on_report_part=print,
         )
+        assert captured == {"context": ctx, "on_part": print}
         assert captured["context"] is ctx
 
 

@@ -426,7 +426,8 @@ class TestAnswerFieldFilter:
         )
 
         assert _content_of(response.text) == (
-            f"{SUMMARY_BODY}\n\n- Opened 1889\n- Roughly 7M visitors a year"
+            f"{SUMMARY_BODY}\n\n"
+            "About the results:\n- Opened 1889\n- Roughly 7M visitors a year"
         )
         contents = [
             frame["choices"][0]["delta"]["content"]
@@ -434,7 +435,9 @@ class TestAnswerFieldFilter:
             if frame["choices"][0]["delta"].get("content")
         ]
         assert contents[:-1] == _token_chunks(SUMMARY_BODY)
-        assert contents[-1] == "\n\n- Opened 1889\n- Roughly 7M visitors a year"
+        assert contents[-1] == (
+            "\n\nAbout the results:\n- Opened 1889\n- Roughly 7M visitors a year"
+        )
 
     async def test_only_the_extractor_s_field_streams_when_two_qualify(self, client):
         response = await client.post(

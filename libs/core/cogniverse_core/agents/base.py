@@ -211,8 +211,8 @@ def _fitted_prompt_lines(
     """``inputs`` with its ``PromptLines`` value, if any, replaced by the text
     that fits the bound LM's allowance for the request ``call_module`` sends.
 
-    The request is rendered by the bound adapter from the signature and
-    demonstrations of the module's one predictor; a module that calls no
+    The request is rendered by the module's own adapter, else the bound one,
+    from the signature and demonstrations of the module's one predictor; a module that calls no
     predictor sends no request, and gets every line.
 
     Raises:
@@ -246,7 +246,11 @@ def _fitted_prompt_lines(
         )
     [predictor] = predictors
     lm = dspy.settings.lm
-    adapter = dspy.settings.adapter or dspy.ChatAdapter()
+    adapter = (
+        getattr(call_module, "dspy_adapter", None)
+        or dspy.settings.adapter
+        or dspy.ChatAdapter()
+    )
 
     def render(text: str) -> List[Dict[str, Any]]:
         call_inputs = {**inputs, field: text}
@@ -593,7 +597,7 @@ def _signature_predictor(attr: Any) -> Any:
     ``dspy.ChainOfThought`` (and other Predict wrappers) keep the
     underlying ``Predict`` — and thus the signature — on ``.predict``.
     The overlay must reach that inner predictor, otherwise a
-    ChainOfThought-based agent (summarizer / report_generator) silently
+    ChainOfThought-based agent (the summarizer) silently
     ignores the dispatched prompt.
     """
     if attr is None:

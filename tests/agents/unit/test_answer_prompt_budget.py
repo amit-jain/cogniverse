@@ -27,6 +27,7 @@ from cogniverse_agents.detailed_report_agent import (
     DetailedReportDeps,
     DetailedReportInput,
     ReportRequest,
+    WrittenReport,
 )
 from cogniverse_agents.detailed_report_agent import (
     ThinkingPhase as ReportThinking,
@@ -76,11 +77,9 @@ SUMMARY_REPLY = json.dumps(
 )
 REPORT_REPLY = json.dumps(
     {
-        "reasoning": "r",
         "executive_summary": "Report.",
-        "key_findings": "f",
-        "recommendations": "r",
-        "confidence_score": "0.9",
+        "key_findings": ["f"],
+        "recommendations": ["r"],
     }
 )
 SYNTHESIS_REPLY = json.dumps({"reasoning": "r", "summary": "Synthesis."})
@@ -461,7 +460,7 @@ class TestTheReportFitsTheWindowItIsSentTo:
             lm=_routed(student.api_base, router.api_base, "detailed_report_agent"),
             adapter=LenientJSONAdapter(),
         ):
-            summary, _ = await agent._generate_executive_summary(request, thinking)
+            written = await agent._written_report(request, thinking)
 
         [sent] = router.posted("/v1/chat/completions")
         tenth = _report_line(hits[9])
@@ -470,11 +469,13 @@ class TestTheReportFitsTheWindowItIsSentTo:
             [
                 "Total Results: 10",
                 *map(_report_line, hits[:9]),
-                tenth[:5843] + line_cut_notice(5843, 6330),
+                tenth[:4891] + line_cut_notice(4891, 6330),
             ]
         )
         assert _word_count(sent["messages"]) == ALLOWANCE
-        assert summary == "Report."
+        assert written == WrittenReport(
+            executive_summary="Report.", key_findings=["f"], recommendations=["r"]
+        )
 
     async def test_a_report_of_thirteen_results_is_one_call_that_reads_them_all(
         self, report_endpoint
@@ -528,13 +529,13 @@ class TestTheReportFitsTheWindowItIsSentTo:
         report = await _reported(_reporter(), report_endpoint, hits)
 
         [sent] = report_endpoint.posted("/v1/chat/completions")
-        eleventh = _report_line(hits[10])
+        tenth = _report_line(hits[9])
         assert _field(sent, "content").split("\n") == [
             "Total Results: 20",
-            *map(_report_line, hits[:10]),
-            eleventh[:604] + line_cut_notice(604, 5475),
+            *map(_report_line, hits[:9]),
+            tenth[:5147] + line_cut_notice(5147, 5474),
         ]
-        assert len(eleventh) == 5475
+        assert len(tenth) == 5474
         assert _word_count(sent["messages"]) == WINDOW - RESERVED
         assert report.executive_summary == "Report."
 

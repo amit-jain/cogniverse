@@ -230,6 +230,7 @@ async def test_detailed_report_process_impl_offloads_rlm():
     async def _fake_generate_report(request):
         return ReportResult(
             executive_summary="s",
+            key_findings=[],
             detailed_findings=[],
             visual_analysis=[],
             technical_details=[],

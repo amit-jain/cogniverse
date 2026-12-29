@@ -1180,12 +1180,12 @@ class TestJobExecutorRoundTrip:
     def test_a_report_from_the_previous_text_is_what_is_saved(self, served):
         import asyncio
 
-        answer = (
-            "[[ ## reasoning ## ]]\none item\n\n"
-            "[[ ## executive_summary ## ]]\nTwo papers moved late interaction.\n\n"
-            "[[ ## key_findings ## ]]\nboth use ColBERT\n\n"
-            "[[ ## recommendations ## ]]\nread both\n\n"
-            "[[ ## confidence_score ## ]]\n0.9\n\n[[ ## completed ## ]]"
+        answer = json.dumps(
+            {
+                "executive_summary": "Two papers moved late interaction.",
+                "key_findings": ["both use ColBERT"],
+                "recommendations": ["read both"],
+            }
         )
         action = "create a detailed report and save to wiki"
         result = asyncio.run(served(action, answer))
@@ -1204,6 +1204,9 @@ class TestJobExecutorRoundTrip:
         ]
         assert result == (
             "Two papers moved late interaction.\n\n"
+            "Key findings:\n- both use ColBERT\n\n"
+            "Recommendations:\n- read both\n\n"
+            "About the results:\n"
             "- Content Analysis: Analyzed 1 results\n"
             "- Patterns Identified: 1 patterns detected\n"
             "- Technical Analysis: 1 technical aspects identified"

@@ -5,15 +5,18 @@ Generates comprehensive detailed reports with visual and technical analysis.
 
 import asyncio
 import contextvars
+import json
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 
 import dspy
 import uvicorn
+from dspy.signatures.signature import Signature
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import Field
+from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 
@@ -33,6 +36,11 @@ from cogniverse_core.common.vlm_interface import VLMInterface
 from cogniverse_foundation.config.semantic_router import (
     routed_lm_context_for_async,
 )
+from cogniverse_foundation.dspy import (
+    LenientJSONAdapter,
+    LMOutputIncomplete,
+    StructuredJSONAdapter,
+)
 from cogniverse_foundation.telemetry.context import request_trace_context
 
 logger = logging.getLogger(__name__)
@@ -49,6 +57,14 @@ VISUAL_ANALYSIS_CONCURRENCY = 4
 _REPORT_CALL_STATE: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "_detailed_report_call_state", default=None
 )
+
+
+class ReportPart(BaseModel):
+    """One part of a report as its reader gets it: the summary, or one entry
+    of the findings or of the recommendations."""
+
+    kind: Literal["summary", "finding", "recommendation"]
+    text: str
 
 
 class DetailedReportInput(AgentInput):
@@ -95,12 +111,26 @@ class DetailedReportInput(AgentInput):
         default_factory=list,
         description="Query variants from QueryEnhancementAgent",
     )
+    on_part: Annotated[Optional[Callable[[ReportPart], None]], SkipJsonSchema()] = (
+        Field(
+            None,
+            exclude=True,
+            description=(
+                "Called with each part of the report once it is complete, in "
+                "order, while the rest is being written"
+            ),
+        )
+    )
 
 
 class DetailedReportOutput(AgentOutput):
     """Type-safe output from detailed report generation"""
 
     executive_summary: str = Field(..., description="Executive summary")
+    key_findings: List[str] = Field(
+        default_factory=list,
+        description="What the results show about the query, one fact per entry",
+    )
     detailed_findings: List[Dict[str, Any]] = Field(
         default_factory=list, description="Detailed findings"
     )
@@ -155,9 +185,14 @@ class DetailedReportDeps(AgentDeps):
 
 # DSPy Signatures and Module
 class ReportGenerationSignature(dspy.Signature):
-    """Generate comprehensive detailed reports"""
+    """Write a report that answers the query from the search results.
 
-    content = dspy.InputField(desc="Search results content to analyze")
+    Say only what the results and frames show, and name the results it comes
+    from. A broad query is about the results themselves: report what they hold
+    together. When no result holds exactly what was asked for, say so and
+    report the closest result, and leave out the ones about something else."""
+
+    content = dspy.InputField(desc="Search results to report on")
     query = dspy.InputField(desc="Original user query")
     report_type = dspy.InputField(
         desc="Type of report: comprehensive, technical, analytical"
@@ -169,20 +204,118 @@ class ReportGenerationSignature(dspy.Signature):
         )
     )
 
-    executive_summary = dspy.OutputField(desc="Executive summary of findings")
-    key_findings = dspy.OutputField(desc="Key findings (comma-separated)")
-    recommendations = dspy.OutputField(
-        desc="Recommendations, one per line; a recommendation never spans lines"
+    executive_summary: str = dspy.OutputField(
+        desc="Two or three sentences that answer the query"
     )
-    confidence_score = dspy.OutputField(desc="Confidence in report quality (0.0-1.0)")
+    key_findings: list[str] = dspy.OutputField(
+        desc=(
+            "What the results show about it, one fact per item in one "
+            "sentence, each naming its result; do not repeat the summary"
+        )
+    )
+    recommendations: list[str] = dspy.OutputField(
+        desc=(
+            "At most three next steps that follow from the findings, one "
+            "short sentence per item"
+        )
+    )
+
+
+class ReportReader:
+    """Hands over the parts of a report while it is being written.
+
+    ``read`` takes the LM's JSON response as far as it is written and calls
+    ``on_part`` with the summary and each finding and recommendation that is
+    complete, in the order written and once. ``unfinished`` names the field
+    the response breaks off in; None when it ends where a field does.
+    """
+
+    _KINDS = {
+        "executive_summary": "summary",
+        "key_findings": "finding",
+        "recommendations": "recommendation",
+    }
+
+    def __init__(self, on_part: Callable[[ReportPart], None]) -> None:
+        self._on_part = on_part
+        self._decoder = json.JSONDecoder(strict=False)
+        self._at: Optional[int] = None
+        self._in_list = False
+        self.unfinished: Optional[str] = None
+
+    def read(self, response: str) -> None:
+        if self._at is None:
+            opens = response.find("{")
+            if opens < 0:
+                return
+            self._at = opens + 1
+        while self._read_next(response):
+            pass
+
+    def _read_next(self, response: str) -> bool:
+        """Read one more field name, value or list entry; False when none is
+        complete yet."""
+        start = self._at
+        while start < len(response) and response[start] in ",: \t\r\n":
+            start += 1
+        if start == len(response):
+            return False
+        name = self.unfinished
+        if self._in_list and response[start] == "]":
+            self._at, self._in_list, self.unfinished = start + 1, False, None
+            return True
+        if name is not None and not self._in_list and response[start] == "[":
+            self._at, self._in_list = start + 1, True
+            return True
+        try:
+            value, self._at = self._decoder.raw_decode(response, start)
+        except ValueError:
+            return False
+        if name is None:
+            self.unfinished = str(value)
+            return True
+        if not self._in_list:
+            self.unfinished = None
+        if name in self._KINDS and isinstance(value, str) and value.strip():
+            self._on_part(report_part(self._KINDS[name], value))
+        return True
+
+
+def report_part(kind: str, text: str) -> ReportPart:
+    """A part with the text its reader gets: an entry is one line."""
+    return ReportPart(
+        kind=kind,
+        text=text.strip() if kind == "summary" else " ".join(text.split()),
+    )
+
+
+class ReportReplyAdapter(StructuredJSONAdapter, LenientJSONAdapter):
+    """Binds the reply to the report's schema and accepts only a whole one: a
+    reply that leaves the summary blank, or breaks off inside a field, raises
+    ``LMOutputIncomplete`` naming what it lacks."""
+
+    def parse(self, signature: type[Signature], completion: str) -> dict[str, Any]:
+        parsed = super().parse(signature, completion)
+        reader = ReportReader(lambda part: None)
+        reader.read(completion)
+        if reader.unfinished is not None:
+            raise LMOutputIncomplete(
+                adapter_name=type(self).__name__,
+                signature=signature,
+                lm_response=completion,
+                missing_fields=(reader.unfinished,),
+                parsed_result=parsed,
+            )
+        return parsed
 
 
 class ReportGenerationModule(dspy.Module):
-    """DSPy module for intelligent report generation"""
+    """One LM call under ``ReportReplyAdapter``."""
 
     def __init__(self):
         super().__init__()
-        self.report_generator = dspy.ChainOfThought(ReportGenerationSignature)
+        self.dspy_adapter = ReportReplyAdapter()
+        self.report_generator = dspy.Predict(ReportGenerationSignature)
 
     def forward(
         self,
@@ -193,12 +326,13 @@ class ReportGenerationModule(dspy.Module):
         keyframes: List[dspy.Image],
     ):
         """Generate report using DSPy"""
-        return self.report_generator(
-            content=content,
-            query=query,
-            report_type=report_type,
-            keyframes=keyframes,
-        )
+        with dspy.context(adapter=self.dspy_adapter):
+            return self.report_generator(
+                content=content,
+                query=query,
+                report_type=report_type,
+                keyframes=keyframes,
+            )
 
 
 @dataclass
@@ -214,6 +348,7 @@ class ReportRequest:
     max_results_to_analyze: int = 20
     attachments: List[str] = field(default_factory=list)
     context: Optional[Dict[str, Any]] = None
+    on_part: Optional[Callable[[ReportPart], None]] = None
 
 
 @dataclass
@@ -229,10 +364,30 @@ class ThinkingPhase:
 
 
 @dataclass
+class WrittenReport:
+    """The parts of a report the LM writes."""
+
+    executive_summary: str
+    key_findings: List[str]
+    recommendations: List[str]
+
+    def parts(self) -> List[ReportPart]:
+        return [
+            ReportPart(kind="summary", text=self.executive_summary),
+            *(ReportPart(kind="finding", text=text) for text in self.key_findings),
+            *(
+                ReportPart(kind="recommendation", text=text)
+                for text in self.recommendations
+            ),
+        ]
+
+
+@dataclass
 class ReportResult:
     """Detailed report result"""
 
     executive_summary: str
+    key_findings: List[str]
     detailed_findings: List[Dict[str, Any]]
     visual_analysis: List[Dict[str, Any]]
     technical_details: List[Dict[str, Any]]
@@ -386,13 +541,7 @@ class DetailedReportAgent(
                 self.emit_progress(
                     "executive_summary", "Generating executive summary..."
                 )
-                (
-                    executive_summary,
-                    lm_recommendations,
-                ) = await self._generate_executive_summary(request, thinking_phase)
-                executive_summary = self._enforce_max_length(
-                    executive_summary, self.max_report_length
-                )
+                written = await self._written_report(request, thinking_phase)
 
                 # Detailed findings
                 self.emit_progress("findings", "Compiling detailed findings...")
@@ -408,16 +557,7 @@ class DetailedReportAgent(
                     request, thinking_phase
                 )
 
-                # Recommendations: prefer the LM's actionable list; fall back to
-                # the derived template when the LM produced none. The canned
-                # method already honors request.include_recommendations, so gate
-                # the LM override on it too.
                 self.emit_progress("recommendations", "Generating recommendations...")
-                recommendations = self._generate_recommendations(
-                    request, thinking_phase
-                )
-                if request.include_recommendations and lm_recommendations:
-                    recommendations = lm_recommendations
 
                 # Confidence assessment
                 self.emit_progress("confidence", "Calculating confidence assessment...")
@@ -426,11 +566,12 @@ class DetailedReportAgent(
                 )
 
                 result = ReportResult(
-                    executive_summary=executive_summary,
+                    executive_summary=written.executive_summary,
+                    key_findings=written.key_findings,
                     detailed_findings=detailed_findings,
                     visual_analysis=visual_analysis,
                     technical_details=technical_details,
-                    recommendations=recommendations,
+                    recommendations=written.recommendations,
                     confidence_assessment=confidence_assessment,
                     thinking_phase=thinking_phase,
                     metadata={
@@ -775,25 +916,6 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
                 raise outcome
         return list(outcomes)
 
-    @staticmethod
-    def _parse_llm_list(raw: Any) -> List[str]:
-        """Parse a DSPy list output, declared one item per line, into a clean
-        list: each non-blank line is one item, less a bullet or number
-        prefix. Commas and parentheses inside a line stay in its item. A
-        non-string (e.g. an unset field) yields no items."""
-        if not isinstance(raw, str) or not raw.strip():
-            return []
-        lines = [ln for ln in raw.replace("\r", "").split("\n") if ln.strip()]
-        items: List[str] = []
-        for ln in lines:
-            cleaned = ln.strip().lstrip("-*•").strip()
-            head, sep, tail = cleaned.partition(" ")
-            if sep and head.rstrip(".)").isdigit():
-                cleaned = tail.strip()
-            if cleaned:
-                items.append(cleaned)
-        return items
-
     def validate_attachments(
         self, request: ReportRequest | DetailedReportInput
     ) -> None:
@@ -806,16 +928,18 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
                 "attachments_disabled: visual inputs are disabled for this request"
             )
 
-    async def _generate_executive_summary(
+    async def _written_report(
         self, request: ReportRequest, thinking_phase: ThinkingPhase
-    ) -> tuple[str, List[str]]:
-        """Generate the executive summary and the LM's recommendations via DSPy.
+    ) -> WrittenReport:
+        """What the LM writes of the report: its summary, cut to
+        ``max_report_length``, its findings and its recommendations. The
+        recommendations are the derived ones (``_generate_recommendations``)
+        when the LM made none, and none when the request asks for none.
 
-        The report signature produces both; returning the recommendations here
-        lets the report use the LM's actionable list instead of the canned
-        template (with a fallback to the template when the LM produced none).
-        The first ``max_results_to_analyze`` results are kept, in order, while
-        they fit the model's context window (``PromptLines``)."""
+        The first ``max_results_to_analyze`` results are read, in order,
+        while they fit the model's context window (``PromptLines``).
+        ``request.on_part`` gets each part of what is returned, as soon as it
+        is written."""
         total_results = thinking_phase.content_analysis.get(
             "total_results", len(request.search_results)
         )
@@ -869,9 +993,26 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
             "report_degraded_reason": "; ".join(attachment_failures),
         }
         _REPORT_CALL_STATE.set(call_state)
+        shown: List[ReportPart] = []
+
+        def show(part: ReportPart) -> None:
+            if part.kind == "recommendation" and not request.include_recommendations:
+                return
+            if part.kind == "summary":
+                part = part.model_copy(
+                    update={
+                        "text": self._enforce_max_length(
+                            part.text, self.max_report_length
+                        )
+                    }
+                )
+            shown.append(part)
+            request.on_part(part)
+
         dspy_result = await self.call_dspy(
             self.report_module,
             output_field="executive_summary",
+            on_output=None if request.on_part is None else ReportReader(show).read,
             content=PromptLines(
                 content_parts, head=[f"Total Results: {total_results}"]
             ),
@@ -879,9 +1020,34 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
             report_type=request.report_type,
             keyframes=keyframe_images,
         )
-        executive_summary = dspy_result.executive_summary
-        raw_recommendations = getattr(dspy_result, "recommendations", "")
-        return executive_summary, self._parse_llm_list(raw_recommendations)
+        written = self._checked_report(dspy_result, request, thinking_phase)
+        if request.on_part is not None:
+            for part in written.parts()[len(shown) :]:
+                request.on_part(part)
+        return written
+
+    def _checked_report(
+        self,
+        prediction: dspy.Prediction,
+        request: ReportRequest,
+        thinking_phase: ThinkingPhase,
+    ) -> WrittenReport:
+        def entries(kind: str, texts: List[str]) -> List[str]:
+            return [report_part(kind, text).text for text in texts if text.strip()]
+
+        recommendations: List[str] = []
+        if request.include_recommendations:
+            recommendations = entries(
+                "recommendation", prediction.recommendations
+            ) or self._generate_recommendations(request, thinking_phase)
+        return WrittenReport(
+            executive_summary=self._enforce_max_length(
+                report_part("summary", prediction.executive_summary).text,
+                self.max_report_length,
+            ),
+            key_findings=entries("finding", prediction.key_findings),
+            recommendations=recommendations,
+        )
 
     def _generate_detailed_findings(
         self, request: ReportRequest, thinking_phase: ThinkingPhase
@@ -1075,6 +1241,7 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
             include_technical_details=input.include_technical_details,
             include_recommendations=input.include_recommendations,
             max_results_to_analyze=input.max_results_to_analyze,
+            on_part=input.on_part,
         )
 
         self.emit_progress("report_generation", "Generating detailed report...")
@@ -1119,6 +1286,7 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
 
         return DetailedReportOutput(
             executive_summary=result.executive_summary,
+            key_findings=result.key_findings,
             detailed_findings=result.detailed_findings,
             visual_analysis=result.visual_analysis,
             technical_details=result.technical_details,
@@ -1244,6 +1412,7 @@ async def process_task(task: dict, request: Request):
         return {
             "status": "completed",
             "executive_summary": result.executive_summary,
+            "key_findings": result.key_findings,
             "detailed_findings": result.detailed_findings,
             "visual_analysis": result.visual_analysis,
             "technical_details": result.technical_details,
@@ -1292,6 +1461,7 @@ async def generate_report_direct(
 
         return {
             "executive_summary": result.executive_summary,
+            "key_findings": result.key_findings,
             "detailed_findings": result.detailed_findings,
             "visual_analysis": result.visual_analysis,
             "technical_details": result.technical_details,
