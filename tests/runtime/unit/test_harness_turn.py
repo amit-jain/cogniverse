@@ -35,6 +35,58 @@ from tests.fixtures.gateway_replies import (
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 
+MERGE_PY = """def merge(ranges):
+    merged = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+print(merge([(4, 6), (1, 5)]))
+"""
+CODED = (
+    "Completed coding task in 1 iteration(s).\n\n"
+    "merge.py:\n```py\n"
+    "def merge(ranges):\n"
+    "    merged = []\n"
+    "    for start, end in sorted(ranges):\n"
+    "        if merged and start <= merged[-1][1]:\n"
+    "            merged[-1][1] = max(merged[-1][1], end)\n"
+    "        else:\n"
+    "            merged.append([start, end])\n"
+    "    return merged\n"
+    "\n\n"
+    "print(merge([(4, 6), (1, 5)]))\n"
+    "```"
+)
+
+
+def _coding_reply(content: str, summary: str = CODED.split("\n")[0]) -> dict:
+    """The coding agent's dispatch envelope for one file it wrote."""
+    from cogniverse_agents.coding_agent import CodingOutput
+
+    output = CodingOutput(
+        plan="1. sort 2. merge",
+        summary=summary,
+        code_changes=[
+            {
+                "file_path": "/tmp/coding_4914305c_oohf_c50/merge.py",
+                "content": content,
+                "change_type": "create",
+            }
+        ],
+    )
+    return {
+        "status": "success",
+        "agent": "coding_agent",
+        "message": "Coding task complete for 'merge ranges'",
+        "result": output.model_dump(),
+    }
+
+
 def _declared_fields(output_type: type) -> list:
     model_fields = getattr(output_type, "model_fields", None)
     if model_fields:
@@ -165,6 +217,48 @@ class TestAnswerGoldens:
             "result": output.model_dump(),
         }
         assert extract_answer_text(envelope) == "Renamed the field and reran the suite."
+
+    def test_a_coding_result_reads_as_its_summary_and_the_code_it_wrote(self):
+        assert extract_answer_text(_coding_reply(MERGE_PY)) == CODED
+
+    def test_a_coding_step_beside_a_written_answer_shows_the_code_it_wrote(self):
+        reply = {
+            "status": "success",
+            "agent": "gateway_agent",
+            "message": "Found 1 results for 'merge ranges'",
+            "results": [{"title": "Ranges"}],
+            "written": {
+                "status": "written",
+                "text": "Ranges are half open. [1]",
+                "sources": [{"n": 1, "source": "document", "title": "Ranges"}],
+            },
+            "plan": {
+                "steps": [
+                    {
+                        "agent": "coding_agent",
+                        "status": "completed",
+                        "reply": _coding_reply(MERGE_PY),
+                    }
+                ]
+            },
+        }
+        assert extract_answer_text(reply) == (
+            "Ranges are half open. [1]\n\nSources:\n[1] [document] Ranges\n\n"
+            f"coding_agent: {CODED}"
+        )
+
+    def test_code_holding_a_fence_is_fenced_by_a_longer_one(self):
+        content = 'DOC = """\n```\nmerge([])\n```\n"""\n'
+        assert extract_answer_text(_coding_reply(content)) == (
+            "Completed coding task in 1 iteration(s).\n\n"
+            'merge.py:\n````py\nDOC = """\n```\nmerge([])\n```\n"""\n````'
+        )
+
+    def test_a_failed_coding_step_shows_its_last_code_after_the_failure(self):
+        reply = _coding_reply("print(\n", summary="Coding task failed: SyntaxError")
+        assert extract_answer_text(reply) == (
+            "Coding task failed: SyntaxError\n\nmerge.py:\n```py\nprint(\n```"
+        )
 
     def test_flat_model_dump_with_a_declared_answer_field(self):
         from cogniverse_agents.multi_document_synthesis_agent import (

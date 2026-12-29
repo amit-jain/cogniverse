@@ -12,8 +12,9 @@ MAX_RESULTS_PER_MESSAGE = 5
 def format_agent_response(response: Dict[str, Any]) -> List[str]:
     """Format an agent response into Telegram-friendly message chunks.
 
-    A reply holding a written answer, a deep synthesis or an agent's own
-    result is the text the runtime stamped under ``answer``; any other is
+    A reply holding a written answer, a deep synthesis, an agent's own
+    result or the steps agents took is the text the runtime stamped under
+    ``answer``; any other is
     its message, its hits and the sections that follow them.
 
     Returns a list of strings, each within MAX_MESSAGE_LENGTH. Field types
@@ -86,16 +87,18 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
 def _stamped_text(response: Dict[str, Any]) -> Optional[str]:
     """The text the runtime stamped under ``answer``, when the reply is more
     than a list of hits: it holds a written answer, a deep synthesis that
-    answered, or an agent's own ``result``. None for a reply of hits alone,
-    and when no text was stamped."""
+    answered, an agent's own ``result``, or a plan whose agents took a step.
+    None for a reply of hits alone, and when no text was stamped."""
     answer = response.get("answer")
     if not isinstance(answer, str) or not answer.strip():
         return None
     written = response.get("written")
     deep = response.get("deep_synthesis")
+    plan = response.get("plan")
     if (
         (isinstance(written, dict) and written.get("status") == "written")
         or (isinstance(deep, dict) and deep.get("status") == "success")
+        or (isinstance(plan, dict) and plan.get("steps"))
         or response.get("result")
     ):
         return answer.strip()
