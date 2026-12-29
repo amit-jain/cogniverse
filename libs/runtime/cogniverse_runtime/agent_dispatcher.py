@@ -600,6 +600,14 @@ _HIT_CONTENT_TYPES = (
     ("document_id", "document"),
     ("page_type", "wiki"),
 )
+# The document, audio and image agents' results hold their own fields at the
+# top level. Every search result has a ``document_id`` there, so a document
+# agent's is known by its ``document_type``.
+_AGENT_HIT_CONTENT_TYPES = (
+    ("audio_id", "audio"),
+    ("image_id", "image"),
+    ("document_type", "document"),
+)
 _HIT_TITLE_KEYS = ("video_title", "document_title", "audio_title", "image_title")
 _HIT_CONTENT_KEYS = HIT_TEXT_FIELDS
 
@@ -625,12 +633,13 @@ def _flatten_search_hit(hit: Dict[str, Any]) -> Dict[str, Any]:
     otherwise render every source as "Unknown" with no content. The title is
     the schema's own title field (a code chunk's ``file_path:chunk_name``, a
     wiki page's ``title``), the content type comes from the source identity
-    field, and the content is every text field the hit carries — a video
-    frame's description and its transcript, a document window's text, an
-    audio transcript, a code chunk's source, a wiki page's content — joined
-    by newlines. Keeps the nested ``metadata`` untouched
-    (keyframe resolution reads it) and never lets a top-level field be
-    shadowed by metadata.
+    field, the schema's or the document, audio or image agent's own, and the
+    content is every text field the hit carries — a video frame's description
+    and its transcript, a document window's text, an audio transcript, a code
+    chunk's source, a wiki page's content — joined by newlines, else the text
+    its agent replied with. Keeps the nested ``metadata`` untouched (keyframe
+    resolution reads it) and never lets a top-level field be shadowed by
+    metadata.
     """
     metadata = hit.get("metadata")
     if not isinstance(metadata, dict):
@@ -641,13 +650,22 @@ def _flatten_search_hit(hit: Dict[str, Any]) -> Dict[str, Any]:
         if title:
             flat["title"] = title
     content_type = next(
-        (kind for key, kind in _HIT_CONTENT_TYPES if metadata.get(key)), None
+        (
+            kind
+            for fields, kinds in (
+                (metadata, _HIT_CONTENT_TYPES),
+                (hit, _AGENT_HIT_CONTENT_TYPES),
+            )
+            for key, kind in kinds
+            if fields.get(key)
+        ),
+        None,
     )
     if content_type:
         flat.setdefault("content_type", content_type)
     text = "\n".join(
         str(metadata[key]) for key in _HIT_CONTENT_KEYS if metadata.get(key)
-    )
+    ) or next((str(hit[key]) for key in _FOUND_TEXT_KEYS if hit.get(key)), "")
     if text:
         flat.setdefault("description", text)
         flat.setdefault("text_content", text)

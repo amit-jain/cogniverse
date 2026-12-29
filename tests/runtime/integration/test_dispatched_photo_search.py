@@ -488,6 +488,25 @@ def test_a_text_search_on_gemma2_photos_ranks_the_photo_it_describes_first(stack
     )
 
 
+def test_an_answer_reads_each_found_photo_as_an_image(stack):
+    dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
+    query = "a red tram on a hill"
+
+    async def read():
+        found = await dispatcher._execute_image_search_task(query, tenant, 5)
+        return await dispatcher._resolve_answer_search_results(
+            query, tenant, {"search_results": found["results"]}, top_k=5
+        )
+
+    assert [
+        (hit["title"], hit["content_type"], hit["description"])
+        for hit in asyncio.run(read()).hits
+    ] == [
+        (f"{name} photo", "image", f"a photo of the {name}")
+        for name in ("tram", "lighthouse", "orchard")
+    ]
+
+
 def test_a_photo_finds_itself_first_on_gemma2_photos(stack):
     dispatcher, tenant = stack["dispatcher"], stack["tenants"]["gemma"]
     sent = len(stack["omni"].requests)
