@@ -18,6 +18,11 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 
+from cogniverse_agents.hit_relevance import (
+    comparable_relevances,
+    relevance_labels,
+    titled_line,
+)
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 
 # Enhanced routing support
@@ -42,7 +47,6 @@ from cogniverse_foundation.dspy import (
     StructuredJSONAdapter,
 )
 from cogniverse_foundation.telemetry.context import request_trace_context
-from cogniverse_vespa.search_backend import EMBEDDING_CLOSENESS_FEATURE
 
 logger = logging.getLogger(__name__)
 
@@ -387,35 +391,10 @@ class WrittenReport:
         ]
 
 
-def _relevances(results: List[Dict[str, Any]]) -> Optional[List[float]]:
-    """How close each of ``results`` is to the query, from 0 to 1, in order.
-
-    None when there are none, or when any of them was not measured by the
-    closeness of the same embedding model: their ``score``, and similarities
-    on other scales, say nothing beside each other."""
-    measured = [result.get("similarity") for result in results]
-    if not measured or not all(isinstance(each, dict) for each in measured):
-        return None
-    if {each["measure"] for each in measured} != {EMBEDDING_CLOSENESS_FEATURE}:
-        return None
-    if len({each["model"] for each in measured}) > 1:
-        return None
-    return [each["value"] for each in measured]
-
-
-def _relevance_labels(results: List[Dict[str, Any]]) -> List[str]:
-    """``relevance: 0.56`` for each of ``results``, or empty for them all when
-    they have no relevance on one scale."""
-    relevances = _relevances(results)
-    if relevances is None:
-        return [""] * len(results)
-    return [f"relevance: {relevance:.2f}" for relevance in relevances]
-
-
 def _relevance_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     """The average relevance of ``results`` and how many are of high, medium
     and low relevance; empty when they have none on one scale."""
-    relevances = _relevances(results)
+    relevances = comparable_relevances(results)
     if relevances is None:
         return {}
     high = sum(relevance > 0.8 for relevance in relevances)
@@ -977,14 +956,14 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
         )
 
         content_parts = []
-        labels = _relevance_labels(request.search_results)
+        labels = relevance_labels(request.search_results)
         for result, label in zip(
             request.search_results[: request.max_results_to_analyze], labels
         ):
             title = result.get("title", result.get("video_id", "Unknown"))
-            content_type = result.get("content_type", "video")
+            content_type = result.get("content_type", "unknown")
             description = result.get("description", result.get("text_content", ""))
-            line = f"- {title} ({', '.join(filter(None, (content_type, label)))})"
+            line = titled_line(title, content_type, label)
             if description:
                 line += f": {description}"
             content_parts.append(line)
@@ -1290,7 +1269,7 @@ technical accuracy, and actionable insights. Visual analysis {"included" if requ
             for i, (r, label) in enumerate(
                 zip(
                     input.search_results[: input.max_results_to_analyze],
-                    _relevance_labels(input.search_results),
+                    relevance_labels(input.search_results),
                 )
             )
         )

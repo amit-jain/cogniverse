@@ -15,6 +15,11 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import Field
 
+from cogniverse_agents.hit_relevance import (
+    comparable_relevances,
+    relevance_labels,
+    titled_line,
+)
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.multimodal import (
     FittedImages,
@@ -88,7 +93,13 @@ class SummarizerOutput(AgentOutput):
     visual_insights: List[str] = Field(
         default_factory=list, description="Visual insights"
     )
-    confidence_score: float = Field(0.0, description="Confidence score")
+    confidence_score: Optional[float] = Field(
+        None,
+        description=(
+            "Confidence in the summary, from 0 to 1; None when it is not known, "
+            "because the results have no relevance on one scale"
+        ),
+    )
     thinking_process: Dict[str, Any] = Field(
         default_factory=dict, description="Thinking phase details"
     )
@@ -128,7 +139,7 @@ class SummaryGenerationSignature(dspy.Signature):
     keyframes: list[dspy.Image] = dspy.InputField(
         desc=(
             "Key frames from the top video results. Ground the summary in what "
-            "these frames actually show, not only the titles and scores."
+            "these frames actually show, not only the text of the results."
         )
     )
 
@@ -215,7 +226,7 @@ class SummaryResult:
     summary: str
     key_points: List[str]
     visual_insights: List[str]
-    confidence_score: float
+    confidence_score: Optional[float]
     thinking_phase: ThinkingPhase
     metadata: Dict[str, Any]
     # Enhanced fields for relationship-aware summaries
@@ -418,9 +429,7 @@ class SummarizerAgent(
                     },
                 )
 
-                logger.info(
-                    f"Summarization complete. Confidence: {confidence_score:.2f}"
-                )
+                logger.info("Summarization complete. Confidence: %s", confidence_score)
                 return result
 
             except Exception as e:
@@ -572,19 +581,15 @@ class SummarizerAgent(
         return list(categories)
 
     def _calculate_relevance_scores(self, request: SummaryRequest) -> Dict[str, float]:
-        """Calculate relevance scores for each result"""
-        relevance_scores = {}
-
-        for i, result in enumerate(request.search_results):
-            result_id = result.get("id", f"result_{i}")
-
-            # Base relevance from search score
-            base_score = result.get("relevance", result.get("score", 0.5))
-
-            # Adjust based on content type and query
-            relevance_scores[result_id] = min(1.0, max(0.0, base_score))
-
-        return relevance_scores
+        """Each result's relevance by its id; empty when they have none on one
+        scale."""
+        relevances = comparable_relevances(request.search_results) or []
+        return {
+            result.get("id", f"result_{i}"): relevance
+            for i, (result, relevance) in enumerate(
+                zip(request.search_results, relevances)
+            )
+        }
 
     def _identify_visual_elements(
         self, search_results: List[Dict[str, Any]]
@@ -614,22 +619,22 @@ class SummarizerAgent(
         relevance_scores: Dict[str, float],
     ) -> str:
         """Generate reasoning for the summarization approach"""
-        avg_relevance = (
-            sum(relevance_scores.values()) / len(relevance_scores)
+        average = (
+            "- Average relevance: "
+            f"{sum(relevance_scores.values()) / len(relevance_scores):.2f}\n"
             if relevance_scores
-            else 0
+            else ""
         )
 
         reasoning = f"""
 Summarization Strategy:
 - Query: "{request.query}"
 - Results: {len(request.search_results)} items analyzed
-- Average relevance: {avg_relevance:.2f}
-- Key themes: {", ".join(themes[:3])}
+{average}- Key themes: {", ".join(themes[:3])}
 - Content categories: {", ".join(categories)}
 - Summary type: {request.summary_type}
 
-Approach: Will focus on highest relevance results, incorporate visual analysis if available,
+Approach: Will take the results in the order the search ranked them, incorporate visual analysis if available,
 and structure summary based on identified themes and content categories.
 """.strip()
 
@@ -779,17 +784,7 @@ and structure summary based on identified themes and content categories.
         degraded answer instead of losing frames silently."""
         logger.info("Generating summary...")
 
-        # Sort results by relevance
-        sorted_results = sorted(
-            request.search_results,
-            key=lambda x: thinking_phase.relevance_scores.get(
-                x.get("id", ""), x.get("relevance", x.get("score", 0))
-            ),
-            reverse=True,
-        )
-
-        # Take top results for summary
-        top_results = sorted_results[: request.max_results_to_analyze]
+        top_results = request.search_results[: request.max_results_to_analyze]
         # Frame collection downloads from object storage — off the loop.
         fitted = await asyncio.to_thread(
             self._collect_keyframes, request, top_results, attachment_failures
@@ -842,7 +837,7 @@ and structure summary based on identified themes and content categories.
         content_parts = []
         for result in results[:5]:  # Top 5 results for brief summary
             title = result.get("title", result.get("video_id", "Unknown"))
-            content_type = result.get("content_type", "video")
+            content_type = result.get("content_type", "unknown")
             content_parts.append(f"- {title}: {content_type}")
 
         try:
@@ -868,10 +863,10 @@ and structure summary based on identified themes and content categories.
         ]
 
         # Add top results
-        for i, result in enumerate(results[:3]):
+        labels = relevance_labels(request.search_results)
+        for i, (result, label) in enumerate(zip(results[:3], labels)):
             title = result.get("title", result.get("video_id", f"Result {i + 1}"))
-            score = result.get("relevance", result.get("score", 0))
-            points.append(f"• {title} (relevance: {score:.2f})")
+            points.append(f"• {title} ({label})" if label else f"• {title}")
 
         return "\n".join(points), []
 
@@ -885,22 +880,22 @@ and structure summary based on identified themes and content categories.
     ) -> tuple[str, List[str]]:
         """Generate comprehensive summary using DSPy.
 
-        Builds a content block from the top results (title/type/relevance plus
-        any description), the analysed themes, and visual insights, then hands
+        Builds a content block from the top results (title, type, relevance
+        when they have one on one scale, and any description), the analysed themes, and visual insights, then hands
         it to the DSPy summarization module with ``summary_type='comprehensive'``.
-        Results are kept from the most relevant while they fit the model's
+        Results are kept from the search's first while they fit the model's
         context window; the themes and visual insights always are.
         """
         if not results:
             return f"No relevant results found for '{request.query}'.", []
 
         content_parts = []
-        for result in results:
+        labels = relevance_labels(request.search_results)
+        for result, label in zip(results, labels):
             title = result.get("title", result.get("video_id", "Unknown"))
-            content_type = result.get("content_type", "video")
-            score = result.get("relevance", result.get("score", 0))
+            content_type = result.get("content_type", "unknown")
             description = result.get("description", result.get("text_content", ""))
-            line = f"- {title} ({content_type}, relevance {score:.2f})"
+            line = titled_line(title, content_type, label)
             if description:
                 line += f": {description}"
             content_parts.append(line)
@@ -939,7 +934,7 @@ and structure summary based on identified themes and content categories.
 
         # Relevance points
         high_relevance_count = sum(
-            1 for score in thinking_phase.relevance_scores.values() if score > 0.7
+            relevance > 0.7 for relevance in thinking_phase.relevance_scores.values()
         )
         if high_relevance_count > 0:
             key_points.append(f"{high_relevance_count} high-relevance results found")
@@ -954,9 +949,15 @@ and structure summary based on identified themes and content categories.
 
     def _calculate_confidence(
         self, request: SummaryRequest, thinking_phase: ThinkingPhase
-    ) -> float:
-        """Calculate confidence score for the summary"""
-        factors = []
+    ) -> Optional[float]:
+        """Calculate confidence score for the summary: None, not known, when
+        its results have no relevance on one scale. How many there are and
+        how many themes they have say nothing of whether they answer the
+        query."""
+        relevances = comparable_relevances(request.search_results)
+        if relevances is None:
+            return None
+        factors = [sum(relevances) / len(relevances)]
 
         # Result count factor
         result_count = len(request.search_results)
@@ -964,15 +965,6 @@ and structure summary based on identified themes and content categories.
             factors.append(0.9)
         elif result_count >= 2:
             factors.append(0.7)
-        else:
-            factors.append(0.5)
-
-        # Relevance factor
-        if thinking_phase.relevance_scores:
-            avg_relevance = sum(thinking_phase.relevance_scores.values()) / len(
-                thinking_phase.relevance_scores
-            )
-            factors.append(avg_relevance)
         else:
             factors.append(0.5)
 

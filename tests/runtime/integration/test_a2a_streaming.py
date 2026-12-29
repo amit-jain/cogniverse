@@ -460,8 +460,13 @@ class TestSummarizerAgentStreaming:
         ), (
             f"Summary should reference ML/healthcare domain, got: '{final_data['summary']}'"
         )
-        assert isinstance(final_data["confidence_score"], float)
-        assert 0.0 <= final_data["confidence_score"] <= 1.0
+        # The results carry rank scores and no similarity to the query, so the
+        # confidence is sent as not known.
+        assert final_data["confidence_score"] is None
+        assert final_data["thinking_process"]["themes"] == [
+            "video_content",
+            "document_content",
+        ]
         assert isinstance(final_data["key_points"], list)
 
 

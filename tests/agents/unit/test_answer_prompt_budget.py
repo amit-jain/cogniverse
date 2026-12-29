@@ -172,15 +172,13 @@ async def _summarize(agent, hits, lm):
 
 
 def _summary_line(hit: dict) -> str:
-    return (
-        f"- {hit['title']} (wiki, relevance {hit['score']:.2f}): {hit['description']}"
-    )
+    return f"- {hit['title']} (wiki): {hit['description']}"
 
 
-# Nine hits of 680 words and one of 787: the whole prompt the summarizer
+# Nine hits of 680 words and one of 806: the whole prompt the summarizer
 # builds from them is 7193 tokens, one past the 7192 an 8192 window leaves
 # after 1000 reserved.
-OVERFLOWING_HITS = [_hit(index, 680) for index in range(9)] + [_hit(9, 787)]
+OVERFLOWING_HITS = [_hit(index, 680) for index in range(9)] + [_hit(9, 806)]
 
 
 class TestTheSummaryFitsTheWindowItIsSentTo:
@@ -214,14 +212,14 @@ class TestTheSummaryFitsTheWindowItIsSentTo:
         )
 
         [sent] = router.posted("/v1/chat/completions")
-        # Nine hits whole, then 5950 of the tenth's 6333 characters with the
+        # Nine hits whole, then 6086 of the tenth's 6469 characters with the
         # fifteen-word notice: exactly the 7160 tokens the window allows.
         tenth = _summary_line(OVERFLOWING_HITS[9])
-        assert len(tenth) == 6333
+        assert len(tenth) == 6469
         assert _field(sent, "content") == "\n".join(
             [
                 *map(_summary_line, OVERFLOWING_HITS[:9]),
-                tenth[:5950] + line_cut_notice(5950, 6333),
+                tenth[:6086] + line_cut_notice(6086, 6469),
                 "Key themes: wiki_content",
             ]
         )
@@ -291,12 +289,12 @@ class TestTheSummaryFitsTheWindowItIsSentTo:
         [sent] = router.posted("/v1/chat/completions")
         # A thousand words of overlay instructions leave room for one hit fewer.
         ninth = _summary_line(OVERFLOWING_HITS[8])
-        assert len(ninth) == 5477
+        assert len(ninth) == 5461
         assert instructions.strip() in sent["messages"][0]["content"]
         assert _field(sent, "content") == "\n".join(
             [
                 *map(_summary_line, OVERFLOWING_HITS[:8]),
-                ninth[:3494] + line_cut_notice(3494, 5477),
+                ninth[:3614] + line_cut_notice(3614, 5461),
                 "Key themes: wiki_content",
             ]
         )
@@ -464,12 +462,12 @@ class TestTheReportFitsTheWindowItIsSentTo:
 
         [sent] = router.posted("/v1/chat/completions")
         tenth = _report_line(hits[9])
-        assert len(tenth) == 6317
+        assert len(tenth) == 6469
         assert _field(sent, "content") == "\n".join(
             [
                 "Total Results: 10",
                 *map(_report_line, hits[:9]),
-                tenth[:5030] + line_cut_notice(5030, 6317),
+                tenth[:5030] + line_cut_notice(5030, 6469),
             ]
         )
         assert _word_count(sent["messages"]) == ALLOWANCE
@@ -606,6 +604,12 @@ class TestTheReportsRecursiveReadIsDecidedByItsText:
 
 
 class TestTheSynthesisCoversEverySubQuestionFirst:
+    def test_a_hit_of_no_stated_type_is_not_called_a_video(self):
+        evidence = [{"question": "q", "results": [{"title": "x", "score": 1.0}]}]
+        assert DeepResearchAgent._evidence_lines(evidence) == [
+            "[q] x (unknown, relevance 1.00)"
+        ]
+
     @pytest.mark.parametrize("endpoints", [SYNTHESIS_REPLY], indirect=True)
     async def test_each_question_s_first_hit_comes_before_any_second(self, endpoints):
         student, router = endpoints

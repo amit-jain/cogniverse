@@ -20,6 +20,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+import dspy
 import pytest
 
 from cogniverse_core.common.agent_models import AgentEndpoint
@@ -36,6 +37,7 @@ from cogniverse_foundation.config.unified_config import (
     SystemConfig,
 )
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.dspy import LenientJSONAdapter
 from cogniverse_foundation.telemetry.request_degradation import (
     collecting_degradations,
 )
@@ -639,12 +641,13 @@ async def test_every_text_search_reports_how_similar_its_hits_are(stack):
     ] == [[], []]
 
 
-async def test_a_report_rates_hits_by_the_similarity_every_one_of_them_reports(
+async def test_a_report_and_a_summary_rate_hits_by_the_similarity_they_all_report(
     stack, tmp_path, monkeypatch
 ):
-    """Notes, code and wiki pages are measured alike, so a report on them says
-    how relevant they are. With one hit found by its page alone, which reports
-    no similarity, it says so of none."""
+    """Notes, code and wiki pages are measured alike, so a report and a
+    summary of them say how relevant they are. With one hit found by its page
+    alone, which reports no similarity, they say so of none. Each hit is of
+    the kind its own search finds, in the order given."""
     dispatcher = _dispatcher(stack)
     notes = await _notes_alone(dispatcher, ALL_NOTES_QUERY, ALL)
     code = await _code_alone(dispatcher, ALL_NOTES_QUERY, ALL)
@@ -656,8 +659,13 @@ async def test_a_report_rates_hits_by_the_similarity_every_one_of_them_reports(
     values = [hit["similarity"]["value"] for hit in hits]
     requests: list = []
     reports = []
+    summaries = []
     written = json.dumps(
         {
+            "reasoning": "The notes say it.",
+            "summary": "The gauge polls every minute.",
+            "key_points": "The notes name the gauge.",
+            "confidence_score": "0.9",
             "executive_summary": "The gauge polls every minute.",
             "key_findings": ["The notes name the gauge."],
             "recommendations": ["Read the notes."],
@@ -679,20 +687,40 @@ async def test_a_report_rates_hits_by_the_similarity_every_one_of_them_reports(
                 ALL_NOTES_QUERY, ALL, {"search_results": found}
             )
             reports.append(reply["result"])
+        # The runtime's own adapter: DSPy's default asks again when a reply is
+        # JSON.
+        with dspy.context(adapter=LenientJSONAdapter()):
+            for found in (hits, unmeasured):
+                reply = await dispatcher._execute_summarization_task(
+                    ALL_NOTES_QUERY, ALL, {"search_results": found}
+                )
+                summaries.append(reply["result"])
 
     def stated(request: dict) -> list:
-        """What each hit's line says beside its kind."""
+        """What each hit's line says after its title."""
         return re.findall(
-            r"^- .* \(\w+((?:, [^()]*)?)\): ",
+            r"^- .* \((\w+(?:, [^()]*)?)\): ",
             request["messages"][1]["content"],
             re.MULTILINE,
         )
 
-    assert [stated(request) for request in requests] == [
-        [f", relevance: {value:.2f}" for value in values],
-        [""] * 5,
-    ]
+    kinds = ["document", "code", "code", "wiki", "wiki"]
+    rated = [f"{kind}, relevance: {value:.2f}" for kind, value in zip(kinds, values)]
+    assert [stated(request) for request in requests] == [rated, kinds, rated, kinds]
     average = sum(values) / 5
+    assert [
+        report["thinking_process"]["content_analysis"]["content_types"]
+        for report in reports
+    ] == [{"document": 1, "code": 2, "wiki": 2}] * 2
+    # Five results and three themes: 0.9 and 0.8 beside the average relevance.
+    assert [summary["confidence_score"] for summary in summaries] == [
+        pytest.approx((0.9 + average + 0.8) / 3),
+        None,
+    ]
+    assert [
+        list(summary["thinking_phase"]["relevance_scores"].values())
+        for summary in summaries
+    ] == [values, []]
     rest = {"completeness": 0.25, "visual_analysis": 0.3, "technical_analysis": 0.6}
     assert [report["confidence_assessment"] for report in reports] == [
         {
