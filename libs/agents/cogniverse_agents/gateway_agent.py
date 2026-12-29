@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Awaitable,
@@ -201,7 +201,9 @@ class RouterBinding:
     uri)`` for the one-search or several-steps question and for the
     answer-or-items question (None: the router's base model answers it).
     ``step_agents`` are the agents the router may name to take a step on the
-    found items, each with what the tenant's configuration says it does."""
+    found items, each with what the tenant's configuration says it does, and
+    ``step_adapter`` the adapter ``(id, uri)`` that names one (None: the
+    router's base model does)."""
 
     client: Any
     labels: Mapping[str, str]
@@ -211,6 +213,7 @@ class RouterBinding:
     steps_adapter: Optional[Tuple[str, str]]
     wants_adapter: Optional[Tuple[str, str]]
     step_agents: Mapping[str, str] = field(default_factory=dict)
+    step_adapter: Optional[Tuple[str, str]] = None
 
 
 @dataclass(frozen=True)
@@ -312,11 +315,13 @@ class StepAgentDecision:
     """Which agent, if any, takes a step on what a query's searches find;
     ``agent`` is named only by an ``agent`` decision, and ``probability`` is
     the likeliest agent's, None when the router was not asked or did not
-    answer."""
+    answer; ``adapter_id`` is the adapter that answered (None: the base
+    model)."""
 
     decision: StepAgentDecisionName
     agent: Optional[str] = None
     probability: Optional[float] = None
+    adapter_id: Optional[str] = None
 
 
 def decide_step_agent(
@@ -825,7 +830,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                 ROUTER_ADAPTER_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
             )
             failed = "adapter_unavailable"
-            step = self._ask_step_agent(binding, query)
+            step = self._ask_step_agent(replace(binding, step_adapter=None), query)
         except Exception as exc:
             logger.error(
                 "Router unavailable; GLiNER decides the source and the form, "
@@ -856,7 +861,10 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             )
         if binding.step_agents:
             (asked_for,) = answers[-1]
-            step = decide_step_agent(asked_for)
+            step = replace(
+                decide_step_agent(asked_for),
+                adapter_id=binding.step_adapter[0] if binding.step_adapter else None,
+            )
             answers = answers[:-1]
         else:
             step = StepAgentDecision("none")
@@ -923,12 +931,14 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     @staticmethod
     def _step_agent_question(binding: RouterBinding, query: str) -> GliclassQuestion:
         """Which of the tenant's step agents, if any, ``query`` asks for:
-        asked of the router's base model about the query as typed."""
+        asked of the step adapter about the text it was trained on, the
+        prefixed query, or without one of the router's base model about the
+        query as typed."""
         return GliclassQuestion(
             STEP_AGENT_INSTRUCTION,
             {**binding.step_agents, STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION},
-            None,
-            [query],
+            binding.step_adapter,
+            [f"{ROUTER_QUERY_PREFIX}{query}" if binding.step_adapter else query],
         )
 
     def _ask_step_agent(self, binding: RouterBinding, query: str) -> StepAgentDecision:
@@ -941,16 +951,21 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             return StepAgentDecision("router_off")
         if not binding.step_agents:
             return StepAgentDecision("none")
-        question = self._step_agent_question(binding, query)._replace(texts=None)
+        question = self._step_agent_question(binding, query)
         try:
-            ((probabilities,),) = binding.client.classify_questions([query], [question])
+            ((probabilities,),) = binding.client.classify_questions(
+                question.texts, [question._replace(texts=None)]
+            )
         except Exception as exc:
             logger.error("Router unavailable; no agent takes a step: %s", exc)
             record_degradation(
                 STEP_DECISION_UNAVAILABLE, f"{type(exc).__name__}: {exc}"
             )
             return StepAgentDecision("router_unavailable")
-        return decide_step_agent(probabilities)
+        return replace(
+            decide_step_agent(probabilities),
+            adapter_id=binding.step_adapter[0] if binding.step_adapter else None,
+        )
 
     def _load_artifact(self) -> None:
         """Load optimized thresholds from artifact store (if available).
@@ -1414,6 +1429,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "form_report_probability": form.report if form else None,
                         "form_summary_probability": form.summary if form else None,
                         "step_decision": step.decision if step else None,
+                        "step_adapter_id": step.adapter_id if step else None,
                         "step_agent": step.agent if step else None,
                         "step_agent_probability": (step.probability if step else None),
                     },

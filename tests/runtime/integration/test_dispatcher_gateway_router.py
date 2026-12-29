@@ -117,7 +117,8 @@ def _shipped_step_agents() -> dict:
     )._plan_step_agents("shipped:steps")
 
 
-STEP_LABELS = {**_shipped_step_agents(), STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION}
+SHIPPED_STEP_AGENTS = _shipped_step_agents()
+STEP_LABELS = {**SHIPPED_STEP_AGENTS, STEP_AGENT_NONE: STEP_AGENT_NONE_CRITERION}
 NO_STEP_AGENT = {**dict.fromkeys(STEP_LABELS, 0.0), STEP_AGENT_NONE: 1.0}
 ANSWERS.update(
     dict.fromkeys(
@@ -132,6 +133,7 @@ ANSWERS.update(
         NO_STEP_AGENT,
     )
 )
+ANSWERS[f"{ROUTER_QUERY_PREFIX}man lifting"].update(NO_STEP_AGENT)
 
 
 @pytest.fixture(scope="module")
@@ -254,9 +256,9 @@ def _dispatcher(config_manager, tenant_id: str, registry) -> AgentDispatcher:
     return dispatcher
 
 
-def _question_adapter(registry, question: str) -> str:
-    """An active ``__system__`` adapter for the ``steps`` or ``wants``
-    question."""
+def _question_adapter(registry, question: str, metrics: dict | None = None) -> str:
+    """An active ``__system__`` adapter for the ``steps``, ``wants`` or
+    ``step_agent`` question."""
     adapter_id = registry.register_adapter(
         tenant_id=SYSTEM_TENANT_ID,
         name=f"gateway_{question}",
@@ -267,6 +269,7 @@ def _question_adapter(registry, question: str) -> str:
         adapter_path=f"/adapters/{question}",
         agent_type=f"gateway_{question}",
         adapter_uri=f"s3://router-adapters/{question}/{uuid.uuid4().hex[:6]}",
+        metrics=metrics or {},
     )
     registry.activate_adapter(adapter_id)
     return adapter_id
@@ -766,6 +769,62 @@ async def test_every_tenant_is_asked_about_steps_and_wants_with_the_shared_adapt
         None,
         None,
     )
+
+
+@pytest.mark.parametrize(
+    "trained_on, serves",
+    [
+        (SHIPPED_STEP_AGENTS, True),
+        ({**SHIPPED_STEP_AGENTS, "retired_agent": "Did other work."}, True),
+        ({**SHIPPED_STEP_AGENTS, "coding_agent": "Writes poems."}, False),
+        (
+            {k: v for k, v in SHIPPED_STEP_AGENTS.items() if k != "coding_agent"},
+            False,
+        ),
+        (None, False),
+    ],
+    ids=["same", "one_more", "described_otherwise", "one_unknown", "unrecorded"],
+)
+async def test_the_step_adapter_serves_a_tenant_whose_agents_it_was_trained_on(
+    config_manager, registry, services, trained_on, serves
+):
+    routed = _tenant(config_manager)
+    _adapter(registry, routed)
+    single = _tenant(config_manager, ("video",))
+    step_id = _question_adapter(
+        registry, "step_agent", {"step_agents": trained_on} if trained_on else {}
+    )
+    step = (step_id, registry.get_adapter(step_id).adapter_uri)
+    dispatcher = _dispatcher(config_manager, routed, registry)
+    services["sent"].clear()
+    try:
+        agents = [
+            await dispatcher._get_or_build_gateway_agent(tenant_id)
+            for tenant_id in (routed, single)
+        ]
+        out = await agents[1]._process_impl(
+            GatewayInput(query="man lifting", tenant_id=single)
+        )
+        sent = list(services["sent"])
+    finally:
+        registry.delete_adapter(step_id)
+
+    bound = step if serves else None
+    assert [agent._router.step_adapter for agent in agents] == [bound, bound]
+    assert [dict(agent._router.step_agents) for agent in agents] == [
+        SHIPPED_STEP_AGENTS
+    ] * 2
+    assert [request["questions"][-1] for request in sent] == [
+        {
+            "instruction": STEP_AGENT_INSTRUCTION,
+            "labels": STEP_LABELS,
+            "adapter": _named(bound),
+            "queries": [
+                f"{ROUTER_QUERY_PREFIX}man lifting" if serves else "man lifting"
+            ],
+        }
+    ]
+    assert (out.step_decision, out.step_agent) == ("none", None)
 
 
 async def test_a_single_source_tenant_routes_there_without_an_adapter(

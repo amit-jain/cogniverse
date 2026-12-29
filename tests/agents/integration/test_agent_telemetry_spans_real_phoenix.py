@@ -45,6 +45,7 @@ from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_GATEWAY,
+    SPAN_NAME_MISSING_SEARCH,
     SPAN_NAME_ORCHESTRATION,
     SPAN_NAME_PROFILE_SELECTION,
     SPAN_NAME_QUERY_ENHANCEMENT,
@@ -423,6 +424,10 @@ SPANS_COVERED_OUTSIDE_A2A = {
         "tests/runtime/integration/test_answer_additions_read_back.py::"
         "test_the_monitor_scores_the_answer_added_to_and_the_call_that_added"
     ),
+    SPAN_NAME_MISSING_SEARCH: (
+        "tests/memory/integration/test_learned_plans_reach_the_planner.py::"
+        "test_a_second_round_no_planner_made_is_recorded_and_learned"
+    ),
 }
 
 
@@ -611,6 +616,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "form_report_probability": None,
                 "form_summary_probability": None,
                 "step_decision": None,
+                "step_adapter_id": None,
                 "step_agent": None,
                 "step_agent_probability": None,
             },

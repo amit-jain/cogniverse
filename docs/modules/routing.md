@@ -256,7 +256,7 @@ config_dict = config.to_dict()
   sources with their `ROUTER_CRITERIA` text, the source adapter `(id, uri)`, the `bind`/`top2_floor`
   thresholds calibrated with it, and the steps and wants adapters `(id, uri)`). `_ask_router` sends the router one
   request per query carrying the source question (when the router chooses the tenant's source), the
-  steps question and the wants question, each under its own adapter, the form question of the base model and, for a tenant with step agents, which of them the query as typed asks for ([Agents](./agents.md)). The router decides the source (`decide_source`): a top probability at
+  steps question and the wants question, each under its own adapter, the form question of the base model and, for a tenant with step agents, which of them the query asks for, under the step adapter when one serves the tenant ([Agents](./agents.md)). The router decides the source (`decide_source`): a top probability at
   or above `bind` binds that source (`bound`); otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
   next-ranked source other than the wiki is searched beside it, and the documents are searched beside code whether or not it is bound (`sources_searched_beside`). A tenant with one source routes there without the source question (`single_source`), and so does a request that fixed its source (`fixed`, [Runtime → fixed route](./runtime.md#reply-progress-and-the-answer-setting)). With the

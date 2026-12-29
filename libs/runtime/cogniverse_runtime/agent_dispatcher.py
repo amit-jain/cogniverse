@@ -1715,8 +1715,11 @@ class AgentDispatcher:
         adapter (its base model for either when none is active) and, with
         the calibrated
         ``gateway_router`` adapter (the tenant's, else ``__system__``'s),
-        chooses the source. Its base model names which of the tenant's step
-        agents (``_plan_step_agents``), if any, a query asks for. The router
+        chooses the source. ``__system__``'s ``gateway_step_agent`` adapter
+        names which of the tenant's step agents (``_plan_step_agents``), if
+        any, a query asks for; the base model does when none is active or
+        the tenant has a step agent, or a description of one, the adapter
+        was not trained on (its ``step_agents`` metric). The router
         is off when the tenant turned it off
         or the deployment runs no gliclass service. It does not choose the
         source of a tenant with one source or when neither tenant has a
@@ -1747,6 +1750,18 @@ class AgentDispatcher:
         resolver = self._adapter_resolver or active_adapter_resolver()
         steps = resolver.resolve(SYSTEM_TENANT_ID, "gateway_steps")
         wants = resolver.resolve(SYSTEM_TENANT_ID, "gateway_wants")
+        step_agents = self._plan_step_agents(tenant_id)
+        step = resolver.resolve(SYSTEM_TENANT_ID, "gateway_step_agent")
+        if step is not None:
+            trained_on = (step.metrics or {}).get("step_agents") or {}
+            if not step_agents.items() <= trained_on.items():
+                logger.info(
+                    "Adapter %s was not trained on every step agent of %s; the "
+                    "base model names one",
+                    step.adapter_id,
+                    tenant_id,
+                )
+                step = None
         unrouted = RouterBinding(
             client,
             labels,
@@ -1755,7 +1770,8 @@ class AgentDispatcher:
             None,
             _adapter_ref(steps) if steps else None,
             _adapter_ref(wants) if wants else None,
-            self._plan_step_agents(tenant_id),
+            step_agents,
+            _adapter_ref(step) if step else None,
         )
         if len(labels) == 1:
             return unrouted
@@ -1781,6 +1797,7 @@ class AgentDispatcher:
             unrouted.steps_adapter,
             unrouted.wants_adapter,
             unrouted.step_agents,
+            unrouted.step_adapter,
         )
 
     def _refresh_router(self, agent: Any) -> None:

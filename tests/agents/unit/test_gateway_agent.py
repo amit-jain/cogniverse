@@ -1109,6 +1109,7 @@ def _routed_gateway(
     steps_adapter=STEPS_ADAPTER,
     wants_adapter=WANTS_ADAPTER,
     step_agents=None,
+    step_adapter=None,
     **deps,
 ):
     from cogniverse_agents.gateway_agent import RouterBinding
@@ -1126,6 +1127,7 @@ def _routed_gateway(
             steps_adapter=steps_adapter,
             wants_adapter=wants_adapter,
             step_agents=step_agents or {},
+            step_adapter=step_adapter,
         )
     )
     return agent
@@ -2570,6 +2572,7 @@ STEP_AGENTS = {
     "text_analysis_agent": "Analyses a given text for sentiment and category.",
     "coding_agent": "Plans and writes code and runs it in a sandbox.",
 }
+STEP_ADAPTER = ("system-step-agent-v1", "s3://router-adapters/__system__/step-agent")
 STEP_LABELS = {
     **STEP_AGENTS,
     "none": (
@@ -2819,6 +2822,119 @@ class TestTheRouterNamesAStepAgent:
             span["step_agent"],
             span["step_agent_probability"],
         ) == ("agent", "text_analysis_agent", 0.91)
+
+    async def test_an_active_step_adapter_is_asked_about_the_text_it_learned_on(self):
+        import json
+
+        from cogniverse_core.common.router_vocabulary import STEP_AGENT_INSTRUCTION
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "turn a start and end date into a range filter"
+        typed = {"text_analysis_agent": 0.01, "coding_agent": 0.91, "none": 0.08}
+        learned = {"text_analysis_agent": 0.0, "coding_agent": 0.02, "none": 0.98}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): {**self.SOURCES, **learned}, query: typed}
+            ) as (client, requests),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(
+                client, gliner, step_agents=STEP_AGENTS, step_adapter=STEP_ADAPTER
+            )
+            out = await _route(agent, query)
+
+        assert requests == [
+            _router_request(
+                query,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+                _wants_question(),
+                _form_question(),
+                {
+                    "instruction": STEP_AGENT_INSTRUCTION,
+                    "labels": STEP_LABELS,
+                    "adapter": _adapter_named(STEP_ADAPTER),
+                    "queries": [_prefixed(query)],
+                },
+            )
+        ]
+        assert (
+            out.routed_to,
+            out.step_decision,
+            out.step_agent,
+            out.step_agent_probability,
+        ) == ("search_agent", "none", None, 0.02)
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (
+            span["step_decision"],
+            span["step_adapter_id"],
+            span["step_agent_probability"],
+        ) == ("none", STEP_ADAPTER[0], 0.02)
+
+    async def test_a_step_adapter_that_is_gone_leaves_the_base_model_to_name_one(self):
+        import json
+
+        from cogniverse_agents.gateway_agent import ROUTER_ADAPTER_UNAVAILABLE
+        from cogniverse_core.common.router_vocabulary import STEP_AGENT_INSTRUCTION
+        from cogniverse_foundation.telemetry.request_degradation import (
+            collecting_degradations,
+        )
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "what is the sentiment of the bridge clips"
+        asked = {"text_analysis_agent": 0.91, "coding_agent": 0.03, "none": 0.06}
+        with (
+            recorded_gliclass_router(
+                {query: asked},
+                unavailable_adapters={STEP_ADAPTER[0]: "FileNotFoundError: gone"},
+            ) as (client, requests),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(
+                client, gliner, step_agents=STEP_AGENTS, step_adapter=STEP_ADAPTER
+            )
+            with collecting_degradations() as collected:
+                out = await _route(agent, query)
+
+        assert requests[1:] == [
+            {
+                "queries": [query],
+                "questions": [
+                    {
+                        "instruction": STEP_AGENT_INSTRUCTION,
+                        "labels": STEP_LABELS,
+                        "adapter": None,
+                    }
+                ],
+                "model": GLICLASS_MODEL,
+            }
+        ]
+        assert (out.step_decision, out.step_agent, out.step_agent_probability) == (
+            "agent",
+            "text_analysis_agent",
+            0.91,
+        )
+        assert [d.reason for d in collected] == [ROUTER_ADAPTER_UNAVAILABLE]
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (span["step_agent"], span["step_adapter_id"]) == (
+            "text_analysis_agent",
+            None,
+        )
 
     async def test_a_request_naming_no_agents_work_stays_one_search(self):
         from tests.utils.recorded_endpoints import (
