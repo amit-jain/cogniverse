@@ -51,8 +51,9 @@ class TestCodingAgentMemoryWiring:
         class _StopAfterPlan(Exception):
             pass
 
-        async def _capture_plan(enriched, code_context, language):
+        async def _capture_plan(enriched, code_context, language, carried_out_in):
             captured["plan_task"] = enriched
+            captured["plan_carried_out_in"] = carried_out_in
             raise _StopAfterPlan
 
         agent._plan = _capture_plan
@@ -68,3 +69,7 @@ class TestCodingAgentMemoryWiring:
             "write a quicksort", "write a quicksort"
         )
         assert captured["plan_task"] == "ENRICHED_TASK"
+        assert captured["plan_carried_out_in"] == (
+            "one new file that runs alone in an empty sandbox; no existing file "
+            "can be changed or imported"
+        )

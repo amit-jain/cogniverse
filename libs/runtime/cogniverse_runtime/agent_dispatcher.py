@@ -600,6 +600,14 @@ _HIT_CONTENT_TYPES = (
     ("document_id", "document"),
     ("page_type", "wiki"),
 )
+# The document, audio and image agents' results hold their own fields at the
+# top level. Every search result has a ``document_id`` there, so a document
+# agent's is known by its ``document_type``.
+_AGENT_HIT_CONTENT_TYPES = (
+    ("audio_id", "audio"),
+    ("image_id", "image"),
+    ("document_type", "document"),
+)
 _HIT_TITLE_KEYS = ("video_title", "document_title", "audio_title", "image_title")
 _HIT_CONTENT_KEYS = HIT_TEXT_FIELDS
 
@@ -625,12 +633,13 @@ def _flatten_search_hit(hit: Dict[str, Any]) -> Dict[str, Any]:
     otherwise render every source as "Unknown" with no content. The title is
     the schema's own title field (a code chunk's ``file_path:chunk_name``, a
     wiki page's ``title``), the content type comes from the source identity
-    field, and the content is every text field the hit carries — a video
-    frame's description and its transcript, a document window's text, an
-    audio transcript, a code chunk's source, a wiki page's content — joined
-    by newlines. Keeps the nested ``metadata`` untouched
-    (keyframe resolution reads it) and never lets a top-level field be
-    shadowed by metadata.
+    field, the schema's or the document, audio or image agent's own, and the
+    content is every text field the hit carries — a video frame's description
+    and its transcript, a document window's text, an audio transcript, a code
+    chunk's source, a wiki page's content — joined by newlines, else the text
+    its agent replied with. Keeps the nested ``metadata`` untouched (keyframe
+    resolution reads it) and never lets a top-level field be shadowed by
+    metadata.
     """
     metadata = hit.get("metadata")
     if not isinstance(metadata, dict):
@@ -641,13 +650,22 @@ def _flatten_search_hit(hit: Dict[str, Any]) -> Dict[str, Any]:
         if title:
             flat["title"] = title
     content_type = next(
-        (kind for key, kind in _HIT_CONTENT_TYPES if metadata.get(key)), None
+        (
+            kind
+            for fields, kinds in (
+                (metadata, _HIT_CONTENT_TYPES),
+                (hit, _AGENT_HIT_CONTENT_TYPES),
+            )
+            for key, kind in kinds
+            if fields.get(key)
+        ),
+        None,
     )
     if content_type:
         flat.setdefault("content_type", content_type)
     text = "\n".join(
         str(metadata[key]) for key in _HIT_CONTENT_KEYS if metadata.get(key)
-    )
+    ) or next((str(hit[key]) for key in _FOUND_TEXT_KEYS if hit.get(key)), "")
     if text:
         flat.setdefault("description", text)
         flat.setdefault("text_content", text)
@@ -758,6 +776,8 @@ CITABLE_WIKI_FILTERS = {"origin": WIKI_ORIGIN_SAVED}
 # How much of an LM response the dispatcher logs when the adapter could not
 # turn it into the signature's outputs.
 GENERATION_FAILURE_LOGGED_CHARS = 500
+# How much of a query names a request without an id in that failure.
+GENERATION_FAILURE_QUERY_CHARS = 80
 
 
 # Seconds the plan of a request's further searches may take.
@@ -2720,7 +2740,7 @@ class AgentDispatcher:
                     )
                 except AdapterParseError as unparsed:
                     result = self._generation_failure_envelope(
-                        agent_name, context, unparsed
+                        agent_name, query, context, unparsed
                     )
                 return {
                     **result,
@@ -2735,22 +2755,31 @@ class AgentDispatcher:
     def _generation_failure_envelope(
         self,
         agent_name: str,
+        query: str,
         context: Dict[str, Any],
         unparsed: "AdapterParseError",
     ) -> Dict[str, Any]:
         """Error envelope for an LM response the adapter could not turn into
-        the signature's outputs."""
-        from cogniverse_foundation.dspy import LMOutputIncomplete
+        the signature's outputs. It names the request by its id, or by the
+        start of its query when it has none."""
+        from cogniverse_foundation.dspy import LMOutputIncomplete, LMReplyCutOff
 
-        request_seed = str(
-            context.get("request_id") or context.get("request_seed") or ""
+        request = str(
+            context.get("request_id")
+            or context.get("request_seed")
+            or query[:GENERATION_FAILURE_QUERY_CHARS]
         )
-        if isinstance(unparsed, LMOutputIncomplete):
+        if isinstance(unparsed, LMReplyCutOff):
+            produced = (
+                f"complete {', '.join(unparsed.missing_fields)}: "
+                "the reply was cut off at its output limit"
+            )
+        elif isinstance(unparsed, LMOutputIncomplete):
             produced = ", ".join(unparsed.missing_fields)
         else:
             produced = "parsable output"
         message = (
-            f"Agent '{agent_name}' generation for request '{request_seed}' "
+            f"Agent '{agent_name}' generation for request '{request}' "
             f"produced no {produced}"
         )
         logger.warning(
@@ -2935,6 +2964,7 @@ class AgentDispatcher:
         modality: str,
         image_b64: Optional[str],
         routed: bool,
+        on_report_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """The reply to ``query`` of the ``agent`` registered as ``name``,
         from wherever its registration says it runs (``_how_run``); what it
@@ -2944,7 +2974,9 @@ class AgentDispatcher:
         holds it; ``task_context`` is the whole task as an agent that takes
         one gets it, and an agent another process serves is sent it with
         ``elsewhere_context``. ``routed`` is a request the gateway routed, which
-        ``DISPATCH_ONLY_RUNNERS`` do not run.
+        ``DISPATCH_ONLY_RUNNERS`` do not run. ``on_report_part`` gets each
+        part of a report this runtime writes, as it is written; one another
+        process serves hands over none.
 
         Raises:
             ValueError: ``agent`` has no class here and is not served
@@ -3004,7 +3036,7 @@ class AgentDispatcher:
             )
         if how == DETAILED_REPORT:
             return await self._execute_detailed_report_task(
-                query, tenant_id, context=context
+                query, tenant_id, context=context, on_part=on_report_part
             )
         if how == SUMMARY:
             return await self._execute_summarization_task(
@@ -4029,6 +4061,7 @@ class AgentDispatcher:
             )
             from cogniverse_foundation.config.semantic_router import (
                 create_routed_lm,
+                pro_tier_endpoint,
                 resolve_semantic_router_config,
             )
             from cogniverse_foundation.config.tenant_tiers import resolve_tenant_tier
@@ -4039,12 +4072,17 @@ class AgentDispatcher:
             config = await asyncio.to_thread(
                 get_config, tenant_id=tenant_id, config_manager=self._config_manager
             )
+            llm_config = config.get_llm_config()
+            coding_endpoint = llm_config.resolve("coding_agent")
             coding_lm = create_routed_lm(
-                config.get_llm_config().resolve("coding_agent"),
+                coding_endpoint,
                 resolve_semantic_router_config(config),
                 tenant_id,
                 await asyncio.to_thread(resolve_tenant_tier, config, tenant_id),
                 call_site="coding_agent",
+                pro_endpoint=pro_tier_endpoint(
+                    llm_config, config.inference_service_urls, coding_endpoint
+                ),
             )
 
             deps = CodingDeps(
@@ -5464,8 +5502,8 @@ class AgentDispatcher:
         ``answer_first``, a one-search query that asks a question: the answer
         is written from its search as typed and the wiki's hits beside it,
         with no plan. What that answer reports missing is searched for in
-        the sources the request has searched and where the router sends it,
-        and ``plan`` is in the reply
+        the sources the request has searched, those beside the routed one
+        included, and where the router sends it, and ``plan`` is in the reply
         only then, ``searched_again`` with those searches.
 
         An answer's ``missing`` is the query of the round after it
@@ -5557,7 +5595,7 @@ class AgentDispatcher:
             # Each named source was searched for itself, not beside another.
             first = list(typed)
         first.extend(wiki_beside)
-        searched = [(source, asked) for source, _ in first]
+        searched = [(source, asked) for source, _ in (*typed, *wiki_beside)]
         session_id = context.get("session_id")
         request_seed = str(
             context.get("request_id") or context.get("request_seed") or ""
@@ -5727,7 +5765,7 @@ class AgentDispatcher:
                 routes.agent(routed, "detailed_report") if reply["results"] else None
             )
             composed = await self._report_from(
-                reply, asked, tenant_id, context, reporter
+                reply, asked, tenant_id, context, reporter, progress
             )
             if reporter is not None:
                 ran.step(reporter, since, "written" not in composed)
@@ -6192,6 +6230,7 @@ class AgentDispatcher:
         tenant_id: str,
         context: Dict[str, Any],
         agent_name: Optional[str],
+        progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """``reply`` with the detailed report ``agent_name`` writes from its
         hits (the agent the tenant's reports of the routed source go to,
@@ -6201,7 +6240,11 @@ class AgentDispatcher:
         ``written`` is ``not_found``. When the report cannot be written
         ``written`` is ``unavailable`` with the reason; the hits stand. The
         report agent reads the hits through its RLM when their text is large
-        enough (``promoted_context``)."""
+        enough (``promoted_context``).
+
+        ``progress`` is shown the summary, then each finding and each
+        recommendation, as it is written; what it was shown is withdrawn when
+        the report cannot be written or the request is cancelled."""
         if not reply["results"]:
             return {**reply, "written": {"status": "not_found"}}
         try:
@@ -6214,8 +6257,14 @@ class AgentDispatcher:
                     query,
                     {**context, "search_results": reply["results"]},
                 ),
+                on_report_part=(
+                    (lambda part: progress.report_part(part.model_dump()))
+                    if progress.shown
+                    else None
+                ),
             )
-        except TaskCancelled:
+        except TaskCancelled as exc:
+            progress.answered({"status": "unavailable", "reason": str(exc)})
             raise
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
@@ -6225,7 +6274,9 @@ class AgentDispatcher:
                 reason,
             )
             record_degradation(DETAILED_REPORT_UNAVAILABLE, reason)
-            return {**reply, "written": {"status": "unavailable", "reason": reason}}
+            written = {"status": "unavailable", "reason": reason}
+            progress.answered(written)
+            return {**reply, "written": written}
         return {
             **reply,
             "message": report["message"],
@@ -6836,10 +6887,12 @@ class AgentDispatcher:
         context: Optional[Dict[str, Any]] = None,
         modality: Optional[str] = None,
         agent: Optional[AgentEndpoint] = None,
+        on_report_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """The reply of the agent the gateway routed a request to, run as
-        ``_run_agent`` runs it: ``agent`` when the caller holds its
-        registration, else the one registered as ``agent_name``.
+        ``_run_agent`` runs it, ``on_report_part`` included: ``agent`` when the
+        caller holds its registration, else the one registered as
+        ``agent_name``.
 
         ``conversation_history`` is passed through for query rewrite, the
         router's ``enrichment`` to the search runner, a supplied query image
@@ -6872,6 +6925,7 @@ class AgentDispatcher:
             modality=modality or "video",
             image_b64=image_b64,
             routed=True,
+            on_report_part=on_report_part,
         )
 
     def _get_vespa_endpoint(self, tenant_id: str) -> str:
@@ -7016,7 +7070,11 @@ class AgentDispatcher:
         }
 
     async def _execute_detailed_report_task(
-        self, query: str, tenant_id: str, context: Optional[Dict[str, Any]] = None
+        self,
+        query: str,
+        tenant_id: str,
+        context: Optional[Dict[str, Any]] = None,
+        on_part: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         from cogniverse_agents.detailed_report_agent import (
             DetailedReportAgent,
@@ -7052,6 +7110,7 @@ class AgentDispatcher:
             tenant_id=tenant_id,
             context=context,
             search_results=grounding.hits,
+            on_part=on_part,
         )
         from cogniverse_foundation.config.semantic_router import (
             routed_lm_context_for_async,
@@ -7494,6 +7553,7 @@ class AgentDispatcher:
         )
         from cogniverse_foundation.config.semantic_router import (
             create_routed_lm,
+            pro_tier_endpoint,
             resolve_semantic_router_config,
         )
         from cogniverse_foundation.config.tenant_tiers import resolve_tenant_tier
@@ -7504,12 +7564,17 @@ class AgentDispatcher:
         config = await asyncio.to_thread(
             get_config, tenant_id=tenant_id, config_manager=self._config_manager
         )
+        llm_config = config.get_llm_config()
+        coding_endpoint = llm_config.resolve("coding_agent")
         coding_lm = create_routed_lm(
-            config.get_llm_config().resolve("coding_agent"),
+            coding_endpoint,
             resolve_semantic_router_config(config),
             tenant_id,
             await asyncio.to_thread(resolve_tenant_tier, config, tenant_id),
             call_site="coding_agent",
+            pro_endpoint=pro_tier_endpoint(
+                llm_config, config.inference_service_urls, coding_endpoint
+            ),
         )
 
         deps = CodingDeps(

@@ -37,7 +37,7 @@ from cogniverse_agents.cited_answer_agent import (
 from cogniverse_agents.coding_agent import CodingInput
 from cogniverse_agents.deep_research_agent import DeepResearchInput
 from cogniverse_agents.deep_synthesis_workflow import SUBMIT_TOKEN
-from cogniverse_agents.detailed_report_agent import DetailedReportInput
+from cogniverse_agents.detailed_report_agent import DetailedReportInput, ReportPart
 from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_agents.inference.rlm_inference import RLMResult
 from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvaluator
@@ -431,7 +431,7 @@ def _outline(events: list) -> list:
     for event in events:
         data = event.get("data") or {}
         if event["type"] == "final":
-            outline.append(("final", data["written"]["status"]))
+            outline.append(("final", data.get("written", {}).get("status", "report")))
         elif event["phase"] == "results":
             hits = [hit["document_id"] for hit in data["reply"]["results"]]
             outline.append(("results", data["round"], data["replaces"], hits))
@@ -439,6 +439,9 @@ def _outline(events: list) -> list:
             outline.append(
                 ("sentence", data["round"], data["index"], data["sentence"]["text"])
             )
+        elif event["phase"] == "report_part":
+            part = data["part"]
+            outline.append((part["kind"], data["round"], data["index"], part["text"]))
         elif event["phase"] == "searching_again":
             outline.append(("searching_again", data["round"], data["missing"]))
         elif event["phase"] == "answer_withdrawn":
@@ -1132,6 +1135,55 @@ def _report(query: str, hits: list) -> dict:
     }
 
 
+def _report_reply(summary: str, findings: list, recommendations: list) -> str:
+    """A report as the LM writes it."""
+    return json.dumps(
+        {
+            "executive_summary": summary,
+            "key_findings": findings,
+            "recommendations": recommendations,
+        }
+    )
+
+
+def _writing_reports(dispatcher, monkeypatch):
+    """``dispatcher`` with its report agent run as it is served, under the LM
+    the test binds."""
+    find = dispatcher._execute_downstream_agent
+
+    async def downstream(**kwargs):
+        if kwargs["agent_name"] == "detailed_report_agent":
+            return await AgentDispatcher._execute_downstream_agent(dispatcher, **kwargs)
+        return await find(**kwargs)
+
+    async def bound_lm(*_args, **_kwargs):
+        return dspy.context()
+
+    dispatcher._execute_downstream_agent = downstream
+    dispatcher._init_agent_memory = lambda *a, **k: None
+    for module in (
+        "cogniverse_foundation.config.semantic_router",
+        "cogniverse_agents.detailed_report_agent",
+    ):
+        monkeypatch.setattr(f"{module}.routed_lm_context_for_async", bound_lm)
+    return dispatcher
+
+
+def _is_report(request: dict) -> bool:
+    return "key_findings" in json.dumps(request["response_format"])
+
+
+def _report_lm(report, requests: list | None = None):
+    """An LM whose planner lists the hits and whose report is ``report``."""
+
+    def answer(request):
+        if not _is_report(request):
+            return _plan("list")
+        return report(request) if callable(report) else report
+
+    return recorded_completion_lm(answer, requests, context_window=32768)
+
+
 def _failing(dispatcher, *sources):
     """``dispatcher`` with the search of each of ``sources`` down."""
     find_downstream = dispatcher._execute_downstream_agent
@@ -1279,6 +1331,230 @@ class TestAQueryOneSearchDoesNotServe:
             ("results", 2, 1, ids),
         ]
         assert events[-1] == {"type": "final", "data": reply}
+
+    async def test_a_report_is_shown_part_by_part_as_it_is_written(
+        self, served, monkeypatch
+    ):
+        """Each part is shown before the LM writes on, and the reply ends on
+        what was shown."""
+        shown: list = []
+        seen: list = []
+        on_time = threading.Event()
+
+        def wait_for(count):
+            deadline = time.monotonic() + 10
+            while len(shown) < count and time.monotonic() < deadline:
+                on_time.wait(0.005)
+            seen.append(len(shown))
+
+        def report(_request):
+            yield '{"executive_summary": "The notes give port 8090.", "key_fin'
+            wait_for(1)
+            yield 'dings": ["Port document names 8090.", "Heap doc'
+            wait_for(2)
+            yield 'ument gives two gigabytes."], "recommendations": ["Check '
+            wait_for(3)
+            yield 'the firewall."]}'
+
+        dispatcher = _writing_reports(served(REPORT), monkeypatch)
+        events: list = []
+        with _report_lm(report) as lm, dspy.context(lm=lm):
+            async for event in dispatcher.dispatch_stream(
+                GATEWAY, QUESTION, {"tenant_id": TENANT}
+            ):
+                events.append(event)
+                if event.get("phase") == "report_part":
+                    shown.append(event)
+
+        assert seen == [1, 2, 3]
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("results", 2, 1, NOTES_IDS),
+            ("summary", 2, 0, "The notes give port 8090."),
+            ("finding", 2, 1, "Port document names 8090."),
+            ("finding", 2, 2, "Heap document gives two gigabytes."),
+            ("recommendation", 2, 3, "Check the firewall."),
+            ("final", "report"),
+        ]
+        assert shown[1] == {
+            "type": "partial",
+            "phase": "report_part",
+            "message": "Port document names 8090.",
+            "data": {
+                "round": 2,
+                "index": 1,
+                "part": {"kind": "finding", "text": "Port document names 8090."},
+            },
+        }
+        reply = events[-1]["data"]
+        assert {
+            name: reply["result"][name]
+            for name in ("executive_summary", "key_findings", "recommendations")
+        } == {
+            "executive_summary": "The notes give port 8090.",
+            "key_findings": [
+                "Port document names 8090.",
+                "Heap document gives two gigabytes.",
+            ],
+            "recommendations": ["Check the firewall."],
+        }
+        assert reply["answer"].startswith(
+            "The notes give port 8090.\n\n"
+            "Key findings:\n"
+            "- Port document names 8090.\n"
+            "- Heap document gives two gigabytes.\n\n"
+            "Recommendations:\n"
+            "- Check the firewall.\n\n"
+            "About the results:\n"
+            "- Content Analysis: Analyzed 2 results"
+        )
+
+    @pytest.mark.parametrize("cut", ["breaks off", "blank summary", "LM down"])
+    async def test_a_report_that_fails_while_it_is_written_is_withdrawn(
+        self, served, monkeypatch, cut
+    ):
+        def down(_request):
+            raise ConnectionError("stopped")
+
+        def report(_request):
+            if cut == "blank summary":
+                yield _report_reply("", ["Port document names 8090."], [])
+                return
+            yield '{"executive_summary": "The notes give port 8090.", '
+            yield '"key_findings": ["Port document names 8090.", "Heap doc'
+
+        shown = {
+            "breaks off": [
+                ("summary", 2, 0, "The notes give port 8090."),
+                ("finding", 2, 1, "Port document names 8090."),
+                ("withdrawn", 2, None),
+            ],
+            "blank summary": [
+                ("finding", 2, 0, "Port document names 8090."),
+                ("withdrawn", 2, None),
+            ],
+            "LM down": [],
+        }[cut]
+        dispatcher = _writing_reports(served(REPORT), monkeypatch)
+        answer = down if cut == "LM down" else report
+        with _report_lm(answer) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                events = await _streamed(dispatcher)
+
+        assert _outline(events) == [
+            ("results", 1, None, NOTES_IDS),
+            ("results", 2, 1, NOTES_IDS),
+            *shown,
+            ("final", "unavailable"),
+        ]
+        reply = events[-1]["data"]
+        reason = reply["written"]["reason"]
+        assert (
+            reason.split(":")[0]
+            == {
+                "breaks off": "LMOutputIncomplete",
+                "blank summary": "LMOutputIncomplete",
+                "LM down": "InternalServerError",
+            }[cut]
+        )
+        assert "result" not in reply
+        assert [hit["document_id"] for hit in reply["results"]] == NOTES_IDS
+        assert [
+            (event["message"], event["data"]["reason"])
+            for event in events
+            if event.get("phase") == "answer_withdrawn"
+        ] == [(f"Report withdrawn: {reason}", reason)] * bool(shown)
+        assert collected == [Degradation("detailed_report_unavailable", reason)]
+
+    async def test_a_report_stopped_while_it_is_written_is_withdrawn(self, served):
+        dispatcher = served(REPORT)
+        find = dispatcher._execute_downstream_agent
+
+        async def stopped(**kwargs):
+            if kwargs["agent_name"] != "detailed_report_agent":
+                return await find(**kwargs)
+            kwargs["on_report_part"](ReportPart(kind="summary", text="Half a report."))
+            raise TaskCancelled("task-1", "user left")
+
+        dispatcher._execute_downstream_agent = stopped
+        with recorded_completion_lm(_lanes([_plan("list")], [])) as lm:
+            with dspy.context(lm=lm):
+                events = [
+                    event
+                    async for event in dispatcher.dispatch_stream(
+                        GATEWAY, QUESTION, {"tenant_id": TENANT}
+                    )
+                ]
+
+        assert _outline(events[:4]) == [
+            ("results", 1, None, NOTES_IDS),
+            ("results", 2, 1, NOTES_IDS),
+            ("summary", 2, 0, "Half a report."),
+            ("withdrawn", 2, None),
+        ]
+        assert [event["type"] for event in events[4:]] == ["error"]
+
+    async def test_output_rails_hold_a_report_until_it_is_finished(
+        self, served, monkeypatch
+    ):
+        rail = {"type": "content_safety", "params": {"blocked_patterns": ["zebra"]}}
+        report = _report_reply("The notes give port 8090.", ["Port."], ["Check."])
+        dispatcher = _writing_reports(served(REPORT, output_rails=[rail]), monkeypatch)
+        requests: list = []
+        with _report_lm(report, requests) as lm:
+            with dspy.context(lm=lm):
+                events = await _streamed(dispatcher)
+
+        assert _outline(events) == [("final", "report")]
+        assert events[-1]["data"]["result"]["key_findings"] == ["Port."]
+        assert [r.get("stream") for r in requests if _is_report(r)] == [None]
+
+    async def test_reports_written_at_once_never_mix_their_parts(
+        self, served, monkeypatch
+    ):
+        """Eight reports of two tenants on one dispatcher, every one half
+        written before any goes on."""
+        count = 8
+        half_way = threading.Barrier(count)
+
+        def report(request):
+            prompt = request["messages"][-1]["content"]
+            asked = prompt.split("[[ ## query ## ]]\n")[1].split("\n")[0]
+            whole = _report_reply(f"{asked} sum", [f"{asked} one", f"{asked} two"], [])
+            cut = whole.index(f'"{asked} two')
+            yield whole[:cut]
+            half_way.wait(timeout=20)
+            yield whole[cut:]
+
+        dispatcher = _writing_reports(served(REPORT), monkeypatch)
+        asked = [(f"question {n}", f"acme:t{n % 2}") for n in range(count)]
+        with _report_lm(report) as lm, dspy.context(lm=lm):
+            streams = await asyncio.gather(
+                *(
+                    _streamed(dispatcher, query, tenant_id=tenant)
+                    for query, tenant in asked
+                )
+            )
+
+        assert [
+            [event["message"] for event in events if event["phase"] == "report_part"]
+            for events in (stream[:-1] for stream in streams)
+        ] == [
+            [
+                f"{query} sum",
+                f"{query} one",
+                f"{query} two",
+                *stream[-1]["data"]["result"]["recommendations"],
+            ]
+            for (query, _), stream in zip(asked, streams, strict=True)
+        ]
+        assert [
+            (
+                stream[-1]["data"]["result"]["executive_summary"],
+                stream[-1]["data"]["result"]["key_findings"],
+            )
+            for stream in streams
+        ] == [(f"{query} sum", [f"{query} one", f"{query} two"]) for query, _ in asked]
 
     async def test_a_report_with_the_planner_down_is_written_from_the_first_hits(
         self, served
@@ -1635,6 +1911,45 @@ class TestTheSurfaces:
             "ValueError",
         )
         assert dispatcher.searched == []
+
+    async def test_an_ag_ui_run_shows_a_report_as_reply_events(
+        self, served, ag_ui_client, monkeypatch
+    ):
+        report = _report_reply("Port 8090.", ["The notes name it."], ["Check it."])
+        dispatcher = _writing_reports(served(REPORT), monkeypatch)
+        with _report_lm(report) as lm, dspy.context(lm=lm):
+            frames = _frames(await ag_ui_client(dispatcher))
+
+        parts = [
+            ("summary", "Port 8090."),
+            ("finding", "The notes name it."),
+            ("recommendation", "Check it."),
+        ]
+        assert [
+            frame["value"]
+            for frame in frames
+            if frame.get("name") == "cogniverse.reply"
+            and frame["value"]["phase"] == "report_part"
+        ] == [
+            {
+                "phase": "report_part",
+                "message": text,
+                "round": 2,
+                "index": index,
+                "part": {"kind": kind, "text": text},
+            }
+            for index, (kind, text) in enumerate(parts)
+        ]
+        text = "".join(
+            frame["delta"]
+            for frame in frames
+            if frame["type"] == "TEXT_MESSAGE_CONTENT"
+        )
+        assert text.startswith(
+            "Port 8090.\n\nKey findings:\n- The notes name it.\n\n"
+            "Recommendations:\n- Check it.\n\nAbout the results:\n"
+        )
+        assert frames[-1]["type"] == "RUN_FINISHED"
 
     async def test_an_ag_ui_run_shows_hits_as_state_and_the_answer_as_reply_events(
         self, served, ag_ui_client
@@ -4908,6 +5223,14 @@ class TestAPlannedRequestIsLabelledWithWhoPlannedIt:
 
 
 AGAIN_IDS = ["document-port", "document-bind", "document-heap"]
+# A question routed to the code, which is searched with the notes beside it.
+CODE_BESIDE_NOTES = {
+    "modality": "code",
+    "detected_modalities": ["code"],
+    "routed_to": "code_search_agent",
+    "router_probabilities": {"code": 0.9, "document": 0.1},
+}
+CODE_GIVES_PORT = {"text": "serve() takes port 8090.", "cites": [1]}
 
 
 def _adds(request: dict) -> bool:
@@ -5695,6 +6018,175 @@ class TestWhatAnAnswerIsMissingIsSearchedForWithNoPlan:
             [{"query": MISSING, "source": "document", "results_count": 1}],
             {"document": 0.97},
         )
+
+    async def test_what_is_missing_is_searched_in_the_source_searched_beside_too(
+        self, served, kept
+    ):
+        """Routed to the code, the request searched the notes beside it: what
+        its answer is missing is in the notes, and the router's pick of the
+        notes searches them no second time."""
+        requests: list = []
+        dispatcher = served(
+            CODE_BESIDE_NOTES, picks=_picking({"document": 0.8, "video": 0.15}, [])
+        )
+        bound = {"text": "serve() binds port 8090.", "cites": [1]}
+        lanes = _lanes(
+            [], [_answer(CODE_GIVES_PORT, missing=MISSING), _addition(bound)]
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert sorted(dispatcher.searched[:2]) == [
+            ("code", QUESTION, 10),
+            ("document", QUESTION, 10),
+        ]
+        assert sorted(dispatcher.searched[2:]) == [
+            ("code", MISSING, 10),
+            ("document", MISSING, 10),
+            ("video", MISSING, 3),
+        ]
+        searches = [
+            {"query": MISSING, "source": "code", "results_count": 1},
+            {"query": MISSING, "source": "document", "results_count": 1},
+            {"query": MISSING, "source": "video", "results_count": 1},
+        ]
+        assert reply["plan"] == {
+            "status": "searched_again",
+            "wants": "written",
+            "searches": searches,
+            "refused": [],
+        }
+        added = requests[1]["messages"][-1]["content"]
+        assert added.split("[[ ## items ## ]]\n")[1].split("\n\nRespond")[0] == (
+            "[1] document: bind document - serve() binds port 8090.\n"
+            "[2] video: demo video - Someone starts the web server."
+        )
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "code-serve",
+            "document-port",
+            "document-bind",
+            "video-demo",
+            "document-heap",
+        ]
+        assert reply["written"]["sentences"] == [
+            CODE_GIVES_PORT,
+            {"text": "serve() binds port 8090.", "cites": [3]},
+        ]
+        [round_] = _missing_searches(kept)
+        assert round_["output"]["searches"] == searches
+
+    async def test_a_source_beside_that_failed_is_not_searched_for_what_is_missing(
+        self, served
+    ):
+        """Its search gave the answer nothing to read, so only the router
+        sends what is missing there."""
+        dispatcher = _failing(served(CODE_BESIDE_NOTES), "document")
+        lanes = _lanes([], [_answer(CODE_GIVES_PORT, missing=MISSING)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = "document search failed: ConnectionError: document index gone"
+        assert collected == [Degradation("document_search_failed", reason)]
+        assert dispatcher.searched == [
+            ("code", QUESTION, 10),
+            ("code", MISSING, 10),
+        ]
+        assert reply["plan"]["searches"] == [
+            {"query": MISSING, "source": "code", "results_count": 1}
+        ]
+        assert reply["written"]["sentences"] == [CODE_GIVES_PORT]
+
+    async def test_a_source_beside_that_fails_for_what_is_missing_is_named(
+        self, served
+    ):
+        """The answer stands, and the reply names the search that failed."""
+        dispatcher = served(CODE_BESIDE_NOTES)
+        documents = dispatcher._execute_document_search_task
+
+        async def down_later(query, tenant_id, top_k):
+            if query == MISSING:
+                raise ConnectionError("document index gone")
+            return await documents(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = down_later
+        lanes = _lanes([], [_answer(CODE_GIVES_PORT, missing=MISSING)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = "document search failed: ConnectionError: document index gone"
+        assert collected == [Degradation("document_search_failed", reason)]
+        assert reply["plan"]["searches"] == [
+            {"query": MISSING, "source": "code", "results_count": 1},
+            {"query": MISSING, "source": "document", "degraded": reason},
+        ]
+        assert reply["written"]["sentences"] == [CODE_GIVES_PORT]
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "code-serve",
+            "document-port",
+            "document-heap",
+        ]
+
+    async def test_rounds_made_at_once_search_every_source_of_their_own_request(
+        self, served, monkeypatch
+    ):
+        """Every request's searches for what is missing wait for all the
+        others': two for each request, each for what its own answer lacks."""
+        count = 4
+        questions = [f"{QUESTION} on host {n}" for n in range(count)]
+        lacks = {
+            question: f"{MISSING} on host {n}" for n, question in enumerate(questions)
+        }
+        for n, lack in enumerate(lacks.values()):
+            bind = _hit("document", f"bind{n}", f"serve() binds port 809{n}.")
+            monkeypatch.setitem(HITS_FOR, ("document", lack), [bind])
+        dispatcher = served(CODE_BESIDE_NOTES)
+        together = asyncio.Barrier(2 * count)
+        find_code = dispatcher._execute_search_task
+        find_documents = dispatcher._execute_document_search_task
+
+        async def code(query, tenant_id, top_k, **kwargs):
+            if query in lacks.values():
+                await asyncio.wait_for(together.wait(), 5.0)
+            return await find_code(query, tenant_id, top_k, **kwargs)
+
+        async def documents(query, tenant_id, top_k):
+            if query in lacks.values():
+                await asyncio.wait_for(together.wait(), 5.0)
+            return await find_documents(query, tenant_id, top_k)
+
+        dispatcher._execute_search_task = code
+        dispatcher._execute_document_search_task = documents
+
+        def answer(request: dict) -> str:
+            n = questions.index(_request_asked(request))
+            if _adds(request):
+                return _addition({"text": f"It binds 809{n}.", "cites": [1]})
+            return _answer(CODE_GIVES_PORT, missing=lacks[questions[n]])
+
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(_dispatched(dispatcher, query=question) for question in questions)
+            )
+
+        assert [reply["plan"]["searches"] for reply in replies] == [
+            [
+                {"query": lack, "source": "code", "results_count": 1},
+                {"query": lack, "source": "document", "results_count": 1},
+            ]
+            for lack in lacks.values()
+        ]
+        assert [
+            [hit["document_id"] for hit in reply["results"]] for reply in replies
+        ] == [
+            ["code-serve", "document-port", f"document-bind{n}", "document-heap"]
+            for n in range(count)
+        ]
+        assert [reply["written"]["sentences"] for reply in replies] == [
+            [CODE_GIVES_PORT, {"text": f"It binds 809{n}.", "cites": [3]}]
+            for n in range(count)
+        ]
 
     async def test_a_router_that_picks_none_leaves_the_searched_sources(
         self, served, kept

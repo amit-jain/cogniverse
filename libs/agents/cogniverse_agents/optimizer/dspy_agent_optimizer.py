@@ -187,13 +187,15 @@ class DSPyAgentPromptOptimizer:
                 desc="Visual content analysis if available"
             )
 
-            executive_summary = dspy.OutputField(desc="High-level executive summary")
-            detailed_findings = dspy.OutputField(desc="Detailed findings and analysis")
-            recommendations = dspy.OutputField(desc="Actionable recommendations")
-            technical_details = dspy.OutputField(
-                desc="Technical implementation details"
+            executive_summary: str = dspy.OutputField(
+                desc="Two or three sentences that answer the query"
             )
-            confidence = dspy.OutputField(desc="Overall report confidence 0.0-1.0")
+            key_findings: list[str] = dspy.OutputField(
+                desc="What the results show about it, one fact per item"
+            )
+            recommendations: list[str] = dspy.OutputField(
+                desc="Next steps that follow from the findings"
+            )
 
         return DetailedReportSignature
 
@@ -634,20 +636,9 @@ class DSPyAgentOptimizerPipeline:
 
         def report_metric(example, pred, trace=None):
             """Metric for detailed report quality."""
-            score = 0.0
-
-            # Check presence of key sections
-            sections = [
-                "executive_summary",
-                "detailed_findings",
-                "recommendations",
-                "technical_details",
-            ]
-            for section in sections:
-                if hasattr(pred, section) and getattr(pred, section):
-                    score += 0.25
-
-            return score
+            sections = ("executive_summary", "key_findings", "recommendations")
+            written = [name for name in sections if getattr(pred, name, None)]
+            return len(written) / len(sections)
 
         metrics = {
             "query_analysis": query_analysis_metric,

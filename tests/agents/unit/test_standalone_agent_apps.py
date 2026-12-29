@@ -75,8 +75,9 @@ def test_summarizer_summarize_503_when_not_initialised(
     assert r.status_code == 503
 
 
+@pytest.mark.parametrize("confidence", [0.8, None])
 def test_summarizer_process_happy_path_returns_envelope(
-    summarizer_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    summarizer_client: TestClient, monkeypatch: pytest.MonkeyPatch, confidence
 ) -> None:
     fake = MagicMock()
     fake.summarize = AsyncMock(
@@ -84,7 +85,7 @@ def test_summarizer_process_happy_path_returns_envelope(
             summary="the answer",
             key_points=["a", "b"],
             visual_insights=[],
-            confidence_score=0.8,
+            confidence_score=confidence,
             thinking_phase=sm_module.ThinkingPhase(
                 key_themes=["t1"],
                 content_categories=["c1"],
@@ -103,7 +104,7 @@ def test_summarizer_process_happy_path_returns_envelope(
     assert body["summary"] == "the answer"
     assert body["key_points"] == ["a", "b"]
     assert body["visual_insights"] == []
-    assert body["confidence_score"] == 0.8
+    assert body["confidence_score"] == confidence
     assert body["metadata"] == {"x": 1}
     assert body["thinking_process"] == {
         "themes": ["t1"],
@@ -146,6 +147,7 @@ def test_detailed_report_process_happy_path_returns_envelope(
 
     result = SimpleNamespace(
         executive_summary="exec",
+        key_findings=["k1", "k2"],
         detailed_findings="findings",
         visual_analysis="visuals",
         technical_details="tech",
@@ -171,6 +173,7 @@ def test_detailed_report_process_happy_path_returns_envelope(
     body = r.json()
     assert body["status"] == "completed"
     assert body["executive_summary"] == "exec"
+    assert body["key_findings"] == ["k1", "k2"]
     assert body["detailed_findings"] == "findings"
     assert body["recommendations"] == ["r1", "r2"]
     assert body["confidence_assessment"] == "high"
@@ -363,6 +366,7 @@ def test_detailed_report_generate_happy_path_envelope(
     fake.generate_report = AsyncMock(
         return_value=dr_module.ReportResult(
             executive_summary="exec",
+            key_findings=["k1"],
             detailed_findings=[{"finding": "f1"}],
             visual_analysis=[{"visual": "v1"}],
             technical_details=[{"tech": "t1"}],
@@ -388,11 +392,13 @@ def test_detailed_report_generate_happy_path_envelope(
     assert r.status_code == 200
     body = r.json()
     assert body["executive_summary"] == "exec"
+    assert body["key_findings"] == ["k1"]
     assert body["detailed_findings"] == [{"finding": "f1"}]
     assert body["recommendations"] == ["do x"]
     assert body["confidence_assessment"] == {"overall": 0.9}
     assert set(body.keys()) == {
         "executive_summary",
+        "key_findings",
         "detailed_findings",
         "visual_analysis",
         "technical_details",

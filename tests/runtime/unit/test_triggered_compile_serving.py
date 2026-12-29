@@ -685,3 +685,35 @@ class TestPublishedStateCompatibility:
             "KeyError: 'summarizer.predict'"
         )
         assert manager.gate_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestReportTrainingLabels:
+    """A recorded report teaches the lists it recorded and no others."""
+
+    def test_a_recorded_report_labels_its_lists(self):
+        from cogniverse_runtime.optimization_cli import _served_labels
+
+        output = {
+            "executive_summary": "Port 8090.",
+            "key_findings": ["The notes name it."],
+            "recommendations": ["Check the firewall."],
+            "detailed_findings": [{"finding": "Analyzed 2 results"}],
+        }
+        assert _served_labels("report", "q", output, 0.9) == {
+            "executive_summary": "Port 8090.",
+            "key_findings": ["The notes name it."],
+            "recommendations": ["Check the firewall."],
+        }
+
+    def test_a_row_without_findings_teaches_none(self):
+        from cogniverse_runtime.optimization_cli import _served_example
+
+        example = _served_example(
+            "report", "q", {"executive_summary": "Port 8090.", "recommendations": []}, 1
+        )
+        assert example.labels().toDict() == {
+            "executive_summary": "Port 8090.",
+            "recommendations": [],
+        }

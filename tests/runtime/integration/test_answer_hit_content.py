@@ -570,8 +570,10 @@ async def test_a_deep_research_citation_quotes_the_hit_it_cites(
 async def test_the_summarizer_hands_the_lm_each_hits_title_and_content(
     answer_dispatcher, answer_provider, kind
 ):
+    """These profiles rank by the words alone, so no hit reports how similar
+    it is to the query and its line states no relevance."""
     source = CITED[kind]
-    score = (await _grounded_hit(answer_dispatcher, source))["score"]
+    assert "similarity" not in await _grounded_hit(answer_dispatcher, source)
 
     result = await answer_dispatcher._execute_summarization_task(
         source["query"], TENANT, {"profiles": [source["profile"]]}
@@ -580,8 +582,7 @@ async def test_the_summarizer_hands_the_lm_each_hits_title_and_content(
     assert result["status"] == "success", result
     [content] = answer_provider.content_inputs("summary")
     assert content.startswith(
-        f"- {source['title']} ({source['content_type']}, relevance {score:.2f}): "
-        f"{source['content']}\n"
+        f"- {source['title']} ({source['content_type']}): {source['content']}\n"
     ), content
 
 
@@ -590,8 +591,11 @@ async def test_the_summarizer_hands_the_lm_each_hits_title_and_content(
 async def test_the_detailed_report_hands_the_lm_each_hits_title_and_content(
     answer_dispatcher, answer_provider, kind
 ):
+    """These profiles rank by the words alone, so no hit reports how similar
+    it is to the query and its line states no relevance."""
     source = CITED[kind]
-    score = (await _grounded_hit(answer_dispatcher, source))["score"]
+    hit = await _grounded_hit(answer_dispatcher, source)
+    assert "similarity" not in hit
 
     result = await answer_dispatcher._execute_detailed_report_task(
         source["query"], TENANT, {"profiles": [source["profile"]]}
@@ -600,6 +604,6 @@ async def test_the_detailed_report_hands_the_lm_each_hits_title_and_content(
     assert result["status"] == "success", result
     assert answer_provider.content_inputs("executive_summary") == [
         f"Total Results: 1\n"
-        f"- {source['title']} ({source['content_type']}, score: {score:.2f}): "
+        f"- {source['title']} ({source['content_type']}): "
         f"{source['content']}"
     ]

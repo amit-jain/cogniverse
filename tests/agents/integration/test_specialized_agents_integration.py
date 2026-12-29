@@ -129,7 +129,8 @@ class TestSummarizerAgentDSPyIntegration:
             assert result.summary is not None
             assert len(result.summary) > 10
             assert len(result.key_points) >= 1
-            assert result.confidence_score > 0
+            # No similarity to the query, so the confidence is not known.
+            assert result.confidence_score is None
             assert result.metadata["summary_type"] == "brief"
 
     @pytest.mark.integration
@@ -160,7 +161,8 @@ class TestSummarizerAgentDSPyIntegration:
 
             assert result.summary is not None
             assert len(result.summary) > 10
-            assert result.confidence_score > 0
+            # No similarity to the query, so the confidence is not known.
+            assert result.confidence_score is None
 
 
 @pytest.mark.requires_lm
@@ -214,9 +216,17 @@ class TestDetailedReportAgentDSPyIntegration:
                 assert len(result.executive_summary) > 20
                 assert len(result.detailed_findings) >= 3
                 assert len(result.visual_analysis) > 0
-                assert len(result.technical_details) >= 2
+                # The results carry rank scores and no similarity to the query,
+                # so nothing says how relevant they are.
+                assert [d["category"] for d in result.technical_details] == [
+                    "Content Distribution"
+                ]
                 assert len(result.recommendations) > 0
-                assert result.confidence_assessment["overall"] > 0
+                assert result.confidence_assessment == {
+                    "completeness": 0.15,
+                    "visual_analysis": 0.8,
+                    "technical_analysis": 0.6,
+                }
 
     @pytest.mark.integration
     @pytest.mark.asyncio
@@ -328,7 +338,11 @@ class TestCrossAgentDSPyIntegration:
                 assert report_result.executive_summary is not None
                 assert len(report_result.executive_summary) > 20
                 assert len(report_result.detailed_findings) >= 3
-                assert report_result.confidence_assessment["overall"] > 0.0
+                assert report_result.confidence_assessment == {
+                    "completeness": 0.2,
+                    "visual_analysis": 0.8,
+                    "technical_analysis": 0.6,
+                }
 
 
 @pytest.mark.requires_lm
@@ -379,8 +393,8 @@ class TestDSPyLMConfigurationIntegration:
         assert len(result_small.summary) > 10
         assert result_medium.summary is not None
         assert len(result_medium.summary) > 10
-        assert result_small.confidence_score > 0
-        assert result_medium.confidence_score > 0
+        assert result_small.confidence_score is None
+        assert result_medium.confidence_score is None
 
     @pytest.mark.integration
     @pytest.mark.asyncio

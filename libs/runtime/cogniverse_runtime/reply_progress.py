@@ -1,7 +1,8 @@
 """What a gateway request shows of its reply while the reply is being made.
 
 A search that is followed by more work (a plan, a written answer) shows its
-hits as soon as it has them, and an answer its sentences one by one. Each is a
+hits as soon as it has them, an answer its sentences one by one, and a report
+its summary and then its findings and recommendations one by one. Each is a
 ``partial`` progress event (``cogniverse_core.agents.base``) whose ``phase``
 is one of the constants below. The reply the request ends on carries all of
 it, so a caller that reads only that one misses nothing.
@@ -20,10 +21,14 @@ RESULTS_PHASE = "results"
 # One more sentence of the round's answer: ``{round, index, sentence,
 # sources}``, with the cited hits as the reply's ``written.sources`` has them.
 ANSWER_SENTENCE_PHASE = "answer_sentence"
+# One more part of the report written from the round's hits: ``{round, index,
+# part: {kind, text}}``, ``kind`` one of ``summary``, ``finding`` and
+# ``recommendation``.
+REPORT_PART_PHASE = "report_part"
 # Another round of searches is being planned: ``{round, missing}``. Nothing is
 # replaced until that round's hits.
 SEARCHING_AGAIN_PHASE = "searching_again"
-# The round's answer does not stand: ``{round, reason, restores}``.
+# The round's answer or report does not stand: ``{round, reason, restores}``.
 # ``restores`` names the earlier round whose hits and answer stand again; None
 # when the round's own hits stand, without an answer.
 ANSWER_WITHDRAWN_PHASE = "answer_withdrawn"
@@ -34,6 +39,7 @@ DEEP_SYNTHESIS_PHASE = "deep_synthesis"
 REPLY_PHASES = (
     RESULTS_PHASE,
     ANSWER_SENTENCE_PHASE,
+    REPORT_PART_PHASE,
     SEARCHING_AGAIN_PHASE,
     ANSWER_WITHDRAWN_PHASE,
 )
@@ -69,7 +75,8 @@ class ReplyProgress:
     def __init__(self, held: bool) -> None:
         self.shown = progress_collected() and not held
         self._round = 0
-        self._sentences = 0
+        self._parts = 0
+        self._reporting = False
 
     def results(self, reply: Dict[str, Any]) -> None:
         """Show ``reply``, whose hits open a round and replace the earlier
@@ -79,7 +86,8 @@ class ReplyProgress:
             return
         earlier = self._round or None
         self._round += 1
-        self._sentences = 0
+        self._parts = 0
+        self._reporting = False
         emit_progress_event(
             RESULTS_PHASE,
             reply["message"],
@@ -101,12 +109,22 @@ class ReplyProgress:
             sentence["text"],
             {
                 "round": self._round,
-                "index": self._sentences,
+                "index": self._parts,
                 "sentence": sentence,
                 "sources": sources,
             },
         )
-        self._sentences += 1
+        self._parts += 1
+
+    def report_part(self, part: Dict[str, str]) -> None:
+        """Show the next part of the report written from the round's hits."""
+        emit_progress_event(
+            REPORT_PART_PHASE,
+            part["text"],
+            {"round": self._round, "index": self._parts, "part": part},
+        )
+        self._parts += 1
+        self._reporting = True
 
     def searching_again(self, missing: str) -> None:
         if self.shown:
@@ -120,9 +138,9 @@ class ReplyProgress:
         emit_progress_event(DEEP_SYNTHESIS_PHASE, "Running deep synthesis")
 
     def answered(self, written: Dict[str, Any]) -> None:
-        """Withdraw the round's sentences when ``written``, how its answer
-        ended, is no answer."""
-        if self._sentences and written["status"] == "unavailable":
+        """Withdraw what the round showed of its answer or report when
+        ``written``, how that ended, is ``unavailable``."""
+        if self._parts and written["status"] == "unavailable":
             self._withdraw(written["reason"], None)
 
     def restore_earlier(self, reason: str) -> None:
@@ -133,7 +151,7 @@ class ReplyProgress:
     def _withdraw(self, reason: str, restores: Optional[int]) -> None:
         emit_progress_event(
             ANSWER_WITHDRAWN_PHASE,
-            f"Answer withdrawn: {reason}",
+            f"{'Report' if self._reporting else 'Answer'} withdrawn: {reason}",
             {"round": self._round, "reason": reason, "restores": restores},
         )
 

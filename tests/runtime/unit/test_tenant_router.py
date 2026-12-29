@@ -1165,8 +1165,7 @@ class TestJobExecutorRoundTrip:
         ] == [
             {
                 "content": (
-                    f"- weekly news (text, relevance 1.00): {PREVIOUS_TEXT}\n"
-                    "Key themes: text_content"
+                    f"- weekly news (text): {PREVIOUS_TEXT}\nKey themes: text_content"
                 ),
                 "query": "summarize and save to wiki",
             }
@@ -1180,12 +1179,12 @@ class TestJobExecutorRoundTrip:
     def test_a_report_from_the_previous_text_is_what_is_saved(self, served):
         import asyncio
 
-        answer = (
-            "[[ ## reasoning ## ]]\none item\n\n"
-            "[[ ## executive_summary ## ]]\nTwo papers moved late interaction.\n\n"
-            "[[ ## key_findings ## ]]\nboth use ColBERT\n\n"
-            "[[ ## recommendations ## ]]\nread both\n\n"
-            "[[ ## confidence_score ## ]]\n0.9\n\n[[ ## completed ## ]]"
+        answer = json.dumps(
+            {
+                "executive_summary": "Two papers moved late interaction.",
+                "key_findings": ["both use ColBERT"],
+                "recommendations": ["read both"],
+            }
         )
         action = "create a detailed report and save to wiki"
         result = asyncio.run(served(action, answer))
@@ -1195,17 +1194,16 @@ class TestJobExecutorRoundTrip:
             for request in served.lm.posted("/v1/chat/completions")
         ] == [
             {
-                "content": (
-                    "Total Results: 1\n"
-                    f"- weekly news (text, score: 1.00): {PREVIOUS_TEXT}"
-                ),
+                "content": (f"Total Results: 1\n- weekly news (text): {PREVIOUS_TEXT}"),
                 "query": action,
             }
         ]
         assert result == (
             "Two papers moved late interaction.\n\n"
+            "Key findings:\n- both use ColBERT\n\n"
+            "Recommendations:\n- read both\n\n"
+            "About the results:\n"
             "- Content Analysis: Analyzed 1 results\n"
-            "- Patterns Identified: 1 patterns detected\n"
             "- Technical Analysis: 1 technical aspects identified"
         )
         assert [saved["response"] for saved in served.delivered] == [{"answer": result}]

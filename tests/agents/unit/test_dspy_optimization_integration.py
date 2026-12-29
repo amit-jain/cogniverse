@@ -78,7 +78,7 @@ def mock_openai_compatible_api():
         elif "detailed report" in prompt.lower():
             return {
                 "executive_summary": "Executive summary of findings",
-                "detailed_findings": "Detailed analysis results",
+                "key_findings": ["Detailed analysis results"],
                 "recommendations": "1. Recommendation one 2. Recommendation two",
                 "technical_details": "Technical implementation details",
                 "confidence": "0.9",
@@ -413,25 +413,23 @@ class TestModuleMetrics:
         assert metric(ex, pred) == 0.5
 
     @pytest.mark.ci_fast
-    def test_report_metric_scores_quarter_per_section(self, pipeline):
+    def test_report_metric_scores_the_share_of_sections_written(self, pipeline):
         from types import SimpleNamespace
 
         metric = pipeline._create_metric_for_module("detailed_report")
         full = SimpleNamespace(
             executive_summary="a",
-            detailed_findings="b",
-            recommendations="c",
-            technical_details="d",
+            key_findings=["b"],
+            recommendations=["c"],
         )
         assert metric(None, full) == 1.0
 
         partial = SimpleNamespace(
             executive_summary="a",
-            detailed_findings="b",
-            recommendations="",
-            technical_details=None,
+            key_findings=["b"],
+            recommendations=[],
         )
-        assert metric(None, partial) == 0.5
+        assert metric(None, partial) == pytest.approx(2 / 3)
         assert metric(None, SimpleNamespace()) == 0.0
 
     @pytest.mark.ci_fast

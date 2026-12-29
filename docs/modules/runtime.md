@@ -1215,15 +1215,18 @@ progress events, each with a `phase`, a `message` and this `data`:
 |---|---|---|
 | `results` | `{round, replaces, reply}` | The merged hits of a round, before the planner or the writer is called. `reply` is the reply so far, without `downstream_result`. `replaces` is `null` for the first round, else the round whose hits and answer these replace. A round after an answer with sentences shows those sentences again, numbered against its own hits, once its writer has said they stand, then each sentence it adds |
 | `answer_sentence` | `{round, index, sentence: {text, cites}, sources: [{n, source, id, title}]}` | One more sentence of the round's answer, complete and past the citation check; it is appended |
+| `report_part` | `{round, index, part: {kind, text}}` | One more finished part of the report written from the round's hits, in the order written: `kind` is `summary`, then `finding` for each key finding, then `recommendation` for each recommendation; it is appended |
 | `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results`, and to the end when its searches find nothing the writer has not read |
-| `answer_withdrawn` | `{round, reason, restores}` | The round's answer does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
+| `answer_withdrawn` | `{round, reason, restores}` | The round's answer or report does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
 
 A request that asks for deep synthesis also emits a `status` event with phase
 `deep_synthesis` once its hits are shown. A reply with nothing left to do
-after its search (a list of items, `answer: never`), a summary, a detailed
-report and an orchestrated run emit none: their reply is the first event with
-hits. A writer that fails before its first
-sentence withdraws nothing; the hits stand and the reply says `unavailable`.
+after its search (a list of items, `answer: never`), a summary and an
+orchestrated run emit none: their reply is the first event with hits. A writer
+that fails before its first sentence or report part withdraws nothing; the hits
+stand and the reply says `unavailable`. A report that fails or is cancelled
+after its first part is withdrawn. A report agent another process serves shows
+no parts: its report arrives in the reply.
 
 A tenant with an output rail gets none of these events: the rails check the
 finished reply, so its hits and answer leave only in the reply that passed.
@@ -1307,7 +1310,7 @@ in its `SummarizerAgent.process`, `DetailedReportAgent.process` or
 `DeepResearchAgent.process` span in the tenant's project; the summarizer's
 dispatched `summarize` runs inside `AgentBase.process_span`.
 
-Each hit reaches the answer agent with `title` (the schema's title field; a code chunk's `file_path:chunk_name`, a wiki page's `title`), `content_type` (from its `video_id`, `audio_id`, `code_id`, `image_id`, `document_id` or, for a wiki page, `page_type`) and `description` / `text_content`: every text field it carries — `segment_description`, `audio_transcript`, `full_text`, `image_description`, `source_code`, a wiki page's `content` — joined by newlines in that order. The summary and the detailed report hand each hit to the LM as `- title (content_type, relevance|score: N.NN): content`, as many of them as fit the context window of the model the call is sent to (`PromptLines`, `docs/modules/core.md`).
+Each hit reaches the answer agent with `title` (the schema's title field; a code chunk's `file_path:chunk_name`, a wiki page's `title`), `content_type` (from its `video_id`, `audio_id`, `code_id`, `image_id`, `document_id` or, for a wiki page, `page_type`; for a hit the document, audio or image agent replied with, from that agent's own `document_type`, `audio_id` or `image_id`) and `description` / `text_content`: every text field it carries — `segment_description`, `audio_transcript`, `full_text`, `image_description`, `source_code`, a wiki page's `content` — joined by newlines in that order, else the text its agent replied with (an audio hit's `transcript`, a page's `content_preview`). The summary and the detailed report hand each hit to the LM as `- title (content_type): content`, with `, relevance: N.NN` after the type when every hit has a relevance on one scale (`docs/modules/agents.md`), as many of them as fit the context window of the model the call is sent to (`PromptLines`, `docs/modules/core.md`).
 
 Every answer envelope carries a `grounding` block — `state`, `modalities`,
 `profiles`, `degraded_profiles`, `degraded_query_rewrite`,

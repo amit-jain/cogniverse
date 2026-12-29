@@ -211,8 +211,8 @@ def _fitted_prompt_lines(
     """``inputs`` with its ``PromptLines`` value, if any, replaced by the text
     that fits the bound LM's allowance for the request ``call_module`` sends.
 
-    The request is rendered by the bound adapter from the signature and
-    demonstrations of the module's one predictor; a module that calls no
+    The request is rendered by the module's own adapter, else the bound one,
+    from the signature and demonstrations of the module's one predictor; a module that calls no
     predictor sends no request, and gets every line.
 
     Raises:
@@ -246,7 +246,11 @@ def _fitted_prompt_lines(
         )
     [predictor] = predictors
     lm = dspy.settings.lm
-    adapter = dspy.settings.adapter or dspy.ChatAdapter()
+    adapter = (
+        getattr(call_module, "dspy_adapter", None)
+        or dspy.settings.adapter
+        or dspy.ChatAdapter()
+    )
 
     def render(text: str) -> List[Dict[str, Any]]:
         call_inputs = {**inputs, field: text}
@@ -593,7 +597,7 @@ def _signature_predictor(attr: Any) -> Any:
     ``dspy.ChainOfThought`` (and other Predict wrappers) keep the
     underlying ``Predict`` — and thus the signature — on ``.predict``.
     The overlay must reach that inner predictor, otherwise a
-    ChainOfThought-based agent (summarizer / report_generator) silently
+    ChainOfThought-based agent (the summarizer) silently
     ignores the dispatched prompt.
     """
     if attr is None:
@@ -841,7 +845,8 @@ def _require_streamed_output(
     Streaming assembles the prediction from the token stream, so a response
     the adapter could not turn into the field leaves it unset instead of
     raising. That is the same incomplete generation, and it reaches the
-    caller as the same error.
+    caller as the same error. A blank answer to a field declared with a default
+    is an answer, as it is to the adapter.
     """
     from cogniverse_foundation.dspy import LMOutputIncomplete
 
@@ -855,6 +860,8 @@ def _require_streamed_output(
             f"Streamed module {type(module).__name__} produced no {output_field} "
             "and declares no signature to name what it should have produced"
         )
+    if value is not None and not signature.output_fields[output_field].is_required():
+        return
     produced = {
         name: field
         for name, field in prediction.toDict().items()
@@ -1161,15 +1168,19 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                         include_final_prediction_in_output_stream=True,
                     )
                     final = None
-                    async for chunk in streaming_fn(**kwargs):
-                        if isinstance(chunk, dspy.Prediction):
-                            final = chunk
-                        elif isinstance(chunk, dspy.streaming.StreamResponse):
-                            serving_loop.call_soon_threadsafe(
-                                pieces.put_nowait, chunk.chunk
-                            )
-                        elif on_output is not None and (text := _chunk_text(chunk)):
-                            serving_loop.call_soon_threadsafe(pieces.put_nowait, text)
+                    # The listener reads the bound adapter's markers.
+                    with dspy.context(adapter=adapter):
+                        async for chunk in streaming_fn(**kwargs):
+                            if isinstance(chunk, dspy.Prediction):
+                                final = chunk
+                            elif isinstance(chunk, dspy.streaming.StreamResponse):
+                                serving_loop.call_soon_threadsafe(
+                                    pieces.put_nowait, chunk.chunk
+                                )
+                            elif on_output is not None and (text := _chunk_text(chunk)):
+                                serving_loop.call_soon_threadsafe(
+                                    pieces.put_nowait, text
+                                )
                     return final
 
                 raw = ""

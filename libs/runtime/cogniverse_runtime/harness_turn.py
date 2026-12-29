@@ -33,16 +33,23 @@ class ToolCallShapeError(ValueError):
 
 # Ordered rules mapping the fields an agent output declares to the fields whose
 # text forms the answer. The first field decides the rule; the rest are appended
-# when present and non-empty (a report's findings follow its summary).
+# when present and non-empty (a report's findings follow its summary), under
+# the heading ``_FIELD_HEADINGS`` names for them.
 _ANSWER_FIELD_RULES: Tuple[Tuple[str, ...], ...] = (
     ("answer",),
-    ("executive_summary", "detailed_findings"),
+    ("executive_summary", "key_findings", "recommendations", "detailed_findings"),
     ("summary",),
     ("response",),
     ("report",),
     ("analysis",),
     ("explanation",),
 )
+
+_FIELD_HEADINGS = {
+    "key_findings": "Key findings:",
+    "recommendations": "Recommendations:",
+    "detailed_findings": "About the results:",
+}
 
 # Keys the dispatcher stamps on every envelope; they describe the turn, not the
 # answer, so the structured fallback renders the payload without them.
@@ -399,7 +406,8 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
     for name in fields[1:]:
         rendered = _render_entries(payload.get(name))
         if rendered is not None:
-            parts.append(rendered)
+            heading = _FIELD_HEADINGS.get(name)
+            parts.append(f"{heading}\n{rendered}" if heading else rendered)
     return "\n\n".join(parts)
 
 

@@ -21,7 +21,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from cogniverse_agents.audio_analysis_agent import AudioResult
+from cogniverse_agents.document_agent import DocumentResult
 from cogniverse_agents.gateway_agent import GatewayAgent as RealGatewayAgent
+from cogniverse_agents.image_search_agent import ImageResult
 from cogniverse_agents.search_agent import (
     QUERY_REWRITE_BUDGET_S,
     QUERY_REWRITE_FAILED,
@@ -744,6 +747,67 @@ class TestFlattenSearchHit:
         assert (flat["title"], flat["content_type"], flat["description"]) == expected
         assert flat["text_content"] == expected[2]
 
+    @pytest.mark.parametrize(
+        ("result", "expected"),
+        [
+            (
+                DocumentResult(
+                    document_id="silt",
+                    document_url="/notes/silt.md",
+                    title="silt.md",
+                    document_type="md",
+                    content_preview="Silt",
+                    metadata={"full_text": "Silt settles.", "section_headings": ""},
+                ),
+                ("silt.md", "document", "Silt settles."),
+            ),
+            (
+                DocumentResult(
+                    document_id="chart",
+                    document_url="/notes/chart.pdf",
+                    title="chart.pdf",
+                    page_number=2,
+                    content_preview="Depths by month.",
+                    strategy_used="visual",
+                ),
+                ("chart.pdf", "document", "Depths by month."),
+            ),
+            (
+                AudioResult(
+                    audio_id="apiary",
+                    audio_url="s3://b/apiary.wav",
+                    title="apiary.wav",
+                    transcript="The smoker is lit.",
+                ),
+                ("apiary.wav", "audio", "The smoker is lit."),
+            ),
+            (
+                ImageResult(
+                    image_id="pier",
+                    image_url="s3://b/pier.jpg",
+                    title="pier.jpg",
+                    description="A wooden pier at low tide.",
+                ),
+                ("pier.jpg", "image", "A wooden pier at low tide."),
+            ),
+        ],
+        ids=["document text", "document page", "audio", "image"],
+    )
+    def test_the_hits_of_the_agents_that_search_one_source_are_of_that_source(
+        self, result, expected
+    ):
+        """The document, audio and image agents reply with their own fields at
+        the top level, not a schema's under ``metadata``."""
+        flat = _flatten_search_hit(result.model_dump())
+        assert (flat["title"], flat["content_type"], flat["description"]) == expected
+        assert flat["text_content"] == expected[2]
+
+    def test_a_document_id_alone_names_no_type(self):
+        """Every search result has a ``document_id`` at the top level, whatever
+        its source."""
+        hit = {"id": "a", "document_id": "a", "score": 1.0, "metadata": {"x": 1}}
+        assert _flatten_search_hit(hit) == {**hit, "x": 1}
+
     def test_hit_without_metadata_returned_unchanged(self):
         hit = {"video_id": "v", "source_url": "s3://b/t/v.mp4", "segment_id": 0}
         assert _flatten_search_hit(hit) is hit
@@ -1292,8 +1356,8 @@ class TestDownstreamDispatchThreadsRequestContext:
     async def test_downstream_report_dispatch_threads_request_context(self, dispatcher):
         captured = {}
 
-        async def _spy(query, tenant_id, context=None):
-            captured["context"] = context
+        async def _spy(query, tenant_id, context=None, on_part=None):
+            captured.update(context=context, on_part=on_part)
             return {"status": "success", "agent": "detailed_report_agent"}
 
         dispatcher._execute_detailed_report_task = _spy
@@ -1306,7 +1370,9 @@ class TestDownstreamDispatchThreadsRequestContext:
             query="q",
             tenant_id="acme:acme",
             context=ctx,
+            on_report_part=print,
         )
+        assert captured == {"context": ctx, "on_part": print}
         assert captured["context"] is ctx
 
 

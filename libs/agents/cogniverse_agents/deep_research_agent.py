@@ -491,7 +491,7 @@ class DeepResearchAgent(
             if not isinstance(result, dict):
                 return str(result)
             title = result.get("title", result.get("video_id", "Unknown"))
-            content_type = result.get("content_type", "video")
+            content_type = result.get("content_type", "unknown")
             score = float(result.get("score", result.get("relevance")) or 0.0)
             text = next(
                 (result[key] for key in _CITATION_TEXT_KEYS if result.get(key)), ""

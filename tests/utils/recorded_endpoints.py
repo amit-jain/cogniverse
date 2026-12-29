@@ -12,23 +12,40 @@ from __future__ import annotations
 import json
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+from tests.utils.llm_endpoint_stub import stub_token_count
+from tests.utils.stand_in_server import stand_in_server
 
 # Characters of each chunk a recorded answer is streamed in.
 STREAMED_CHUNK_CHARS = 8
 
 
-def _handler(content, requests, hung_up):
+def _handler(content, requests, hung_up, context_window=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802 (http.server API)
+            if context_window is None:
+                self.send_error(501)
+                return
+            entry = {
+                "id": "recorded",
+                "object": "model",
+                "max_model_len": context_window,
+            }
+            self._json({"object": "list", "data": [entry]})
 
         def do_POST(self):  # noqa: N802 (http.server API)
             request = json.loads(
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             )
+            if context_window is not None and self.path == "/tokenize":
+                count = stub_token_count(request["messages"])
+                self._json({"count": count, "tokens": []})
+                return
             requests.append(request)
             answer = content(request) if callable(content) else content
             if request.get("stream"):
@@ -36,7 +53,7 @@ def _handler(content, requests, hung_up):
                 return
             if not isinstance(answer, str):
                 answer = "".join(answer)
-            body = json.dumps(
+            self._json(
                 {
                     "id": "chatcmpl-recorded",
                     "object": "chat.completion",
@@ -55,7 +72,10 @@ def _handler(content, requests, hung_up):
                         "total_tokens": 2,
                     },
                 }
-            ).encode()
+            )
+
+        def _json(self, payload):
+            body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -100,12 +120,6 @@ def _handler(content, requests, hung_up):
     return Handler
 
 
-def _bound_server(handler) -> ThreadingHTTPServer:
-    """A server bound to a port the kernel picks at bind time, so servers
-    started at once never contend for one port."""
-    return ThreadingHTTPServer(("127.0.0.1", 0), handler)
-
-
 def _agent_handler(answer, requests):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -144,7 +158,7 @@ def registered_agent_service(answer):
     ``(status, body bytes)``, or with ``answer(request)`` when it is callable;
     the call runs in the request's own thread, so it may wait."""
     requests: list = []
-    server = _bound_server(_agent_handler(answer, requests))
+    server = stand_in_server(_agent_handler(answer, requests))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -163,7 +177,10 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 
 @contextmanager
 def recorded_completion_lm(
-    content, requests: list | None = None, hung_up: list | None = None
+    content,
+    requests: list | None = None,
+    hung_up: list | None = None,
+    context_window: int | None = None,
 ):
     """Yield the LM ``create_dspy_lm`` builds for a configured endpoint, the
     class every served call goes through. It answers every call with ``content``,
@@ -173,12 +190,16 @@ def recorded_completion_lm(
     A streamed call gets the answer in chunks of ``STREAMED_CHUNK_CHARS``, or
     in the pieces of an answer that is an iterable of strings, each sent as
     the iterable yields it; the body of one whose caller hung up before the
-    end is appended to ``hung_up``."""
-    server = _bound_server(
+    end is appended to ``hung_up``.
+
+    With ``context_window`` the endpoint publishes it and counts tokens, for
+    a call that fits its prompt to the window."""
+    server = stand_in_server(
         _handler(
             content,
             [] if requests is None else requests,
             [] if hung_up is None else hung_up,
+            context_window,
         )
     )
     port = server.server_address[1]
@@ -233,7 +254,7 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
     )
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    server = _bound_server(_gliner_handler(entities))
+    server = stand_in_server(_gliner_handler(entities))
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -382,7 +403,7 @@ def recorded_gliclass_router(
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []
-    server = _bound_server(
+    server = stand_in_server(
         _gliclass_handler(
             answers,
             requests,
@@ -416,7 +437,7 @@ def recorded_gliner_client(
     each request arrives, before it is read."""
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
-    server = _bound_server(_gliner_handler(entities, on_request))
+    server = stand_in_server(_gliner_handler(entities, on_request))
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
