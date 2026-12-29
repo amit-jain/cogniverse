@@ -2119,6 +2119,26 @@ joined by `---`. A tenant that selects no code profile, or whose code
 profile has no schema deployed, gets no context; any other search failure raises `CodeContextUnavailable` (with
 `tenant_id`, `profile` and the chained cause) and fails the task.
 
+The definitions that code calls follow it. `code_references.code_names(source,
+file_path)` reads, with tree-sitter, the names a chunk calls bare or on its own
+instance and does not define; for the two best hits (`DEFINITION_HITS`) and the
+definitions found for them (`DEFINITION_ROUNDS`, 2), up to
+`MAX_DEFINITION_NAMES` (8) names a round go to `definitions_fn(names=...,
+file_paths=..., tenant_id=...)`. The runtime passes
+`AgentDispatcher._code_definitions`, which reads the tenant's default code
+schema by exact `chunk_name`, one query for the hits' files and one per name for
+the rest of the tenant's code, all at once and without encoding anything. A
+call means the definition in its own file, else the only one the tenant has.
+Definitions add at most `MAX_DEFINITION_CHARS` (4000) characters.
+
+`CodingOutput.unseen_definitions` maps each name left without a definition to the
+reason: `not in the index`, `<n> different definitions in the index`, `too long
+to show`, `not looked up`, or `lookup failed: <error>`; in workspace mode the
+turn that plans returns it. The model is told every one but those not looked up.
+A round that fails or passes `DEFINITION_LOOKUP_TIMEOUT_S` (3 s) is logged and
+never fails the task. When the program defines such a name itself, `summary`
+says it is the program's own version and why.
+
 The plan and the program are each one `CodingStep` LM call whose reply is the
 output fields alone, as plain text between markers (`TextFieldsAdapter`), so a
 program is never escaped into a JSON string. The program's reply opens with
@@ -2168,6 +2188,7 @@ CodingAgent(
     deps: CodingDeps,
     config: A2AAgentConfig | None = None,
     search_fn: Any = None,
+    definitions_fn: Any = None,
     sandbox_manager: Any = None,
     config_manager=None,
 )

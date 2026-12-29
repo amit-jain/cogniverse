@@ -35,7 +35,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.asyncio
 async def test_optional_rlm_keeps_concurrent_requests_running(agent_kind, fail):
-    from cogniverse_agents.coding_agent import CodingAgent, CodingInput
+    from cogniverse_agents.coding_agent import CodeContext, CodingAgent, CodingInput
     from cogniverse_agents.deep_research_agent import (
         DeepResearchAgent,
         DeepResearchInput,
@@ -98,7 +98,11 @@ async def test_optional_rlm_keeps_concurrent_requests_running(agent_kind, fail):
 
         agent = object.__new__(CodingAgent)
         agent._sandbox_manager = SandboxOwner()
-        agent._search_code_context = context
+
+        async def code_context(*args):
+            return CodeContext(await context(*args))
+
+        agent._search_code_context = code_context
         agent._plan = context
         agent._generate_code = generate
         agent._execute_in_sandbox = execute

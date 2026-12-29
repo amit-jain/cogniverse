@@ -705,6 +705,51 @@ class AnswerGroundingUnavailable(RuntimeError):
         self.profiles = profiles
 
 
+# What a code definition is read back with.
+CODE_DEFINITION_FIELDS = (
+    "file_path",
+    "chunk_name",
+    "line_start",
+    "chunk_index",
+    "chunk_count",
+    "chunk_start",
+    "source_code",
+)
+# Rows a lookup reads: of all its names in the found files, and of one name in
+# the tenant's code. Names match by word, best first; the exact ones are kept.
+CODE_DEFINITION_FILE_ROWS = 200
+CODE_DEFINITION_ROWS = 20
+
+
+def whole_definitions(
+    names: Sequence[str], rows: Sequence[Dict[str, Any]]
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Each name's definitions from the indexed windows in ``rows``, joined; one
+    with a window missing is left out."""
+    windows: Dict[tuple, Dict[int, Dict[str, Any]]] = {}
+    for row in rows:
+        if row["chunk_name"] in names:
+            key = (row["chunk_name"], row["file_path"], row["line_start"])
+            windows.setdefault(key, {})[row["chunk_index"]] = row
+    found: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
+    for (name, file_path, line_start), parts in windows.items():
+        ordered = [parts[index] for index in sorted(parts)]
+        if len(ordered) != ordered[0]["chunk_count"]:
+            continue
+        source = ""
+        for part in ordered:
+            source = source[: part["chunk_start"]] + part["source_code"]
+        found[name].append(
+            {
+                "file_path": file_path,
+                "chunk_name": name,
+                "line_start": line_start,
+                "source_code": source,
+            }
+        )
+    return found
+
+
 class CodeContextUnavailable(RuntimeError):
     """The coding agent's code-context search failed.
 
@@ -4093,6 +4138,7 @@ class AgentDispatcher:
             agent = CodingAgent(
                 deps=deps,
                 search_fn=self._code_search,
+                definitions_fn=self._code_definitions,
                 sandbox_manager=self._sandbox_manager,
                 config_manager=self._config_manager,
             )
@@ -4849,6 +4895,71 @@ class AgentDispatcher:
             return []
         except Exception as exc:
             raise CodeContextUnavailable(tenant_id, profile, exc) from exc
+
+    async def _code_definitions(
+        self, names: Sequence[str], file_paths: Sequence[str], tenant_id: str
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """The definitions of each of ``names`` in the tenant's default code
+        profile, whole and by exact name, those in ``file_paths`` first.
+
+        One query covers the files and one per name the rest of the tenant's
+        code, all at once; none encodes anything. A tenant without indexed code
+        has no definitions; a failed query raises.
+        """
+        from cogniverse_core.registries.backend_registry import (
+            BackendRegistry,
+            leased_backend,
+        )
+        from cogniverse_foundation.config.utils import (
+            get_config,
+            resolve_default_profile,
+        )
+        from cogniverse_vespa._yql import yql_quote
+
+        def schema() -> Optional[str]:
+            cfg = get_config(tenant_id=tenant_id, config_manager=self._config_manager)
+            profile = resolve_default_profile(cfg, "code")
+            if profile is None:
+                return None
+            return cfg.get("backend", {})["profiles"][profile]["schema_name"]
+
+        def backend() -> Any:
+            return BackendRegistry.get_instance().get_search_backend(
+                name=self._config_manager.get_system_config().search_backend,
+                config_manager=self._config_manager,
+                schema_loader=self._schema_loader,
+            )
+
+        def rows(where: str, hits: int) -> List[Dict[str, Any]]:
+            with leased_backend(backend) as leased:
+                return leased.query_metadata_documents(
+                    schema=code_schema,
+                    tenant_id=tenant_id,
+                    yql=f"select {', '.join(CODE_DEFINITION_FIELDS)} "
+                    f"from {code_schema} where {where}",
+                    hits=hits,
+                )
+
+        def any_of(field: str, values: Sequence[str]) -> str:
+            terms = (f"{field} contains {yql_quote(value)}" for value in values)
+            return f"({' or '.join(terms)})"
+
+        code_schema = await asyncio.to_thread(schema)
+        if code_schema is None or not names:
+            return {name: [] for name in names}
+        in_files = (
+            f"{any_of('chunk_name', names)} and {any_of('file_path', file_paths)}"
+        )
+        batches = await asyncio.gather(
+            asyncio.to_thread(rows, in_files, CODE_DEFINITION_FILE_ROWS),
+            *(
+                asyncio.to_thread(
+                    rows, any_of("chunk_name", [name]), CODE_DEFINITION_ROWS
+                )
+                for name in names
+            ),
+        )
+        return whole_definitions(names, [row for batch in batches for row in batch])
 
     async def _resolve_history_query(
         self, query: str, conversation_history: Optional[List[Dict[str, str]]]
@@ -7585,6 +7696,7 @@ class AgentDispatcher:
         agent = CodingAgent(
             deps=deps,
             search_fn=self._code_search,
+            definitions_fn=self._code_definitions,
             sandbox_manager=self._sandbox_manager,
             config_manager=self._config_manager,
         )

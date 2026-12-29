@@ -348,10 +348,9 @@ def _chunk_source(corpus_dir: Path, name: str, chunk: str) -> str:
     return content
 
 
-@pytest.fixture(scope="module")
-def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_factory):
-    """``CODE_TENANT``'s code index built by the code ingestion path, and the
-    agent dispatcher whose code search the coding agent runs.
+def _index_code(vespa_with_schema, text_embedder_url, corpus_dir, tenant_id, out_dir):
+    """Put ``corpus_dir`` in ``tenant_id``'s code index by the code ingestion
+    path; the chunk rows, once Vespa serves them all.
 
     The corpus directory goes through the profile's own segmentation
     (``StrategyFactory`` → the ``code_file`` processor) and its chunks through
@@ -360,9 +359,6 @@ def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_f
     """
     import requests
 
-    from cogniverse_core.registries.agent_registry import AgentRegistry
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
     from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
         EmbeddingGeneratorImpl,
     )
@@ -372,17 +368,15 @@ def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_f
 
     base_url = vespa_with_schema["base_url"]
     manager = vespa_with_schema["manager"]
-    config_manager = manager.config_manager
-
     backend = manager.get_backend_via_registry(
-        tenant_id=CODE_TENANT,
-        config_manager=config_manager,
+        tenant_id=tenant_id,
+        config_manager=manager.config_manager,
         backend_type="ingestion",
     )
     schema_name = backend.schema_registry.deploy_schema(
-        tenant_id=CODE_TENANT, base_schema_name=CODE_PROFILE, force=True
+        tenant_id=tenant_id, base_schema_name=CODE_PROFILE, force=True
     )
-    assert schema_name == schema_full_name(CODE_PROFILE, CODE_TENANT)
+    assert schema_name == schema_full_name(CODE_PROFILE, tenant_id)
 
     profile = json.loads(Path("configs/config.json").read_text())["backend"][
         "profiles"
@@ -391,31 +385,23 @@ def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_f
     segmentation = asyncio.run(
         strategy_set._process_segmentation(
             strategy_set.segmentation,
-            code_corpus_dir,
+            corpus_dir,
             None,
             SimpleNamespace(logger=logger),
         )
     )
     code_files = segmentation["code_files"]
-    assert [
-        (Path(row["path"]).name, row["chunk_name"]) for row in code_files
-    ] == CODE_CHUNKS
-
-    generator = EmbeddingGeneratorImpl(
-        dict(profile, remote_inference_url=text_embedder_url),
-        logger,
-        backend,
-    )
-    result = generator.generate_embeddings(
-        {"video_id": code_corpus_dir.name, "code_files": code_files},
-        tmp_path_factory.mktemp("code_index_out"),
+    result = EmbeddingGeneratorImpl(
+        dict(profile, remote_inference_url=text_embedder_url), logger, backend
+    ).generate_embeddings(
+        {"video_id": corpus_dir.name, "code_files": code_files}, out_dir
     )
     assert (
         result.total_documents,
         result.documents_processed,
         result.documents_fed,
         result.errors,
-    ) == (len(CODE_CHUNKS), len(CODE_CHUNKS), len(CODE_CHUNKS), [])
+    ) == (len(code_files), len(code_files), len(code_files), [])
 
     expected_ids = sorted(row["document_id"] for row in code_files)
 
@@ -435,6 +421,28 @@ def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_f
     wait_for_condition_sync(
         indexed, timeout=60, description=f"{schema_name} holds the corpus"
     )
+    return code_files
+
+
+@pytest.fixture(scope="module")
+def code_index(text_embedder_url, vespa_with_schema, code_corpus_dir, tmp_path_factory):
+    """``CODE_TENANT``'s code index, and the agent dispatcher whose code search
+    the coding agent runs."""
+    from cogniverse_core.registries.agent_registry import AgentRegistry
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+
+    config_manager = vespa_with_schema["manager"].config_manager
+    code_files = _index_code(
+        vespa_with_schema,
+        text_embedder_url,
+        code_corpus_dir,
+        CODE_TENANT,
+        tmp_path_factory.mktemp("code_index_out"),
+    )
+    assert [
+        (Path(row["path"]).name, row["chunk_name"]) for row in code_files
+    ] == CODE_CHUNKS
 
     system = config_manager.get_system_config()
     system.inference_service_urls = {
@@ -543,7 +551,7 @@ class TestCodeContextFromIndexedCode:
 
         context = await agent._search_code_context(CONTEXT_QUERY, CODE_TENANT)
 
-        assert context == _expected_context(
+        assert context.text == _expected_context(
             code_index["corpus_dir"], CONTEXT_RANKING[:5]
         )
 
@@ -559,7 +567,10 @@ class TestCodeContextFromIndexedCode:
             search_fn=dispatcher._code_search,
             config_manager=_memory_config_manager(),
         )
-        assert await agent._search_code_context(CONTEXT_QUERY, NO_CODE_TENANT) == ""
+        assert await agent._search_code_context(CONTEXT_QUERY, NO_CODE_TENANT) == (
+            "",
+            {},
+        )
 
     @pytest.mark.asyncio
     async def test_code_index_down_fails_the_context_search(
@@ -994,3 +1005,129 @@ class TestWholeProgramsFromTheServedModel:
         assert ran == {"stdout": printed, "stderr": "", "exit_code": 0}, change[
             "content"
         ]
+
+
+HELPER_TENANT = "coding:helpers"
+PROMOTION = Path("libs/finetuning/cogniverse_finetuning/evaluation/promotion.py")
+THRESHOLDS_TASK = "compute the router's thresholds from holdout predictions"
+# The delivered program against the code it was asked to follow, imported from
+# the indexed file: the case the model got wrong when it invented the helper,
+# tied scores, a target nothing reaches, and 200 random holdouts.
+THRESHOLDS_CHECK = """
+import dataclasses, importlib.util, random, sys
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = sys.modules[name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.router_thresholds
+
+written, original = load("written", sys.argv[1]), load("original", sys.argv[2])
+FIELDS = [f.name for f in dataclasses.fields(original([{"A": 1.0}], ["A"]))]
+
+def read(found):
+    get = found.get if isinstance(found, dict) else lambda f: getattr(found, f)
+    return [get(f) for f in FIELDS]
+
+def ab(*tops):
+    return [{"A": top, "B": round(1 - top, 1)} for top in tops]
+
+cases = {
+    "sample": (ab(0.9, 0.8, 0.7, 0.6), list("AABA"), 0.75),
+    "tie": (ab(0.9, 0.8, 0.8), list("AAB"), 0.9),
+    "never": ([{"A": 0.9, "B": 0.05, "C": 0.05}], ["C"], 0.95),
+}
+for name, case in cases.items():
+    assert read(written(*case)) == read(original(*case)), name
+    print(name, read(written(*case))[:2])
+rng = random.Random(7)
+for _ in range(200):
+    size = rng.randint(1, 8)
+    rows = [dict(zip("ABC", rng.sample([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 3))) for _ in range(size)]
+    case = (rows, rng.choices("ABC", k=size), rng.choice([0.5, 0.75, 0.95]))
+    assert read(written(*case)) == read(original(*case)), case
+print("random holdouts agree")
+"""
+
+
+@pytest.fixture(scope="module")
+def helper_dispatcher(
+    code_index, text_embedder_url, vespa_with_schema, tmp_path_factory
+):
+    """The dispatcher over ``HELPER_TENANT``'s index of this repository's
+    promotion module."""
+    corpus = tmp_path_factory.mktemp("helper_corpus")
+    (corpus / PROMOTION.name).write_text(PROMOTION.read_text())
+    _index_code(
+        vespa_with_schema,
+        text_embedder_url,
+        corpus,
+        HELPER_TENANT,
+        tmp_path_factory.mktemp("helper_out"),
+    )
+    return code_index["dispatcher"]
+
+
+@skip_if_no_lm
+class TestProgramsFollowTheIndexedHelper:
+    """Served chat model + real index + real OpenShell sandbox: a program for
+    code that calls a helper behaves as the helper does."""
+
+    @pytest.mark.asyncio
+    async def test_router_thresholds_match_the_code_they_were_asked_from(
+        self, ensure_served_llms, coding_sandbox, helper_dispatcher
+    ):
+        import dspy
+
+        from cogniverse_agents.coding_agent import CodingAgent, CodingDeps, CodingInput
+        from cogniverse_foundation.config.llm_factory import create_dspy_lm
+        from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+        from cogniverse_foundation.dspy import LenientJSONAdapter
+        from tests.fixtures.llm import (
+            resolve_api_key,
+            resolve_base_url,
+            resolve_prefixed_model,
+        )
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id=HELPER_TENANT),
+            search_fn=helper_dispatcher._code_search,
+            definitions_fn=helper_dispatcher._code_definitions,
+            sandbox_manager=coding_sandbox,
+            config_manager=_memory_config_manager(),
+        )
+        lm = create_dspy_lm(
+            LLMEndpointConfig(
+                model=resolve_prefixed_model(),
+                api_base=resolve_base_url(),
+                api_key=resolve_api_key(),
+            )
+        )
+        with dspy.context(lm=lm, adapter=LenientJSONAdapter()):
+            request = CodingInput(task=THRESHOLDS_TASK, tenant_id=HELPER_TENANT)
+            result = await agent.process(request)
+
+        assert (result.success, result.error) == (True, None), result
+        change = _assert_single_solution(result, request.max_iterations)
+        async with coding_sandbox.task_session(
+            "coding_agent", HELPER_TENANT
+        ) as session:
+            for name, source in (
+                ("written.py", change["content"]),
+                ("original.py", PROMOTION.read_text()),
+                ("check.py", THRESHOLDS_CHECK),
+            ):
+                saved = await session.exec(
+                    ["python3", "-c", _WRITE_FILE, f"/tmp/{name}", source], 30
+                )
+                assert saved["exit_code"] == 0, saved
+            ran = await session.exec(
+                ["python3", "/tmp/check.py", "/tmp/written.py", "/tmp/original.py"],
+                timeout_seconds=30,
+            )
+        assert ran == {
+            "stdout": "sample [0.6, None]\ntie [0.9, 0.2]\nnever [None, None]\n"
+            "random holdouts agree\n",
+            "stderr": "",
+            "exit_code": 0,
+        }, change["content"]
