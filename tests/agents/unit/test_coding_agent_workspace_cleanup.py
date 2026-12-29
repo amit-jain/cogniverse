@@ -13,7 +13,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from cogniverse_agents.coding_agent import CodingAgent, CodingDeps, CodingInput
+from cogniverse_agents.coding_agent import (
+    CodeContext,
+    CodingAgent,
+    CodingDeps,
+    CodingInput,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -53,7 +58,9 @@ async def test_workspace_removed_after_run():
 
     with (
         patch.object(agent, "emit_progress", lambda *a, **k: None),
-        patch.object(agent, "_search_code_context", AsyncMock(return_value="")),
+        patch.object(
+            agent, "_search_code_context", AsyncMock(return_value=CodeContext())
+        ),
         patch.object(agent, "_plan", AsyncMock(return_value="do the thing")),
         patch.object(
             agent,

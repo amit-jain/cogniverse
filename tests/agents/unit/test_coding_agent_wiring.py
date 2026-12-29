@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cogniverse_agents.coding_agent import CodingAgent, CodingInput
+from cogniverse_agents.coding_agent import CodeContext, CodingAgent, CodingInput
 
 
 @pytest.mark.unit
@@ -46,7 +46,7 @@ class TestCodingAgentMemoryWiring:
         )
         agent.inject_context_into_prompt = Mock(return_value="ENRICHED_TASK")
         agent.emit_progress = Mock()
-        agent._search_code_context = AsyncMock(return_value=[])
+        agent._search_code_context = AsyncMock(return_value=CodeContext())
 
         class _StopAfterPlan(Exception):
             pass

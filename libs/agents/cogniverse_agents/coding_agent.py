@@ -18,11 +18,12 @@ import shutil
 import tempfile
 import uuid
 from contextlib import AsyncExitStack
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import dspy
 from pydantic import Field
 
+from cogniverse_agents.code_references import code_names
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
@@ -58,6 +59,18 @@ CLIENT_WORKSPACE = (
 # Program replies that may come back cut or without a field before the task
 # gives up.
 MAX_INCOMPLETE_GENERATIONS = 2
+# The definitions of what found code calls: for how many of the best hits, how
+# many names one round looks up, how many rounds (a definition calls names too),
+# and how long a round may take. Lower hits' calls are mostly beside the task.
+DEFINITION_HITS = 2
+MAX_DEFINITION_NAMES = 8
+DEFINITION_ROUNDS = 2
+DEFINITION_LOOKUP_TIMEOUT_S = 3.0
+# Characters of definitions added to the found code. Five hits of at most 6,000
+# characters and these leave a 16,384-token window more than
+# CODING_MAX_OUTPUT_TOKENS for the reply.
+MAX_DEFINITION_CHARS = 4000
+NOT_LOOKED_UP = "not looked up"
 
 
 class CodingInput(AgentInput):
@@ -130,8 +143,21 @@ class CodingOutput(AgentOutput):
     continuation_state: Dict[str, Any] = Field(
         default_factory=dict, description="Workspace plan and consumed round count"
     )
+    unseen_definitions: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Names the found code calls whose definition the agent did "
+        "not see, and why",
+    )
     success: bool = Field(True, description="Whether the coding step succeeded")
     error: Optional[str] = Field(None, description="Failure that prevented completion")
+
+
+class CodeContext(NamedTuple):
+    """The code found for a task: ``text`` for the prompt, and the names it
+    calls whose definition is not in it, each with the reason."""
+
+    text: str = ""
+    unseen: Dict[str, str] = {}
 
 
 class CodingDeps(AgentDeps):
@@ -171,10 +197,12 @@ class CodeGenerationSignature(dspy.Signature):
     The file is new and runs alone, with the language's standard library only:
     nothing in the code context can be imported or changed. A method the task
     needs from it becomes a plain function; the class, file and callers it
-    comes from are left out. No mocks, placeholders or stand-ins, and every
-    name is defined above the line that uses it. When run, the file does what
-    the task asks, on a small example of its own when the task gives no input,
-    and prints the result.
+    comes from are left out. A function the context shows keeps its logic as
+    shown. One listed as not shown is unknown: decisions says its definition is
+    missing and what the program's own version does. No mocks, placeholders or
+    stand-ins, and every name is defined above the line that uses it. When run,
+    the file does what the task asks, on a small example of its own when the
+    task gives no input, and prints the result.
     """
 
     task: str = dspy.InputField(desc="Coding task description")
@@ -205,6 +233,20 @@ class CodeGenerationSignature(dspy.Signature):
         "the task asks for and what that calls. Comments say what the code "
         "does; they never weigh options, those are settled in decisions"
     )
+
+
+def _the_definition(
+    candidates: List[Dict[str, Any]], caller: str
+) -> tuple[Optional[Dict[str, Any]], str]:
+    """The one definition a call in ``caller`` means: the one in its own file,
+    else the only one the tenant has. Otherwise None and the reason."""
+    if not candidates:
+        return None, "not in the index"
+    pool = [c for c in candidates if c["file_path"] == caller] or candidates
+    different = {candidate["source_code"]: candidate for candidate in pool}
+    if len(different) > 1:
+        return None, f"{len(different)} different definitions in the index"
+    return pool[0], ""
 
 
 def _reply_room(lm: Any, messages: List[Dict[str, Any]]) -> Dict[str, int]:
@@ -412,6 +454,7 @@ class CodingAgent(
         deps: CodingDeps,
         config: A2AAgentConfig | None = None,
         search_fn: Any = None,
+        definitions_fn: Any = None,
         sandbox_manager: Any = None,
         config_manager=None,
     ):
@@ -430,6 +473,7 @@ class CodingAgent(
         super().__init__(deps=deps, config=config)
 
         self._search_fn = search_fn
+        self._definitions_fn = definitions_fn
         self._sandbox_manager = sandbox_manager or deps.sandbox_manager
         # Enables the RLM path (RLMAwareMixin) to route its LM through the
         # gateway for this tenant.
@@ -454,7 +498,9 @@ class CodingAgent(
 
         # 1. Search for relevant code context
         self.emit_progress("search", "Searching for relevant code context...")
-        code_context = await self._search_code_context(input.task, input.tenant_id)
+        code_context, unseen = await self._search_code_context(
+            input.task, input.tenant_id
+        )
 
         # 2. Plan implementation
         self.emit_progress("plan", "Planning implementation...")
@@ -598,6 +644,7 @@ class CodingAgent(
                 f"{previous_error or 'No code executed'}"
             )
             summary = error
+        summary += self._own_versions(all_code_changes, unseen)
 
         rlm_synthesis = None
         rlm_telemetry = None
@@ -638,6 +685,7 @@ class CodingAgent(
             summary=summary,
             iterations_used=iteration,
             files_modified=files_modified,
+            unseen_definitions=unseen,
             rlm_synthesis=rlm_synthesis,
             rlm_telemetry=rlm_telemetry,
         )
@@ -686,9 +734,12 @@ class CodingAgent(
                 success=False,
                 error=f"Workspace round limit reached ({budget})",
             )
+        unseen: Dict[str, str] = {}
         if not plan:
             self.emit_progress("plan", "Planning workspace actions...")
-            code_context = await self._search_code_context(input.task, input.tenant_id)
+            code_context, unseen = await self._search_code_context(
+                input.task, input.tenant_id
+            )
             plan = await self._plan(
                 enriched_task, code_context, input.language, CLIENT_WORKSPACE
             )
@@ -726,12 +777,18 @@ class CodingAgent(
                         iterations_used=step,
                         success=False,
                         error=f"Invalid workspace action after {attempt} attempt(s): {exc}",
+                        unseen_definitions=unseen,
                     )
                 observations += f"\nstep {step} failed: {exc}"
                 continue
             if action is None:
                 summary = str(getattr(decision, "summary", "") or "").strip()
-                return CodingOutput(plan=plan, summary=summary, iterations_used=step)
+                return CodingOutput(
+                    plan=plan,
+                    summary=summary,
+                    iterations_used=step,
+                    unseen_definitions=unseen,
+                )
             name, arguments = action
             return CodingOutput(
                 plan=plan,
@@ -744,27 +801,123 @@ class CodingAgent(
                 ],
                 continuation_state={"mode": "workspace", "plan": plan, "step": step},
                 iterations_used=step,
+                unseen_definitions=unseen,
             )
         raise ValueError("Workspace decision budget must be positive")
 
-    async def _search_code_context(self, task: str, tenant_id: str) -> str:
+    async def _search_code_context(self, task: str, tenant_id: str) -> CodeContext:
         """The top five code hits for ``task`` as ``# <file_path> :: <chunk>``
-        headers over their source, read from the code schema's fields."""
+        headers over their source, read from the code schema's fields, then the
+        definitions they call, then the names whose definition is not shown."""
         if not self._search_fn:
             logger.info("No search_fn provided, proceeding without code context")
-            return ""
+            return CodeContext()
 
         results = await self._search_fn(query=task, tenant_id=tenant_id)
+        shown = [r["metadata"] for r in results[:5]]
+        definitions, unseen = await self._called_definitions(shown, tenant_id)
 
         context_parts = []
-        for r in results[:5]:
-            metadata = r["metadata"]
+        for metadata in shown + definitions:
             header = f"# {metadata['file_path']}"
             if metadata.get("chunk_name"):
                 header += f" :: {metadata['chunk_name']}"
             context_parts.append(f"{header}\n{metadata['source_code']}")
+        missing = [name for name, why in unseen.items() if why != NOT_LOOKED_UP]
+        if missing:
+            context_parts.append(
+                "# Called above, definition not shown: " + ", ".join(missing)
+            )
+        return CodeContext("\n\n---\n\n".join(context_parts), unseen)
 
-        return "\n\n---\n\n".join(context_parts)
+    async def _called_definitions(
+        self, shown: List[Dict[str, Any]], tenant_id: str
+    ) -> tuple[List[Dict[str, Any]], Dict[str, str]]:
+        """The tenant's indexed definitions of what the best of ``shown``
+        call, and the names any of them calls that are left without one, each
+        with the reason. A lookup that fails is such a reason; it never fails
+        the task."""
+        definitions: List[Dict[str, Any]] = []
+        unseen: Dict[str, str] = {}
+        if not self._definitions_fn:
+            return definitions, unseen
+        room = MAX_DEFINITION_CHARS
+        have = {metadata.get("chunk_name") for metadata in shown}
+        for metadata in shown[DEFINITION_HITS:]:
+            names = code_names(metadata["source_code"], metadata["file_path"])
+            for name in names.unresolved:
+                if name not in have:
+                    unseen[name] = NOT_LOOKED_UP
+        reading = shown[:DEFINITION_HITS]
+        for names_left in [MAX_DEFINITION_NAMES] * DEFINITION_ROUNDS + [0]:
+            callers: Dict[str, str] = {}
+            for metadata in reading:
+                names = code_names(metadata["source_code"], metadata["file_path"])
+                for name in names.unresolved:
+                    if name not in have and unseen.get(name, NOT_LOOKED_UP) == (
+                        NOT_LOOKED_UP
+                    ):
+                        callers.setdefault(name, metadata["file_path"])
+            wanted = list(callers)[:names_left]
+            unseen.update(dict.fromkeys(list(callers)[len(wanted) :], NOT_LOOKED_UP))
+            if not wanted:
+                break
+            try:
+                found = await asyncio.wait_for(
+                    self._definitions_fn(
+                        names=wanted,
+                        file_paths=sorted({m["file_path"] for m in shown}),
+                        tenant_id=tenant_id,
+                    ),
+                    DEFINITION_LOOKUP_TIMEOUT_S,
+                )
+            except Exception as exc:
+                reason = f"lookup failed: {type(exc).__name__}"
+                logger.warning(
+                    "Definitions of %s for tenant %s not looked up: %s: %s",
+                    ", ".join(wanted),
+                    tenant_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                self.emit_progress("definitions_failed", reason, data={"names": wanted})
+                unseen.update(dict.fromkeys(wanted, reason))
+                break
+            reading = []
+            for name in wanted:
+                definition, reason = _the_definition(found[name], callers[name])
+                if definition and len(definition["source_code"]) > room:
+                    definition, reason = None, "too long to show"
+                if definition is None:
+                    unseen[name] = reason
+                    continue
+                unseen.pop(name, None)
+                room -= len(definition["source_code"])
+                have.add(name)
+                reading.append(definition)
+            definitions += reading
+        return definitions, unseen
+
+    @staticmethod
+    def _own_versions(changes: List[Dict[str, str]], unseen: Dict[str, str]) -> str:
+        """What the reply says about names the program defines itself because
+        their definition in the user's code was not seen."""
+        defined = {
+            name.strip("_")
+            for change in changes
+            for name in code_names(change["content"], change["file_path"]).defined
+        }
+        own = [
+            f"{name} ({reason})"
+            for name, reason in unseen.items()
+            if name.strip("_") in defined
+        ]
+        if not own:
+            return ""
+        return (
+            "\n\nThe existing code calls these, but their definitions were not seen, "
+            f"so the program has its own version: {', '.join(own)}."
+        )
 
     async def _plan(
         self, task: str, code_context: str, language: str, carried_out_in: str

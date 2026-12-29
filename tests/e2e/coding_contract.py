@@ -11,6 +11,7 @@ def _assert_coding_output_shape(result):
         "summary",
         "iterations_used",
         "files_modified",
+        "unseen_definitions",
         "rlm_synthesis",
         "rlm_telemetry",
         "pending_tool_calls",

@@ -29,6 +29,32 @@ def supported_extensions() -> Set[str]:
     return set(_LANG_BY_EXT.keys())
 
 
+def language_of(file_path: Path) -> Optional[str]:
+    """The language of a code file, by its extension."""
+    return _LANG_BY_EXT.get(file_path.suffix.lower())
+
+
+def code_parser(language: str):
+    """A new tree-sitter parser for ``language``, or None without its grammar."""
+    try:
+        from tree_sitter import Language, Parser
+
+        module_name, lang_attr = {
+            "python": ("tree_sitter_python", "language"),
+            "javascript": ("tree_sitter_javascript", "language"),
+            "typescript": ("tree_sitter_typescript", "language_typescript"),
+            "go": ("tree_sitter_go", "language"),
+        }[language]
+
+        import importlib
+
+        mod = importlib.import_module(module_name)
+        return Parser(Language(getattr(mod, lang_attr)()))
+    except Exception as exc:
+        logger.warning("tree-sitter parser for %s unavailable: %s", language, exc)
+        return None
+
+
 class CodeExtractor:
     """Tree-sitter based extractor for code files."""
 
@@ -37,29 +63,12 @@ class CodeExtractor:
 
     def _get_parser(self, language: str):
         """Lazily load a tree-sitter parser for the language."""
-        if language in self._parsers:
-            return self._parsers[language]
-
-        try:
-            from tree_sitter import Language, Parser
-
-            module_name, lang_attr = {
-                "python": ("tree_sitter_python", "language"),
-                "javascript": ("tree_sitter_javascript", "language"),
-                "typescript": ("tree_sitter_typescript", "language_typescript"),
-                "go": ("tree_sitter_go", "language"),
-            }[language]
-
-            import importlib
-
-            mod = importlib.import_module(module_name)
-            lang = Language(getattr(mod, lang_attr)())
-            parser = Parser(lang)
+        if language not in self._parsers:
+            parser = code_parser(language)
+            if parser is None:
+                return None
             self._parsers[language] = parser
-            return parser
-        except Exception as exc:
-            logger.warning("tree-sitter parser for %s unavailable: %s", language, exc)
-            return None
+        return self._parsers[language]
 
     def extract(
         self,
@@ -68,8 +77,7 @@ class CodeExtractor:
         source_doc_id: str,
     ) -> Optional[ExtractionResult]:
         """Extract nodes + edges from a code file. Returns None if unsupported."""
-        ext = file_path.suffix.lower()
-        language = _LANG_BY_EXT.get(ext)
+        language = language_of(file_path)
         if not language:
             return None
 

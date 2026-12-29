@@ -59,6 +59,7 @@ def envelope(**kwargs):
         "summary": "",
         "iterations_used": 0,
         "files_modified": [],
+        "unseen_definitions": {},
         "rlm_synthesis": None,
         "rlm_telemetry": None,
         "pending_tool_calls": [],
@@ -536,6 +537,81 @@ async def test_latest_results_must_agree_with_recorded_round(monkeypatch):
     ):
         await agent._process_workspace(inp)
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("decision", "outcome"),
+    [
+        (
+            {"tool_name": "finish", "tool_args_json": "{}", "summary": "done"},
+            {"summary": "done", "iterations_used": 1},
+        ),
+        (
+            {"tool_name": "unknown", "tool_args_json": "{}", "summary": "no"},
+            {
+                "success": False,
+                "iterations_used": 3,
+                "error": "Invalid workspace action after 3 attempt(s): "
+                "unknown tool 'unknown'",
+            },
+        ),
+        (
+            {
+                "tool_name": "read_file",
+                "tool_args_json": '{"path":"x.py"}',
+                "summary": "read",
+            },
+            {
+                "iterations_used": 1,
+                "pending_tool_calls": [
+                    {
+                        "id": "call_000000000000",
+                        "name": "read_file",
+                        "arguments": {"path": "x.py"},
+                    }
+                ],
+                "continuation_state": {
+                    "mode": "workspace",
+                    "plan": "read plan",
+                    "step": 1,
+                },
+            },
+        ),
+    ],
+)
+async def test_the_planning_turn_names_the_definitions_it_did_not_see(
+    monkeypatch, decision, outcome
+):
+    agent, calls = controlled_agent(monkeypatch, [{"plan": "read plan"}, decision])
+    monkeypatch.setattr(coding.uuid, "uuid4", lambda: uuid.UUID(int=1))
+
+    async def search(query, tenant_id):
+        source = "def reader(path):\n    return open_checked(path)"
+        return [
+            {
+                "metadata": {
+                    "file_path": "x.py",
+                    "chunk_name": "reader",
+                    "source_code": source,
+                }
+            }
+        ]
+
+    async def definitions(names, file_paths, tenant_id):
+        return {name: [] for name in names}
+
+    agent._search_fn, agent._definitions_fn = search, definitions
+    result = await agent._process_workspace(
+        request().model_copy(update={"continuation_state": {}})
+    )
+
+    assert result.model_dump() == envelope(
+        unseen_definitions={"open_checked": "not in the index"}, **outcome
+    )
+    assert calls[0]["code_context"].endswith(
+        "# Called above, definition not shown: open_checked"
+    )
 
 
 def test_sandbox_output_shape_matches_e2e_contract():

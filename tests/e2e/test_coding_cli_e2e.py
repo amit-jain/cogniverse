@@ -675,6 +675,7 @@ class TestNonzeroSandboxExitIsAFailure:
             "summary",
             "iterations_used",
             "files_modified",
+            "unseen_definitions",
             "rlm_synthesis",
             "rlm_telemetry",
             "pending_tool_calls",

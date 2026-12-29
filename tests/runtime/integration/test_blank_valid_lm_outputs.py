@@ -456,6 +456,7 @@ async def test_a_tool_call_with_a_blank_summary_suspends_on_the_tool(
         "summary": "",
         "iterations_used": 1,
         "files_modified": [],
+        "unseen_definitions": {},
         "rlm_synthesis": None,
         "rlm_telemetry": None,
         "pending_tool_calls": [
