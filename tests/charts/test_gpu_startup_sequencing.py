@@ -596,7 +596,9 @@ def test_the_gate_starts_the_model_at_its_deadline_when_nothing_answers():
     url = f"http://127.0.0.1:{probe.server_address[1]}/health"
     probe.server_close()  # nothing listens on this port any more
 
-    gate = _run_gate(url, deadline_seconds=1)
+    # The gate counts whole seconds and waits 5 s between probes: 4 s lies
+    # past the first probe on a busy host and before the second.
+    gate = _run_gate(url, deadline_seconds=4)
 
     assert gate.returncode == 0, gate.stderr
     assert gate.stdout.splitlines() == [
