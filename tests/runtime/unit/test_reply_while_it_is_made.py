@@ -4908,6 +4908,14 @@ class TestAPlannedRequestIsLabelledWithWhoPlannedIt:
 
 
 AGAIN_IDS = ["document-port", "document-bind", "document-heap"]
+# A question routed to the code, which is searched with the notes beside it.
+CODE_BESIDE_NOTES = {
+    "modality": "code",
+    "detected_modalities": ["code"],
+    "routed_to": "code_search_agent",
+    "router_probabilities": {"code": 0.9, "document": 0.1},
+}
+CODE_GIVES_PORT = {"text": "serve() takes port 8090.", "cites": [1]}
 
 
 def _adds(request: dict) -> bool:
@@ -5695,6 +5703,175 @@ class TestWhatAnAnswerIsMissingIsSearchedForWithNoPlan:
             [{"query": MISSING, "source": "document", "results_count": 1}],
             {"document": 0.97},
         )
+
+    async def test_what_is_missing_is_searched_in_the_source_searched_beside_too(
+        self, served, kept
+    ):
+        """Routed to the code, the request searched the notes beside it: what
+        its answer is missing is in the notes, and the router's pick of the
+        notes searches them no second time."""
+        requests: list = []
+        dispatcher = served(
+            CODE_BESIDE_NOTES, picks=_picking({"document": 0.8, "video": 0.15}, [])
+        )
+        bound = {"text": "serve() binds port 8090.", "cites": [1]}
+        lanes = _lanes(
+            [], [_answer(CODE_GIVES_PORT, missing=MISSING), _addition(bound)]
+        )
+        with recorded_completion_lm(lanes, requests) as lm, dspy.context(lm=lm):
+            reply = await _dispatched(dispatcher)
+
+        assert sorted(dispatcher.searched[:2]) == [
+            ("code", QUESTION, 10),
+            ("document", QUESTION, 10),
+        ]
+        assert sorted(dispatcher.searched[2:]) == [
+            ("code", MISSING, 10),
+            ("document", MISSING, 10),
+            ("video", MISSING, 3),
+        ]
+        searches = [
+            {"query": MISSING, "source": "code", "results_count": 1},
+            {"query": MISSING, "source": "document", "results_count": 1},
+            {"query": MISSING, "source": "video", "results_count": 1},
+        ]
+        assert reply["plan"] == {
+            "status": "searched_again",
+            "wants": "written",
+            "searches": searches,
+            "refused": [],
+        }
+        added = requests[1]["messages"][-1]["content"]
+        assert added.split("[[ ## items ## ]]\n")[1].split("\n\nRespond")[0] == (
+            "[1] document: bind document - serve() binds port 8090.\n"
+            "[2] video: demo video - Someone starts the web server."
+        )
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "code-serve",
+            "document-port",
+            "document-bind",
+            "video-demo",
+            "document-heap",
+        ]
+        assert reply["written"]["sentences"] == [
+            CODE_GIVES_PORT,
+            {"text": "serve() binds port 8090.", "cites": [3]},
+        ]
+        [round_] = _missing_searches(kept)
+        assert round_["output"]["searches"] == searches
+
+    async def test_a_source_beside_that_failed_is_not_searched_for_what_is_missing(
+        self, served
+    ):
+        """Its search gave the answer nothing to read, so only the router
+        sends what is missing there."""
+        dispatcher = _failing(served(CODE_BESIDE_NOTES), "document")
+        lanes = _lanes([], [_answer(CODE_GIVES_PORT, missing=MISSING)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = "document search failed: ConnectionError: document index gone"
+        assert collected == [Degradation("document_search_failed", reason)]
+        assert dispatcher.searched == [
+            ("code", QUESTION, 10),
+            ("code", MISSING, 10),
+        ]
+        assert reply["plan"]["searches"] == [
+            {"query": MISSING, "source": "code", "results_count": 1}
+        ]
+        assert reply["written"]["sentences"] == [CODE_GIVES_PORT]
+
+    async def test_a_source_beside_that_fails_for_what_is_missing_is_named(
+        self, served
+    ):
+        """The answer stands, and the reply names the search that failed."""
+        dispatcher = served(CODE_BESIDE_NOTES)
+        documents = dispatcher._execute_document_search_task
+
+        async def down_later(query, tenant_id, top_k):
+            if query == MISSING:
+                raise ConnectionError("document index gone")
+            return await documents(query, tenant_id, top_k)
+
+        dispatcher._execute_document_search_task = down_later
+        lanes = _lanes([], [_answer(CODE_GIVES_PORT, missing=MISSING)])
+        with recorded_completion_lm(lanes) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = "document search failed: ConnectionError: document index gone"
+        assert collected == [Degradation("document_search_failed", reason)]
+        assert reply["plan"]["searches"] == [
+            {"query": MISSING, "source": "code", "results_count": 1},
+            {"query": MISSING, "source": "document", "degraded": reason},
+        ]
+        assert reply["written"]["sentences"] == [CODE_GIVES_PORT]
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "code-serve",
+            "document-port",
+            "document-heap",
+        ]
+
+    async def test_rounds_made_at_once_search_every_source_of_their_own_request(
+        self, served, monkeypatch
+    ):
+        """Every request's searches for what is missing wait for all the
+        others': two for each request, each for what its own answer lacks."""
+        count = 4
+        questions = [f"{QUESTION} on host {n}" for n in range(count)]
+        lacks = {
+            question: f"{MISSING} on host {n}" for n, question in enumerate(questions)
+        }
+        for n, lack in enumerate(lacks.values()):
+            bind = _hit("document", f"bind{n}", f"serve() binds port 809{n}.")
+            monkeypatch.setitem(HITS_FOR, ("document", lack), [bind])
+        dispatcher = served(CODE_BESIDE_NOTES)
+        together = asyncio.Barrier(2 * count)
+        find_code = dispatcher._execute_search_task
+        find_documents = dispatcher._execute_document_search_task
+
+        async def code(query, tenant_id, top_k, **kwargs):
+            if query in lacks.values():
+                await asyncio.wait_for(together.wait(), 5.0)
+            return await find_code(query, tenant_id, top_k, **kwargs)
+
+        async def documents(query, tenant_id, top_k):
+            if query in lacks.values():
+                await asyncio.wait_for(together.wait(), 5.0)
+            return await find_documents(query, tenant_id, top_k)
+
+        dispatcher._execute_search_task = code
+        dispatcher._execute_document_search_task = documents
+
+        def answer(request: dict) -> str:
+            n = questions.index(_request_asked(request))
+            if _adds(request):
+                return _addition({"text": f"It binds 809{n}.", "cites": [1]})
+            return _answer(CODE_GIVES_PORT, missing=lacks[questions[n]])
+
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            replies = await asyncio.gather(
+                *(_dispatched(dispatcher, query=question) for question in questions)
+            )
+
+        assert [reply["plan"]["searches"] for reply in replies] == [
+            [
+                {"query": lack, "source": "code", "results_count": 1},
+                {"query": lack, "source": "document", "results_count": 1},
+            ]
+            for lack in lacks.values()
+        ]
+        assert [
+            [hit["document_id"] for hit in reply["results"]] for reply in replies
+        ] == [
+            ["code-serve", "document-port", f"document-bind{n}", "document-heap"]
+            for n in range(count)
+        ]
+        assert [reply["written"]["sentences"] for reply in replies] == [
+            [CODE_GIVES_PORT, {"text": f"It binds 809{n}.", "cites": [3]}]
+            for n in range(count)
+        ]
 
     async def test_a_router_that_picks_none_leaves_the_searched_sources(
         self, served, kept
