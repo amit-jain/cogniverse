@@ -9,6 +9,7 @@ import pytest
 from cogniverse_agents.summarizer_agent import (
     SummarizerAgent,
     SummarizerDeps,
+    SummarizerOutput,
     SummaryGenerationSignature,
     SummaryRequest,
     SummaryResult,
@@ -18,6 +19,11 @@ from cogniverse_agents.summarizer_agent import (
 from cogniverse_core.agents.base import PromptLines
 from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+from tests.agents.unit.test_detailed_report_agent import (
+    NOT_COMPARABLE,
+    _on,
+    _similarity,
+)
 from tests.utils.llm_endpoint_stub import served_dspy_lm
 
 # Endpoint the agent routes per request when _initialize_vlm_client is mocked.
@@ -206,7 +212,9 @@ class TestSummarizerAgent:
         # Create summarization request
         request = SummaryRequest(
             query="test query",
-            search_results=[{"id": "1", "title": "Test", "score": 0.8}],
+            search_results=[
+                {"id": "1", "title": "Test", "similarity": _similarity(0.8)}
+            ],
             summary_type="brief",
             include_visual_analysis=False,  # Skip visual analysis for speed
         )
@@ -233,7 +241,8 @@ class TestSummarizerAgent:
         assert result.summary is not None
         assert len(result.summary) > 0
         assert isinstance(result.key_points, list)
-        assert 0.0 <= result.confidence_score <= 1.0
+        # 0.5 for one result, its 0.8 relevance, 0.4 for no theme
+        assert result.confidence_score == pytest.approx(1.7 / 3)
         # processing_time is an elapsed duration (100.25 - 100.0), not the
         # absolute event-loop clock.
         assert result.metadata["processing_time"] == pytest.approx(0.25)
@@ -274,7 +283,7 @@ class TestSummarizerAgentCoreFunctionality:
                 "title": "AI Technology Demo",
                 "content_type": "video",
                 "video_id": "video1",
-                "relevance": 0.9,
+                "similarity": _similarity(0.9),
                 "description": "Comprehensive AI demo",
                 "duration": 300,
             },
@@ -283,7 +292,7 @@ class TestSummarizerAgentCoreFunctionality:
                 "title": "Machine Learning Tutorial",
                 "content_type": "video",
                 "video_id": "video2",
-                "relevance": 0.8,
+                "similarity": _similarity(0.8),
                 "description": "ML tutorial content",
                 "duration": 180,
             },
@@ -292,7 +301,7 @@ class TestSummarizerAgentCoreFunctionality:
                 "title": "AI Research Paper",
                 "content_type": "text",
                 "text_content": "Academic research content here",
-                "relevance": 0.7,
+                "similarity": _similarity(0.7),
                 "description": "Academic research on AI",
                 "duration": 0,
             },
@@ -377,11 +386,7 @@ class TestSummarizerAgentCoreFunctionality:
 
         scores = agent._calculate_relevance_scores(sample_summary_request)
 
-        assert isinstance(scores, dict)
-        assert len(scores) == 3  # Should have scores for all 3 results
-        # All scores should be between 0 and 1
-        for score in scores.values():
-            assert 0 <= score <= 1
+        assert scores == {"1": 0.9, "2": 0.8, "3": 0.7}
 
     @pytest.mark.ci_fast
     def test_identify_visual_elements_functionality(self, agent_with_mocks):
@@ -575,9 +580,9 @@ class TestSummarizerAgentCoreFunctionality:
         assert captured["query"] == "AI technology overview"
         assert captured["content"] == PromptLines(
             [
-                "- AI Technology Demo (video, relevance 0.90): Comprehensive AI demo",
-                "- Machine Learning Tutorial (video, relevance 0.80): ML tutorial content",
-                "- AI Research Paper (text, relevance 0.70): Academic research on AI",
+                "- AI Technology Demo (video, relevance: 0.90): Comprehensive AI demo",
+                "- Machine Learning Tutorial (video, relevance: 0.80): ML tutorial content",
+                "- AI Research Paper (text, relevance: 0.70): Academic research on AI",
             ],
             tail=[
                 "Key themes: AI, technology, machine learning",
@@ -626,8 +631,8 @@ class TestSummarizerAgentCoreFunctionality:
 
         confidence = agent._calculate_confidence(sample_summary_request, thinking_phase)
 
-        assert isinstance(confidence, float)
-        assert 0.0 <= confidence <= 1.0
+        # 0.7 for three results, 0.8 relevant on average, 0.6 for two themes
+        assert confidence == pytest.approx(0.7)
 
     @pytest.mark.ci_fast
     @pytest.mark.asyncio
@@ -673,7 +678,8 @@ class TestSummarizerAgentCoreFunctionality:
             "costs falling",
         ]
         assert isinstance(result.thinking_phase, ThinkingPhase)
-        assert 0.0 <= result.confidence_score <= 1.0
+        # 0.7 for three results, 0.8 relevant on average, 0.8 for three themes
+        assert result.confidence_score == pytest.approx(2.3 / 3)
 
     @pytest.mark.ci_fast
     @pytest.mark.asyncio
@@ -715,6 +721,164 @@ class TestSummarizerAgentCoreFunctionality:
         assert result.metadata.get("enhanced_query") == input_data.enhanced_query
         assert result.metadata.get("entities_found") == 1
         assert result.metadata.get("relationships_found") == 1
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestRelevanceIsStatedOnlyOnOneScale:
+    """A summary rates its results when a search measured every one of them on
+    the same 0 to 1 scale. Otherwise no number, count or confidence says how
+    relevant they are, and the rank score is read nowhere."""
+
+    @staticmethod
+    async def _summarized(results: list, summary_type="comprehensive", thinking=True):
+        """The summary of ``results`` and the content its LM read."""
+        with (
+            patch("cogniverse_agents.summarizer_agent.VLMInterface"),
+            patch.object(SummarizerAgent, "_initialize_vlm_client"),
+        ):
+            agent = SummarizerAgent(
+                deps=SummarizerDeps(thinking_enabled=thinking), config_manager=Mock()
+            )
+        agent._llm_config = _GATEWAY_TEST_ENDPOINT
+        # The LM gives no key points, so the summary carries the derived ones.
+        agent.call_dspy = AsyncMock(return_value=Mock(summary="S.", key_points=""))
+        summary = await agent._summarize(
+            SummaryRequest(
+                query="q",
+                search_results=results,
+                summary_type=summary_type,
+                include_visual_analysis=False,
+            )
+        )
+        read = agent.call_dspy.await_args
+        return summary, read and read.kwargs["content"].lines
+
+    MEASURED = [
+        _on("code", "a.py", _similarity(0.45)),
+        _on("wiki", "page", _similarity(0.9)),
+        _on("document", "guide", _similarity(0.75)),
+    ]
+
+    @pytest.mark.asyncio
+    async def test_results_on_one_scale_are_rated_by_it(self):
+        summary, lines = await self._summarized(self.MEASURED)
+
+        assert lines == [
+            "- a.py (code, relevance: 0.45): about a.py",
+            "- page (wiki, relevance: 0.90): about page",
+            "- guide (document, relevance: 0.75): about guide",
+        ]
+        assert summary.thinking_phase.relevance_scores == {
+            "a.py": 0.45,
+            "page": 0.9,
+            "guide": 0.75,
+        }
+        assert summary.key_points == [
+            "Main themes: code_content, wiki_content, document_content",
+            "2 high-relevance results found",
+        ]
+        # 0.7 for three results, 0.7 relevant on average, 0.8 for three themes
+        assert summary.confidence_score == pytest.approx(2.2 / 3)
+        assert summary.thinking_phase.reasoning.split("\n")[1:5] == [
+            '- Query: "q"',
+            "- Results: 3 items analyzed",
+            "- Average relevance: 0.70",
+            "- Key themes: code_content, wiki_content, document_content",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_bullets_rate_results_on_one_scale(self):
+        summary, lines = await self._summarized(self.MEASURED, "bullet_points")
+
+        assert lines is None
+        assert summary.summary.split("\n")[4:] == [
+            "• a.py (relevance: 0.45)",
+            "• page (relevance: 0.90)",
+            "• guide (relevance: 0.75)",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("thinking", [True, False])
+    @pytest.mark.parametrize("name", NOT_COMPARABLE)
+    async def test_results_on_no_one_scale_are_not_rated(self, name, thinking):
+        results = NOT_COMPARABLE[name]
+        kinds = list(dict.fromkeys(hit["content_type"] for hit in results))
+        themes = ", ".join(f"{kind}_content" for kind in kinds)
+
+        summary, lines = await self._summarized(results, thinking=thinking)
+
+        # With no results the summary is of the question's own text.
+        assert lines == (
+            [
+                f"- {hit['title']} ({hit['content_type']}): about {hit['title']}"
+                for hit in results
+            ]
+            or ["q"]
+        )
+        assert summary.confidence_score is None
+        assert summary.thinking_phase.relevance_scores == {}
+        assert summary.key_points == (
+            [f"Main themes: {themes}"] if themes and thinking else []
+        )
+        assert summary.thinking_phase.reasoning == (
+            "Summarization Strategy:\n"
+            '- Query: "q"\n'
+            f"- Results: {len(results)} items analyzed\n"
+            f"- Key themes: {themes}\n"
+            "- Content categories: \n"
+            "- Summary type: comprehensive\n\n"
+            "Approach: Will take the results in the order the search ranked "
+            "them, incorporate visual analysis if available,\n"
+            "and structure summary based on identified themes and content "
+            "categories."
+            if thinking
+            else ""
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name", [name for name in NOT_COMPARABLE if NOT_COMPARABLE[name]]
+    )
+    async def test_the_bullets_rate_no_result_on_no_one_scale(self, name):
+        results = NOT_COMPARABLE[name]
+
+        summary, _ = await self._summarized(results, "bullet_points")
+
+        assert summary.summary.split("\n")[4:] == [
+            f"• {hit['title']}" for hit in results
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("similarity", [_similarity, lambda value: None])
+    async def test_results_are_read_in_the_order_the_search_ranked_them(
+        self, similarity
+    ):
+        """Neither a rank score nor a similarity reorders them, so the ten read
+        of eleven are the search's first ten."""
+        results = [
+            {**_on("code", f"{n}.py", similarity(n / 20)), "score": float(n)}
+            for n in range(11)
+        ]
+
+        _, lines = await self._summarized(results)
+
+        assert [line.split(" ")[1] for line in lines] == [f"{n}.py" for n in range(10)]
+
+    @pytest.mark.asyncio
+    async def test_a_result_of_no_stated_type_is_not_called_a_video(self):
+        results = [{"id": "x", "title": "x", "description": "about x"}]
+
+        _, comprehensive = await self._summarized(results)
+        _, brief = await self._summarized(results, "brief")
+
+        assert (comprehensive, brief) == (
+            ["- x (unknown): about x"],
+            ["- x: unknown"],
+        )
+
+    def test_an_output_with_no_confidence_says_it_is_not_known(self):
+        assert SummarizerOutput(summary="S.").model_dump()["confidence_score"] is None
 
 
 @pytest.mark.unit

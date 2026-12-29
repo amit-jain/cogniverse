@@ -207,7 +207,7 @@ of `wiki_pages_schema.json` adds `1000000 * page_tier` to a page's match score
 (`page_tier`: 2 for `saved`, 1 for `filed`, 0 for the index page), so a search
 returns the saved pages it finds before the filed ones, and the index page last.
 
-**Total Files**: 111 Python files (39 at top level + 72 in subdirectories)
+**Total Files**: 107 Python files (39 at top level + 68 in subdirectories)
 
 **Key Agent Files** (all at top level):
 
@@ -1517,7 +1517,7 @@ load (`load_compiled_module_state` raises `ValueError`).
 **How relevant the results are:**
 
 A result's relevance is its `similarity` value, never its `score`, and a report
-states it only when every result carries one measured by
+states it (`hit_relevance.py`) only when every result carries one measured by
 `closeness(field,embedding)`, which runs from 0 to 1, under one embedding
 `model`. The LM then reads `relevance: N.NN` beside each result, as does the RLM
 context; `content_analysis` holds `avg_relevance` and the high, medium and low
@@ -1818,9 +1818,16 @@ class SummarizerAgent(
 | `summary` | str | Generated summary |
 | `key_points` | List[str] | Extracted key points |
 | `visual_insights` | List[str] | VLM visual insights |
-| `confidence_score` | float | Summary confidence |
+| `confidence_score` | Optional[float] | Confidence from 0 to 1: the mean of the results' average relevance, their number and their themes; null, not known, when the results have no relevance on one scale (below) |
 | `thinking_process` | Dict | Thinking phase details |
 | `metadata` | Dict | Additional metadata |
+
+The summary reads its results in the order the search ranked them. It states
+how relevant they are by the rule the report follows (`hit_relevance.py`, see
+[DetailedReportAgent](#7-detailedreportagent)): `relevance: N.NN` beside each
+result in the LM's content and in the bullets, the average in `reasoning`, and
+the high-relevance count in the derived key points are there only when every
+result has a relevance on one scale.
 
 **Multimodal generation (keyframe injection):**
 
@@ -1850,7 +1857,7 @@ The three put their hits in one prompt field as `PromptLines`
 (`docs/modules/core.md`), so the field holds the hits that fit the context
 window of the model the call is sent to — on a routed LM every endpoint the
 router may serve it from (`docs/modules/foundation.md`). The summary's
-`content` takes its results most relevant first, then the key themes and
+`content` takes its results in the search's order, then the key themes and
 visual insights; the report's `content` takes `Total Results: N`, then its
 first `max_results_to_analyze` results in order; the deep-research `evidence` takes one line per
 hit, `[<sub-question>] <title> (<content_type>, relevance N.NN): <text>`, in

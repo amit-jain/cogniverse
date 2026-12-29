@@ -64,10 +64,7 @@ def _corpus() -> list[dict]:
 
 
 def _line(hit: dict) -> str:
-    return (
-        f"- {hit['title']} ({hit['content_type']}, relevance {hit['score']:.2f}): "
-        f"{hit['description']}"
-    )
+    return f"- {hit['title']} ({hit['content_type']}): {hit['description']}"
 
 
 @pytest.fixture(autouse=True)
@@ -172,11 +169,11 @@ class TestTheSummaryFitsTheStudent:
         # Whole, the prompt overflows the student.
         assert allowance.count_tokens(_whole(call, hits)) > allowance.tokens
         lines = list(map(_line, hits))
-        assert len(lines[3]) == 88540
+        assert len(lines[3]) == 88524
         assert _content(call) == "\n".join(
             [
                 *lines[:3],
-                lines[3][:58971] + line_cut_notice(58971, 88540),
+                lines[3][:59055] + line_cut_notice(59055, 88524),
                 "Key themes: wiki_content, document_content, video_content",
             ]
         )
@@ -203,7 +200,7 @@ class TestTheSummaryFitsTheTeacher:
         assert _content(call) == "\n".join(
             [
                 *lines[:3],
-                lines[3][:8086] + line_cut_notice(8086, 88540),
+                lines[3][:8086] + line_cut_notice(8086, 88524),
                 "Key themes: wiki_content, document_content, video_content",
             ]
         )

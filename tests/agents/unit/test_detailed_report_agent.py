@@ -1279,6 +1279,18 @@ class TestRelevanceIsStatedOnlyOnOneScale:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_result_of_no_stated_type_is_not_called_a_video(
+        self, agent, monkeypatch
+    ):
+        report, lines, _ = await self._reported(
+            agent, [{"id": "x", "title": "x", "description": "about x"}], monkeypatch
+        )
+
+        assert lines == ["- x (unknown): about x"]
+        analysis = report.thinking_process["content_analysis"]
+        assert analysis["content_types"] == {"unknown": 1}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("thinking", [True, False])
     @pytest.mark.parametrize("name", NOT_COMPARABLE)
     async def test_results_on_no_one_scale_are_not_rated(

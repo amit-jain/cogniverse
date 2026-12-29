@@ -1165,8 +1165,7 @@ class TestJobExecutorRoundTrip:
         ] == [
             {
                 "content": (
-                    f"- weekly news (text, relevance 1.00): {PREVIOUS_TEXT}\n"
-                    "Key themes: text_content"
+                    f"- weekly news (text): {PREVIOUS_TEXT}\nKey themes: text_content"
                 ),
                 "query": "summarize and save to wiki",
             }
