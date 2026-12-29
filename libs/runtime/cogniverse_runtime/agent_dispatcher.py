@@ -758,6 +758,8 @@ CITABLE_WIKI_FILTERS = {"origin": WIKI_ORIGIN_SAVED}
 # How much of an LM response the dispatcher logs when the adapter could not
 # turn it into the signature's outputs.
 GENERATION_FAILURE_LOGGED_CHARS = 500
+# How much of a query names a request without an id in that failure.
+GENERATION_FAILURE_QUERY_CHARS = 80
 
 
 # Seconds the plan of a request's further searches may take.
@@ -2720,7 +2722,7 @@ class AgentDispatcher:
                     )
                 except AdapterParseError as unparsed:
                     result = self._generation_failure_envelope(
-                        agent_name, context, unparsed
+                        agent_name, query, context, unparsed
                     )
                 return {
                     **result,
@@ -2735,22 +2737,31 @@ class AgentDispatcher:
     def _generation_failure_envelope(
         self,
         agent_name: str,
+        query: str,
         context: Dict[str, Any],
         unparsed: "AdapterParseError",
     ) -> Dict[str, Any]:
         """Error envelope for an LM response the adapter could not turn into
-        the signature's outputs."""
-        from cogniverse_foundation.dspy import LMOutputIncomplete
+        the signature's outputs. It names the request by its id, or by the
+        start of its query when it has none."""
+        from cogniverse_foundation.dspy import LMOutputIncomplete, LMReplyCutOff
 
-        request_seed = str(
-            context.get("request_id") or context.get("request_seed") or ""
+        request = str(
+            context.get("request_id")
+            or context.get("request_seed")
+            or query[:GENERATION_FAILURE_QUERY_CHARS]
         )
-        if isinstance(unparsed, LMOutputIncomplete):
+        if isinstance(unparsed, LMReplyCutOff):
+            produced = (
+                f"complete {', '.join(unparsed.missing_fields)}: "
+                "the reply was cut off at its output limit"
+            )
+        elif isinstance(unparsed, LMOutputIncomplete):
             produced = ", ".join(unparsed.missing_fields)
         else:
             produced = "parsable output"
         message = (
-            f"Agent '{agent_name}' generation for request '{request_seed}' "
+            f"Agent '{agent_name}' generation for request '{request}' "
             f"produced no {produced}"
         )
         logger.warning(
@@ -4029,6 +4040,7 @@ class AgentDispatcher:
             )
             from cogniverse_foundation.config.semantic_router import (
                 create_routed_lm,
+                pro_tier_endpoint,
                 resolve_semantic_router_config,
             )
             from cogniverse_foundation.config.tenant_tiers import resolve_tenant_tier
@@ -4039,12 +4051,17 @@ class AgentDispatcher:
             config = await asyncio.to_thread(
                 get_config, tenant_id=tenant_id, config_manager=self._config_manager
             )
+            llm_config = config.get_llm_config()
+            coding_endpoint = llm_config.resolve("coding_agent")
             coding_lm = create_routed_lm(
-                config.get_llm_config().resolve("coding_agent"),
+                coding_endpoint,
                 resolve_semantic_router_config(config),
                 tenant_id,
                 await asyncio.to_thread(resolve_tenant_tier, config, tenant_id),
                 call_site="coding_agent",
+                pro_endpoint=pro_tier_endpoint(
+                    llm_config, config.inference_service_urls, coding_endpoint
+                ),
             )
 
             deps = CodingDeps(
@@ -7494,6 +7511,7 @@ class AgentDispatcher:
         )
         from cogniverse_foundation.config.semantic_router import (
             create_routed_lm,
+            pro_tier_endpoint,
             resolve_semantic_router_config,
         )
         from cogniverse_foundation.config.tenant_tiers import resolve_tenant_tier
@@ -7504,12 +7522,17 @@ class AgentDispatcher:
         config = await asyncio.to_thread(
             get_config, tenant_id=tenant_id, config_manager=self._config_manager
         )
+        llm_config = config.get_llm_config()
+        coding_endpoint = llm_config.resolve("coding_agent")
         coding_lm = create_routed_lm(
-            config.get_llm_config().resolve("coding_agent"),
+            coding_endpoint,
             resolve_semantic_router_config(config),
             tenant_id,
             await asyncio.to_thread(resolve_tenant_tier, config, tenant_id),
             call_site="coding_agent",
+            pro_endpoint=pro_tier_endpoint(
+                llm_config, config.inference_service_urls, coding_endpoint
+            ),
         )
 
         deps = CodingDeps(
