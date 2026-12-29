@@ -899,11 +899,6 @@ def test_vllm_llm_student_allows_keyframe_images():
     assert args[args.index("--limit-mm-per-prompt") + 1] == '{"video":0,"image":4}'
 
 
-# Every chat engine writes a schema-bound reply as one line of JSON.
-_ONE_LINE_JSON_ARGS = [
-    "--structured-outputs-config",
-    '{"backend":"xgrammar","disable_any_whitespace":true}',
-]
 _STUDENT_DRAFT_ARGS = [
     "--speculative-config",
     json.dumps(
@@ -1020,7 +1015,6 @@ def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_ar
         "--port",
         "8000",
         "--enable-server-load-tracking",
-        *_ONE_LINE_JSON_ARGS,
         *serving_args,
     ]
 
@@ -2932,10 +2926,10 @@ def test_vllm_chat_serve_args_pin_the_revision():
     ]
 
 
-def test_only_the_chat_engines_write_schema_bound_replies_as_one_line():
-    """Each chat pod is told once, right after its load tracking flag, to
-    write JSON without layout whitespace on the xgrammar backend; no other
-    engine carries the option."""
+def test_no_engine_forbids_whitespace_in_schema_bound_replies():
+    """Without layout whitespace the served chat model writes ":" in place of
+    a sentence, so every engine keeps vLLM's default structured-output
+    settings."""
     docs = _render(
         "inference.vllm_llm_student.enabled=true",
         "inference.vllm_llm_teacher.enabled=true",
@@ -2944,22 +2938,34 @@ def test_only_the_chat_engines_write_schema_bound_replies_as_one_line():
         "inference.denseon.enabled=true",
         values="values.rocm.yaml",
     )
-    told = {}
-    for name, deployment in _inference_deployments(docs).items():
-        args = deployment["spec"]["template"]["spec"]["containers"][0].get("args") or []
-        if "--structured-outputs-config" in args:
-            at = args.index("--enable-server-load-tracking")
-            told[name] = args[at + 1 : at + 3]
-            assert args.count("--structured-outputs-config") == 1
-    assert told == {
-        "vllm_llm_student": _ONE_LINE_JSON_ARGS,
-        "vllm_llm_teacher": _ONE_LINE_JSON_ARGS,
-        "vllm_llm_pro": _ONE_LINE_JSON_ARGS,
+    option = re.compile(r"structured[-_]outputs[-_]config|disable[-_]any[-_]whitespace")
+    told_compact = ["--structured-outputs-config", '{"disable_any_whitespace":true}']
+    assert [arg for arg in [*told_compact, "--port"] if option.search(arg)] == (
+        told_compact
+    )
+    engines = {
+        name: deployment["spec"]["template"]["spec"]["containers"][0].get("args") or []
+        for name, deployment in _inference_deployments(docs).items()
     }
-    assert json.loads(_ONE_LINE_JSON_ARGS[1]) == {
-        "backend": "xgrammar",
-        "disable_any_whitespace": True,
+    # The values file's own arguments follow the template's last one directly.
+    after_template = {
+        name: args[args.index("--enable-server-load-tracking") + 1 :][:2]
+        for name, args in engines.items()
+        if "--enable-server-load-tracking" in args
     }
+    assert after_template == {
+        "vllm_llm_student": ["--max-model-len", "16384"],
+        "vllm_llm_teacher": ["--max-model-len", "16384"],
+        "vllm_llm_pro": ["--max-model-len", "16384"],
+        "vllm_colpali": ["--max-model-len", "1536"],
+        "vllm_asr": ["--runner", "generate"],
+        "vllm_omni_embed": ["--runner", "pooling"],
+        "denseon": ["--gpu-memory-utilization", "0.05"],
+    }
+    assert {
+        name: [arg for arg in args if option.search(arg)]
+        for name, args in engines.items()
+    } == {name: [] for name in engines}
 
 
 def test_vllm_embed_serve_args_pin_the_revision():
@@ -3079,7 +3085,6 @@ def test_the_teacher_is_served_text_only_with_its_overlay_arguments(
         "--port",
         "8000",
         "--enable-server-load-tracking",
-        *_ONE_LINE_JSON_ARGS,
         *serving_args,
     ]
     assert c["resources"]["limits"]["memory"] == memory
@@ -3622,7 +3627,6 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
         "--port",
         "8000",
         "--enable-server-load-tracking",
-        *_ONE_LINE_JSON_ARGS,
         "--max-model-len",
         "16384",
         "--gpu-memory-utilization",
