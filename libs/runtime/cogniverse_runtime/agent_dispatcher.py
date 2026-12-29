@@ -5464,8 +5464,8 @@ class AgentDispatcher:
         ``answer_first``, a one-search query that asks a question: the answer
         is written from its search as typed and the wiki's hits beside it,
         with no plan. What that answer reports missing is searched for in
-        the sources the request has searched and where the router sends it,
-        and ``plan`` is in the reply
+        the sources the request has searched, those beside the routed one
+        included, and where the router sends it, and ``plan`` is in the reply
         only then, ``searched_again`` with those searches.
 
         An answer's ``missing`` is the query of the round after it
@@ -5557,7 +5557,7 @@ class AgentDispatcher:
             # Each named source was searched for itself, not beside another.
             first = list(typed)
         first.extend(wiki_beside)
-        searched = [(source, asked) for source, _ in first]
+        searched = [(source, asked) for source, _ in (*typed, *wiki_beside)]
         session_id = context.get("session_id")
         request_seed = str(
             context.get("request_id") or context.get("request_seed") or ""

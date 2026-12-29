@@ -150,6 +150,11 @@ WANTS = {
     f"{ROUTER_QUERY_PREFIX}{TIDE_QUESTION}": 0.9,
 }
 ANSWERS.update({text: {"document": 0.95, "code": 0.05, "wiki": 0.0} for text in WANTS})
+# A question the router binds to the code, which is searched with the notes
+# beside it.
+START_QUESTION = "which function starts the web client's server"
+WANTS[f"{ROUTER_QUERY_PREFIX}{START_QUESTION}"] = 0.9
+ANSWERS[f"{ROUTER_QUERY_PREFIX}{START_QUESTION}"] = {"code": 0.96, "document": 0.04}
 FORM = {f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"summary": 0.82}}
 
 BOTH_NOTES = (
@@ -1887,6 +1892,11 @@ ADDS_PROMPT_END = (
 # answer about the restart time.
 START_MISSING = "the function that starts the web client's server"
 RESTART_MISSING = "how long the web client's server takes to restart"
+STARTS_IT = "serve_web_client starts the web client's server."
+# Answered by the sizing note alone; the router sends it to the code.
+MEMORY_MISSING = (
+    "Vespa sizing notes: the pod memory the content nodes keep for attributes"
+)
 ANSWERS.update(
     {
         f"{ROUTER_QUERY_PREFIX}{HEAP_MISSING}": {"document": 0.95, "code": 0.05},
@@ -1895,6 +1905,10 @@ ANSWERS.update(
             "code": 0.05,
         },
         f"{ROUTER_QUERY_PREFIX}{PORT_ANSWER['sentences'][0]['text']} {START_MISSING}": {
+            "document": 0.04,
+            "code": 0.96,
+        },
+        f"{ROUTER_QUERY_PREFIX}{STARTS_IT} {MEMORY_MISSING}": {
             "document": 0.04,
             "code": 0.96,
         },
@@ -2741,6 +2755,66 @@ async def test_what_a_question_is_missing_is_searched_where_the_router_sends_it_
     ] == [
         ("document", "both_port_notes"),
         ("code", code["results"][0]["document_id"]),
+    ]
+
+
+async def test_what_a_code_question_is_missing_is_searched_in_the_notes_beside_it(
+    stack,
+):
+    """The question went to the code with the notes beside it, and the router
+    sends what its answer is missing to the code: the note that holds it is
+    found all the same, and is what the writer adds from."""
+    import dspy
+
+    requests: list = []
+    memory = "The content nodes keep the rest of the pod memory for attributes."
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    asked = ((START_QUESTION, "code"), (START_QUESTION, "document"))
+    lacks = ((MEMORY_MISSING, "code"), (MEMORY_MISSING, "document"))
+    first = await _most_similar_first(dispatcher, *asked)
+    both = await _most_similar_first(dispatcher, *asked, *lacks)
+    assert (first[0], both[0]) == (
+        ("code", WEB_SERVER),
+        ("document", "both_heap_notes"),
+    )
+    dispatcher.searches.clear()
+    answer = _lane_lm(
+        [],
+        [
+            _written_answer((STARTS_IT, (1,)), missing=MEMORY_MISSING),
+            _added_answer((memory, (1,))),
+        ],
+    )
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        with collecting_degradations() as collected:
+            reply = await dispatcher._execute_gateway_task(START_QUESTION, {}, BOTH, 1)
+
+    assert collected == []
+    assert _asked(reply) == ("simple", "one", "answer", "code_search_agent")
+    assert (
+        sorted(dispatcher.searches)
+        == [(BOTH, "code", "code_search_agent", 1)] * 2
+        + [(BOTH, "document", "document_agent", 1)] * 2
+    )
+    assert reply["plan"] == {
+        "status": "searched_again",
+        "wants": "written",
+        "searches": [
+            {"query": MEMORY_MISSING, "source": "code", "results_count": 1},
+            {"query": MEMORY_MISSING, "source": "document", "results_count": 1},
+        ],
+        "refused": [],
+    }
+    assert _section(requests[1]["messages"][-1]["content"], "items") == [
+        f"[1] {FOUND_NOTES.split(chr(10))[1][4:]}"
+    ]
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "both_heap_notes"),
+        ("code", WEB_SERVER),
+    ]
+    assert reply["written"]["sentences"] == [
+        {"text": STARTS_IT, "cites": [2]},
+        {"text": memory, "cites": [1]},
     ]
 
 
