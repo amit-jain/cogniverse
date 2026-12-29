@@ -117,10 +117,9 @@ class TestPromotionDecision:
         [
             "search_agent",
             "deep_research_agent",
-            "coding_agent",
         ],
     )
-    def test_all_documented_promotable_agents(self, agent):
+    def test_agents_promoted_by_the_size_of_their_payload(self, agent):
         big_value = "X" * (_RLM_PROMOTION_DEFAULT_THRESHOLD)
         agent_input = {"query": "q", "context": big_value}
         _maybe_promote_to_rlm(agent, agent_input)
@@ -155,7 +154,7 @@ class TestPromotedContext:
         hits = self._hits(37_499)
         context = {"tenant_id": "acme:prod", "search_results": hits}
 
-        promoted = promoted_context("coding_agent", "q", context)
+        promoted = promoted_context("deep_research_agent", "q", context)
 
         assert promoted == {
             "tenant_id": "acme:prod",
@@ -166,25 +165,29 @@ class TestPromotedContext:
 
     def test_found_items_one_character_under_the_cutoff_are_left(self):
         context = {"search_results": self._hits(37_498)}
-        assert promoted_context("coding_agent", "q", context) is context
+        assert promoted_context("deep_research_agent", "q", context) is context
 
+    @pytest.mark.parametrize("agent", ["detailed_report_agent", "coding_agent"])
     @pytest.mark.parametrize("chars", [20, 60_000])
-    def test_the_report_agent_is_handed_the_cutoff_whatever_the_size(self, chars):
+    def test_an_agent_that_measures_its_text_is_handed_the_cutoff_whatever_the_size(
+        self, chars, agent
+    ):
         hits = self._hits(chars)
         context = {"tenant_id": "acme:prod", "search_results": hits}
 
-        assert promoted_context("detailed_report_agent", "q", context) == {
+        assert promoted_context(agent, "q", context) == {
             "tenant_id": "acme:prod",
             "search_results": hits,
             "rlm": MEASURES_ITS_OWN,
         }
         assert context == {"tenant_id": "acme:prod", "search_results": hits}
 
-    def test_the_cutoff_the_report_agent_is_handed_follows_the_fraction(
-        self, monkeypatch
+    @pytest.mark.parametrize("agent", ["detailed_report_agent", "coding_agent"])
+    def test_the_cutoff_such_an_agent_is_handed_follows_the_fraction(
+        self, monkeypatch, agent
     ):
         monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", 0.1)
-        assert promoted_context("detailed_report_agent", "q", {})["rlm"] == {
+        assert promoted_context(agent, "q", {})["rlm"] == {
             **MEASURES_ITS_OWN,
             "context_threshold": 5_000,
         }
@@ -198,10 +201,12 @@ class TestPromotedContext:
             "text": hits[0]["t"],
             "task": "q",
         }
-        assert promoted_context("coding_agent", "q", context) is context
+        assert promoted_context("deep_research_agent", "q", context) is context
 
     @pytest.mark.parametrize("named", [None, {"enabled": False}, {"enabled": True}])
-    @pytest.mark.parametrize("agent", ["deep_research_agent", "detailed_report_agent"])
+    @pytest.mark.parametrize(
+        "agent", ["deep_research_agent", "detailed_report_agent", "coding_agent"]
+    )
     def test_a_context_that_names_its_own_rlm_is_left(self, agent, named):
         context = {"search_results": self._hits(60_000), "rlm": named}
         assert promoted_context(agent, "q", context) is context
