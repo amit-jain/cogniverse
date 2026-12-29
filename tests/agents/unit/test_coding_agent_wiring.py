@@ -7,11 +7,22 @@ verified by *executing* ``_process_impl`` with the calls spied, not by grepping
 the source (which would pass even if the call were dead).
 """
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cogniverse_agents.coding_agent import CodeContext, CodingAgent, CodingInput
+from cogniverse_agents import _rlm_promotion
+from cogniverse_agents._rlm_promotion import promoted_context
+from cogniverse_agents.coding_agent import (
+    CodeContext,
+    CodingAgent,
+    CodingDeps,
+    CodingInput,
+)
+from cogniverse_agents.inference.rlm_inference import RLMResult
+from cogniverse_foundation.config.manager import ConfigManager
+from tests.utils.memory_store import InMemoryConfigStore
 
 
 @pytest.mark.unit
@@ -73,3 +84,112 @@ class TestCodingAgentMemoryWiring:
             "one new file that runs alone in an empty sandbox; no existing file "
             "can be changed or imported"
         )
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestTheRecursiveReadIsDecidedByTheCodeItReads:
+    """A coding step's payload carries every hit with its metadata; the
+    recursive read is given only the code context, so that is measured."""
+
+    HEADER = "# lib/ranges.py :: merge\n"
+
+    @pytest.fixture(autouse=True)
+    def _shipped_knobs(self, monkeypatch):
+        monkeypatch.setattr(_rlm_promotion, "_promotion_enabled", True)
+        monkeypatch.setattr(_rlm_promotion, "_promotion_fraction", 0.75)
+
+    def _hit(self, context_chars: int, **beside) -> dict:
+        """A hit whose code context is ``context_chars`` characters long."""
+        return {
+            "metadata": {
+                "file_path": "lib/ranges.py",
+                "chunk_name": "merge",
+                "source_code": "x" * (context_chars - len(self.HEADER)),
+                **beside,
+            }
+        }
+
+    async def _coded(self, monkeypatch, hit: dict, **asked):
+        """The output of a task that succeeds at once, and each recursive read
+        it made."""
+
+        class Sandboxes:
+            @asynccontextmanager
+            async def task_session(self, agent_type, tenant_id):
+                yield object()
+
+        store = InMemoryConfigStore()
+        store.initialize()
+        agent = CodingAgent(
+            CodingDeps(tenant_id="acme:prod"),
+            search_fn=AsyncMock(return_value=[hit]),
+            sandbox_manager=Sandboxes(),
+            config_manager=ConfigManager(store=store),
+        )
+        ran = {"stdout": "1\n", "stderr": "", "exit_code": 0}
+        for step, returned in {
+            "_plan": "merge them",
+            "_generate_code": ("print(1)", "one.py"),
+            "_execute_in_sandbox": ran,
+            "_evaluate_output": (True, "ok"),
+        }.items():
+            monkeypatch.setattr(agent, step, AsyncMock(return_value=returned))
+        read: list = []
+
+        def process_with_rlm(*, query, context, rlm_options, tenant_id):
+            read.append((query, context, tenant_id))
+            return RLMResult("Read recursively.", 1, 1, 1, 1.0)
+
+        monkeypatch.setattr(agent, "process_with_rlm", process_with_rlm)
+        context = promoted_context(
+            "coding_agent", "merge ranges", {"search_results": [hit], **asked}
+        )
+        output = await agent._process_impl(
+            CodingInput(
+                task="merge ranges", tenant_id="acme:prod", rlm=context.get("rlm")
+            )
+        )
+        return output, read
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("chars, reads", [(37_500, 0), (37_501, 1)])
+    async def test_it_starts_one_character_past_the_cutoff(
+        self, monkeypatch, chars, reads
+    ):
+        hit = self._hit(chars)
+
+        output, read = await self._coded(monkeypatch, hit)
+
+        text = self.HEADER + hit["metadata"]["source_code"]
+        assert len(text) == chars
+        assert read == [("merge ranges", text, "acme:prod")] * reads
+        assert output.rlm_synthesis == ("Read recursively." if reads else None)
+        assert [change["content"] for change in output.code_changes] == ["print(1)"]
+        assert output.success is True
+
+    @pytest.mark.asyncio
+    async def test_what_a_hit_carries_beside_its_code_does_not_start_it(
+        self, monkeypatch
+    ):
+        hit = self._hit(12_412, embedding="0" * 200_000)
+
+        output, read = await self._coded(monkeypatch, hit)
+
+        assert (read, output.rlm_synthesis, output.rlm_telemetry) == ([], None, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "chars, asked, reads",
+        [(200, {"enabled": True}, 1), (60_000, {"enabled": False}, 0)],
+        ids=["asked for", "refused"],
+    )
+    async def test_the_callers_own_setting_decides(
+        self, monkeypatch, chars, asked, reads
+    ):
+        hit = self._hit(chars)
+
+        _, read = await self._coded(monkeypatch, hit, rlm=asked)
+
+        text = self.HEADER + hit["metadata"]["source_code"]
+        assert read == [("merge ranges", text, "acme:prod")] * reads

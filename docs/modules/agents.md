@@ -3209,11 +3209,13 @@ projection exceeds 75% of `RLMOptions.context_threshold` (default
 so the agent runs through `RLMInference` instead of stuffing
 everything into a single prompt.
 
-`detailed_report_agent` decides for itself: it is handed
+`detailed_report_agent` and `coding_agent` decide for themselves: each is handed
 `rlm = {"enabled": False, "auto_detect": True, "context_threshold": 37_500}`
-whatever the payload, and its RLM runs only when the text it would read (each
-result's title, score and content, up to `max_results_to_analyze`) is longer
-than that. The report itself is written from the same results in one call.
+whatever the payload, and its RLM runs only when the text it would read is
+longer than that: for a report each result's title, score and content, up to
+`max_results_to_analyze`; for a coding task the code context its plan and
+program are written from. The report and the program themselves are written
+without the RLM.
 
 Eligible agents (their input schema accepts an `rlm` field):
 `search_agent`, `deep_research_agent`, `detailed_report_agent`,
@@ -3229,7 +3231,7 @@ via `configure_rlm_promotion`; the promotion module itself reads no env.
 
 `promoted_context(agent_name, query, context)` measures the request
 and the hits under `search_results` once and sets `context["rlm"]` at that
-cutoff, or hands the report agent the cutoff. `AgentDispatcher._report_from` applies it to the report agent's
+cutoff, or hands the report and coding agents the cutoff. `AgentDispatcher._report_from` applies it to the report agent's
 context and `AgentDispatcher._planned_step` to each agent a plan has take a
 step; a step is also handed the request's own `rlm` setting. The agent reads
 the setting as its declared `rlm` input.

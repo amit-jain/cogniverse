@@ -3585,7 +3585,7 @@ class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
         )
 
 
-RLM_PROMOTED = {"enabled": True, "auto_detect": True, "context_threshold": 50_000}
+MEASURES_ITS_OWN = {"enabled": False, "auto_detect": True}
 
 
 class TestLargeHitsAreReadThroughRlm:
@@ -3656,13 +3656,13 @@ class TestLargeHitsAreReadThroughRlm:
     @pytest.mark.parametrize(
         "fraction, request_context, named",
         [
-            (0.005, {}, {"rlm": RLM_PROMOTED}),
-            (0.75, {}, {}),
+            (0.005, {}, {"rlm": {**MEASURES_ITS_OWN, "context_threshold": 250}}),
+            (0.75, {}, {"rlm": {**MEASURES_ITS_OWN, "context_threshold": 37_500}}),
             (0.005, {"rlm": {"enabled": False}}, {"rlm": {"enabled": False}}),
         ],
-        ids=["large hits", "small hits", "the request's own setting"],
+        ids=["a low cutoff", "the shipped cutoff", "the request's own setting"],
     )
-    async def test_a_planned_step_reads_large_hits_through_its_rlm(
+    async def test_a_planned_coding_step_is_handed_the_cutoff_its_text_is_measured_by(
         self, served, cutoff, fraction, request_context, named
     ):
         cutoff(fraction)
@@ -3695,7 +3695,7 @@ class TestLargeHitsAreReadThroughRlm:
         [
             ("detailed_report_agent", DetailedReportInput, {}, False, 250),
             ("deep_research_agent", DeepResearchInput, {}, True, 50_000),
-            (CODER, CodingInput, {"task": QUESTION}, True, 50_000),
+            (CODER, CodingInput, {"task": QUESTION}, False, 250),
         ],
     )
     def test_the_setting_reaches_the_agents_own_input(

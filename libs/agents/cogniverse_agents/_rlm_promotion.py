@@ -36,7 +36,9 @@ _RLM_PROMOTABLE_AGENTS = frozenset(
 )
 # Agents that build the text their RLM reads after they are dispatched: they
 # are handed the cutoff and measure that text against it themselves.
-_RLM_AGENTS_MEASURING_THEIR_OWN_TEXT = frozenset({"detailed_report_agent"})
+_RLM_AGENTS_MEASURING_THEIR_OWN_TEXT = frozenset(
+    {"detailed_report_agent", "coding_agent"}
+)
 
 
 def _projected_payload_chars(agent_input: Dict[str, Any]) -> int:
