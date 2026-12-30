@@ -407,6 +407,54 @@ class TestAReplyThatIsMoreThanItsHits:
         reply["answer"] = extract_answer_text(reply)
         assert format_agent_response(reply) == ["The server listens on port 8090."]
 
+    def test_a_coding_step_beside_an_unwritten_answer_shows_its_code(self):
+        step = {
+            "status": "success",
+            "agent": "coding_agent",
+            "result": {
+                "summary": "Completed coding task in 1 iteration(s).",
+                "code_changes": [
+                    {
+                        "file_path": "/tmp/coding_4914305c_oohf_c50/port.py",
+                        "content": "PORT = 8090\nprint(PORT)\n",
+                        "change_type": "create",
+                    }
+                ],
+            },
+        }
+        reply = _stamped(
+            written={"status": "unanswered", "missing": "code printing the port"},
+            plan={
+                "steps": [
+                    {"agent": "coding_agent", "status": "completed", "reply": step},
+                    {
+                        "agent": "summarizer_agent",
+                        "status": "unavailable",
+                        "reason": "no answer within the request's 100 s",
+                    },
+                ]
+            },
+        )
+        (sent,) = format_agent_response(reply)
+        assert sent == reply["answer"]
+        assert sent.split("\n\n", 1)[1] == (
+            "Not answered: code printing the port\n"
+            "\n"
+            "coding_agent: Completed coding task in 1 iteration(s).\n"
+            "\n"
+            "port.py:\n"
+            "```py\n"
+            "PORT = 8090\n"
+            "print(PORT)\n"
+            "```\n"
+            "\n"
+            "summarizer_agent: unavailable (no answer within the request's 100 s)"
+        )
+
+    def test_a_plan_no_agent_took_a_step_of_keeps_the_numbered_list(self):
+        reply = _stamped(plan={"status": "planned", "steps": []})
+        assert format_agent_response(reply) == [MERGED_HITS]
+
     def test_a_long_answer_is_sent_in_pieces_that_join_back_to_it(self):
         text = "\n".join(f"Sentence {n} about the port. [1]" for n in range(400))
         reply = _stamped(written={**WRITTEN, "text": text})

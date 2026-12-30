@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
+from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -408,7 +410,21 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
         if rendered is not None:
             heading = _FIELD_HEADINGS.get(name)
             parts.append(f"{heading}\n{rendered}" if heading else rendered)
+    parts += _format_code_changes(payload.get("code_changes"))
     return "\n\n".join(parts)
+
+
+def _format_code_changes(changes: Any) -> List[str]:
+    """The files a coding step wrote, each by its name and its whole content
+    in a fenced block no run of backticks in the content closes."""
+    files: List[str] = []
+    for change in changes if isinstance(changes, list) else []:
+        path, content = change["file_path"], change["content"].strip("\n")
+        longest = max(map(len, re.findall("`+", content)), default=0)
+        fence = "`" * max(3, longest + 1)
+        name = PurePosixPath(path)
+        files.append(f"{name.name}:\n{fence}{name.suffix[1:]}\n{content}\n{fence}")
+    return files
 
 
 def _extract(result: Mapping[str, Any]) -> Optional[str]:
@@ -495,6 +511,7 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     carrying a written answer reads as that answer, ``Sources:`` and each
     cited item as ``[n] [<source>] <title>``, in place of the message and
     hits, and one carrying a submitted deep synthesis reads as its answer.
+    A coding result's summary is followed by each file it wrote, in full.
     Each section that follows comes after a blank line: ``Written
     answer: unavailable (<reason>)`` when a wanted answer was not written,
     ``Deep synthesis: unavailable (<reason>)`` or ``Deep synthesis:
