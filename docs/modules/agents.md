@@ -1654,6 +1654,7 @@ from `MAXSIM_RANKING_INPUTS`). The image agent builds its queries the same way.
 |-------|------|-------------|
 | `results` | List[DocumentResult] | Search results with page info |
 | `count` | int | Total result count |
+| `degraded_profiles` | List[Dict[str, str]] | The half of a hybrid search that failed while the other one answered, as `{profile, reason}`; when both fail the search raises |
 | `span_id` | Optional[str] | Id of the `DocumentAgent.process` span, which records the query, modality `document` and one row per hit (`document_id`, score, content, title); `None` when telemetry is off |
 
 The runtime dispatches a document search through `process`, with its

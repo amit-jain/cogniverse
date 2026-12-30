@@ -39,6 +39,7 @@ from cogniverse_agents.document_agent import (
     PAGE_TEXT_READ_ROWS,
     DocumentAgent,
     DocumentAgentDeps,
+    DocumentSearchInput,
 )
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
@@ -585,6 +586,42 @@ async def test_hybrid_fuses_per_document_rankings(agent, corpus, limit):
         ("hybrid", BEST_PAGE[r.document_id] if r.document_id in paged else 1)
         for r in results
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [VISUAL_PROFILE, TEXT_PROFILE])
+async def test_a_hybrid_search_answers_from_the_half_whose_embedder_is_up(
+    failed, agent, corpus, shared_vespa, service_urls
+):
+    """The query embedder of one document profile refuses connections: the
+    search returns exactly the other profile's documents and names the one that
+    did not run."""
+    text_order = [doc for doc, _ in _best_windows(corpus, agent)]
+    expected = {VISUAL_PROFILE: text_order, TEXT_PROFILE: VISUAL_ORDER}[failed][:3]
+    dead = {profile_embedding_service(PROFILES[failed]): "http://localhost:29071"}
+    BackendRegistry._backend_instances.clear()
+    QueryEncoderFactory._encoder_cache.clear()
+    try:
+        half_up = _agent(
+            corpus["http_port"],
+            make_config_manager(
+                shared_vespa, inference_service_urls={**service_urls, **dead}
+            ),
+        )
+        output = await half_up._process_impl(
+            DocumentSearchInput(query=QUERY, strategy="hybrid", limit=3)
+        )
+    finally:
+        # The service URLs are stored in the module's Vespa: put them back for
+        # the tests that read them after this one.
+        make_config_manager(shared_vespa, inference_service_urls=service_urls)
+        BackendRegistry._backend_instances.clear()
+        QueryEncoderFactory._encoder_cache.clear()
+
+    assert [(r.document_id, r.relevance_score) for r in output.results] == [
+        (document_id, 1 / (60 + rank)) for rank, document_id in enumerate(expected, 1)
+    ]
+    assert output.degraded_profiles == [{"profile": failed, "reason": "encode_failed"}]
 
 
 @pytest.mark.asyncio

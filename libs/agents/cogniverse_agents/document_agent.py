@@ -30,6 +30,7 @@ from cogniverse_agents.search.vespa_query import (
     vespa_search_children,
     vespa_search_post,
 )
+from cogniverse_agents.search_agent import _degraded_reason
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.query.encoders import QueryEncoderFactory
@@ -37,6 +38,7 @@ from cogniverse_core.registries.backend_registry import (
     get_backend_registry,
     leased_backend,
 )
+from cogniverse_foundation.telemetry.request_degradation import record_degradation
 from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
@@ -98,6 +100,10 @@ class DocumentSearchOutput(AgentOutput):
         default_factory=list, description="Search results"
     )
     count: int = Field(0, description="Number of results")
+    degraded_profiles: List[Dict[str, str]] = Field(
+        default_factory=list,
+        description="Halves of a hybrid search that did not run, as {profile, reason}",
+    )
     span_id: Optional[str] = Field(
         None,
         description="Telemetry span id (16-hex) of this search, which a client "
@@ -322,6 +328,7 @@ class DocumentAgent(
         query: str,
         strategy: str = "auto",
         limit: int = 20,
+        degraded: Optional[List[Dict[str, str]]] = None,
     ) -> List[DocumentResult]:
         """
         Search documents using specified or auto-selected strategy
@@ -330,6 +337,8 @@ class DocumentAgent(
             query: User query
             strategy: "visual", "text", "hybrid", or "auto"
             limit: Number of results
+            degraded: Takes ``{profile, reason}`` of the half of a hybrid
+                search that failed while the other one answered
 
         Returns:
             List of DocumentResult with relevance scores
@@ -360,10 +369,10 @@ class DocumentAgent(
             elif strategy == "text":
                 results = await self._search_text(query, depth)
             elif strategy == "hybrid":
-                results = await self._search_hybrid(query, depth)
+                results = await self._search_hybrid(query, depth, degraded)
             else:
                 # Default to hybrid
-                results = await self._search_hybrid(query, depth)
+                results = await self._search_hybrid(query, depth, degraded)
 
             order = await second_pass_order(
                 self._encoder_config,
@@ -922,16 +931,49 @@ class DocumentAgent(
 
         return results
 
-    async def _search_hybrid(self, query: str, limit: int) -> List[DocumentResult]:
+    async def _search_hybrid(
+        self,
+        query: str,
+        limit: int,
+        degraded: Optional[List[Dict[str, str]]] = None,
+    ) -> List[DocumentResult]:
         """The documents of the visual and the text search, each on the better
-        of its two ranks."""
+        of its two ranks.
+
+        When one of the two fails the other one's documents are the answer:
+        the failure is recorded as ``profile_<reason>`` and added to
+        ``degraded``. When both fail the visual search's failure raises.
+        """
         logger.info("🔀 Using hybrid strategy (visual + text)")
 
         # Execute both searches concurrently (each offloads its blocking HTTP
         # call), so hybrid latency is max(visual, text), not their sum.
-        visual_results, text_results = await asyncio.gather(
+        found = await asyncio.gather(
             self._search_visual(query, limit),
             self._search_text(query, limit),
+            return_exceptions=True,
+        )
+        failures = [half for half in found if isinstance(half, BaseException)]
+        for failure in failures:
+            if len(failures) == len(found) or not isinstance(failure, Exception):
+                raise failure
+        for profile, half in zip((self._visual_profile, self._text_profile), found):
+            if isinstance(half, Exception):
+                reason = _degraded_reason(half)
+                logger.warning(
+                    "Document profile %s did not answer for tenant %s (%s); "
+                    "replying from the other one: %s: %s",
+                    profile,
+                    self._tenant_id,
+                    reason,
+                    type(half).__name__,
+                    half,
+                )
+                record_degradation(f"profile_{reason}", profile)
+                if degraded is not None:
+                    degraded.append({"profile": profile, "reason": reason})
+        visual_results, text_results = (
+            [] if isinstance(half, Exception) else half for half in found
         )
 
         fused_results = self._fuse_results(visual_results, text_results, limit)
@@ -993,10 +1035,12 @@ class DocumentAgent(
         # itself runs blocking work on worker threads that do not carry it.
         span_id = current_span_id()
         self.emit_progress("strategy_selection", "Selecting search strategy...")
+        degraded: List[Dict[str, str]] = []
         results = await self.search_documents(
             query=input.query,
             strategy=input.strategy,
             limit=input.limit,
+            degraded=degraded,
         )
         record_search_io_on_current_span(
             input.query,
@@ -1014,7 +1058,10 @@ class DocumentAgent(
 
         self.emit_progress("complete", "Document search complete.")
         return DocumentSearchOutput(
-            results=results, count=len(results), span_id=span_id
+            results=results,
+            count=len(results),
+            degraded_profiles=degraded,
+            span_id=span_id,
         )
 
     def _dspy_to_a2a_output(self, result: Dict[str, Any]) -> Dict[str, Any]:

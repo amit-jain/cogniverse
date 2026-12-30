@@ -7583,6 +7583,7 @@ class AgentDispatcher:
             "message": f"Found {len(result_list)} documents for '{query}'",
             "results_count": len(result_list),
             "results": result_list,
+            "degraded_profiles": list(output.degraded_profiles),
             "span_id": output.span_id,
         }
 

@@ -84,7 +84,7 @@ libs/foundation/cogniverse_foundation/telemetry/
   | `step_decision_unavailable` | `GatewayAgent` | the router could not be asked which agent takes a step; none takes one |
   | `missing_source_unavailable` | `GatewayAgent` | the router could not be asked where to search for what an answer is missing, or gave no answer within `MISSING_SOURCE_BUDGET_S`; only the sources already searched are searched for it |
   | `query_rewrite_failed`, `query_rewrite_timed_out`, `query_rewrite_lm_not_serving` | `SearchAgent` | the query rewrite did not apply; the original query was searched |
-  | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent` | an ensemble leg did not run; the detail is its profile |
+  | `profile_<reason>` (`profile_timeout`, `profile_encode_failed`, `profile_search_failed`, `profile_paused_for_optimization`) | `SearchAgent`, `DocumentAgent` | an ensemble leg, or one half of a hybrid document search, did not run; the detail is its profile |
   | `rlm_synthesis_failed` | `SearchAgent` | RLM synthesis failed; results were returned without it |
   | `<source>_search_failed`, `<source>_search_timed_out` | `AgentDispatcher._search_beside` | a search beside the routed one (the paired source, the wiki, a planned search) failed or overran its budget |
   | `search_plan_unavailable` | `AgentDispatcher._execute_planned_search` | further searches could not be planned, no agent is registered to plan them (`NO_PLANNER_REASON`), or a planner another process serves gave no usable plan (the detail names it and its address); the first search's reply stands |
