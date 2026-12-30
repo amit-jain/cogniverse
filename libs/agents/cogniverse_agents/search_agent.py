@@ -74,6 +74,9 @@ from cogniverse_core.registries.backend_registry import (
     leased_backend,
 )
 from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+from cogniverse_foundation.config.inference_service import (
+    InferenceServiceUnavailableError,
+)
 from cogniverse_foundation.config.lm_deadline import LMCallDeadline
 from cogniverse_foundation.config.lm_endpoint_availability import (
     LMEndpointNotServing,
@@ -1018,7 +1021,14 @@ class EnsembleLegTimeout(TimeoutError):
 def _degraded_reason(result: Exception) -> str:
     if isinstance(result, ServingPausedError):
         return "paused_for_optimization"
-    if isinstance(result, (EncoderNotConfiguredError, EncoderUnavailableError)):
+    if isinstance(
+        result,
+        (
+            EncoderNotConfiguredError,
+            EncoderUnavailableError,
+            InferenceServiceUnavailableError,
+        ),
+    ):
         return "encode_failed"
     if isinstance(result, EnsembleLegTimeout):
         return "timeout"

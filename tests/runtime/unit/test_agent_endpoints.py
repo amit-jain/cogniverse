@@ -1370,7 +1370,7 @@ class TestModalitySearchDispatchSerialization:
         )
         assert deps.schema_loader is dispatcher._schema_loader
         assert search_documents.call_args_list == [
-            call(query="report", strategy="auto", limit=5)
+            call(query="report", strategy="auto", limit=5, degraded=[])
         ]
 
     @pytest.mark.asyncio
@@ -1417,6 +1417,7 @@ class TestModalitySearchDispatchSerialization:
             "message": "Found 0 documents for 'report'",
             "results_count": 0,
             "results": [],
+            "degraded_profiles": [],
             "span_id": None,
         }
 
