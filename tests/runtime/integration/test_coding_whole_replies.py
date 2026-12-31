@@ -447,6 +447,51 @@ async def test_a_failed_program_is_corrected_not_rewritten_blind(coding_route, g
     assert "NameError: name 'totals' is not defined" in second
 
 
+@pytest.mark.parametrize("prints_anew", [False, True], ids=["same", "different"])
+async def test_a_rejected_program_that_prints_the_same_again_ends_the_task(
+    coding_route, gateway, prints_anew
+):
+    """The writer read the check's objection and its program still prints what
+    it did: asking again changes nothing. One that prints something else is a
+    correction, and gets every attempt."""
+    objection = "It should print 4."
+    written: list = []
+
+    def next_program(body: dict) -> str:
+        written.append(prompt_of(body))
+        return program(3 + len(written) * prints_anew) + f"  # try {len(written)}"
+
+    whole = reply_with(next_program)
+
+    def reply(body: dict) -> tuple[str, str]:
+        text, ended = whole(body)
+        if step_of(body) == "evaluate":
+            text = json.dumps(
+                {"reasoning": "No.", "is_successful": False, "feedback": objection}
+            )
+        return text, ended
+
+    stub = serve_llm_endpoint(context_window=WINDOW, reply=reply)
+    with coding_route(stub) as client:
+        response = await ask(client)
+    stub.close()
+
+    tries = 5 if prints_anew else 2
+    body = response.json()
+    assert (body["status"], body["error"]) == (
+        "error",
+        f"Coding task failed after {tries} iteration(s): Exit code: 0\n"
+        f"stderr: \nFeedback: {objection}",
+    )
+    result = body["result"]
+    assert [run["stdout"] for run in result["execution_results"]] == [
+        f"{3 + n * prints_anew}\n" for n in range(1, tries + 1)
+    ]
+    assert result["code_changes"][0]["content"].endswith(f"  # try {tries}")
+    assert [objection in prompt for prompt in written] == [False] + [True] * (tries - 1)
+    assert gateway.live == {}
+
+
 async def test_a_cut_plan_fails_naming_the_request_and_the_cut(coding_route, gateway):
     """A step of a gateway request is dispatched without a request id: its
     failure names the task."""

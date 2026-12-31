@@ -6320,8 +6320,9 @@ class AgentDispatcher:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
         ``{agent, status: completed, reply}`` with its own reply, or
         ``{agent, status: unavailable, reason}`` when it fails, answers with
-        an error or does not answer in time, recorded as degraded
-        (``PLANNED_STEP_UNAVAILABLE``). Noted on ``ran``. Its time is its
+        an error (that answer is its ``reply``) or does not answer in time,
+        recorded as degraded (``PLANNED_STEP_UNAVAILABLE``). Noted on
+        ``ran``. Its time is its
         registered timeout, or what is left of ``PLANNED_STEPS_BUDGET_S``
         since the request began when that is less.
 
@@ -6346,6 +6347,7 @@ class AgentDispatcher:
             ],
             "text": "\n".join(evidence_lines(hits)),
         }
+        answered: Dict[str, Any] = {}
         try:
             reply = await asyncio.wait_for(
                 self.dispatch(
@@ -6355,6 +6357,7 @@ class AgentDispatcher:
             )
             take_reply_degradations(reply, agent_name)
             if reply.get("status") == "error":
+                answered = {"reply": reply}
                 raise RuntimeError(str(reply.get("error") or "the agent failed"))
         except TaskCancelled:
             raise
@@ -6373,7 +6376,12 @@ class AgentDispatcher:
             )
             record_degradation(PLANNED_STEP_UNAVAILABLE, f"{agent_name}: {reason}")
             ran.step(agent_name, since, False)
-            return {"agent": agent_name, "status": "unavailable", "reason": reason}
+            return {
+                "agent": agent_name,
+                "status": "unavailable",
+                "reason": reason,
+                **answered,
+            }
         ran.step(agent_name, since, True)
         return {"agent": agent_name, "status": "completed", "reply": reply}
 

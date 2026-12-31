@@ -299,7 +299,8 @@ def _format_searched_with(searched_with: Any) -> Optional[str]:
 
 def _format_plan_steps(plan: Any) -> Optional[str]:
     """What each agent a plan had take a step made of the found items:
-    ``<agent>: <its answer>``, or ``<agent>: unavailable (<reason>)``."""
+    ``<agent>: <its answer>``, or ``<agent>: unavailable (<reason>)`` with
+    the last program a coding step that failed wrote."""
     steps = plan.get("steps") if isinstance(plan, Mapping) else None
     if not isinstance(steps, list):
         return None
@@ -309,6 +310,12 @@ def _format_plan_steps(plan: Any) -> Optional[str]:
             lines.append(f"{step['agent']}: {extract_answer_text(step['reply'])}")
         else:
             lines.append(f"{step['agent']}: unavailable ({step['reason']})")
+            made = step.get("reply", {}).get("result")
+            files = _format_code_changes(
+                made.get("code_changes") if isinstance(made, Mapping) else None
+            )
+            if files:
+                lines += ["The last program it wrote:", *files]
     return "\n\n".join(lines) if lines else None
 
 

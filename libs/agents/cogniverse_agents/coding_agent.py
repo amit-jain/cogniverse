@@ -437,6 +437,13 @@ class OutputEvaluationSignature(dspy.Signature):
     )
 
 
+def _ran_the_same(runs: List[Dict[str, Any]]) -> bool:
+    """Whether the last two programs both ran to the end and printed the same:
+    the check's objection to the first changed nothing in the second."""
+    ended = [(run["exit_code"], run["stdout"], run["stderr"]) for run in runs[-2:]]
+    return len(ended) == 2 and ended[0] == ended[1] and ended[0][0] == 0
+
+
 class _TaskSandbox:
     """The one exclusive sandbox of a coding task, prepared from the moment
     the block is entered and destroyed when it ends, used or not.
@@ -670,6 +677,8 @@ class CodingAgent(
                         f"stderr: {exec_result.get('stderr', '')}\n"
                         f"Feedback: {feedback}"
                     )
+                    if _ran_the_same(all_exec_results):
+                        break
         finally:
             shutil.rmtree(workspace_dir)
 

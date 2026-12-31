@@ -3038,7 +3038,12 @@ class TestTheRouterHasAnAgentTakeAStep:
             *NOTES_IDS,
         ]
         assert reply["plan"]["steps"] == [
-            {"agent": ANALYSER, "status": "unavailable", "reason": reason}
+            {
+                "agent": ANALYSER,
+                "status": "unavailable",
+                "reason": reason,
+                **({"reply": failure} if isinstance(failure, dict) else {}),
+            }
         ]
         assert collected == [
             Degradation("planned_step_unavailable", f"{ANALYSER}: {reason}")
@@ -3108,6 +3113,51 @@ class TestTheRouterHasAnAgentTakeAStep:
         assert [d.reason for d in collected] == (
             ["search_plan_unavailable"] if planner_fails else []
         )
+
+    async def test_a_coding_step_that_failed_keeps_the_program_it_wrote(self, served):
+        """The check was not satisfied by a program that ran: the reply says so
+        and still holds the program."""
+        failed = {
+            "status": "error",
+            "agent": CODER,
+            "error": "Coding task failed after 2 iteration(s): Exit code: 0",
+            "result": {
+                "summary": "Coding task failed after 2 iteration(s): Exit code: 0",
+                "code_changes": [
+                    {
+                        "file_path": "/tmp/coding_1/serve.py",
+                        "content": "print(8090)\n",
+                        "change_type": "create",
+                    }
+                ],
+            },
+        }
+
+        async def coded(query, tenant_id, context):
+            return failed
+
+        dispatcher = served(_asking_for(CODER))
+        dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
+        dispatcher._execute_coding_task = coded
+        with recorded_completion_lm(_plan("list")) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        reason = f"RuntimeError: {failed['error']}"
+        [step] = reply["plan"]["steps"]
+        assert (step["agent"], step["status"], step["reason"]) == (
+            CODER,
+            "unavailable",
+            reason,
+        )
+        assert step["reply"]["result"] == failed["result"]
+        assert reply["answer"].endswith(
+            f"\n\n{CODER}: unavailable ({reason})\n\n"
+            "The last program it wrote:\n\nserve.py:\n```py\nprint(8090)\n```"
+        )
+        assert collected == [
+            Degradation("planned_step_unavailable", f"{CODER}: {reason}")
+        ]
 
     async def test_a_step_waits_for_the_hits_only_when_its_agent_reads_them(self):
         """Every shipped agent a step can run, by whether its input declares
@@ -3583,7 +3633,22 @@ class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
             *NOTES_IDS,
         ]
         assert reply["plan"]["steps"] == [
-            {"agent": READER, "status": "unavailable", "reason": reason}
+            {
+                "agent": READER,
+                "status": "unavailable",
+                "reason": reason,
+                **(
+                    {
+                        "reply": {
+                            "status": "error",
+                            "agent": READER,
+                            "error": "notes locked",
+                        }
+                    }
+                    if reason == "RuntimeError: notes locked"
+                    else {}
+                ),
+            }
         ]
         assert collected == [
             Degradation("planned_step_unavailable", f"{READER}: {reason}")

@@ -300,6 +300,34 @@ class TestAnswerGoldens:
             [before, f"{line}: code merging ranges", *made]
         )
 
+    @pytest.mark.parametrize("wrote", [True, False])
+    def test_a_coding_step_that_failed_shows_the_last_program_it_wrote(self, wrote):
+        failed = _coding_reply(MERGE_PY)
+        if not wrote:
+            failed["result"]["code_changes"] = []
+        reply = {
+            "status": "success",
+            "agent": "gateway_agent",
+            "message": "No results found for 'merge ranges'",
+            "results": [],
+            "plan": {
+                "steps": [
+                    {
+                        "agent": "coding_agent",
+                        "status": "unavailable",
+                        "reason": "RuntimeError: Coding task failed",
+                        "reply": failed,
+                    }
+                ]
+            },
+        }
+        files = CODED.split("\n\n", 1)[1]
+        assert extract_answer_text(reply) == (
+            "No results found for 'merge ranges'\n\n"
+            "coding_agent: unavailable (RuntimeError: Coding task failed)"
+            + (f"\n\nThe last program it wrote:\n\n{files}" if wrote else "")
+        )
+
     def test_code_holding_a_fence_is_fenced_by_a_longer_one(self):
         content = 'DOC = """\n```\nmerge([])\n```\n"""\n'
         assert extract_answer_text(_coding_reply(content)) == (
