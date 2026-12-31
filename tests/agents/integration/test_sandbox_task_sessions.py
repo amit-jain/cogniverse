@@ -14,13 +14,19 @@ import json
 import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dspy
 import grpc
 import pytest
 
-from cogniverse_agents.coding_agent import CodingAgent, CodingDeps, CodingInput
+from cogniverse_agents.coding_agent import (
+    CodeGenerationSignature,
+    CodingAgent,
+    CodingDeps,
+    CodingInput,
+)
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_runtime.sandbox_manager import SandboxManager
 from cogniverse_runtime.sandbox_pool import SandboxSessionPool
@@ -62,6 +68,7 @@ class _LMHandler(BaseHTTPRequestHandler):
     """
 
     generation_barrier: threading.Barrier | None = None
+    while_generating = None
 
     def log_message(self, *_args):
         return
@@ -70,6 +77,9 @@ class _LMHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = json.dumps(body["messages"])
         named = re.search(r"Print (\d+), save it as (\S+?)\.(?:\\n| |\")", prompt)
+        if "file_name" in prompt and "is_successful" not in prompt:
+            if self.while_generating is not None:
+                self.while_generating()
         if "is_successful" in prompt:
             if named:
                 output = {
@@ -386,6 +396,147 @@ async def test_failing_coding_task_reports_failure_not_completion(
 
 
 @pytest.fixture
+def while_generating():
+    """Sets what the LM endpoint does before it answers a generation call."""
+
+    def set_to(action):
+        _LMHandler.while_generating = staticmethod(action)
+
+    try:
+        yield set_to
+    finally:
+        _LMHandler.while_generating = None
+
+
+def _within(seconds: float, holds) -> bool:
+    until = time.monotonic() + seconds
+    while not holds():
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _printing(tenant: str) -> CodingInput:
+    return CodingInput(
+        task="Print 11, save it as eleven.py.", tenant_id=tenant, max_iterations=1
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_sandbox_is_prepared_while_the_program_is_written(
+    sandbox_manager, gateway, coding_lm, while_generating
+):
+    """The generation call is answered only once the sandbox exists."""
+    seen: list[bool] = []
+    while_generating(
+        lambda: seen.append(_within(5, lambda: gateway.created == ["sandbox-1"]))
+    )
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        output = await _agent(sandbox_manager, "prodfixagents:early").process(
+            _printing("prodfixagents:early")
+        )
+    assert seen == [True]
+    assert output.success is True
+    assert [(r["exit_code"], r["stdout"]) for r in output.execution_results] == [
+        (0, "11\n")
+    ]
+    assert gateway.created == gateway.deleted == ["sandbox-1"]
+    assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+async def test_a_task_cancelled_while_generating_leaves_no_sandbox(
+    sandbox_manager, gateway, coding_lm, while_generating
+):
+    generating, answer = threading.Event(), threading.Event()
+
+    def held():
+        generating.set()
+        answer.wait(10)
+
+    while_generating(held)
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        task = asyncio.create_task(
+            _agent(sandbox_manager, "prodfixagents:cancel").process(
+                _printing("prodfixagents:cancel")
+            )
+        )
+        assert await asyncio.to_thread(generating.wait, 10)
+        assert await asyncio.to_thread(
+            _within, 5, lambda: gateway.created == ["sandbox-1"]
+        )
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        answer.set()
+    assert gateway.deleted == ["sandbox-1"]
+    assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_writes_no_program_leaves_no_sandbox(
+    sandbox_manager, gateway, monkeypatch
+):
+    from cogniverse_foundation.dspy import LMReplyCutOff
+
+    agent = _agent(sandbox_manager, "prodfixagents:cut")
+
+    async def planned(*_args):
+        return "Print it."
+
+    async def cut_off(*_args):
+        assert await asyncio.to_thread(
+            _within, 5, lambda: gateway.created == ["sandbox-1"]
+        )
+        raise LMReplyCutOff(
+            adapter_name="TextFieldsAdapter",
+            signature=CodeGenerationSignature,
+            lm_response="[[ ## code ## ]]\nprint(",
+            missing_fields=["code"],
+            parsed_result={},
+        )
+
+    monkeypatch.setattr(agent, "_plan", planned)
+    monkeypatch.setattr(agent, "_generate_code", cut_off)
+    output = await agent.process(_printing("prodfixagents:cut"))
+    assert (output.success, output.execution_results) == (False, [])
+    assert gateway.deleted == ["sandbox-1"]
+    assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outage_ends", [True, False])
+async def test_a_sandbox_that_could_not_be_prepared_is_asked_for_again_when_needed(
+    sandbox_manager, gateway, coding_lm, while_generating, outage_ends
+):
+    """An outage while the program was written costs the task nothing once it
+    is over; one that lasts fails the task with the gateway's error."""
+    gateway.readiness_error = grpc.StatusCode.UNAVAILABLE
+    seen: list[bool] = []
+
+    def program_written():
+        seen.append(_within(5, lambda: gateway.deleted == ["sandbox-1"]))
+        if outage_ends:
+            gateway.readiness_error = None
+
+    while_generating(program_written)
+    agent = _agent(sandbox_manager, "prodfixagents:outage")
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        if outage_ends:
+            output = await agent.process(_printing("prodfixagents:outage"))
+            assert output.success is True
+            assert output.execution_results[0]["stdout"] == "11\n"
+        else:
+            with pytest.raises(grpc.RpcError) as raised:
+                await agent.process(_printing("prodfixagents:outage"))
+            assert raised.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert seen == [True]
+    assert gateway.created == gateway.deleted == ["sandbox-1", "sandbox-2"]
+    assert gateway.live == {}
+
+
+@pytest.fixture
 def generation_barrier():
     _LMHandler.generation_barrier = threading.Barrier(2, timeout=30)
     try:
@@ -447,10 +598,11 @@ async def test_concurrent_tasks_each_write_and_run_their_named_file(
 
 @pytest.mark.asyncio
 async def test_unsafe_file_name_is_regenerated_and_never_written(
-    sandbox_manager, gateway, coding_lm
+    sandbox_manager, gateway, coding_lm, while_generating
 ):
     """A generated file name with directory parts fails its iteration with the
-    reason, writes and runs nothing, and never leases a sandbox."""
+    reason, and nothing is written or run in the sandbox prepared for it."""
+    while_generating(lambda: _within(5, lambda: gateway.created == ["sandbox-1"]))
     agent = _agent(sandbox_manager, "prodfixagents:escape")
     with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
         output = await agent.process(
@@ -472,7 +624,8 @@ async def test_unsafe_file_name_is_regenerated_and_never_written(
         [],
         [],
     )
-    assert gateway.created == []
+    assert gateway.created == gateway.deleted == ["sandbox-1"]
+    assert gateway.live == {}
     assert gateway.execs == []
 
 

@@ -17,7 +17,6 @@ import shlex
 import shutil
 import tempfile
 import uuid
-from contextlib import AsyncExitStack
 from typing import Any, Dict, List, NamedTuple, Optional
 
 import dspy
@@ -56,6 +55,8 @@ SANDBOX_PROGRAM = (
 CLIENT_WORKSPACE = (
     "the user's workspace, whose files the client's tools read and change"
 )
+# What the writer and the check read when no existing code was found.
+NO_CODE_CONTEXT = "No existing code context available."
 # Program replies that may come back cut or without a field before the task
 # gives up.
 MAX_INCOMPLETE_GENERATIONS = 2
@@ -425,6 +426,7 @@ class OutputEvaluationSignature(dspy.Signature):
     """Evaluate whether code execution output meets the task requirements."""
 
     task: str = dspy.InputField(desc="Original task description")
+    code_context: str = dspy.InputField(desc="Existing code the program had to follow")
     code: str = dspy.InputField(desc="Generated code")
     stdout: str = dspy.InputField(desc="Execution stdout")
     stderr: str = dspy.InputField(desc="Execution stderr")
@@ -436,6 +438,79 @@ class OutputEvaluationSignature(dspy.Signature):
         desc="Specific feedback for improving the code if not successful",
         default="",
     )
+
+
+def _ran_the_same(runs: List[Dict[str, Any]]) -> bool:
+    """Whether the last two programs both ran to the end and printed the same:
+    the check's objection to the first changed nothing in the second."""
+    ended = [(run["exit_code"], run["stdout"], run["stderr"]) for run in runs[-2:]]
+    return len(ended) == 2 and ended[0] == ended[1] and ended[0][0] == 0
+
+
+class _TaskSandbox:
+    """The one exclusive sandbox of a coding task, prepared from the moment
+    the block is entered and destroyed when it ends, used or not.
+
+    A sandbox takes seconds to be ready, minutes when it is cold: the wait
+    runs beside the writing of the program that needs it. One that could not
+    be prepared is asked for once more when the program is ready to run."""
+
+    def __init__(self, manager: Any, tenant_id: str) -> None:
+        self._manager = manager
+        self._tenant_id = tenant_id
+        self._lease: Any = None
+        self._entering: Optional["asyncio.Task[Any]"] = None
+
+    def _prepare(self) -> None:
+        self._lease = self._manager.task_session("coding_agent", self._tenant_id)
+        self._entering = asyncio.create_task(self._lease.__aenter__())
+
+    async def __aenter__(self) -> "_TaskSandbox":
+        if self._manager is not None:
+            self._prepare()
+        return self
+
+    async def session(self) -> Any:
+        """The sandbox's session, once it is ready.
+
+        Raises:
+            RuntimeError: the agent has no sandbox manager.
+        """
+        if self._entering is None:
+            raise RuntimeError(
+                "CodingAgent requires a SandboxManager with an "
+                "available OpenShell gateway. Executing "
+                "LLM-generated code without sandbox isolation is "
+                "not permitted. Provide a sandbox_manager to "
+                "CodingAgent or CodingDeps, or start the "
+                "OpenShell gateway."
+            )
+        if self._entering.done() and self._entering.exception() is not None:
+            logger.warning(
+                "Sandbox not prepared ahead of the program: %s",
+                self._entering.exception(),
+            )
+            self._prepare()
+        return await asyncio.shield(self._entering)
+
+    async def __aexit__(self, *exc: Any) -> None:
+        entering = self._entering
+        if entering is None:
+            return
+        # A lease still being taken gives back what it was given when it is
+        # cancelled, so its end is waited for even if this wait is cancelled.
+        cancelled = False
+        if not entering.done():
+            entering.cancel()
+        while not entering.done():
+            try:
+                await asyncio.wait({entering})
+            except asyncio.CancelledError:
+                cancelled = True
+        if not entering.cancelled() and entering.exception() is None:
+            await self._lease.__aexit__(None, None, None)
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 class CodingAgent(
@@ -517,11 +592,7 @@ class CodingAgent(
         success = False
         workspace_dir = tempfile.mkdtemp(prefix=f"coding_{uuid.uuid4().hex[:8]}_")
         try:
-            # One exclusive sandbox for the whole task, leased when the first
-            # iteration has code to run: a cold sandbox costs minutes, and a
-            # task whose generation fails never needs one.
-            async with AsyncExitStack() as sandbox:
-                session = None
+            async with _TaskSandbox(self._sandbox_manager, input.tenant_id) as sandbox:
                 for iteration in range(1, input.max_iterations + 1):
                     self.emit_progress(
                         "generate",
@@ -581,23 +652,8 @@ class CodingAgent(
                     self.emit_progress(
                         "execute", f"Iteration {iteration}: executing..."
                     )
-                    if session is None:
-                        if self._sandbox_manager is None:
-                            raise RuntimeError(
-                                "CodingAgent requires a SandboxManager with an "
-                                "available OpenShell gateway. Executing "
-                                "LLM-generated code without sandbox isolation is "
-                                "not permitted. Provide a sandbox_manager to "
-                                "CodingAgent or CodingDeps, or start the "
-                                "OpenShell gateway."
-                            )
-                        session = await sandbox.enter_async_context(
-                            self._sandbox_manager.task_session(
-                                "coding_agent", input.tenant_id
-                            )
-                        )
                     exec_result = await self._execute_in_sandbox(
-                        file_path, code, input.language, session
+                        file_path, code, input.language, await sandbox.session()
                     )
                     all_exec_results.append(exec_result)
 
@@ -606,6 +662,7 @@ class CodingAgent(
                     )
                     is_successful, feedback = await self._evaluate_output(
                         input.task,
+                        code_context,
                         code,
                         exec_result.get("stdout", ""),
                         exec_result.get("stderr", ""),
@@ -624,6 +681,8 @@ class CodingAgent(
                         f"stderr: {exec_result.get('stderr', '')}\n"
                         f"Feedback: {feedback}"
                     )
+                    if _ran_the_same(all_exec_results):
+                        break
         finally:
             shutil.rmtree(workspace_dir)
 
@@ -927,7 +986,7 @@ class CodingAgent(
             self._planner,
             output_field="plan",
             task=task,
-            code_context=code_context or "No existing code context available.",
+            code_context=code_context or NO_CODE_CONTEXT,
             language=language,
             carried_out_in=carried_out_in,
         )
@@ -948,7 +1007,7 @@ class CodingAgent(
             output_field="code",
             task=task,
             plan=plan,
-            code_context=code_context or "No existing code context available.",
+            code_context=code_context or NO_CODE_CONTEXT,
             language=language,
             file_extension=f".{self._ext(language)}",
             previous_error=previous_error or "First attempt.",
@@ -998,16 +1057,19 @@ class CodingAgent(
     async def _evaluate_output(
         self,
         task: str,
+        code_context: str,
         code: str,
         stdout: str,
         stderr: str,
         exit_code: int,
     ) -> tuple[bool, str]:
-        """Evaluate execution output via DSPy."""
+        """Evaluate execution output via DSPy, against the existing code the
+        writer was shown."""
         result = await self.call_dspy(
             self._evaluator,
             output_field="feedback",
             task=task,
+            code_context=code_context or NO_CODE_CONTEXT,
             code=code,
             stdout=stdout[:2000],
             stderr=stderr[:2000],

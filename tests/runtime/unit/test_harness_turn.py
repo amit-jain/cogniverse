@@ -247,6 +247,87 @@ class TestAnswerGoldens:
             f"coding_agent: {CODED}"
         )
 
+    @pytest.mark.parametrize(
+        "steps, line",
+        [
+            ([("coding_agent", "completed")], "Not found by the searches"),
+            (
+                [("summarizer_agent", "unavailable"), ("coding_agent", "completed")],
+                "Not found by the searches",
+            ),
+            ([("coding_agent", "unavailable")], "Not answered"),
+            ([], "Not answered"),
+        ],
+    )
+    @pytest.mark.parametrize("written_part", [False, True])
+    def test_what_the_hits_lack_is_unanswered_only_when_no_step_completed(
+        self, steps, line, written_part
+    ):
+        """The writer reads the hits, never what a step made: once a step
+        completed, what it reports missing is missing from the hits."""
+        written = {"status": "unanswered", "missing": "code merging ranges"}
+        before = "Found 1 results for 'merge ranges'\n- Ranges"
+        if written_part:
+            written = {
+                "status": "written",
+                "text": "Ranges are half open. [1]",
+                "sources": [{"n": 1, "source": "document", "title": "Ranges"}],
+                "missing": "code merging ranges",
+            }
+            before = "Ranges are half open. [1]\n\nSources:\n[1] [document] Ranges"
+        reply = {
+            "status": "success",
+            "agent": "gateway_agent",
+            "message": "Found 1 results for 'merge ranges'",
+            "results": [{"title": "Ranges"}],
+            "written": written,
+            "plan": {
+                "steps": [
+                    {"agent": agent, "status": status, "reply": _coding_reply(MERGE_PY)}
+                    if status == "completed"
+                    else {"agent": agent, "status": status, "reason": "timed out"}
+                    for agent, status in steps
+                ]
+            },
+        }
+        made = [
+            f"{agent}: {CODED}"
+            if status == "completed"
+            else f"{agent}: unavailable (timed out)"
+            for agent, status in steps
+        ]
+        assert extract_answer_text(reply) == "\n\n".join(
+            [before, f"{line}: code merging ranges", *made]
+        )
+
+    @pytest.mark.parametrize("wrote", [True, False])
+    def test_a_coding_step_that_failed_shows_the_last_program_it_wrote(self, wrote):
+        failed = _coding_reply(MERGE_PY)
+        if not wrote:
+            failed["result"]["code_changes"] = []
+        reply = {
+            "status": "success",
+            "agent": "gateway_agent",
+            "message": "No results found for 'merge ranges'",
+            "results": [],
+            "plan": {
+                "steps": [
+                    {
+                        "agent": "coding_agent",
+                        "status": "unavailable",
+                        "reason": "RuntimeError: Coding task failed",
+                        "reply": failed,
+                    }
+                ]
+            },
+        }
+        files = CODED.split("\n\n", 1)[1]
+        assert extract_answer_text(reply) == (
+            "No results found for 'merge ranges'\n\n"
+            "coding_agent: unavailable (RuntimeError: Coding task failed)"
+            + (f"\n\nThe last program it wrote:\n\n{files}" if wrote else "")
+        )
+
     def test_code_holding_a_fence_is_fenced_by_a_longer_one(self):
         content = 'DOC = """\n```\nmerge([])\n```\n"""\n'
         assert extract_answer_text(_coding_reply(content)) == (
