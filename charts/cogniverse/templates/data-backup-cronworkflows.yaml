@@ -153,6 +153,7 @@ spec:
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 2
   workflowSpec:
+    activeDeadlineSeconds: {{ $.Values.argo.scheduledJobDeadlineSeconds }}
     entrypoint: snapshot
     serviceAccountName: {{ include "cogniverse.serviceAccountName" $ }}
     {{- if or (eq $mode "volume-mount") (eq $mode "postgres") }}

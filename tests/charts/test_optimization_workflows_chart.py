@@ -138,6 +138,44 @@ def _find_cron_workflow(docs: list, name_suffix: str) -> dict:
     raise AssertionError(f"No CronWorkflow ending in {name_suffix!r} rendered")
 
 
+def test_a_scheduled_job_that_never_ends_stops_before_its_next_daily_slot():
+    """concurrencyPolicy Forbid keeps every later run from starting while one
+    is still active, and a pod whose image left the node never ends."""
+    docs = _render(
+        "argo.optimization.questionBank.enabled=true",
+        "inference.gliclass.enabled=true",
+        "hostStorage.enabled=true",
+        "hostStorage.backup.enabled=true",
+        values="values.rocm.yaml",
+    )
+    crons = {
+        doc["metadata"]["name"].removeprefix("cogniverse-"): doc["spec"]
+        for doc in docs
+        if doc["kind"] == "CronWorkflow"
+    }
+
+    assert {
+        name: spec["workflowSpec"].get("activeDeadlineSeconds")
+        for name, spec in crons.items()
+    } == {
+        "annotation-cycle": 82800,
+        "annotation-feedback": 82800,
+        "backup-phoenix": 82800,
+        "backup-vespa": 82800,
+        "daily-cleanup": 82800,
+        "daily-gateway": 82800,
+        "monthly-reports": 82800,
+        "question-bank": 82800,
+        "scheduled-distillation": 82800,
+        "synthetic-generation": 82800,
+        # These queue on the teacher mutex; the reaper bounds its own check pod.
+        "agent-optimization": None,
+        "router-adapter": None,
+        "serving-pause-reaper": None,
+    }
+    assert {spec["concurrencyPolicy"] for spec in crons.values()} == {"Forbid"}
+
+
 def _entrypoint_container(templates: list[dict], entrypoint: str) -> dict:
     """The one container template the entrypoint runs, following its steps'
     own ``template`` references; ``templateRef`` calls into helper templates

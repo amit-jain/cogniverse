@@ -23,6 +23,9 @@ devMode:
 # ===========================================
 argo:
   enabled: true
+  # A scheduled job still active after this long is ended, so it cannot hold
+  # back its later runs (concurrencyPolicy Forbid). 23 h: under the daily slot.
+  scheduledJobDeadlineSeconds: 82800
   # The in-release argo-workflows subchart is off by default: workflows are
   # submitted to the standalone Argo install in the ``argo`` namespace
   # (argo-server.argo.svc), which ``cogniverse up`` manages.
@@ -98,6 +101,8 @@ argo:
     # finished restores it itself.
     servingPauseReaper:
       schedule: "*/10 * * * *"
+      # Ends a check whose pod cannot start; the restore itself is not bounded.
+      checkDeadlineSeconds: 300
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC
