@@ -921,22 +921,45 @@ PLANNED_STEP_INPUT_KEYS = frozenset(
 )
 
 
+# The inputs of a planned step that hold what the request found.
+PLANNED_STEP_HIT_KEYS = frozenset({"search_results", "documents", "text"})
+
+
+def _step_input_model(class_path: str) -> Optional[type]:
+    """The input model beside the agent class at ``class_path``, or None."""
+    import importlib
+
+    module_path, class_name = class_path.split(":")
+    _, _, input_cls = _resolve_generic_agent_classes(
+        class_path, importlib.import_module(module_path), class_name
+    )
+    return input_cls
+
+
+def step_reads_hits(agent_name: str) -> bool:
+    """Whether a planned step of ``agent_name`` works on what the request
+    found: its input model declares one of ``PLANNED_STEP_HIT_KEYS``, or it
+    has no class or model here to tell."""
+    from cogniverse_runtime.config_loader import ConfigLoader
+
+    class_path = ConfigLoader.AGENT_CLASSES.get(agent_name)
+    input_cls = _step_input_model(class_path) if class_path else None
+    return input_cls is None or bool(
+        PLANNED_STEP_HIT_KEYS & set(input_cls.model_fields)
+    )
+
+
 def step_can_fill(agent_name: str) -> bool:
     """Whether a planned step can give ``agent_name`` every input it
     requires: the agent has a class to run, and each required field of the
     input model beside that class, when it has one, is among
     ``PLANNED_STEP_INPUT_KEYS``."""
-    import importlib
-
     from cogniverse_runtime.config_loader import ConfigLoader
 
     class_path = ConfigLoader.AGENT_CLASSES.get(agent_name)
     if not class_path:
         return False
-    module_path, class_name = class_path.split(":")
-    _, _, input_cls = _resolve_generic_agent_classes(
-        class_path, importlib.import_module(module_path), class_name
-    )
+    input_cls = _step_input_model(class_path)
     return input_cls is None or all(
         name in PLANNED_STEP_INPUT_KEYS
         for name, field in input_cls.model_fields.items()
@@ -5825,12 +5848,29 @@ class AgentDispatcher:
             )
 
         def step_on(hits: List[Dict[str, Any]]) -> None:
-            """Start the agent the router named for a step on ``hits``."""
+            """Start the agent the router named for a step on ``hits``,
+            unless it has started."""
             name = result.step_agent
-            if name is not None:
+            if name is not None and name not in ran.stepping:
                 ran.stepping[name] = asyncio.create_task(
                     self._planned_step(name, asked, hits, tenant_id, context, ran)
                 )
+
+        def needs_no_hits(name: str) -> bool:
+            agent = self._registry.get_agent(name)
+            return not served_elsewhere(
+                agent, self._runtime_addresses()
+            ) and not step_reads_hits(name)
+
+        async def with_steps(reply: Dict[str, Any]) -> Dict[str, Any]:
+            """``reply`` with what the agents that took a step made under its
+            ``plan``."""
+            steps = [
+                await step for step in ran.stepping.values() if not step.cancelled()
+            ]
+            if not steps:
+                return reply
+            return {**reply, "plan": {**reply["plan"], "steps": steps}}
 
         def reply_with(hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             return {
@@ -6063,6 +6103,10 @@ class AgentDispatcher:
             else:
                 progress.results(final)
                 await steering.check("search_plan")
+                if result.step_agent is not None and await asyncio.to_thread(
+                    needs_no_hits, result.step_agent
+                ):
+                    step_on(final["results"])
                 try:
                     plan = await plan_from(
                         found_items(
@@ -6092,13 +6136,15 @@ class AgentDispatcher:
                     if reported or deep:
                         hits = await run([], True)
                         progress.results(reply_with(hits))
-                        return await composed_from(reply_with(hits))
+                        return await with_steps(await composed_from(reply_with(hits)))
                     if always_written:
                         hits = await run([], True)
                         written = await answered_from(hits)
                         progress.answered(written)
-                        return {**reply_with(hits), "written": written}
-                    return final
+                        return await with_steps(
+                            {**reply_with(hits), "written": written}
+                        )
+                    return await with_steps(final)
                 finally:
                     if not remembered.done():
                         remembered.cancel()
@@ -6159,10 +6205,7 @@ class AgentDispatcher:
                     pass
         if steering.stopped_before is not None:
             await ran.stop_stepping()
-        steps = [await step for step in ran.stepping.values() if not step.cancelled()]
-        if steps:
-            final["plan"] = {**final["plan"], "steps": steps}
-        return final
+        return await with_steps(final)
 
     def _read_tenant_routes(self, tenant_id: str) -> TenantRoutes:
         """``tenant_id``'s routes (``TenantRoutes``): the agents its routing

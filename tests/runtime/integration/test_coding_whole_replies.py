@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -66,6 +67,12 @@ PLAN = "Add every step, then print the total."
 CUT_FEEDBACK = (
     "The reply was cut off at its output limit before the program was complete. "
     "Write a shorter complete program."
+)
+
+
+ENGINE_STOPPED = (
+    503,
+    {"error": {"message": "engine stopped", "type": "server_error"}},
 )
 
 
@@ -243,6 +250,26 @@ def chats(stub, step: str) -> list[dict]:
     ]
 
 
+def once_prepared(gateway, answer):
+    """``answer``, given once the task's sandbox exists."""
+
+    def held(body: dict):
+        until = time.monotonic() + 5
+        while gateway.created != ["sandbox-1"]:
+            assert time.monotonic() < until, gateway.created
+            time.sleep(0.02)
+        return answer(body)
+
+    return held
+
+
+def assert_nothing_ran_or_stayed(gateway) -> None:
+    """The one sandbox prepared for the program was destroyed unused."""
+    assert gateway.created == gateway.deleted == ["sandbox-1"]
+    assert gateway.live == {}
+    assert gateway.execs == []
+
+
 def assert_delivered(response, code: str, printed: str, plan: str = PLAN) -> None:
     assert response.status_code == 200, response.text
     body = response.json()
@@ -322,7 +349,8 @@ async def test_a_program_cut_twice_fails_with_the_plan_and_the_reason(
     coding_route, gateway
 ):
     stub = serve_llm_endpoint(
-        context_window=WINDOW, reply=reply_with(lambda body: OVERLONG_PROGRAM)
+        context_window=WINDOW,
+        reply=reply_with(once_prepared(gateway, lambda body: OVERLONG_PROGRAM)),
     )
     with coding_route(stub) as client:
         response = await ask(client)
@@ -340,7 +368,7 @@ async def test_a_program_cut_twice_fails_with_the_plan_and_the_reason(
     assert (result["plan"], result["error"], result["success"]) == (PLAN, error, False)
     assert (result["code_changes"], result["execution_results"]) == ([], [])
     assert len(chats(stub, "generate")) == 2
-    assert gateway.created == []
+    assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_a_cut_program_is_rewritten_shorter(coding_route, gateway):
@@ -369,7 +397,7 @@ async def test_a_program_without_a_file_name_is_asked_for_again(
     coding_route, gateway, recovers
 ):
     told = "The reply had no file_name."
-    whole = reply_with(lambda body: SHORT_PROGRAM)
+    whole = reply_with(once_prepared(gateway, lambda body: SHORT_PROGRAM))
 
     def reply(body: dict) -> tuple[str, str]:
         written, ended = whole(body)
@@ -392,7 +420,7 @@ async def test_a_program_without_a_file_name_is_asked_for_again(
         f"Coding task failed after 2 iteration(s): {told}",
         PLAN,
     )
-    assert gateway.created == []
+    assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_a_failed_program_is_corrected_not_rewritten_blind(coding_route, gateway):
@@ -457,7 +485,7 @@ async def test_the_models_outage_is_reported_and_leaves_no_sandbox(
         context_window=WINDOW,
         reply=reply_with(lambda body: SHORT_PROGRAM),
         chat_error=lambda body: (
-            (503, {"error": {"message": "engine stopped", "type": "server_error"}})
+            once_prepared(gateway, lambda _: ENGINE_STOPPED)(body)
             if step_of(body) == "generate"
             else None
         ),
@@ -474,7 +502,7 @@ async def test_the_models_outage_is_reported_and_leaves_no_sandbox(
         503,
     )
     assert detail["request_id"] == "req-down"
-    assert gateway.created == []
+    assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_two_requests_at_once_each_get_their_own_program_and_room(

@@ -17,7 +17,6 @@ import shlex
 import shutil
 import tempfile
 import uuid
-from contextlib import AsyncExitStack
 from typing import Any, Dict, List, NamedTuple, Optional
 
 import dspy
@@ -438,6 +437,72 @@ class OutputEvaluationSignature(dspy.Signature):
     )
 
 
+class _TaskSandbox:
+    """The one exclusive sandbox of a coding task, prepared from the moment
+    the block is entered and destroyed when it ends, used or not.
+
+    A sandbox takes seconds to be ready, minutes when it is cold: the wait
+    runs beside the writing of the program that needs it. One that could not
+    be prepared is asked for once more when the program is ready to run."""
+
+    def __init__(self, manager: Any, tenant_id: str) -> None:
+        self._manager = manager
+        self._tenant_id = tenant_id
+        self._lease: Any = None
+        self._entering: Optional["asyncio.Task[Any]"] = None
+
+    def _prepare(self) -> None:
+        self._lease = self._manager.task_session("coding_agent", self._tenant_id)
+        self._entering = asyncio.create_task(self._lease.__aenter__())
+
+    async def __aenter__(self) -> "_TaskSandbox":
+        if self._manager is not None:
+            self._prepare()
+        return self
+
+    async def session(self) -> Any:
+        """The sandbox's session, once it is ready.
+
+        Raises:
+            RuntimeError: the agent has no sandbox manager.
+        """
+        if self._entering is None:
+            raise RuntimeError(
+                "CodingAgent requires a SandboxManager with an "
+                "available OpenShell gateway. Executing "
+                "LLM-generated code without sandbox isolation is "
+                "not permitted. Provide a sandbox_manager to "
+                "CodingAgent or CodingDeps, or start the "
+                "OpenShell gateway."
+            )
+        if self._entering.done() and self._entering.exception() is not None:
+            logger.warning(
+                "Sandbox not prepared ahead of the program: %s",
+                self._entering.exception(),
+            )
+            self._prepare()
+        return await asyncio.shield(self._entering)
+
+    async def __aexit__(self, *exc: Any) -> None:
+        entering = self._entering
+        if entering is None:
+            return
+        # A lease still being taken gives back what it was given when it is
+        # cancelled, so its end is waited for even if this wait is cancelled.
+        cancelled = False
+        if not entering.done():
+            entering.cancel()
+        while not entering.done():
+            try:
+                await asyncio.wait({entering})
+            except asyncio.CancelledError:
+                cancelled = True
+        if not entering.cancelled() and entering.exception() is None:
+            await self._lease.__aexit__(None, None, None)
+        if cancelled:
+            raise asyncio.CancelledError
+
+
 class CodingAgent(
     MemoryAwareMixin,
     RLMAwareMixin,
@@ -517,11 +582,7 @@ class CodingAgent(
         success = False
         workspace_dir = tempfile.mkdtemp(prefix=f"coding_{uuid.uuid4().hex[:8]}_")
         try:
-            # One exclusive sandbox for the whole task, leased when the first
-            # iteration has code to run: a cold sandbox costs minutes, and a
-            # task whose generation fails never needs one.
-            async with AsyncExitStack() as sandbox:
-                session = None
+            async with _TaskSandbox(self._sandbox_manager, input.tenant_id) as sandbox:
                 for iteration in range(1, input.max_iterations + 1):
                     self.emit_progress(
                         "generate",
@@ -581,23 +642,8 @@ class CodingAgent(
                     self.emit_progress(
                         "execute", f"Iteration {iteration}: executing..."
                     )
-                    if session is None:
-                        if self._sandbox_manager is None:
-                            raise RuntimeError(
-                                "CodingAgent requires a SandboxManager with an "
-                                "available OpenShell gateway. Executing "
-                                "LLM-generated code without sandbox isolation is "
-                                "not permitted. Provide a sandbox_manager to "
-                                "CodingAgent or CodingDeps, or start the "
-                                "OpenShell gateway."
-                            )
-                        session = await sandbox.enter_async_context(
-                            self._sandbox_manager.task_session(
-                                "coding_agent", input.tenant_id
-                            )
-                        )
                     exec_result = await self._execute_in_sandbox(
-                        file_path, code, input.language, session
+                        file_path, code, input.language, await sandbox.session()
                     )
                     all_exec_results.append(exec_result)
 

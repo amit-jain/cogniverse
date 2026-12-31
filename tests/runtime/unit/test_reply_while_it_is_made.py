@@ -3060,6 +3060,83 @@ class TestTheRouterHasAnAgentTakeAStep:
             )
         ]
 
+    @pytest.mark.parametrize("planner_fails", [False, True])
+    async def test_an_agent_that_reads_no_hits_starts_before_the_plan_is_made(
+        self, served, kept, planner_fails
+    ):
+        """The planner is held until the coder runs, and the coder until the
+        planner has answered. Its reply stands when no plan could be made."""
+        coding, planned = threading.Event(), threading.Event()
+        calls: list = []
+
+        async def coded(query, tenant_id, context):
+            calls.append((query, tenant_id, context["task"]))
+            coding.set()
+            assert await asyncio.to_thread(planned.wait, 10)
+            return {
+                "status": "success",
+                "agent": CODER,
+                "message": f"Coding task complete for '{query}'",
+                "result": {"summary": "Wrote serve.py."},
+            }
+
+        def held(request):
+            calls.append(("plan", coding.wait(5)))
+            planned.set()
+            return "no plan" if planner_fails else _plan("list")
+
+        dispatcher = served(_asking_for(CODER))
+        dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
+        dispatcher._execute_coding_task = coded
+        with recorded_completion_lm(held) as lm, dspy.context(lm=lm):
+            with collecting_degradations() as collected:
+                reply = await _dispatched(dispatcher)
+
+        assert calls[:2] == [(QUESTION, TENANT, QUESTION), ("plan", True)]
+        assert [call for call in calls[2:] if call != ("plan", True)] == []
+        assert [hit["document_id"] for hit in reply["results"]] == [
+            "video-demo",
+            *NOTES_IDS,
+        ]
+        [step] = reply["plan"]["steps"]
+        assert (step["agent"], step["status"]) == (CODER, "completed")
+        assert step["reply"]["result"] == {"summary": "Wrote serve.py."}
+        assert reply["answer"].endswith(f"\n\n{CODER}: Wrote serve.py.")
+        assert reply["plan"]["status"] == (
+            "unavailable" if planner_fails else "planned"
+        )
+        assert [d.reason for d in collected] == (
+            ["search_plan_unavailable"] if planner_fails else []
+        )
+
+    async def test_a_step_waits_for_the_hits_only_when_its_agent_reads_them(self):
+        """Every shipped agent a step can run, by whether its input declares
+        the found items; one with no declared input is handed them."""
+        assert {
+            name: agent_dispatcher.step_reads_hits(name)
+            for name in ConfigLoader.AGENT_CLASSES
+            if agent_dispatcher.step_can_fill(name)
+        } == {
+            "search_agent": False,
+            "code_search_agent": False,
+            "wiki_search_agent": False,
+            "text_analysis_agent": True,
+            "summarizer_agent": True,
+            "detailed_report_agent": True,
+            "image_search_agent": False,
+            "audio_analysis_agent": False,
+            "document_agent": False,
+            "deep_research_agent": False,
+            "coding_agent": False,
+            "gateway_agent": False,
+            "entity_extraction_agent": False,
+            "query_enhancement_agent": False,
+            "profile_selection_agent": False,
+            "multi_document_synthesis_agent": True,
+            "kg_traversal_agent": False,
+        }
+        assert agent_dispatcher.step_reads_hits("notes_agent_elsewhere") is True
+
     async def test_a_step_still_running_when_the_requests_time_is_up_is_left_and_flagged(
         self, served, monkeypatch
     ):
