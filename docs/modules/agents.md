@@ -2145,7 +2145,8 @@ output fields alone, as plain text between markers (`TextFieldsAdapter`), so a
 program is never escaped into a JSON string. The program's reply opens with
 `decisions`, a few sentences settling what the plan leaves open, and an attempt
 after a failed one is given the program that failed with its error; the evaluation
-and workspace steps reason first. The planner is told what its plan can change
+and workspace steps reason first. The evaluation reads the same existing code as
+the writer, beside the program and what it printed. The planner is told what its plan can change
 (`carried_out_in`): one new stand-alone file for a sandbox run
 (`SANDBOX_PROGRAM`), or the files behind the client's tools
 (`CLIENT_WORKSPACE`). Every call asks for the reply room its prompt leaves in

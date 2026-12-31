@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -445,6 +446,48 @@ async def test_a_failed_program_is_corrected_not_rewritten_blind(coding_route, g
     assert "[[ ## previous_code ## ]]\nNone.\n" in first
     assert f"[[ ## previous_code ## ]]\n{broken}\n" in second
     assert "NameError: name 'totals' is not defined" in second
+
+
+@pytest.mark.parametrize(
+    "indexed, shown",
+    [
+        (
+            [("lib/total.py", "total", "def total(rows):\n    return sum(rows)")],
+            "# lib/total.py :: total\ndef total(rows):\n    return sum(rows)",
+        ),
+        ([], "No existing code context available."),
+    ],
+    ids=["indexed", "nothing indexed"],
+)
+async def test_the_check_reads_the_existing_code_the_writer_read(
+    coding_route, gateway, monkeypatch, indexed, shown
+):
+    async def code_search(self, query, tenant_id):
+        assert (query, tenant_id) == (TASK, TENANTS[0])
+        return [
+            {"metadata": {"file_path": path, "chunk_name": name, "source_code": code}}
+            for path, name, code in indexed
+        ]
+
+    monkeypatch.setattr(AgentDispatcher, "_code_search", code_search)
+    stub = serve_llm_endpoint(
+        context_window=WINDOW, reply=reply_with(lambda body: SHORT_PROGRAM)
+    )
+    with coding_route(stub) as client:
+        response = await ask(client)
+    stub.close()
+
+    assert response.json()["status"] == "success"
+
+    def existing_code(step: str) -> list[str]:
+        [body] = chats(stub, step)
+        asked = str(body["messages"][-1]["content"])
+        return re.findall(
+            r"\[\[ ## code_context ## \]\]\n(.*?)\n\n\[\[ ## ", asked, re.DOTALL
+        )
+
+    assert existing_code("generate") == existing_code("evaluate") == [shown]
+    assert gateway.live == {}
 
 
 @pytest.mark.parametrize("prints_anew", [False, True], ids=["same", "different"])

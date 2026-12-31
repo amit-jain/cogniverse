@@ -55,6 +55,8 @@ SANDBOX_PROGRAM = (
 CLIENT_WORKSPACE = (
     "the user's workspace, whose files the client's tools read and change"
 )
+# What the writer and the check read when no existing code was found.
+NO_CODE_CONTEXT = "No existing code context available."
 # Program replies that may come back cut or without a field before the task
 # gives up.
 MAX_INCOMPLETE_GENERATIONS = 2
@@ -424,6 +426,7 @@ class OutputEvaluationSignature(dspy.Signature):
     """Evaluate whether code execution output meets the task requirements."""
 
     task: str = dspy.InputField(desc="Original task description")
+    code_context: str = dspy.InputField(desc="Existing code the program had to follow")
     code: str = dspy.InputField(desc="Generated code")
     stdout: str = dspy.InputField(desc="Execution stdout")
     stderr: str = dspy.InputField(desc="Execution stderr")
@@ -659,6 +662,7 @@ class CodingAgent(
                     )
                     is_successful, feedback = await self._evaluate_output(
                         input.task,
+                        code_context,
                         code,
                         exec_result.get("stdout", ""),
                         exec_result.get("stderr", ""),
@@ -982,7 +986,7 @@ class CodingAgent(
             self._planner,
             output_field="plan",
             task=task,
-            code_context=code_context or "No existing code context available.",
+            code_context=code_context or NO_CODE_CONTEXT,
             language=language,
             carried_out_in=carried_out_in,
         )
@@ -1003,7 +1007,7 @@ class CodingAgent(
             output_field="code",
             task=task,
             plan=plan,
-            code_context=code_context or "No existing code context available.",
+            code_context=code_context or NO_CODE_CONTEXT,
             language=language,
             file_extension=f".{self._ext(language)}",
             previous_error=previous_error or "First attempt.",
@@ -1053,16 +1057,19 @@ class CodingAgent(
     async def _evaluate_output(
         self,
         task: str,
+        code_context: str,
         code: str,
         stdout: str,
         stderr: str,
         exit_code: int,
     ) -> tuple[bool, str]:
-        """Evaluate execution output via DSPy."""
+        """Evaluate execution output via DSPy, against the existing code the
+        writer was shown."""
         result = await self.call_dspy(
             self._evaluator,
             output_field="feedback",
             task=task,
+            code_context=code_context or NO_CODE_CONTEXT,
             code=code,
             stdout=stdout[:2000],
             stderr=stderr[:2000],
