@@ -368,6 +368,7 @@ spec:
   # Prints "paused" or "clear" on stdout, which Argo captures as
   # outputs.result; a store that cannot answer fails the step.
   - name: check-serving-pause
+    activeDeadlineSeconds: {{ .Values.argo.optimization.servingPauseReaper.checkDeadlineSeconds }}
     container:
       image: "{{ $workflowImage.repository }}:{{ $workflowImage.tag }}"
       imagePullPolicy: {{ $workflowImage.pullPolicy }}

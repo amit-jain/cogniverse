@@ -449,7 +449,7 @@ kubectl get cronworkflow tenant-job-acme-corp-<job-id> -n cogniverse
 
 ## Scheduled Maintenance Workflows
 
-The chart renders one `CronWorkflow` per maintenance/optimization concern, gated by its own `argo.*.enabled` value. All are disabled at once if `argo.enabled=false`.
+The chart renders one `CronWorkflow` per maintenance/optimization concern, gated by its own `argo.*.enabled` value. All are disabled at once if `argo.enabled=false`. A run still active after `argo.scheduledJobDeadlineSeconds` (23 h) is ended so it cannot hold back the next one; `agent-optimization` and `router-adapter` queue for the teacher and have no limit, and `serving-pause-reaper` bounds only its check pod (`argo.optimization.servingPauseReaper.checkDeadlineSeconds`, 5 minutes).
 
 ### Daily Backup (`{release}-backup-<service>`, default 3 AM UTC)
 

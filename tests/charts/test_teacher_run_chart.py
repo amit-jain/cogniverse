@@ -1140,6 +1140,10 @@ def test_a_recorded_pause_is_restored_every_ten_minutes_under_the_teacher_mutex(
     assert templates["restore-serving"]["synchronization"] == {
         "mutex": {"name": "optimization-teacher"}
     }
+    # Half the ten-minute schedule: a check whose pod cannot start frees the
+    # next slot, and the restore's wait for the mutex is not cut.
+    assert templates["check-serving-pause"]["activeDeadlineSeconds"] == 300
+    assert "activeDeadlineSeconds" not in templates["restore-serving"]
     check = templates["check-serving-pause"]["container"]
     assert (check["command"], check["args"]) == (
         ["python", "-m", "cogniverse_runtime.optimization_cli"],

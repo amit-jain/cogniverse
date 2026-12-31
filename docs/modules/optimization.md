@@ -1766,6 +1766,8 @@ enabled/scheduled via `values.yaml`'s `argo.optimization.*`):
 | `{fullname}-annotation-cycle` | `*/30 * * * *` | `quality_monitor_cli --annotation-cycle` |
 | `{fullname}-annotation-feedback` | `*/15 * * * *` | `quality_monitor_cli --annotation-feedback` |
 
+Every schedule uses `concurrencyPolicy: Forbid`, so a run that never ends holds back all later ones. A run still active after `argo.scheduledJobDeadlineSeconds` (23 h) is ended, except those of `agent-optimization` and `router-adapter`, which queue for the teacher, and `serving-pause-reaper`, whose check pod ends after `argo.optimization.servingPauseReaper.checkDeadlineSeconds` (5 minutes).
+
 ```bash
 # View a schedule
 kubectl get cronworkflow cogniverse-agent-optimization -n cogniverse
