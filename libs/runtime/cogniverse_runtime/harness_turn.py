@@ -208,10 +208,21 @@ def _format_search_results(results: List[Any], limit: int = 10) -> str:
     return "\n".join(lines)
 
 
-def _format_written(written: Mapping[str, Any]) -> str:
+def _format_missing(missing: Any, plan: Any) -> str:
+    """What the hits did not answer. The writer reads the hits alone, so when
+    an agent the plan named completed its step, the line speaks of the
+    searches, not of the reply."""
+    steps = plan.get("steps") if isinstance(plan, Mapping) else None
+    stepped = isinstance(steps, list) and any(
+        step["status"] == "completed" for step in steps
+    )
+    return f"{'Not found by the searches' if stepped else 'Not answered'}: {missing}"
+
+
+def _format_written(written: Mapping[str, Any], plan: Any) -> str:
     """A reply's written answer: its text with ``[n]`` marks, each cited item
     by its number, source and title, and the part of the request the items
-    left unanswered."""
+    left unanswered (``_format_missing``)."""
     lines = [str(written["text"]), "", "Sources:"]
     lines += [
         f"[{source['n']}] [{source['source']}] "
@@ -219,11 +230,11 @@ def _format_written(written: Mapping[str, Any]) -> str:
         for source in written["sources"]
     ]
     if written.get("missing"):
-        lines += ["", f"Not answered: {written['missing']}"]
+        lines += ["", _format_missing(written["missing"], plan)]
     return "\n".join(lines)
 
 
-def _format_unwritten(written: Any) -> Optional[str]:
+def _format_unwritten(written: Any, plan: Any) -> Optional[str]:
     """The section a reply adds after its hits when the answer it was asked
     to write from them could not be written."""
     if not isinstance(written, Mapping):
@@ -231,7 +242,7 @@ def _format_unwritten(written: Any) -> Optional[str]:
     if written.get("status") == "unavailable":
         return f"Written answer: unavailable ({written.get('reason')})"
     if written.get("status") == "unanswered":
-        return f"Not answered: {written.get('missing')}"
+        return _format_missing(written.get("missing"), plan)
     return None
 
 
@@ -440,7 +451,7 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         return None
     sections = (
         found,
-        _format_unwritten(result.get("written")),
+        _format_unwritten(result.get("written"), result.get("plan")),
         _format_unsynthesized(result.get("deep_synthesis")),
         _format_plan_steps(result.get("plan")),
         _format_steering(result.get("steering")),
@@ -477,7 +488,7 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
 
     written = result.get("written")
     if isinstance(written, Mapping) and written.get("status") == "written":
-        return _format_written(written)
+        return _format_written(written, result.get("plan"))
 
     message = result.get("message")
     if isinstance(message, str) and message.strip():
@@ -516,7 +527,9 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     answer: unavailable (<reason>)`` when a wanted answer was not written,
     ``Deep synthesis: unavailable (<reason>)`` or ``Deep synthesis:
     <message>`` when the deep synthesis asked for gave no answer,
-    ``Not answered: <what is missing>`` when the hits answered none of it,
+    ``Not answered: <what is missing>`` when the hits answered none of it
+    (``Not found by the searches: <what is missing>`` when an agent the plan
+    named completed its step),
     ``<agent>: <its answer>`` or ``<agent>: unavailable (<reason>)`` for each
     agent the plan had take a step, ``Stopped as asked, before the <step>.``
     when the session stopped the request, ``Partial results:

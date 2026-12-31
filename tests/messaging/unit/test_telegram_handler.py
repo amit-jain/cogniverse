@@ -438,7 +438,7 @@ class TestAReplyThatIsMoreThanItsHits:
         (sent,) = format_agent_response(reply)
         assert sent == reply["answer"]
         assert sent.split("\n\n", 1)[1] == (
-            "Not answered: code printing the port\n"
+            "Not found by the searches: code printing the port\n"
             "\n"
             "coding_agent: Completed coding task in 1 iteration(s).\n"
             "\n"
