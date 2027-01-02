@@ -25,7 +25,8 @@ phases show above the chat, with the themes and draft summary an agent reports
 while it works. A search through the gateway shows its result cards as soon as
 they are found and, above the chat, its answer growing sentence by sentence;
 another round of searches replaces both, and an answer that does not stand is
-taken off with its reason. A run that fails says why in the conversation (a run whose
+taken off with its reason. A program the coding agent writes for it grows line by
+line beside the answer, labelled as not run or checked until it is. A run that fails says why in the conversation (a run whose
 runtime stream drops or goes silent past the body timeout ends with "The
 Cogniverse runtime stream ended before the run finished (<reason>).", and the
 server keeps serving), and one that is stopped says it was cancelled; the runtime saves a cancelled run's message with

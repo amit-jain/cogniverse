@@ -1216,6 +1216,7 @@ progress events, each with a `phase`, a `message` and this `data`:
 | `results` | `{round, replaces, reply}` | The merged hits of a round, before the planner or the writer is called. `reply` is the reply so far, without `downstream_result`. `replaces` is `null` for the first round, else the round whose hits and answer these replace. A round after an answer with sentences shows those sentences again, numbered against its own hits, once its writer has said they stand, then each sentence it adds |
 | `answer_sentence` | `{round, index, sentence: {text, cites}, sources: [{n, source, id, title}]}` | One more sentence of the round's answer, complete and past the citation check; it is appended |
 | `report_part` | `{round, index, part: {kind, text}}` | One more finished part of the report written from the round's hits, in the order written: `kind` is `summary`, then `finding` for each key finding, then `recommendation` for each recommendation; it is appended |
+| `program` | `{attempt, state, index, lines, reason}` | One more step of the program a coding step writes beside the rounds, whatever round is shown. `state` is `writing` (`lines` go after the attempt's first `index` lines), `running` (the whole program, not yet run or checked), `passed` or `failed` (how its run and check ended) or `withdrawn` (it is taken back for `reason`). A new `attempt` replaces the one before it |
 | `searching_again` | `{round, missing}` | Another round is being planned for what the answer is missing; what is shown stays until that round's `results`, and to the end when its searches find nothing the writer has not read |
 | `answer_withdrawn` | `{round, reason, restores}` | The round's answer or report does not stand. `restores` is `null` when the round's hits stay without an answer (the reply's `written` is `unavailable` with the same `reason`), else the earlier round whose hits and answer the reply ends on |
 
@@ -1227,6 +1228,13 @@ that fails before its first sentence or report part withdraws nothing; the hits
 stand and the reply says `unavailable`. A report that fails or is cancelled
 after its first part is withdrawn. A report agent another process serves shows
 no parts: its report arrives in the reply.
+
+A `program` is checked only once it is `passed`; until then a caller shows it as
+not yet run or checked. It is withdrawn when the model's reply is cut off or
+lacks a field, when its file name is refused, and when the step fails, overruns
+or is stopped without a program in its reply. One that stays `failed` is the
+last program the reply holds. Only a coding agent this runtime runs shows its
+program, and only its sandbox runs, not its workspace turns.
 
 A tenant with an output rail gets none of these events: the rails check the
 finished reply, so its hits and answer leave only in the reply that passed.

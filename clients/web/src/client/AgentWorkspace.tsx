@@ -79,6 +79,8 @@ interface Progress {
   answer: string[];
   /** The parts of the report being written. */
   report: ReportPart[];
+  /** The program a coding step is writing. */
+  program?: Program;
 }
 
 /** One part of a report: its summary, or one of its findings or
@@ -87,6 +89,20 @@ export interface ReportPart {
   kind: 'summary' | 'finding' | 'recommendation';
   text: string;
 }
+
+/** One attempt's program as far as it is written, and what became of it. */
+export interface Program {
+  attempt: number;
+  state: 'writing' | 'running' | 'passed' | 'failed';
+  lines: string[];
+}
+
+const PROGRAM_LABELS: Record<Program['state'], string> = {
+  writing: 'Program being written, not run or checked yet',
+  running: 'Program being run, not checked yet',
+  passed: 'Program, run and checked',
+  failed: 'Program that did not pass its check',
+};
 
 const NO_PROGRESS: Progress = { message: '', themes: [], draft: '', answer: [], report: [] };
 
@@ -111,6 +127,22 @@ export function reportAfter(report: ReportPart[], step: unknown): ReportPart[] {
   const { phase, part } = step as { phase?: unknown; part?: ReportPart };
   if (phase === 'report_part' && part) return [...report, part];
   return clears(phase) ? [] : report;
+}
+
+/** The program on screen after one step of the reply: an attempt replaces the
+ * one before it, and only its own withdrawal takes it off. */
+export function programAfter(program: Program | undefined, step: unknown): Program | undefined {
+  const { phase, attempt, state, index, lines } = step as {
+    phase?: unknown;
+    attempt: number;
+    state: Program['state'] | 'withdrawn';
+    index: number;
+    lines: string[];
+  };
+  if (phase !== 'program') return program;
+  if (state === 'withdrawn') return undefined;
+  const written = program?.attempt === attempt ? program.lines : [];
+  return { attempt, state, lines: state === 'writing' ? [...written.slice(0, index), ...lines] : written };
 }
 
 /** What the status line says at one step of the reply. */
@@ -205,6 +237,7 @@ export function AgentWorkspace({
             message: stepMessage(step),
             answer: answerAfter(previous.answer, step),
             report: reportAfter(previous.report, step),
+            program: programAfter(previous.program, step),
           }));
           return;
         }
@@ -227,7 +260,7 @@ export function AgentWorkspace({
         setLatencyMs(undefined);
       },
       onTextMessageStartEvent: () => {
-        setProgress((previous) => ({ ...previous, answer: [], report: [] }));
+        setProgress((previous) => ({ ...previous, answer: [], report: [], program: undefined }));
       },
       onRunFinishedEvent: () => {
         ended = true;
@@ -305,7 +338,8 @@ export function AgentWorkspace({
       {(progress.themes.length > 0 ||
         progress.draft ||
         progress.answer.length > 0 ||
-        progress.report.length > 0) && (
+        progress.report.length > 0 ||
+        progress.program) && (
         <div className="progress-detail" aria-label="Progress">
           {progress.themes.length > 0 && <p className="status">{`Themes: ${progress.themes.slice(0, 3).join(', ')}`}</p>}
           {progress.draft && <p className="draft-summary">{progress.draft}</p>}
@@ -315,6 +349,12 @@ export function AgentWorkspace({
             </p>
           )}
           {progress.report.length > 0 && <ReportBeingWritten parts={progress.report} />}
+          {progress.program && (
+            <figure className="code-file" aria-label="Program">
+              <figcaption>{PROGRAM_LABELS[progress.program.state]}</figcaption>
+              <pre>{progress.program.lines.join('\n')}</pre>
+            </figure>
+          )}
         </div>
       )}
       <div className="workspace-body">

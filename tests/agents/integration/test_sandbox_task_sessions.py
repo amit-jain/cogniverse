@@ -532,7 +532,7 @@ async def test_a_task_that_writes_no_program_leaves_no_sandbox(
     async def planned(*_args):
         return "Print it."
 
-    async def cut_off(*_args):
+    async def cut_off(*_args, on_output=None):
         assert await asyncio.to_thread(
             _within, 5, lambda: gateway.created == ["sandbox-1"]
         )
@@ -548,6 +548,7 @@ async def test_a_task_that_writes_no_program_leaves_no_sandbox(
     monkeypatch.setattr(agent, "_generate_code", cut_off)
     output = await agent.process(_printing("prodfixagents:cut"))
     assert (output.success, output.execution_results) == (False, [])
+    assert await asyncio.to_thread(gateway.destroyed_all) is True
     assert gateway.deleted == ["sandbox-1"]
     assert gateway.live == {}
 
@@ -579,6 +580,30 @@ async def test_a_sandbox_that_could_not_be_prepared_is_asked_for_again_when_need
                 await agent.process(_printing("prodfixagents:outage"))
             assert raised.value.code() is grpc.StatusCode.UNAVAILABLE
     assert seen == [True]
+    assert gateway.created == gateway.deleted == ["sandbox-1", "sandbox-2"]
+    assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+async def test_a_sandbox_that_fails_while_the_program_waits_is_asked_for_again(
+    sandbox_manager, gateway, coding_lm
+):
+    gateway.readiness_error = grpc.StatusCode.UNAVAILABLE
+    gateway.answers_after_s = 2.0
+
+    def outage_ends_with_the_first_sandbox():
+        ended = _within(15, lambda: gateway.deleted == ["sandbox-1"])
+        gateway.readiness_error, gateway.answers_after_s = None, 0.0
+        return ended
+
+    outage = asyncio.create_task(asyncio.to_thread(outage_ends_with_the_first_sandbox))
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        output = await _agent(sandbox_manager, "prodfixagents:waits").process(
+            _printing("prodfixagents:waits")
+        )
+    assert await outage is True
+    assert (output.success, output.error) == (True, None)
+    assert [run["stdout"] for run in output.execution_results] == ["11\n"]
     assert gateway.created == gateway.deleted == ["sandbox-1", "sandbox-2"]
     assert gateway.live == {}
 
@@ -671,6 +696,7 @@ async def test_unsafe_file_name_is_regenerated_and_never_written(
         [],
         [],
     )
+    assert await asyncio.to_thread(gateway.destroyed_all) is True
     assert gateway.created == gateway.deleted == ["sandbox-1"]
     assert gateway.live == {}
     assert gateway.execs == []

@@ -681,7 +681,11 @@ class TestAnAgentIsRunByTheRunnerOfItsClass:
                 )
             ],
             "coding_agent": [
-                ("_execute_coding_task", (RUN_QUERY, RUN_TENANT, context), {})
+                (
+                    "_execute_coding_task",
+                    (RUN_QUERY, RUN_TENANT, context),
+                    {"on_program": None},
+                )
             ],
             **{
                 name: [
@@ -797,7 +801,11 @@ class TestAnAgentIsRunByTheRunnerOfItsClass:
                 ("_execute_text_analysis_task", (RUN_QUERY, task, RUN_TENANT), {})
             ],
             "coding_agent": [
-                ("_execute_coding_task", (RUN_QUERY, RUN_TENANT, task), {})
+                (
+                    "_execute_coding_task",
+                    (RUN_QUERY, RUN_TENANT, task),
+                    {"on_program": None},
+                )
             ],
         }
 
