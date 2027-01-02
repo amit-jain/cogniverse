@@ -200,8 +200,10 @@ If the `openshell` CLI can't be installed or the gateway fails to start, `ensure
 A coding task leases one OpenShell session for its whole run through
 `SandboxManager.task_session(agent_type, tenant_id)`. The session is created
 on entry, owned exclusively for the duration of the task, and destroyed on
-release, so each task pays a cold sandbox start and no sandbox state crosses
-tasks. `SandboxSessionPool` tracks the live leases, counts them against
+release, so each task pays for its own sandbox start (seconds once the sandbox
+image is on the gateway) and no sandbox state crosses tasks. The runtime opens
+one sandbox when the gateway becomes available, so the image is pulled before
+the first task. `SandboxSessionPool` tracks the live leases, counts them against
 `COGNIVERSE_SANDBOX_POOL_SIZE`, and raises `SandboxCapacityError` when every
 slot is taken — container creation is bounded by the gateway's capacity, not
 by request concurrency.
