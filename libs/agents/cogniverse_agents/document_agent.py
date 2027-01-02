@@ -10,7 +10,7 @@ Enables comparison and auto-strategy selection based on query type.
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import dspy
 from pydantic import Field
@@ -33,7 +33,17 @@ from cogniverse_agents.search.vespa_query import (
 from cogniverse_agents.search_agent import _degraded_reason
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
-from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.query.encoders import (
+    EncoderUnavailableError,
+    QueryEncoderFactory,
+    encoder_fault,
+    encoder_outage_errors,
+    query_encoder_service,
+)
+from cogniverse_core.query.serving_pause import (
+    ServingPausedError,
+    current_serving_pause,
+)
 from cogniverse_core.registries.backend_registry import (
     get_backend_registry,
     leased_backend,
@@ -102,7 +112,8 @@ class DocumentSearchOutput(AgentOutput):
     count: int = Field(0, description="Number of results")
     degraded_profiles: List[Dict[str, str]] = Field(
         default_factory=list,
-        description="Halves of a hybrid search that did not run, as {profile, reason}",
+        description="Document profiles whose search failed while the other "
+        "one answered, as {profile, reason}",
     )
     span_id: Optional[str] = Field(
         None,
@@ -337,8 +348,12 @@ class DocumentAgent(
             query: User query
             strategy: "visual", "text", "hybrid", or "auto"
             limit: Number of results
-            degraded: Takes ``{profile, reason}`` of the half of a hybrid
-                search that failed while the other one answered
+            degraded: Takes ``{profile, reason}`` of the profile whose search
+                failed while the other one answered
+
+        An automatic strategy that picked one of two deployed profiles
+        searches the other one when that search fails; a strategy the caller
+        named raises.
 
         Returns:
             List of DocumentResult with relevance scores
@@ -354,7 +369,8 @@ class DocumentAgent(
                 logger.info(f"📚 Retrieved memory context for query: {query[:50]}...")
 
         # Auto-select strategy if needed
-        if strategy == "auto":
+        automatic = strategy == "auto"
+        if automatic:
             strategy = self._select_strategy(query)
             selected = self._strategy_schemas().get(strategy)
             if selected not in self._deployed_document_schemas:
@@ -364,15 +380,14 @@ class DocumentAgent(
         strategy = self._deployed_strategy(strategy)
         try:
             depth = second_pass_depth(self._encoder_config, "document", limit)
-            if strategy == "visual":
-                results = await self._search_visual(query, depth)
-            elif strategy == "text":
-                results = await self._search_text(query, depth)
-            elif strategy == "hybrid":
+            if strategy == "hybrid":
                 results = await self._search_hybrid(query, depth, degraded)
+            elif automatic and self._both_deployed():
+                strategy, results = await self._search_either(
+                    strategy, query, depth, degraded
+                )
             else:
-                # Default to hybrid
-                results = await self._search_hybrid(query, depth, degraded)
+                results = await self._search_half(strategy, query, depth)
 
             order = await second_pass_order(
                 self._encoder_config,
@@ -443,6 +458,13 @@ class DocumentAgent(
             )
             if profile
         }
+
+    def _both_deployed(self) -> bool:
+        """Whether the tenant has a page and a text index to search."""
+        schemas = self._strategy_schemas()
+        return len(schemas) == 2 and (
+            set(schemas.values()) <= self._deployed_document_schemas
+        )
 
     def _deployed_strategy(self, strategy: str) -> str:
         """Narrow ``strategy`` to the document schemas this tenant has.
@@ -627,8 +649,8 @@ class DocumentAgent(
         # ingestion). The encode is a blocking HTTP/model call — run it off the
         # loop like the Vespa post below (the lambda keeps the lazy encoder
         # build off it too).
-        query_embedding = await asyncio.to_thread(
-            lambda: self.query_encoder.encode(query)
+        query_embedding = await self._encode(
+            self._visual_profile, lambda: self.query_encoder.encode(query)
         )
         ranking = maxsim_profile_ranking(self._visual_profile, self._encoder_config)
 
@@ -887,8 +909,8 @@ class DocumentAgent(
 
         # ColBERT per-token query embedding (matches document_text ingestion).
         # Blocking HTTP/model call — off the loop, lazy build included.
-        query_embedding = await asyncio.to_thread(
-            lambda: self.text_query_encoder.encode(query)
+        query_embedding = await self._encode(
+            self._text_profile, lambda: self.text_query_encoder.encode(query)
         )
         ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
@@ -931,6 +953,85 @@ class DocumentAgent(
 
         return results
 
+    async def _encode(self, profile: str, encode: Callable[[], Any]) -> Any:
+        """``encode()`` off the event loop. An outage of ``profile``'s query
+        encoder, its open breaker included, raises the typed encoder fault."""
+        try:
+            return await asyncio.to_thread(encode)
+        except encoder_outage_errors() as exc:
+            raise encoder_fault(
+                exc,
+                profile=profile,
+                service=query_encoder_service(self._profile_config(profile)),
+            ) from exc
+
+    async def _search_half(
+        self, strategy: str, query: str, limit: int
+    ) -> List[DocumentResult]:
+        """The documents of the ``visual`` or the ``text`` search. Raises
+        ``ServingPausedError`` when an optimization run stopped the query
+        encoder it needs."""
+        search = self._search_visual if strategy == "visual" else self._search_text
+        try:
+            return await search(query, limit)
+        except EncoderUnavailableError as exc:
+            if self._config_manager is None:
+                raise
+            pause = await asyncio.to_thread(
+                current_serving_pause, self._config_manager.store
+            )
+            if pause is None or exc.service not in pause.services:
+                raise
+            raise ServingPausedError(
+                profile=exc.profile, service=exc.service, run=pause.run
+            ) from exc
+
+    async def _search_either(
+        self,
+        strategy: str,
+        query: str,
+        limit: int,
+        degraded: Optional[List[Dict[str, str]]],
+    ) -> Tuple[str, List[DocumentResult]]:
+        """``(strategy that answered, its documents)``: ``strategy``'s, or the
+        other one's when it fails, reported as a hybrid search reports its
+        failed half. When both fail the first failure raises."""
+        try:
+            return strategy, await self._search_half(strategy, query, limit)
+        except Exception as failure:
+            other = "text" if strategy == "visual" else "visual"
+            try:
+                results = await self._search_half(other, query, limit)
+            except Exception:
+                raise failure
+            profile = (
+                self._visual_profile if strategy == "visual" else self._text_profile
+            )
+            self._report_failed_half(profile, failure, degraded)
+            return other, results
+
+    def _report_failed_half(
+        self,
+        profile: str,
+        failure: Exception,
+        degraded: Optional[List[Dict[str, str]]],
+    ) -> None:
+        """Log and record that ``profile`` did not answer and the other one's
+        documents are the reply."""
+        reason = _degraded_reason(failure)
+        logger.warning(
+            "Document profile %s did not answer for tenant %s (%s); "
+            "replying from the other one: %s: %s",
+            profile,
+            self._tenant_id,
+            reason,
+            type(failure).__name__,
+            failure,
+        )
+        record_degradation(f"profile_{reason}", profile)
+        if degraded is not None:
+            degraded.append({"profile": profile, "reason": reason})
+
     async def _search_hybrid(
         self,
         query: str,
@@ -949,8 +1050,8 @@ class DocumentAgent(
         # Execute both searches concurrently (each offloads its blocking HTTP
         # call), so hybrid latency is max(visual, text), not their sum.
         found = await asyncio.gather(
-            self._search_visual(query, limit),
-            self._search_text(query, limit),
+            self._search_half("visual", query, limit),
+            self._search_half("text", query, limit),
             return_exceptions=True,
         )
         failures = [half for half in found if isinstance(half, BaseException)]
@@ -959,19 +1060,7 @@ class DocumentAgent(
                 raise failure
         for profile, half in zip((self._visual_profile, self._text_profile), found):
             if isinstance(half, Exception):
-                reason = _degraded_reason(half)
-                logger.warning(
-                    "Document profile %s did not answer for tenant %s (%s); "
-                    "replying from the other one: %s: %s",
-                    profile,
-                    self._tenant_id,
-                    reason,
-                    type(half).__name__,
-                    half,
-                )
-                record_degradation(f"profile_{reason}", profile)
-                if degraded is not None:
-                    degraded.append({"profile": profile, "reason": reason})
+                self._report_failed_half(profile, half, degraded)
         visual_results, text_results = (
             [] if isinstance(half, Exception) else half for half in found
         )

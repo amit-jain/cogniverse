@@ -23,16 +23,23 @@ from cogniverse_agents.document_agent import (
     DocumentResult,
     DocumentSearchInput,
 )
-from cogniverse_core.query.serving_pause import ServingPausedError
+from cogniverse_core.common.utils.circuit_breaker import CircuitOpenError
+from cogniverse_core.query.encoders import EncoderUnavailableError
+from cogniverse_core.query.serving_pause import (
+    ServingPausedError,
+    record_serving_pause,
+)
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
 )
+from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry.request_degradation import (
     Degradation,
     collecting_degradations,
 )
 from tests.fixtures.shipped_config import shipped_profiles_config
+from tests.utils.memory_store import InMemoryConfigStore
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -324,3 +331,198 @@ async def test_a_failed_half_is_named_only_in_its_own_request(monkeypatch):
         else ([f"text-{n}", f"page-{n}"], [])
         for n in range(20)
     ]
+
+
+def _named_service_down(service: str) -> EncoderUnavailableError:
+    return EncoderUnavailableError(profile=PAGES, service=service, endpoint=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "failed", "expected"),
+    [
+        ("the chart of sales", PAGES, ["t1", "t2"]),
+        ("the definition of a lease", TEXT, ["p1", "p2"]),
+    ],
+)
+async def test_an_automatic_search_whose_index_fails_answers_from_the_other(
+    monkeypatch, query, failed, expected
+):
+    """The query's words pick one index; its embedder is down, so the reply
+    is the other index's documents and names the one that did not run."""
+    halves = {PAGES: _found("p1", "p2"), TEXT: _found("t1", "t2")}
+    halves[failed] = _named_service_down("pplx_page_embed")
+    agent = _hybrid_agent(monkeypatch, lambda q: halves[PAGES], lambda q: halves[TEXT])
+
+    with collecting_degradations() as recorded:
+        output = await agent._process_impl(DocumentSearchInput(query=query, limit=5))
+
+    assert [r.document_id for r in output.results] == expected
+    assert output.degraded_profiles == [{"profile": failed, "reason": "encode_failed"}]
+    assert recorded == [Degradation("profile_encode_failed", failed)]
+
+
+@pytest.mark.asyncio
+async def test_an_automatic_search_reads_one_index_while_it_answers(monkeypatch):
+    asked = []
+    agent = _hybrid_agent(
+        monkeypatch,
+        lambda q: asked.append(PAGES) or _found("p1"),
+        lambda q: asked.append(TEXT) or _found("t1"),
+    )
+
+    output = await agent._process_impl(
+        DocumentSearchInput(query="the chart of sales", limit=5)
+    )
+
+    assert asked == [PAGES]
+    assert [r.document_id for r in output.results] == ["p1"]
+    assert output.degraded_profiles == []
+
+
+@pytest.mark.asyncio
+async def test_an_automatic_search_with_both_indexes_failing_raises_the_first(
+    monkeypatch,
+):
+    pages_down = _named_service_down("pplx_page_embed")
+    agent = _hybrid_agent(
+        monkeypatch, lambda q: pages_down, lambda q: RuntimeError("index refused")
+    )
+
+    with collecting_degradations() as recorded:
+        with pytest.raises(EncoderUnavailableError) as raised:
+            await agent._process_impl(
+                DocumentSearchInput(query="the chart of sales", limit=5)
+            )
+
+    assert raised.value is pages_down
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_a_strategy_the_caller_named_is_not_replaced(monkeypatch):
+    asked = []
+    pages_down = _named_service_down("pplx_page_embed")
+    agent = _hybrid_agent(
+        monkeypatch, lambda q: pages_down, lambda q: asked.append(q) or _found("t1")
+    )
+
+    with pytest.raises(EncoderUnavailableError) as raised:
+        await agent._process_impl(
+            DocumentSearchInput(query="q", strategy="visual", limit=5)
+        )
+
+    assert raised.value is pages_down
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_an_index_that_fails_is_named_only_in_its_own_automatic_request(
+    monkeypatch,
+):
+    def visual(query):
+        if int(query.split()[-1]) % 2:
+            return _named_service_down("pplx_page_embed")
+        return _found(f"page-{query.split()[-1]}")
+
+    agent = _hybrid_agent(
+        monkeypatch, visual, lambda q: _found(f"text-{q.split()[-1]}")
+    )
+
+    outputs = await asyncio.gather(
+        *(
+            agent._process_impl(DocumentSearchInput(query=f"chart {n}", limit=5))
+            for n in range(20)
+        )
+    )
+
+    assert [
+        ([r.document_id for r in output.results], output.degraded_profiles)
+        for output in outputs
+    ] == [
+        ([f"text-{n}"], [{"profile": PAGES, "reason": "encode_failed"}])
+        if n % 2
+        else ([f"page-{n}"], [])
+        for n in range(20)
+    ]
+
+
+def _page_only_agent(monkeypatch, config_manager=None) -> DocumentAgent:
+    """A tenant with pages alone, whose page embedder's breaker is open."""
+
+    class OpenBreakerEncoder:
+        def encode(self, query):
+            raise CircuitOpenError("inference:http://pages:8080", 7.8)
+
+    monkeypatch.setattr(
+        DocumentAgent, "query_encoder", property(lambda self: OpenBreakerEncoder())
+    )
+    return DocumentAgent(
+        deps=DocumentAgentDeps(
+            visual_profile=PAGES,
+            tenant_id="acme:prod",
+            deployed_document_schemas=(PAGES,),
+            encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            config_manager=config_manager,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_automatic_search_asks_no_index_the_tenant_lacks(monkeypatch):
+    agent = _page_only_agent(monkeypatch)
+    asked = []
+
+    async def text(query, limit):
+        asked.append(query)
+        return _found("t1")
+
+    monkeypatch.setattr(agent, "_search_text", text)
+
+    with pytest.raises(EncoderUnavailableError):
+        await agent._process_impl(
+            DocumentSearchInput(query="the chart of sales", limit=5)
+        )
+
+    assert asked == []
+
+
+def _config_manager_with_pause(*services: str) -> ConfigManager:
+    manager = ConfigManager(store=InMemoryConfigStore())
+    record_serving_pause(manager.store, "router-adapter-1", services)
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused", [None, ("vllm_asr",)])
+async def test_an_open_breaker_is_the_page_encoders_outage(monkeypatch, paused):
+    """The breaker that opens after repeated failures names no service; the
+    search reports its profile's encoder service as unavailable, whether or
+    not a pause of another service is recorded."""
+    manager = None if paused is None else _config_manager_with_pause(*paused)
+    agent = _page_only_agent(monkeypatch, manager)
+
+    with pytest.raises(EncoderUnavailableError) as raised:
+        await agent._process_impl(DocumentSearchInput(query="q", limit=5))
+
+    assert (raised.value.profile, raised.value.service) == (PAGES, "pplx_page_embed")
+    assert type(raised.value.__cause__) is CircuitOpenError
+
+
+@pytest.mark.asyncio
+async def test_a_page_encoder_an_optimization_run_stopped_is_reported_as_paused(
+    monkeypatch,
+):
+    agent = _page_only_agent(
+        monkeypatch, _config_manager_with_pause("pplx_page_embed", "vllm_asr")
+    )
+
+    with pytest.raises(ServingPausedError) as raised:
+        await agent._process_impl(DocumentSearchInput(query="q", limit=5))
+
+    assert (raised.value.profile, raised.value.service, raised.value.run) == (
+        PAGES,
+        "pplx_page_embed",
+        "router-adapter-1",
+    )

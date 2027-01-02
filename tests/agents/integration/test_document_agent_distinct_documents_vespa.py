@@ -589,15 +589,27 @@ async def test_hybrid_fuses_per_document_rankings(agent, corpus, limit):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed", [VISUAL_PROFILE, TEXT_PROFILE])
-async def test_a_hybrid_search_answers_from_the_half_whose_embedder_is_up(
-    failed, agent, corpus, shared_vespa, service_urls
+@pytest.mark.parametrize(
+    ("failed", "query", "strategy"),
+    [
+        (VISUAL_PROFILE, QUERY, "hybrid"),
+        (TEXT_PROFILE, QUERY, "hybrid"),
+        (VISUAL_PROFILE, "a picture of a person shoveling snow", "auto"),
+    ],
+)
+async def test_a_search_answers_from_the_profile_whose_embedder_is_up(
+    failed, query, strategy, agent, corpus, shared_vespa, service_urls
 ):
     """The query embedder of one document profile refuses connections: the
     search returns exactly the other profile's documents and names the one that
-    did not run."""
-    text_order = [doc for doc, _ in _best_windows(corpus, agent)]
+    did not run. So does an automatic search that picked the failed profile."""
+    windows = _best_windows(corpus, agent, query)
+    text_order = [doc for doc, _ in windows]
     expected = {VISUAL_PROFILE: text_order, TEXT_PROFILE: VISUAL_ORDER}[failed][:3]
+    scores = {
+        "hybrid": [1 / 61, 1 / 62, 1 / 63],
+        "auto": [hit["relevance"] for _, hit in windows[:3]],
+    }[strategy]
     dead = {profile_embedding_service(PROFILES[failed]): "http://localhost:29071"}
     BackendRegistry._backend_instances.clear()
     QueryEncoderFactory._encoder_cache.clear()
@@ -609,7 +621,7 @@ async def test_a_hybrid_search_answers_from_the_half_whose_embedder_is_up(
             ),
         )
         output = await half_up._process_impl(
-            DocumentSearchInput(query=QUERY, strategy="hybrid", limit=3)
+            DocumentSearchInput(query=query, strategy=strategy, limit=3)
         )
     finally:
         # The service URLs are stored in the module's Vespa: put them back for
@@ -618,9 +630,10 @@ async def test_a_hybrid_search_answers_from_the_half_whose_embedder_is_up(
         BackendRegistry._backend_instances.clear()
         QueryEncoderFactory._encoder_cache.clear()
 
-    assert [(r.document_id, r.relevance_score) for r in output.results] == [
-        (document_id, 1 / (60 + rank)) for rank, document_id in enumerate(expected, 1)
-    ]
+    assert [r.document_id for r in output.results] == expected
+    assert [r.relevance_score for r in output.results] == pytest.approx(
+        scores, abs=1e-6
+    )
     assert output.degraded_profiles == [{"profile": failed, "reason": "encode_failed"}]
 
 

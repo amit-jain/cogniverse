@@ -31,7 +31,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.common.utils.circuit_breaker import CircuitOpenError
+from cogniverse_core.query.encoders import (
+    EncoderUnavailableError,
+    QueryEncoderFactory,
+)
+from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
@@ -217,6 +222,10 @@ def _embedder():
 
 
 def _config_manager(shared_vespa, endpoint: str):
+    """A ConfigManager resolving the page service to ``endpoint``. The shared
+    search backend holds the manager it was built with, so the next search
+    builds its own."""
+    BackendRegistry._backend_instances.clear()
     return make_config_manager(shared_vespa, inference_service_urls={SERVICE: endpoint})
 
 
@@ -601,18 +610,27 @@ def test_document_agent_searches_together_each_read_their_own_tenant(
 
 
 def test_the_document_agent_fails_naming_a_down_embedder(shared_vespa, corpus):
+    """Every search names the profile and the service that is down: the ones
+    that dialed it, and the one its breaker, open by then, refused."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         dead = f"http://127.0.0.1:{probe.getsockname()[1]}"
     agent = _agent(shared_vespa, corpus["tenant"], dead)
+    failures = []
     try:
-        with pytest.raises(InferenceServiceUnavailableError) as failure:
-            asyncio.run(agent.search_documents(QUERY, strategy="visual", limit=5))
+        for _ in range(6):
+            with pytest.raises(EncoderUnavailableError) as failure:
+                asyncio.run(agent.search_documents(QUERY, strategy="visual", limit=5))
+            failures.append(failure.value)
     finally:
         QueryEncoderFactory._encoder_cache.clear()
 
-    assert type(failure.value) is InferenceServiceUnavailableError
-    assert str(failure.value).split(": ConnectionError: ")[0] == (
+    assert [
+        (fault.profile, fault.service, type(fault.__cause__)) for fault in failures
+    ] == [(PROFILE, SERVICE, InferenceServiceUnavailableError)] * 5 + [
+        (PROFILE, SERVICE, CircuitOpenError)
+    ]
+    assert str(failures[0].__cause__).split(": ConnectionError: ")[0] == (
         f"{SERVICE} at {dead} did not answer"
     )
 
