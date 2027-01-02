@@ -2093,7 +2093,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Tear down pooled OpenShell sessions so a restart doesn't orphan one live
     # gateway container per agent_type. close() does gateway RPCs — off the loop.
     try:
-        await asyncio.to_thread(sandbox_manager.close)
+        await sandbox_manager.aclose()
     except Exception as exc:
         logger.warning("SandboxManager close failed during shutdown: %s", exc)
     set_projection_cache(None)

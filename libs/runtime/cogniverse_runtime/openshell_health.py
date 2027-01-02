@@ -10,6 +10,9 @@ probe:
      ``openshell.gateway_latency_ms``, so gateway status is visible in
      Phoenix.
 
+Each time the gateway becomes available the probe also has the manager open one
+sandbox (``SandboxManager.warm``), so that no task waits for the sandbox image.
+
 Lifecycle: ``GatewayHealthProbe.start()`` schedules the loop on the running
 event loop; ``stop()`` cancels it and awaits clean shutdown.
 """
@@ -79,6 +82,8 @@ class GatewayHealthProbe:
         self._stop_evt: Optional[asyncio.Event] = None
         self._last_available: Optional[bool] = None
         self._last_latency_ms: Optional[float] = None
+        self._warmed = False
+        self._warming: Optional[asyncio.Task] = None
 
     @property
     def last_available(self) -> Optional[bool]:
@@ -165,14 +170,38 @@ class GatewayHealthProbe:
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 self._task.cancel()
             self._task = None
+        if self._warming is not None:
+            self._warming.cancel()
+            await asyncio.wait({self._warming})
+            self._warming = None
         logger.info("OpenShell gateway health probe stopped")
+
+    def _keep_warm(self, available: bool) -> None:
+        """Start one warm-up per gateway start; a failed one is repeated at
+        the next probe."""
+        if not available:
+            self._warmed = False
+        elif not self._warmed and (self._warming is None or self._warming.done()):
+            self._warming = asyncio.create_task(
+                self._warm(), name="openshell_sandbox_warm_up"
+            )
+
+    async def _warm(self) -> None:
+        try:
+            seconds = await self._mgr.warm()
+        except Exception as exc:
+            logger.warning("No sandbox could be opened ahead of a task: %s", exc)
+            return
+        self._warmed = True
+        logger.info("Sandbox ready for the first task (opened in %.1fs)", seconds)
 
     async def _run_loop(self) -> None:
         """Probe loop: probe → wait interval (or stop) → repeat."""
         assert self._stop_evt is not None
         while not self._stop_evt.is_set():
             try:
-                await self.probe_once()
+                available, _ = await self.probe_once()
+                self._keep_warm(available)
             except Exception:  # never let a probe error kill the loop
                 logger.exception("Unhandled error during OpenShell gateway probe")
             try:

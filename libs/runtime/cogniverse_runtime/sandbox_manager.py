@@ -63,17 +63,28 @@ async def _settle_sandbox_call(task):
     return task.result()
 
 
-async def _run_sandbox_call(function, *args, **kwargs):
-    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+async def _release_when_opened(opening, lease) -> None:
+    """Destroy the sandbox ``opening`` makes for a task that is gone."""
     try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await _settle_sandbox_call(task)
-        raise
+        await _settle_sandbox_call(opening)
+    except Exception as exc:
+        logger.info("A cancelled task's sandbox was not opened: %s", exc)
+        return
+    await asyncio.to_thread(lease.__exit__, None, None, None)
+
+
+async def _release_when_idle(execution, lease) -> None:
+    """Destroy a task's sandbox once the command it still runs has ended."""
+    if execution is not None:
+        await asyncio.wait({execution})
+        if not execution.cancelled() and execution.exception() is not None:
+            logger.info("A cancelled task's command failed: %s", execution.exception())
+    await asyncio.to_thread(lease.__exit__, None, None, None)
 
 
 class SandboxTaskSession:
-    """Exclusive task execution; cancellation joins the active SDK call."""
+    """Exclusive task execution. A cancelled task leaves at once; the command
+    it was running ends before its sandbox is destroyed."""
 
     def __init__(
         self,
@@ -87,6 +98,7 @@ class SandboxTaskSession:
         self._tenant_id = tenant_id
         self._closed = False
         self._on_exec_error = on_exec_error
+        self._execution: Optional[asyncio.Task] = None
 
     @property
     def session_name(self) -> str:
@@ -95,7 +107,15 @@ class SandboxTaskSession:
     async def exec(self, command: list[str], timeout_seconds: int) -> Dict[str, Any]:
         if self._closed:
             raise RuntimeError("Sandbox task session is closed")
-        return await _run_sandbox_call(self._exec, command, timeout_seconds)
+        self._execution = asyncio.create_task(
+            asyncio.to_thread(self._exec, command, timeout_seconds)
+        )
+        return await asyncio.shield(self._execution)
+
+    @property
+    def _still_running(self) -> Optional[asyncio.Task]:
+        execution = self._execution
+        return None if execution is None or execution.done() else execution
 
     def _exec(self, command, timeout_seconds):
         tracer = trace.get_tracer(__name__)
@@ -255,6 +275,9 @@ class SandboxManager:
         # gateway sessions.
         self._pool: Optional[Any] = None
         self._pool_lock = threading.Lock()
+        # Sandboxes of ended tasks on their way out; held so that a release
+        # outlives the request that owed it.
+        self._releases: set[asyncio.Task] = set()
         # Serializes gateway dials: the cert-rotation tick and the exec-error
         # trigger can both reconnect at once; without this the loser's client
         # is overwritten and its channel never closed.
@@ -530,7 +553,11 @@ class SandboxManager:
 
     @asynccontextmanager
     async def task_session(self, agent_type: str, tenant_id: str):
-        """Lease one fresh sandbox for a tenant's complete task."""
+        """Lease one fresh sandbox for a tenant's complete task.
+
+        A task cancelled while its sandbox opens or runs a command leaves at
+        once: a cold sandbox takes minutes to open and a command may run for
+        minutes. The sandbox keeps its slot until it is destroyed."""
         from cogniverse_core.common.tenant_utils import require_tenant_id
 
         require_tenant_id(tenant_id, source="SandboxManager.task_session")
@@ -542,8 +569,7 @@ class SandboxManager:
         try:
             session = await asyncio.shield(acquisition)
         except asyncio.CancelledError:
-            await _settle_sandbox_call(acquisition)
-            await _run_sandbox_call(lease.__exit__, None, None, None)
+            self._release(_release_when_opened(acquisition, lease))
             raise
         except Exception as exc:
             self._maybe_trigger_cert_rotator(exc)
@@ -558,7 +584,36 @@ class SandboxManager:
             yield owned
         finally:
             owned._closed = True
-            await _run_sandbox_call(lease.__exit__, None, None, None)
+            execution = owned._still_running
+            release = self._release(_release_when_idle(execution, lease))
+            if execution is None:
+                await asyncio.shield(release)
+
+    def _release(self, releasing) -> asyncio.Task:
+        """Run ``releasing`` to its end, whoever waits for it."""
+        task = asyncio.create_task(releasing)
+        self._releases.add(task)
+        task.add_done_callback(self._releases.discard)
+        return task
+
+    async def warm(self) -> float:
+        """Open and destroy one sandbox; the seconds it took.
+
+        The first sandbox after a gateway start pulls the sandbox image, which
+        takes minutes: done here, no task waits for it."""
+        from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+        started = time.monotonic()
+        async with self.task_session("warm_up", SYSTEM_TENANT_ID):
+            pass
+        return time.monotonic() - started
+
+    async def aclose(self, grace_s: float = 10.0) -> None:
+        """``close`` once the sandboxes of finished tasks are destroyed, or
+        after ``grace_s``."""
+        if self._releases:
+            await asyncio.wait(set(self._releases), timeout=grace_s)
+        await asyncio.to_thread(self.close)
 
     def attach_cert_rotator(self, rotator: Any) -> None:
         """Wire a :class:`CertRotator` into the exec error path.

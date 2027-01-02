@@ -339,8 +339,8 @@ class TestTaskLifecycleFaults:
     @pytest.mark.asyncio
     async def test_cancellation_during_creation_still_destroys_the_sandbox(self):
         """A cancel that lands while the gateway is still creating the sandbox
-        must wait for the create and then destroy it — dropping the waiter
-        leaves a container the gateway keeps forever."""
+        ends the task at once; the sandbox is destroyed when it exists, or the
+        gateway keeps the container forever."""
         import asyncio
         import threading
 
@@ -368,11 +368,12 @@ class TestTaskLifecycleFaults:
         task = asyncio.create_task(run())
         assert await asyncio.to_thread(creating.wait, 5) is True
         task.cancel()
-        await asyncio.sleep(0)
-        assert client.created == []
-        release.set()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(task, 2)
+        assert client.created == []
+        assert mgr._pool.stats() == {"max_pool_size": 8, "task_sessions": 1}
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*mgr._releases), 5)
 
         assert [s.delete_count for s in client.created] == [1]
         assert mgr._pool.stats() == {"max_pool_size": 8, "task_sessions": 0}
@@ -943,7 +944,7 @@ async def test_task_leases_are_exclusive_and_destroyed_across_tenants():
 
 
 @pytest.mark.asyncio
-async def test_task_cancellation_waits_for_execution_before_destroying():
+async def test_a_cancelled_task_leaves_while_its_command_ends_before_the_delete():
     import asyncio
     import threading
 
@@ -983,14 +984,55 @@ async def test_task_cancellation_waits_for_execution_before_destroying():
     try:
         assert await asyncio.to_thread(started.wait, 5) is True
         task.cancel()
-        await asyncio.sleep(0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
         assert events == []
+        assert manager._pool.stats() == {"max_pool_size": 8, "task_sessions": 1}
     finally:
         finish.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    await asyncio.wait_for(asyncio.gather(*manager._releases), 5)
     assert events == ["exec finished", "deleted"]
     assert client.created[0].delete_count == 1
+    assert manager._pool.stats() == {"max_pool_size": 8, "task_sessions": 0}
+
+
+@pytest.mark.asyncio
+async def test_aclose_destroys_a_cancelled_task_s_sandbox_before_the_client():
+    import asyncio
+    import threading
+
+    from cogniverse_runtime.sandbox_manager import SandboxManager
+
+    client = _CountingClient()
+    creating, release = threading.Event(), threading.Event()
+    original_create = client.create_session
+    deleted_when_closed = []
+
+    def slow_create():
+        creating.set()
+        assert release.wait(30) is True
+        return original_create()
+
+    client.create_session = slow_create
+    client.close = lambda: deleted_when_closed.extend(
+        session.delete_count for session in client.created
+    )
+    manager = SandboxManager(policy="disabled")
+    manager._client = client
+    manager._available = True
+
+    async def run():
+        async with manager.task_session("coding_agent", "prodfixagents:close"):
+            pytest.fail("session yielded after cancellation")
+
+    task = asyncio.create_task(run())
+    assert await asyncio.to_thread(creating.wait, 5) is True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    asyncio.get_running_loop().call_later(0.2, release.set)
+    await manager.aclose()
+    assert deleted_when_closed == [1]
 
 
 class TestTaskSessionCapacity:

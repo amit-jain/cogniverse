@@ -28,6 +28,7 @@ from cogniverse_agents.coding_agent import (
     CodingInput,
 )
 from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_runtime.openshell_health import GatewayHealthProbe
 from cogniverse_runtime.sandbox_manager import SandboxManager
 from cogniverse_runtime.sandbox_pool import SandboxSessionPool
 from tests.utils.local_openshell import serve_local_gateway
@@ -470,8 +471,54 @@ async def test_a_task_cancelled_while_generating_leaves_no_sandbox(
         with pytest.raises(asyncio.CancelledError):
             await task
         answer.set()
-    assert gateway.deleted == ["sandbox-1"]
+    assert await asyncio.to_thread(_within, 5, lambda: gateway.deleted == ["sandbox-1"])
+    assert gateway.created == ["sandbox-1"]
     assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+async def test_a_cold_sandbox_does_not_hold_a_task_past_its_time_limit(
+    sandbox_manager, gateway, coding_lm
+):
+    gateway.image_pulled.clear()
+    started = time.monotonic()
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(
+                _agent(sandbox_manager, "prodfixagents:cold").process(
+                    _printing("prodfixagents:cold")
+                ),
+                timeout=2,
+            )
+    assert 2 <= time.monotonic() - started < 3
+    assert (gateway.created, gateway.deleted) == (["sandbox-1"], [])
+    gateway.image_pulled.set()
+    assert await asyncio.to_thread(_within, 5, lambda: gateway.deleted == ["sandbox-1"])
+    assert gateway.live == {}
+    assert sandbox_manager._pool.stats() == {"max_pool_size": 8, "task_sessions": 0}
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_s_first_sandbox_is_opened_before_any_task(
+    sandbox_manager, gateway
+):
+    probe = GatewayHealthProbe(sandbox_manager=sandbox_manager, interval_seconds=0.05)
+    gateway.image_pulled.clear()
+    probe.start()
+    try:
+        assert await asyncio.to_thread(
+            _within, 5, lambda: gateway.created == ["sandbox-1"]
+        )
+        gateway.image_pulled.set()
+        assert await asyncio.to_thread(
+            _within, 5, lambda: gateway.deleted == ["sandbox-1"]
+        )
+        await asyncio.sleep(0.3)
+    finally:
+        await probe.stop()
+    assert gateway.created == ["sandbox-1"]
+    assert gateway.live == {}
+    assert gateway.execs == []
 
 
 @pytest.mark.asyncio

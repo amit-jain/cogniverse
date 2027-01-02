@@ -9,7 +9,7 @@ coverage lives in ``tests/agents/integration/test_sandbox_integration.py``.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from openshell._proto import openshell_pb2
@@ -36,6 +36,7 @@ def _manager_with_client(client):
     """Build a minimal SandboxManager-shaped object with the given client."""
     mgr = MagicMock()
     mgr._client = client
+    mgr.warm = AsyncMock(return_value=0.0)
     return mgr
 
 
@@ -241,3 +242,125 @@ class TestStartStopLifecycle:
         probe.start()  # second start is a no-op
         assert probe._task is first_task
         await probe.stop()
+
+
+async def _until(condition):
+    for _ in range(300):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not met within 3 s")
+
+
+class TestWarmUp:
+    """One sandbox is opened ahead of the tasks at every gateway start."""
+
+    @staticmethod
+    def _probe(health, warm):
+        client = MagicMock()
+        client.health.side_effect = health
+        manager = _manager_with_client(client)
+        manager.warm = warm
+        return GatewayHealthProbe(sandbox_manager=manager, interval_seconds=0.01)
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_that_stays_up_is_warmed_once_while_probes_go_on(self):
+        probes, warmed, opened = [], [], asyncio.Event()
+
+        def health():
+            probes.append("up")
+            return openshell_pb2.HealthResponse(
+                status=openshell_pb2.SERVICE_STATUS_HEALTHY
+            )
+
+        async def warm():
+            warmed.append(len(probes))
+            await opened.wait()
+            return 168.0
+
+        probe = self._probe(health, warm)
+        probe.start()
+        await _until(lambda: len(probes) == 5)
+        assert warmed == [1]
+        opened.set()
+        await _until(lambda: len(probes) == 10)
+        await probe.stop()
+        assert warmed == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_that_came_back_is_warmed_again(self):
+        up, warmed = [True], []
+
+        def health():
+            if not up[0]:
+                raise ConnectionError("gateway down")
+            return openshell_pb2.HealthResponse(
+                status=openshell_pb2.SERVICE_STATUS_HEALTHY
+            )
+
+        async def warm():
+            warmed.append("sandbox")
+            return 1.0
+
+        probe = self._probe(health, warm)
+        probe.start()
+        await _until(lambda: warmed == ["sandbox"])
+        up[0] = False
+        await _until(lambda: probe.last_available is False)
+        assert warmed == ["sandbox"]
+        up[0] = True
+        await _until(lambda: warmed == ["sandbox", "sandbox"])
+        await probe.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_warm_up_is_repeated_until_one_opens(self, caplog):
+        attempts, probes = [], []
+
+        def health():
+            probes.append("up")
+            return openshell_pb2.HealthResponse(
+                status=openshell_pb2.SERVICE_STATUS_HEALTHY
+            )
+
+        async def warm():
+            attempts.append("sandbox")
+            if len(attempts) < 3:
+                raise RuntimeError("image pull failed")
+            return 2.0
+
+        probe = self._probe(health, warm)
+        with caplog.at_level("INFO", "cogniverse_runtime.openshell_health"):
+            probe.start()
+            await _until(lambda: len(probes) == 12)
+            await probe.stop()
+        assert attempts == ["sandbox"] * 3
+        assert [
+            r.getMessage() for r in caplog.records if "andbox" in r.getMessage()
+        ] == [
+            "No sandbox could be opened ahead of a task: image pull failed",
+            "No sandbox could be opened ahead of a task: image pull failed",
+            "Sandbox ready for the first task (opened in 2.0s)",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_stop_ends_a_warm_up_that_is_still_opening(self):
+        ended = []
+
+        def health():
+            return openshell_pb2.HealthResponse(
+                status=openshell_pb2.SERVICE_STATUS_HEALTHY
+            )
+
+        async def warm():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        probe = self._probe(health, warm)
+        probe.start()
+        await _until(lambda: probe._warming is not None)
+        await asyncio.sleep(0.02)
+        await asyncio.wait_for(probe.stop(), 3)
+        assert ended == ["cancelled"]

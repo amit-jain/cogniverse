@@ -36,10 +36,16 @@ class LocalGateway(rpc.OpenShellServicer):
         self.execs: list[dict] = []
         self.readiness_error: grpc.StatusCode | None = None
         self.exec_error: grpc.StatusCode | None = None
+        # Cleared, a created sandbox stays PROVISIONING, as a cold one does.
+        self.image_pulled = threading.Event()
+        self.image_pulled.set()
         self._lock = threading.Lock()
 
     def sandbox_dir(self, name: str) -> Path:
         return self.root / name
+
+    def Health(self, request, context):
+        return pb.HealthResponse(status=pb.SERVICE_STATUS_HEALTHY, version="0.0.13")
 
     def CreateSandbox(self, request, context):
         with self._lock:
@@ -62,6 +68,13 @@ class LocalGateway(rpc.OpenShellServicer):
             sandbox = self.live.get(request.name)
         if sandbox is None:
             context.abort(grpc.StatusCode.NOT_FOUND, f"no sandbox {request.name}")
+        if not self.image_pulled.is_set():
+            sandbox = dm.Sandbox(
+                id=sandbox.id,
+                name=sandbox.name,
+                namespace=sandbox.namespace,
+                phase=dm.SANDBOX_PHASE_PROVISIONING,
+            )
         return pb.SandboxResponse(sandbox=sandbox)
 
     def ListSandboxes(self, request, context):
