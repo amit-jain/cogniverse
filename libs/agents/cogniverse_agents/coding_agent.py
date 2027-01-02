@@ -588,11 +588,10 @@ class _TaskSandbox:
                 "CodingAgent or CodingDeps, or start the "
                 "OpenShell gateway."
             )
-        if self._entering.done() and self._entering.exception() is not None:
-            logger.warning(
-                "Sandbox not prepared ahead of the program: %s",
-                self._entering.exception(),
-            )
+        try:
+            return await asyncio.shield(self._entering)
+        except Exception as exc:
+            logger.warning("Sandbox not prepared ahead of the program: %s", exc)
             self._prepare()
         return await asyncio.shield(self._entering)
 

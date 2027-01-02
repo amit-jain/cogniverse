@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -36,10 +37,22 @@ class LocalGateway(rpc.OpenShellServicer):
         self.execs: list[dict] = []
         self.readiness_error: grpc.StatusCode | None = None
         self.exec_error: grpc.StatusCode | None = None
+        # How long a sandbox's state takes to be told, as on a busy gateway.
+        self.answers_after_s = 0.0
         # Cleared, a created sandbox stays PROVISIONING, as a cold one does.
         self.image_pulled = threading.Event()
         self.image_pulled.set()
         self._lock = threading.Lock()
+
+    def destroyed_all(self, seconds: float = 5.0) -> bool:
+        """Whether every sandbox made is destroyed within ``seconds``: one a
+        task ended without is destroyed after the task's reply."""
+        until = time.monotonic() + seconds
+        while self.live or len(self.deleted) < len(self.created):
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.02)
+        return True
 
     def sandbox_dir(self, name: str) -> Path:
         return self.root / name
@@ -62,6 +75,7 @@ class LocalGateway(rpc.OpenShellServicer):
         return pb.SandboxResponse(sandbox=sandbox)
 
     def GetSandbox(self, request, context):
+        time.sleep(self.answers_after_s)
         if self.readiness_error is not None:
             context.abort(self.readiness_error, "controlled readiness outage")
         with self._lock:

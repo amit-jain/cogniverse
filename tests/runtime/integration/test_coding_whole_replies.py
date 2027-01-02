@@ -264,8 +264,9 @@ def once_prepared(gateway, answer):
     return held
 
 
-def assert_nothing_ran_or_stayed(gateway) -> None:
+async def assert_nothing_ran_or_stayed(gateway) -> None:
     """The one sandbox prepared for the program was destroyed unused."""
+    assert await asyncio.to_thread(gateway.destroyed_all) is True
     assert gateway.created == gateway.deleted == ["sandbox-1"]
     assert gateway.live == {}
     assert gateway.execs == []
@@ -369,7 +370,7 @@ async def test_a_program_cut_twice_fails_with_the_plan_and_the_reason(
     assert (result["plan"], result["error"], result["success"]) == (PLAN, error, False)
     assert (result["code_changes"], result["execution_results"]) == ([], [])
     assert len(chats(stub, "generate")) == 2
-    assert_nothing_ran_or_stayed(gateway)
+    await assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_a_cut_program_is_rewritten_shorter(coding_route, gateway):
@@ -421,7 +422,7 @@ async def test_a_program_without_a_file_name_is_asked_for_again(
         f"Coding task failed after 2 iteration(s): {told}",
         PLAN,
     )
-    assert_nothing_ran_or_stayed(gateway)
+    await assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_a_failed_program_is_corrected_not_rewritten_blind(coding_route, gateway):
@@ -590,7 +591,7 @@ async def test_the_models_outage_is_reported_and_leaves_no_sandbox(
         503,
     )
     assert detail["request_id"] == "req-down"
-    assert_nothing_ran_or_stayed(gateway)
+    await assert_nothing_ran_or_stayed(gateway)
 
 
 async def test_two_requests_at_once_each_get_their_own_program_and_room(
