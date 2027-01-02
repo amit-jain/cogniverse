@@ -235,6 +235,7 @@ DOCUMENT_REPLY_KEYS = {
     "message",
     "results_count",
     "results",
+    "degraded_profiles",
     "span_id",
     "downstream_result",
     "gateway",
@@ -814,6 +815,7 @@ async def test_a_tenant_without_a_wiki_gets_the_routed_reply_alone(stack):
     reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, NO_WIKI)
 
     assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert reply["degraded_profiles"] == []
     assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
         "single_source",
         "document_agent",
