@@ -2731,6 +2731,8 @@ class AgentDispatcher:
         query: str,
         context: Dict[str, Any] | None = None,
         top_k: int = 10,
+        *,
+        on_program: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """Dispatch a task to the named agent and return the result.
 
@@ -2752,7 +2754,8 @@ class AgentDispatcher:
 
         A dispatch that is a step of another request names the
         fallbacks it ran on under ``degradations`` in its reply, for the
-        request the run belongs to.
+        request the run belongs to. ``on_program`` gets each step of the
+        program a coding agent writes in this runtime (``ProgramStep``).
 
         Raises:
             ValueError: If agent is not found or has no supported execution
@@ -2804,7 +2807,13 @@ class AgentDispatcher:
             ):
                 try:
                     result = await self._dispatch_for_tenant(
-                        agent, agent_name, query, context, tenant_id, top_k
+                        agent,
+                        agent_name,
+                        query,
+                        context,
+                        tenant_id,
+                        top_k,
+                        on_program,
                     )
                 except AdapterParseError as unparsed:
                     result = self._generation_failure_envelope(
@@ -2914,6 +2923,7 @@ class AgentDispatcher:
         context: Dict[str, Any],
         tenant_id: str,
         top_k: int,
+        on_program: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """Route one dispatch to the agent's execution path.
 
@@ -2974,6 +2984,7 @@ class AgentDispatcher:
             modality=agent.modalities[0] if agent.modalities else "video",
             image_b64=context.get("media_content_b64"),
             routed=False,
+            on_program=on_program,
         )
 
         if result.get("pending_tool_calls"):
@@ -3033,6 +3044,7 @@ class AgentDispatcher:
         image_b64: Optional[str],
         routed: bool,
         on_report_part: Optional[Callable[[Any], None]] = None,
+        on_program: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         """The reply to ``query`` of the ``agent`` registered as ``name``,
         from wherever its registration says it runs (``_how_run``); what it
@@ -3043,8 +3055,9 @@ class AgentDispatcher:
         one gets it, and an agent another process serves is sent it with
         ``elsewhere_context``. ``routed`` is a request the gateway routed, which
         ``DISPATCH_ONLY_RUNNERS`` do not run. ``on_report_part`` gets each
-        part of a report this runtime writes, as it is written; one another
-        process serves hands over none.
+        part of a report this runtime writes, as it is written, and
+        ``on_program`` each step of a program; an agent another process serves
+        hands over neither.
 
         Raises:
             ValueError: ``agent`` has no class here and is not served
@@ -3121,7 +3134,9 @@ class AgentDispatcher:
                 context=context,
             )
         if how == CODING:
-            return await self._execute_coding_task(query, tenant_id, task_context)
+            return await self._execute_coding_task(
+                query, tenant_id, task_context, on_program=on_program
+            )
         return await self._execute_generic_agent(name, query, task_context, tenant_id)
 
     @staticmethod
@@ -5853,7 +5868,9 @@ class AgentDispatcher:
             name = result.step_agent
             if name is not None and name not in ran.stepping:
                 ran.stepping[name] = asyncio.create_task(
-                    self._planned_step(name, asked, hits, tenant_id, context, ran)
+                    self._planned_step(
+                        name, asked, hits, tenant_id, context, ran, progress
+                    )
                 )
 
         def needs_no_hits(name: str) -> bool:
@@ -6316,6 +6333,7 @@ class AgentDispatcher:
         tenant_id: str,
         context: Dict[str, Any],
         ran: PlannedRun,
+        progress: ReplyProgress = NOTHING_SHOWN,
     ) -> Dict[str, Any]:
         """What ``agent_name`` made of ``hits`` as a step of a plan:
         ``{agent, status: completed, reply}`` with its own reply, or
@@ -6331,7 +6349,11 @@ class AgentDispatcher:
         ``content``) and as ``text`` (``evidence_lines``), with the request's
         ``rlm`` setting, or one set for hits large enough
         (``promoted_context``): in this process, or at its registered address
-        when another process serves it (``served_elsewhere``)."""
+        when another process serves it (``served_elsewhere``).
+
+        ``progress`` is shown the program a coding step writes, as it is
+        written, run and checked. It stays when the step's reply holds a
+        program, and is withdrawn when it holds none or the step is stopped."""
         since = time.monotonic()
         registered = self._registry.get_agent(agent_name).timeout
         left = PLANNED_STEPS_BUDGET_S - (since - ran.started)
@@ -6348,10 +6370,18 @@ class AgentDispatcher:
             "text": "\n".join(evidence_lines(hits)),
         }
         answered: Dict[str, Any] = {}
+        program = progress.program()
         try:
             reply = await asyncio.wait_for(
                 self.dispatch(
-                    agent_name, query, promoted_context(agent_name, query, handed)
+                    agent_name,
+                    query,
+                    promoted_context(agent_name, query, handed),
+                    on_program=(
+                        None
+                        if program is None
+                        else lambda step: program.step(step.model_dump())
+                    ),
                 ),
                 timeout=budget,
             )
@@ -6359,7 +6389,9 @@ class AgentDispatcher:
             if reply.get("status") == "error":
                 answered = {"reply": reply}
                 raise RuntimeError(str(reply.get("error") or "the agent failed"))
-        except TaskCancelled:
+        except (TaskCancelled, asyncio.CancelledError):
+            if program is not None:
+                program.end(withdrawn="the request was stopped")
             raise
         except Exception as exc:
             if not isinstance(exc, TimeoutError):
@@ -6376,6 +6408,9 @@ class AgentDispatcher:
             )
             record_degradation(PLANNED_STEP_UNAVAILABLE, f"{agent_name}: {reason}")
             ran.step(agent_name, since, False)
+            if program is not None:
+                made = answered.get("reply", {}).get("result") or {}
+                program.end(withdrawn=None if made.get("code_changes") else reason)
             return {
                 "agent": agent_name,
                 "status": "unavailable",
@@ -6383,6 +6418,8 @@ class AgentDispatcher:
                 **answered,
             }
         ran.step(agent_name, since, True)
+        if program is not None:
+            program.end()
         return {"agent": agent_name, "status": "completed", "reply": reply}
 
     async def _report_from(
@@ -7703,6 +7740,7 @@ class AgentDispatcher:
         query: str,
         tenant_id: str,
         context: Optional[Dict[str, Any]] = None,
+        on_program: Optional[Callable[[Any], None]] = None,
     ) -> Dict[str, Any]:
         await asyncio.to_thread(self.consult_egress_policy, "coding_agent")
         await asyncio.to_thread(self._verify_egress, "coding_agent", tenant_id)
@@ -7759,7 +7797,12 @@ class AgentDispatcher:
         )
 
         input_data = typed_input_from_context(
-            CodingInput, query=query, tenant_id=tenant_id, context=context, task=query
+            CodingInput,
+            query=query,
+            tenant_id=tenant_id,
+            context=context,
+            task=query,
+            on_program=on_program,
         )
         with dspy.context(lm=coding_lm):
             result = await agent.process(input_data)

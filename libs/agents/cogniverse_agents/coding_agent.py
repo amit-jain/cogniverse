@@ -17,10 +17,11 @@ import shlex
 import shutil
 import tempfile
 import uuid
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional
 
 import dspy
-from pydantic import Field
+from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from cogniverse_agents.code_references import code_names
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
@@ -74,6 +75,23 @@ MAX_DEFINITION_CHARS = 4000
 NOT_LOOKED_UP = "not looked up"
 
 
+class ProgramStep(BaseModel):
+    """What became of the program one attempt writes, as its reader gets it.
+
+    ``writing`` adds ``lines`` after the first ``index`` lines of the attempt's
+    program. ``running`` is the whole program, not yet run or checked;
+    ``passed`` and ``failed`` are how its run and check ended. ``withdrawn`` is
+    a program that is never run, with the ``reason``. An attempt's program
+    replaces the one before it.
+    """
+
+    attempt: int
+    state: Literal["writing", "running", "passed", "failed", "withdrawn"]
+    index: int = 0
+    lines: List[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 class CodingInput(AgentInput):
     task: str = Field(..., description="Coding task description")
     codebase_path: str = Field("", description="Path to codebase for context search")
@@ -100,6 +118,16 @@ class CodingInput(AgentInput):
     tool_exchange: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="Tool calls and results in chronological rounds",
+    )
+    on_program: Annotated[Optional[Callable[[ProgramStep], None]], SkipJsonSchema()] = (
+        Field(
+            None,
+            exclude=True,
+            description=(
+                "Called with each step of a sandbox run's program: its lines while "
+                "they are written, then how its run and check ended"
+            ),
+        )
     )
 
 
@@ -295,6 +323,81 @@ class CodingStep(dspy.Module):
         room = _reply_room(dspy.settings.lm, messages)
         with dspy.context(adapter=adapter):
             return self.predict(config=room, **inputs)
+
+
+class ProgramReader:
+    """Hands over one attempt's program while it is being written.
+
+    ``read`` takes the LM's reply as far as it is written and hands over the
+    program's lines that are complete; a markdown fence around the program is
+    no line of it, and blank lines wait for the line that follows them.
+    ``finish`` takes the program the agent goes on with, so what was handed
+    over is exactly that program. With no ``on_program`` nothing is.
+    """
+
+    _CODE_MARKER = "[[ ## code ## ]]"
+
+    def __init__(
+        self, attempt: int, on_program: Optional[Callable[[ProgramStep], None]]
+    ) -> None:
+        self._attempt = attempt
+        self._on_program = on_program
+        self._lines: List[str] = []
+
+    def read(self, reply: str) -> None:
+        complete = reply.split("\n")[:-1]
+        start = next(
+            (
+                at
+                for at, line in enumerate(complete)
+                if line.strip() == self._CODE_MARKER
+            ),
+            None,
+        )
+        if start is None:
+            return
+        lines: List[str] = []
+        fenced = False
+        for line in complete[start + 1 :]:
+            if line.strip().startswith("[[ ## "):
+                break
+            if line.startswith("```"):
+                if lines or fenced:
+                    break
+                fenced = True
+            elif lines:
+                lines.append(line)
+            elif line.strip():
+                lines.append(line.lstrip())
+        while lines and not lines[-1].strip():
+            lines.pop()
+        self._hand_over(lines)
+
+    def finish(self, code: str) -> None:
+        self._hand_over(code.split("\n"))
+
+    def became(
+        self,
+        state: Literal["running", "passed", "failed", "withdrawn"],
+        reason: str = "",
+    ) -> None:
+        """Hand over what became of the program, when any of it was."""
+        if self._lines:
+            self._tell(state=state, reason=reason)
+
+    def _hand_over(self, lines: List[str]) -> None:
+        shown = self._lines
+        same = next(
+            (at for at, pair in enumerate(zip(shown, lines)) if pair[0] != pair[1]),
+            min(len(shown), len(lines)),
+        )
+        if lines != shown:
+            self._lines = lines
+            self._tell(state="writing", index=same, lines=lines[same:])
+
+    def _tell(self, **step: Any) -> None:
+        if self._on_program is not None:
+            self._on_program(ProgramStep(attempt=self._attempt, **step))
 
 
 _FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
@@ -599,6 +702,7 @@ class CodingAgent(
                         f"Iteration {iteration}: generating code...",
                     )
 
+                    program = ProgramReader(iteration, input.on_program)
                     try:
                         code, file_name = await self._generate_code(
                             input.task,
@@ -607,6 +711,9 @@ class CodingAgent(
                             input.language,
                             previous_error,
                             previous_code,
+                            on_output=(
+                                None if input.on_program is None else program.read
+                            ),
                         )
                     except LMOutputIncomplete as exc:
                         incomplete_generations += 1
@@ -618,6 +725,12 @@ class CodingAgent(
                             if isinstance(exc, LMReplyCutOff)
                             else f"The reply had no {', '.join(exc.missing_fields)}."
                         )
+                        program.became(
+                            "withdrawn",
+                            "the reply was cut off at its output limit"
+                            if isinstance(exc, LMReplyCutOff)
+                            else f"the reply had no {', '.join(exc.missing_fields)}",
+                        )
                         self.emit_progress(
                             "generate_failed",
                             f"Iteration {iteration}: {previous_error}",
@@ -627,9 +740,11 @@ class CodingAgent(
                             break
                         continue
                     previous_code = code
+                    program.finish(code)
                     try:
                         validate_file_name(file_name, input.language)
                     except ValueError as exc:
+                        program.became("withdrawn", str(exc))
                         self.emit_progress(
                             "generate_failed",
                             f"Iteration {iteration}: {exc}",
@@ -649,6 +764,7 @@ class CodingAgent(
                     all_code_changes = code_changes
                     files_modified = [file_path]
 
+                    program.became("running")
                     self.emit_progress(
                         "execute", f"Iteration {iteration}: executing..."
                     )
@@ -671,11 +787,13 @@ class CodingAgent(
 
                     if is_successful and exec_result["exit_code"] == 0:
                         success = True
+                        program.became("passed")
                         self.emit_progress(
                             "done", f"Task completed in {iteration} iterations"
                         )
                         break
 
+                    program.became("failed")
                     previous_error = (
                         f"Exit code: {exec_result.get('exit_code')}\n"
                         f"stderr: {exec_result.get('stderr', '')}\n"
@@ -1000,11 +1118,14 @@ class CodingAgent(
         language: str,
         previous_error: str,
         previous_code: str,
+        on_output: Optional[Callable[[str], None]] = None,
     ) -> tuple[str, str]:
-        """Generate code and the file name it is saved as."""
+        """Generate code and the file name it is saved as. ``on_output`` gets
+        the reply as far as it is written (``call_dspy``)."""
         result = await self.call_dspy(
             self._generator,
             output_field="code",
+            on_output=on_output,
             task=task,
             plan=plan,
             code_context=code_context or NO_CODE_CONTEXT,

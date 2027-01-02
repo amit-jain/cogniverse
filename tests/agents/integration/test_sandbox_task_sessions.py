@@ -532,7 +532,7 @@ async def test_a_task_that_writes_no_program_leaves_no_sandbox(
     async def planned(*_args):
         return "Print it."
 
-    async def cut_off(*_args):
+    async def cut_off(*_args, on_output=None):
         assert await asyncio.to_thread(
             _within, 5, lambda: gateway.created == ["sandbox-1"]
         )

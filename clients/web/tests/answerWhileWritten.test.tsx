@@ -2,7 +2,7 @@
 import type { ServerResponse } from 'node:http';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { answerAfter, reportAfter, type ReportPart } from '../src/client/AgentWorkspace';
+import { answerAfter, programAfter, reportAfter, type Program, type ReportPart } from '../src/client/AgentWorkspace';
 import { App } from '../src/client/App';
 import { resetTenant } from '../src/client/tenant';
 import { createApp } from '../src/server/app';
@@ -309,6 +309,111 @@ describe('a gateway run being answered', { timeout: 20000 }, () => {
     await until(() => expect(runtime.forwarded).toEqual([{ top_k: 10, answer: 'never' }]));
     runtime.finish('Found 1 results');
     await until(() => expect(page().messages).toEqual(['which port', 'Found 1 results']));
+  });
+});
+
+/** One step of a coding step's program, as the runtime sends it. */
+const program = (attempt: number, state: string, index = 0, lines: string[] = [], reason = '') => ({
+  phase: 'program',
+  message: `program ${state}`,
+  attempt,
+  state,
+  index,
+  lines,
+  reason,
+});
+
+/** The program on the page: its label and its text. */
+const shownProgram = () => {
+  const figure = document.querySelector('.progress-detail [aria-label="Program"]');
+  return figure && [figure.querySelector('figcaption')?.textContent, figure.querySelector('pre')?.textContent];
+};
+
+describe('a program being written', { timeout: 20000 }, () => {
+  const WRITING = 'Program being written, not run or checked yet';
+
+  it('grows beside the answer, is replaced by the next attempt, says when it was checked, and ends on the reply', async () => {
+    const runtime = await gatewayRuntime();
+    await open();
+    ask('print the port');
+    await until(() => expect(runtime.forwarded.length).toBe(1));
+    expect(shownProgram()).toBe(null);
+
+    runtime.reply({ phase: 'results', message: 'Found 1 results', round: 1, replaces: null });
+    runtime.hits('Port notes');
+    runtime.reply(program(1, 'writing', 0, ['port = 8090']));
+    await until(() => expect(shownProgram()).toEqual([WRITING, 'port = 8090']));
+    runtime.reply({ phase: 'answer_sentence', message: PORT.text, round: 1, index: 0, sentence: PORT, sources: [] });
+    runtime.reply(program(1, 'writing', 1, ['', 'print(ports)']));
+    await until(() => expect(shownProgram()).toEqual([WRITING, 'port = 8090\n\nprint(ports)']));
+    expect(page().answer).toBe('The notes give port 8090. [1]');
+
+    runtime.reply({ phase: 'results', message: 'Found 2 results', round: 2, replaces: 1 });
+    runtime.hits('Port notes', 'serve()');
+    runtime.reply(program(1, 'running'));
+    await until(() =>
+      expect(shownProgram()).toEqual(['Program being run, not checked yet', 'port = 8090\n\nprint(ports)']),
+    );
+    expect(page()).toEqual({
+      hits: ['Port notes', 'serve()'],
+      answer: undefined,
+      report: [],
+      status: 'program running',
+      messages: ['print the port'],
+    });
+
+    runtime.reply(program(1, 'failed'));
+    await until(() =>
+      expect(shownProgram()).toEqual(['Program that did not pass its check', 'port = 8090\n\nprint(ports)']),
+    );
+    runtime.reply(program(2, 'writing', 0, ['print(8090)']));
+    await until(() => expect(shownProgram()).toEqual([WRITING, 'print(8090)']));
+    runtime.reply(program(2, 'running'));
+    runtime.reply(program(2, 'passed'));
+    await until(() => expect(shownProgram()).toEqual(['Program, run and checked', 'print(8090)']));
+
+    runtime.finish('port.py: print(8090)');
+    await until(() => expect(page().messages).toEqual(['print the port', 'port.py: print(8090)']));
+    expect(shownProgram()).toBe(null);
+    expect(document.body.textContent!.split('print(8090)').length - 1).toBe(1);
+  });
+
+  it('is taken off the page when it is withdrawn, and the hits stay', async () => {
+    const runtime = await gatewayRuntime();
+    await open();
+    ask('print the port');
+    await until(() => expect(runtime.forwarded.length).toBe(1));
+    runtime.reply({ phase: 'results', message: 'Found 1 results', round: 1, replaces: null });
+    runtime.hits('Port notes');
+    runtime.reply(program(1, 'writing', 0, ['port = 8090']));
+    await until(() => expect(shownProgram()).toEqual([WRITING, 'port = 8090']));
+
+    runtime.reply({ ...program(1, 'withdrawn', 0, [], 'cut off'), message: 'Program withdrawn: cut off' });
+    await until(() => expect(shownProgram()).toBe(null));
+    expect([page().status, page().hits]).toEqual(['Program withdrawn: cut off', ['Port notes']]);
+    runtime.finish('Found 1 results');
+    await until(() => expect(page().messages).toEqual(['print the port', 'Found 1 results']));
+  });
+});
+
+describe('programAfter', () => {
+  it('follows one attempt, starts over on the next, and is left alone by every other step', () => {
+    const one = programAfter(undefined, program(1, 'writing', 0, ['a = 1', 'b = 2']));
+    expect(one).toEqual({ attempt: 1, state: 'writing', lines: ['a = 1', 'b = 2'] } satisfies Program);
+    expect(programAfter(one, program(1, 'writing', 1, ['b = 3', 'c = 4']))).toEqual({
+      attempt: 1,
+      state: 'writing',
+      lines: ['a = 1', 'b = 3', 'c = 4'],
+    });
+    expect(programAfter(one, program(1, 'passed'))).toEqual({ ...one, state: 'passed' });
+    expect(programAfter(one, program(2, 'writing', 0, ['z = 1']))).toEqual({
+      attempt: 2,
+      state: 'writing',
+      lines: ['z = 1'],
+    });
+    for (const phase of ['results', 'answer_sentence', 'searching_again', 'answer_withdrawn'])
+      expect(programAfter(one, { phase })).toEqual(one);
+    expect(programAfter(one, program(1, 'withdrawn'))).toBe(undefined);
   });
 });
 

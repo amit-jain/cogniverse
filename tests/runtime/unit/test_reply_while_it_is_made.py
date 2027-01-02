@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import socket
 import threading
 import time
@@ -44,6 +45,7 @@ from cogniverse_agents.routing.orchestration_evaluator import OrchestrationEvalu
 from cogniverse_agents.search_plan_agent import SearchPlanAgent, SearchPlanDeps
 from cogniverse_core.agents.base import (
     COMPILED_MODULE_PROMPT_KEY,
+    collect_progress,
     serialize_compiled_module,
 )
 from cogniverse_core.agents.rails import RailsConfig
@@ -107,9 +109,12 @@ from cogniverse_runtime.agent_dispatcher import (
 )
 from cogniverse_runtime.config_loader import ConfigLoader
 from cogniverse_runtime.harness_turn import extract_answer_text
+from cogniverse_runtime.reply_progress import ReplyProgress
 from cogniverse_runtime.routers import ag_ui, openai_compat
 from cogniverse_runtime.routers import agents as agents_router
+from cogniverse_runtime.sandbox_manager import SandboxManager
 from tests.utils.agent_policies import shipped_policies
+from tests.utils.local_openshell import serve_local_gateway
 from tests.utils.memory_store import InMemoryConfigStore
 from tests.utils.recorded_endpoints import (
     RECORDED_REFUSAL,
@@ -3074,7 +3079,7 @@ class TestTheRouterHasAnAgentTakeAStep:
         coding, planned = threading.Event(), threading.Event()
         calls: list = []
 
-        async def coded(query, tenant_id, context):
+        async def coded(query, tenant_id, context, on_program=None):
             calls.append((query, tenant_id, context["task"]))
             coding.set()
             assert await asyncio.to_thread(planned.wait, 10)
@@ -3133,7 +3138,7 @@ class TestTheRouterHasAnAgentTakeAStep:
             },
         }
 
-        async def coded(query, tenant_id, context):
+        async def coded(query, tenant_id, context, on_program=None):
             return failed
 
         dispatcher = served(_asking_for(CODER))
@@ -3520,6 +3525,559 @@ def _nothing_listens() -> str:
 CALL_FAILED = f"RegisteredAgentCallError: {READER} at {{address}}"
 
 
+PROGRAM = "port = 8090\n\nprint(port)"
+BROKEN = "port = 8090\nprint(ports)"
+CODING_PLAN = "Print the port."
+
+
+def _marked(**fields) -> str:
+    """A reply in the form a coding step's prompt asks for."""
+    whole = "".join(f"[[ ## {name} ## ]]\n{text}\n\n" for name, text in fields.items())
+    return whole + "[[ ## completed ## ]]"
+
+
+def _program_reply(code: str, file_name: str = "port.py") -> str:
+    return _marked(decisions="The port is fixed.", file_name=file_name, code=code)
+
+
+def _is_program(request: dict) -> bool:
+    return "[[ ## previous_code ## ]]" in request["messages"][-1]["content"]
+
+
+def _program_lm(
+    write, requests: list | None = None, *, plan=None, answer=None, passes=None
+):
+    """An LM for a request with a coding step. ``write(request)`` is the reply
+    to each program call, a string or its pieces; ``plan(request)`` and
+    ``answer(request)`` are the planner's and the writer's, and
+    ``passes(request)`` whether the check accepts a program that ran."""
+
+    def reply(request):
+        prompt = request["messages"][-1]["content"]
+        if _is_program(request):
+            return write(request)
+        if "[[ ## carried_out_in ## ]]" in prompt:
+            return _marked(plan=CODING_PLAN)
+        if "[[ ## stdout ## ]]" in prompt:
+            checked = {
+                "reasoning": "It ran.",
+                "is_successful": "[[ ## exit_code ## ]]\n0" in prompt
+                and (passes is None or passes(request)),
+                "feedback": "Print the port.",
+            }
+            if "response_format" in request:
+                return json.dumps(checked)
+            return _marked(**checked)
+        if _is_writer(request):
+            return answer(request)
+        return _plan("list") if plan is None else plan(request)
+
+    return recorded_completion_lm(reply, requests, context_window=32768)
+
+
+def _programs(events: list) -> list:
+    """Each step of the program: its attempt and state, with the lines a
+    written one adds and where, or why it was withdrawn."""
+    steps = []
+    for event in events:
+        if event.get("phase") != "program":
+            continue
+        data = event["data"]
+        step = (data["attempt"], data["state"])
+        if data["state"] == "writing":
+            step += (data["index"], data["lines"])
+        elif data["state"] == "withdrawn":
+            step += (data["reason"],)
+        steps.append(step)
+    return steps
+
+
+WRITTEN = [
+    (1, "writing", 0, ["port = 8090"]),
+    (1, "writing", 1, ["", "print(port)"]),
+]
+
+
+def _settled(reply: dict) -> dict:
+    """``reply`` with the random name of each task's directory left out."""
+    return json.loads(re.sub(r"coding_[0-9a-z]+_\w+", "coding_dir", json.dumps(reply)))
+
+
+@pytest.fixture
+def coding(served, tmp_path, monkeypatch):
+    """``coding(...)``: a dispatcher whose router has the coding agent take a
+    step, run as it is served under the LM the test binds; its programs run as
+    processes of ``coding.sandboxes``."""
+    (tmp_path / "sandboxes").mkdir()
+    with serve_local_gateway(tmp_path / "sandboxes") as (sandboxes, endpoint):
+        monkeypatch.setenv("OPENSHELL_GATEWAY_ENDPOINT", endpoint)
+        monkeypatch.setenv("OPENSHELL_CONFIG_DIR", str(tmp_path / "openshell"))
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.semantic_router.create_routed_lm",
+            lambda *_args, **_kwargs: dspy.settings.lm,
+        )
+        manager = SandboxManager(policy="required")
+        assert manager.available is True
+
+        async def no_code(*_args, **_kwargs):
+            return []
+
+        def build(**overrides):
+            dispatcher = served(
+                _asking_for(CODER), sandbox_manager=manager, **overrides
+            )
+            dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
+            dispatcher._init_agent_memory = lambda *a, **k: None
+            dispatcher._code_search = no_code
+            return dispatcher
+
+        build.sandboxes = sandboxes
+        try:
+            yield build
+        finally:
+            manager.close()
+
+
+class TestAProgramIsShownWhileItIsWritten:
+    async def test_its_lines_then_its_run_and_check_then_the_dispatched_reply(
+        self, coding
+    ):
+        """A fence around the program is never shown, and the reply is the one
+        a request nobody watches gets."""
+        fenced = _program_reply(f"```python\n{PROGRAM}\n```")
+        with _program_lm(lambda _request: fenced) as lm, dspy.context(lm=lm):
+            events = await _streamed(coding())
+            dispatched = await _dispatched(coding())
+
+        assert [event for event in events if event.get("phase") == "program"] == [
+            {
+                "type": "partial",
+                "phase": "program",
+                "message": message,
+                "data": {
+                    "attempt": 1,
+                    "state": state,
+                    "index": index,
+                    "lines": lines,
+                    "reason": "",
+                },
+            }
+            for message, state, index, lines in (
+                ("Writing the program", "writing", 0, ["port = 8090"]),
+                ("Writing the program", "writing", 1, ["", "print(port)"]),
+                ("Running and checking the program", "running", 0, []),
+                ("The program ran and passed its check", "passed", 0, []),
+            )
+        ]
+        assert events[-1]["type"] == "final"
+        assert _settled(events[-1]["data"]) == _settled(dispatched)
+        [step] = dispatched["plan"]["steps"]
+        assert step["status"] == "completed"
+        assert [
+            change["content"] for change in step["reply"]["result"]["code_changes"]
+        ] == [PROGRAM]
+        assert step["reply"]["result"]["execution_results"][0]["stdout"] == "8090\n"
+
+    async def test_a_line_is_shown_before_the_next_is_written(self, coding):
+        """The model goes on only once the caller holds the line before."""
+        whole = _program_reply(PROGRAM)
+        cut = whole.index("print(port)")
+        first_line = threading.Event()
+        held: list = []
+
+        def write(_request):
+            yield whole[:cut]
+            held.append(first_line.wait(10))
+            yield whole[cut:]
+
+        seen: list = []
+        with _program_lm(write) as lm, dspy.context(lm=lm):
+            async for event in coding().dispatch_stream(
+                GATEWAY, QUESTION, {"tenant_id": TENANT}
+            ):
+                if event.get("phase") == "program":
+                    seen.append(event)
+                    first_line.set()
+
+        assert held == [True]
+        assert _programs(seen) == [*WRITTEN, (1, "running"), (1, "passed")]
+
+    async def test_a_second_attempt_replaces_the_program_that_failed(self, coding):
+        def write(request):
+            tried = BROKEN in request["messages"][-1]["content"]
+            return _program_reply(PROGRAM if tried else BROKEN)
+
+        with _program_lm(write) as lm, dspy.context(lm=lm):
+            events = await _streamed(coding())
+
+        assert _programs(events) == [
+            (1, "writing", 0, ["port = 8090"]),
+            (1, "writing", 1, ["print(ports)"]),
+            (1, "running"),
+            (1, "failed"),
+            (2, "writing", 0, ["port = 8090"]),
+            (2, "writing", 1, ["", "print(port)"]),
+            (2, "running"),
+            (2, "passed"),
+        ]
+
+    async def test_a_program_its_check_never_accepts_ends_marked_as_failed(
+        self, coding
+    ):
+        """The reply holds that program as the last one written, so it stays."""
+        reply = _program_reply(PROGRAM)
+        lm_bound = _program_lm(lambda _request: reply, passes=lambda _request: False)
+        with lm_bound as lm, dspy.context(lm=lm):
+            events = await _streamed(coding())
+
+        attempts = [
+            [(n, *step[1:]) for step in WRITTEN] + [(n, "running"), (n, "failed")]
+            for n in (1, 2)
+        ]
+        assert _programs(events) == [*attempts[0], *attempts[1]]
+        assert events[-1]["data"]["answer"].endswith(
+            f"The last program it wrote:\n\nport.py:\n```py\n{PROGRAM}\n```"
+        )
+
+    async def test_a_cut_off_program_is_taken_back(self, coding):
+        cut = _program_reply(PROGRAM).split("print(port)")[0]
+        with _program_lm(lambda _request: cut) as lm, dspy.context(lm=lm):
+            events = await _streamed(coding())
+
+        reason = "the reply was cut off at its output limit"
+        assert _programs(events) == [
+            (1, "writing", 0, ["port = 8090"]),
+            (1, "withdrawn", reason),
+            (2, "writing", 0, ["port = 8090"]),
+            (2, "withdrawn", reason),
+        ]
+        [step] = events[-1]["data"]["plan"]["steps"]
+        assert (step["status"], step["reply"]["result"]["code_changes"]) == (
+            "unavailable",
+            [],
+        )
+        assert coding.sandboxes.execs == []
+
+    async def test_a_program_with_a_refused_file_name_is_taken_back(self, coding):
+        names = iter(["../port.py", "port.py"])
+        with _program_lm(lambda _request: _program_reply(PROGRAM, next(names))) as lm:
+            with dspy.context(lm=lm):
+                events = await _streamed(coding())
+
+        assert _programs(events) == [
+            *WRITTEN,
+            (1, "withdrawn", "file name '../port.py' has directory parts"),
+            *((2, *step[1:]) for step in WRITTEN),
+            (2, "running"),
+            (2, "passed"),
+        ]
+
+    async def test_a_step_whose_sandbox_fails_takes_its_program_back(self, coding):
+        import grpc
+
+        coding.sandboxes.exec_error = grpc.StatusCode.UNAVAILABLE
+        reply = _program_reply(PROGRAM)
+        with _program_lm(lambda _request: reply) as lm, dspy.context(lm=lm):
+            events = await _streamed(coding())
+
+        [step] = events[-1]["data"]["plan"]["steps"]
+        assert sorted(step) == ["agent", "reason", "status"]
+        assert _programs(events) == [
+            *WRITTEN,
+            (1, "running"),
+            (1, "withdrawn", step["reason"]),
+        ]
+        assert "controlled exec outage" in step["reason"]
+
+    async def test_a_step_that_runs_out_of_time_takes_its_program_back(
+        self, coding, monkeypatch
+    ):
+        monkeypatch.setattr(agent_dispatcher, "PLANNED_STEPS_BUDGET_S", 3.0)
+        whole = _program_reply(PROGRAM)
+        cut = whole.index("print(port)")
+        released = threading.Event()
+
+        def write(_request):
+            yield whole[:cut]
+            released.wait(20)
+            yield whole[cut:]
+
+        with _program_lm(write) as lm, dspy.context(lm=lm):
+            try:
+                events = await _streamed(coding())
+            finally:
+                released.set()
+
+        reason = "no answer within the request's 3 s"
+        assert _programs(events) == [WRITTEN[0], (1, "withdrawn", reason)]
+        assert events[-1]["data"]["plan"]["steps"] == [
+            {"agent": CODER, "status": "unavailable", "reason": reason}
+        ]
+
+    async def test_a_step_that_was_stopped_takes_its_program_back(self, coding):
+        """The coding step is cancelled once its first line is shown."""
+        whole = _program_reply(PROGRAM)
+        cut = whole.index("print(port)")
+        released = threading.Event()
+
+        def write(_request):
+            yield whole[:cut]
+            released.wait(20)
+            yield whole[cut:]
+
+        dispatcher = coding()
+        ran = agent_dispatcher.PlannedRun(planned=True)
+        shown: list = []
+        with _program_lm(write) as lm, dspy.context(lm=lm), collect_progress() as queue:
+            step = asyncio.create_task(
+                dispatcher._planned_step(
+                    CODER,
+                    QUESTION,
+                    [],
+                    TENANT,
+                    {"tenant_id": TENANT},
+                    ran,
+                    ReplyProgress(held=False),
+                )
+            )
+            while _programs(shown) != [WRITTEN[0]]:
+                shown.append(await asyncio.wait_for(queue.get(), timeout=10))
+            step.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await step
+            released.set()
+        while not queue.empty():
+            shown.append(queue.get_nowait())
+
+        assert _programs(shown) == [
+            WRITTEN[0],
+            (1, "withdrawn", "the request was stopped"),
+        ]
+
+    async def test_a_line_that_comes_after_the_step_ended_is_not_shown(self):
+        line = {
+            "attempt": 1,
+            "state": "writing",
+            "index": 0,
+            "lines": ["port = 8090"],
+            "reason": "",
+        }
+        with collect_progress() as queue:
+            program = ReplyProgress(held=False).program()
+            program.step(line)
+            program.end(withdrawn="too late")
+            program.step({**line, "index": 1})
+            program.end(withdrawn="again")
+        shown = [queue.get_nowait() for _ in range(queue.qsize())]
+
+        assert _programs(shown) == [WRITTEN[0], (1, "withdrawn", "too late")]
+
+    async def test_more_rounds_of_hits_and_sentences_leave_the_program_as_it_is(
+        self, coding
+    ):
+        """The program is half written while the answer gets a second round:
+        it goes on after its own lines, and the sentences keep their places."""
+        whole = _program_reply(PROGRAM)
+        cut = whole.index("print(port)")
+        line_shown, answered = threading.Event(), threading.Event()
+        waited: list = []
+
+        def write(_request):
+            yield whole[:cut]
+            waited.append(answered.wait(15))
+            yield whole[cut:]
+
+        def plan(_request):
+            waited.append(line_shown.wait(15))
+            return _plan("written")
+
+        answers = iter([_answer(PORT, missing=MISSING), _addition(CODE_ADDED)])
+        with _program_lm(write, plan=plan, answer=lambda _request: next(answers)) as lm:
+            events: list = []
+            with dspy.context(lm=lm):
+                async for event in coding().dispatch_stream(
+                    GATEWAY, QUESTION, {"tenant_id": TENANT}
+                ):
+                    events.append(event)
+                    if event.get("phase") == "program":
+                        line_shown.set()
+                    if _outline([event])[:1] == [
+                        ("sentence", 3, 1, CODE_SENTENCE["text"])
+                    ]:
+                        answered.set()
+
+        assert waited == [True, True]
+        phases = [
+            event["phase"] if event["type"] == "partial" else event["type"]
+            for event in events
+            if event["type"] != "status"
+        ]
+        assert phases == [
+            "results",
+            "program",
+            "results",
+            "answer_sentence",
+            "searching_again",
+            "results",
+            "answer_sentence",
+            "answer_sentence",
+            "program",
+            "program",
+            "program",
+            "final",
+        ]
+        assert [step[:3] for step in _outline(events) if step[0] == "sentence"] == [
+            ("sentence", 2, 0),
+            ("sentence", 3, 0),
+            ("sentence", 3, 1),
+        ]
+        assert _programs(events) == [*WRITTEN, (1, "running"), (1, "passed")]
+
+    async def test_output_rails_show_no_program_and_stream_none(self, coding):
+        rail = {"type": "content_safety", "params": {"blocked_patterns": ["zebra"]}}
+        requests: list = []
+        reply = _program_reply(PROGRAM)
+        with _program_lm(lambda _request: reply, requests) as lm, dspy.context(lm=lm):
+            events = await _streamed(coding(output_rails=[rail]))
+
+        assert _programs(events) == []
+        assert PROGRAM not in json.dumps(events[:-1])
+        [step] = events[-1]["data"]["plan"]["steps"]
+        assert step["status"] == "completed"
+        assert [r.get("stream") for r in requests if _is_program(r)] == [None]
+
+    async def test_a_request_nobody_watches_sends_the_same_calls_unstreamed(
+        self, coding
+    ):
+        reply = _program_reply(PROGRAM)
+        sent: dict = {"watched": [], "alone": []}
+        for name, run in (("watched", _streamed), ("alone", _dispatched)):
+            with _program_lm(lambda _request: reply, sent[name]) as lm:
+                with dspy.context(lm=lm):
+                    await run(coding())
+
+        [watched], [alone] = (
+            [request for request in sent[name] if _is_program(request)]
+            for name in ("watched", "alone")
+        )
+        assert (watched.pop("stream"), alone.get("stream")) == (True, None)
+        watched.pop("stream_options", None)
+        assert watched == alone
+        assert len(sent["watched"]) == len(sent["alone"])
+
+    async def test_programs_written_at_once_never_mix(self, coding):
+        """Six requests of two tenants, every program half written before any
+        goes on."""
+        count = 6
+        half_way = threading.Barrier(count)
+
+        def write(request):
+            prompt = request["messages"][-1]["content"]
+            number = re.search(r"question (\d+)", prompt).group(1)
+            whole = _program_reply(f"port = {number}\nprint(port, {number})")
+            cut = whole.index("print(port")
+            yield whole[:cut]
+            half_way.wait(timeout=20)
+            yield whole[cut:]
+
+        dispatcher = coding()
+        with _program_lm(write) as lm, dspy.context(lm=lm):
+            streams = await asyncio.gather(
+                *(
+                    _streamed(dispatcher, f"question {n}", tenant_id=f"acme:t{n % 2}")
+                    for n in range(count)
+                )
+            )
+
+        assert [_programs(stream) for stream in streams] == [
+            [
+                (1, "writing", 0, [f"port = {n}"]),
+                (1, "writing", 1, [f"print(port, {n})"]),
+                (1, "running"),
+                (1, "passed"),
+            ]
+            for n in range(count)
+        ]
+
+    async def test_an_ag_ui_run_shows_it_as_reply_events(self, coding, ag_ui_client):
+        reply = _program_reply(PROGRAM)
+        with _program_lm(lambda _request: reply) as lm, dspy.context(lm=lm):
+            frames = _frames(await ag_ui_client(coding()))
+
+        shown = [
+            frame["value"]
+            for frame in frames
+            if frame.get("name") == "cogniverse.reply"
+            and frame["value"]["phase"] == "program"
+        ]
+        assert shown[0] == {
+            "phase": "program",
+            "message": "Writing the program",
+            "attempt": 1,
+            "state": "writing",
+            "index": 0,
+            "lines": ["port = 8090"],
+            "reason": "",
+        }
+        assert [(value["state"], value["lines"]) for value in shown] == [
+            ("writing", ["port = 8090"]),
+            ("writing", ["", "print(port)"]),
+            ("running", []),
+            ("passed", []),
+        ]
+        text = "".join(
+            frame["delta"]
+            for frame in frames
+            if frame["type"] == "TEXT_MESSAGE_CONTENT"
+        )
+        assert text.count("print(port)") == 1
+        assert frames[-1]["type"] == "RUN_FINISHED"
+
+    async def test_a_v1_stream_is_the_finished_reply_alone(self, coding):
+        """``/v1`` cannot take text back: it listens to no progress, so the
+        program is not streamed from the model either."""
+        reply = _program_reply(PROGRAM)
+        requests: list = []
+        dispatcher = coding()
+        openai_compat.set_dispatcher_provider(lambda: dispatcher)
+        openai_compat.set_api_keys({KEY: TENANT})
+        openai_compat.set_model_map({GATEWAY: GATEWAY})
+        app = FastAPI()
+        app.include_router(openai_compat.router, prefix="/v1")
+        try:
+            with _program_lm(lambda _request: reply, requests) as lm:
+                with dspy.context(lm=lm):
+                    dispatched = await _dispatched(coding())
+                    requests.clear()
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app),
+                        base_url="http://runtime.test",
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {KEY}"},
+                            json={
+                                "model": GATEWAY,
+                                "stream": True,
+                                "messages": [{"role": "user", "content": QUESTION}],
+                            },
+                        )
+        finally:
+            openai_compat.set_dispatcher_provider(None)
+            openai_compat.set_api_keys({})
+            openai_compat.set_model_map({})
+
+        assert response.status_code == 200, response.text
+        text = "".join(
+            choice["delta"].get("content") or ""
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+            for choice in json.loads(line.removeprefix("data: "))["choices"]
+        )
+        assert text == extract_answer_text(dispatched)
+        assert [r.get("stream") for r in requests if _is_program(r)] == [None]
+
+
 class TestTheRouterHasAnAgentServedElsewhereTakeAStep:
     """The step agent is a real HTTP service on a port of its own."""
 
@@ -3812,7 +4370,7 @@ class TestLargeHitsAreReadThroughRlm:
         dispatcher._registry.register_agent(_endpoint(CODER, "coding"))
         handed: list = []
 
-        async def coded(query, tenant_id, context):
+        async def coded(query, tenant_id, context, on_program=None):
             handed.append(context)
             return {"status": "success", "agent": CODER, "message": "done"}
 

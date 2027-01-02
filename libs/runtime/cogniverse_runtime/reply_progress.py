@@ -1,8 +1,9 @@
 """What a gateway request shows of its reply while the reply is being made.
 
 A search that is followed by more work (a plan, a written answer) shows its
-hits as soon as it has them, an answer its sentences one by one, and a report
-its summary and then its findings and recommendations one by one. Each is a
+hits as soon as it has them, an answer its sentences one by one, a report its
+summary and then its findings and recommendations one by one, and a coding step
+its program line by line. Each is a
 ``partial`` progress event (``cogniverse_core.agents.base``) whose ``phase``
 is one of the constants below. The reply the request ends on carries all of
 it, so a caller that reads only that one misses nothing.
@@ -25,6 +26,13 @@ ANSWER_SENTENCE_PHASE = "answer_sentence"
 # part: {kind, text}}``, ``kind`` one of ``summary``, ``finding`` and
 # ``recommendation``.
 REPORT_PART_PHASE = "report_part"
+# One more step of the program a coding step writes beside the rounds:
+# ``{attempt, state, index, lines, reason}``. ``writing`` adds ``lines`` after
+# the attempt's first ``index`` lines, ``running`` is the whole program not yet
+# run or checked, ``passed`` and ``failed`` are how that ended, and
+# ``withdrawn`` takes it back for ``reason``. An attempt replaces the one
+# before it; no round does.
+PROGRAM_PHASE = "program"
 # Another round of searches is being planned: ``{round, missing}``. Nothing is
 # replaced until that round's hits.
 SEARCHING_AGAIN_PHASE = "searching_again"
@@ -40,6 +48,7 @@ REPLY_PHASES = (
     RESULTS_PHASE,
     ANSWER_SENTENCE_PHASE,
     REPORT_PART_PHASE,
+    PROGRAM_PHASE,
     SEARCHING_AGAIN_PHASE,
     ANSWER_WITHDRAWN_PHASE,
 )
@@ -63,6 +72,50 @@ def answer_setting(context: Mapping[str, Any]) -> AnswerSetting:
             f"{', '.join(get_args(AnswerSetting))}, got {setting!r}"
         )
     return setting
+
+
+class ShownProgram:
+    """The program one coding step has shown the request's caller."""
+
+    _MESSAGES = {
+        "writing": "Writing the program",
+        "running": "Running and checking the program",
+        "passed": "The program ran and passed its check",
+        "failed": "The program did not pass its check",
+    }
+
+    def __init__(self) -> None:
+        self._attempt: Optional[int] = None
+        self._ended = False
+
+    def step(self, step: Mapping[str, Any]) -> None:
+        """Show one ``ProgramStep``; nothing once the coding step has ended."""
+        if self._ended:
+            return
+        withdrawn = step["state"] == "withdrawn"
+        self._attempt = None if withdrawn else step["attempt"]
+        emit_progress_event(
+            PROGRAM_PHASE,
+            f"Program withdrawn: {step['reason']}"
+            if withdrawn
+            else self._MESSAGES[step["state"]],
+            dict(step),
+        )
+
+    def end(self, withdrawn: Optional[str] = None) -> None:
+        """The coding step ended: what it shows stays until the reply, or is
+        taken back for the reason ``withdrawn``."""
+        if withdrawn is not None and self._attempt is not None:
+            self.step(
+                {
+                    "attempt": self._attempt,
+                    "state": "withdrawn",
+                    "index": 0,
+                    "lines": [],
+                    "reason": withdrawn,
+                }
+            )
+        self._ended = True
 
 
 class ReplyProgress:
@@ -125,6 +178,11 @@ class ReplyProgress:
         )
         self._parts += 1
         self._reporting = True
+
+    def program(self) -> Optional[ShownProgram]:
+        """What a coding step shows its program on; None when nothing is
+        shown."""
+        return ShownProgram() if self.shown else None
 
     def searching_again(self, missing: str) -> None:
         if self.shown:
