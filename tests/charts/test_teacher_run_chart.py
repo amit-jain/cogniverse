@@ -792,6 +792,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         "name": "gpu-run",
         "synchronization": {"mutex": {"name": "optimization-teacher"}},
         "steps": [
+            [{"name": "trainer-image", "template": "trainer-image"}],
             [
                 {
                     "name": "make-room",
@@ -806,6 +807,19 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
                 }
             ],
         ],
+    }
+    assert templates["trainer-image"] == {
+        "name": "trainer-image",
+        "activeDeadlineSeconds": 300,
+        "container": {
+            "image": TRAINER_IMAGE,
+            "imagePullPolicy": "Never",
+            "command": ["true"],
+            "resources": {
+                "requests": {"cpu": "50m", "memory": "64Mi"},
+                "limits": {"cpu": "500m", "memory": "64Mi"},
+            },
+        },
     }
     assert templates["make-room"]["steps"] == _make_room_steps(servers, ingestor)
     assert templates["make-room-for-teacher"]["steps"] == _make_room_steps(
@@ -961,7 +975,9 @@ def test_without_the_router_service_there_is_no_gpu_run():
     spec = _one(docs, "WorkflowTemplate", RUNNER)["spec"]
     templates = _templates(spec)
 
-    assert {"gpu-run", "make-room", "run-trainer"} & set(templates) == set()
+    assert {"gpu-run", "trainer-image", "make-room", "run-trainer"} & set(
+        templates
+    ) == set()
     assert [s["name"] for s in templates["optimize"]["steps"][1]] == [
         "with-teacher",
         "run-optimizer",

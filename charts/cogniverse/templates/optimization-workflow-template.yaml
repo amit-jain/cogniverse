@@ -186,12 +186,15 @@ spec:
   {{- end }}
   {{- if $gpuRun }}
   # Holds the teacher run's mutex from making room until the trainer exits,
-  # so a GPU run and a teacher run never hold the room at once.
+  # so a GPU run and a teacher run never hold the room at once. A trainer
+  # image the node does not hold fails trainer-image, before a service stops.
   - name: gpu-run
     synchronization:
       mutex:
         name: {{ include "cogniverse.teacherMutexName" . }}
     steps:
+    - - name: trainer-image
+        template: trainer-image
     - - name: make-room
         templateRef:
           name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
@@ -586,6 +589,21 @@ spec:
         mountPath: /app/scripts
       {{- end }}
   {{- if $gpuRun }}
+  # Starts the trainer image and exits. The kubelet reports an image it does
+  # not hold by leaving the pod waiting, so the deadline is what fails it.
+  - name: trainer-image
+    activeDeadlineSeconds: {{ $gpuRunValues.imageCheckDeadlineSeconds }}
+    container:
+      image: "{{ $gpuRunValues.image.repository }}:{{ $gpuRunValues.image.tag }}"
+      imagePullPolicy: {{ $gpuRunValues.image.pullPolicy }}
+      command: ["true"]
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "64Mi"
+        limits:
+          cpu: "500m"
+          memory: "64Mi"
   # run-optimizer in the trainer image, on the node's GPU: the base weights
   # come read-only from the gliclass service's model cache, trained adapters
   # are published to the adapter bucket and read back through adapter-cache.
