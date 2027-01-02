@@ -36,6 +36,7 @@ from cogniverse_core.query.encoders import (
 )
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.unified_config import BackendConfig
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
@@ -182,6 +183,10 @@ def _omni():
 
 
 def _config_manager(shared_vespa, endpoint: str):
+    """A ConfigManager resolving the embedder to ``endpoint``. The shared
+    search backend holds the manager it was built with, so the next search
+    builds its own."""
+    BackendRegistry._backend_instances.clear()
     return make_config_manager(
         shared_vespa, inference_service_urls={"vllm_omni_embed": endpoint}
     )
@@ -282,6 +287,13 @@ def corpus(shared_vespa, pdfs):
             )
         _wait_for_count(shared_vespa, tenant, 5)
         _wait_for_count(shared_vespa, other, 1)
+        for name in (tenant, other):
+            _config_manager(shared_vespa, omni.url).set_backend_config(
+                BackendConfig(
+                    tenant_id=name,
+                    default_profiles={"document": {"profile": PROFILE}},
+                )
+            )
         QueryEncoderFactory._encoder_cache.clear()
         try:
             yield {"tenant": tenant, "other": other, "omni": omni}
@@ -521,7 +533,7 @@ def _pages_found(answer: dict) -> list[tuple]:
 def test_a_dispatched_document_search_reads_the_tenants_page_profile(
     shared_vespa, corpus
 ):
-    """The tenant holds pages under the shipped document default and no text
+    """The tenant's document default is this page profile and it holds no text
     pieces, so its document search is the page profile's ranking: each
     document's best page, in order."""
     with _dispatcher(shared_vespa, corpus["omni"].url) as dispatcher:

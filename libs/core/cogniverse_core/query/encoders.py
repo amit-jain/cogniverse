@@ -3,7 +3,7 @@
 import logging
 import threading
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import numpy as np
 
@@ -512,6 +512,32 @@ def encoder_outage_errors() -> tuple:
     )
 
 
+def encoder_fault(
+    exc: Exception, *, profile: str, service: Optional[str] = None
+) -> Union[EncoderNotConfiguredError, EncoderUnavailableError]:
+    """The typed fault of ``profile`` for one of ``encoder_outage_errors``.
+
+    A service with no URL and no in-process backend in this image is
+    ``EncoderNotConfiguredError``, any other outage
+    ``EncoderUnavailableError``. ``service`` names the service when ``exc``
+    does not.
+    """
+    service = getattr(exc, "service", None) or service
+    if getattr(exc, "module", None):
+        return EncoderNotConfiguredError(
+            f"Profile {profile!r} resolves to the {service!r} inference "
+            "service, which has no configured URL and no in-process backend "
+            f"in this image: {exc}",
+            profile=profile,
+        )
+    return EncoderUnavailableError(
+        profile=profile,
+        service=service,
+        endpoint=None,
+        detail=type(exc).__name__,
+    )
+
+
 def build_query_encoder(
     profile: str, *, config: "SystemConfig", model_name: Optional[str] = None
 ) -> QueryEncoder:
@@ -526,20 +552,7 @@ def build_query_encoder(
     except (EncoderNotConfiguredError, EncoderUnavailableError):
         raise
     except encoder_outage_errors() as exc:
-        service = getattr(exc, "service", None)
-        if getattr(exc, "module", None):
-            raise EncoderNotConfiguredError(
-                f"Profile {profile!r} resolves to the {service!r} inference "
-                "service, which has no configured URL and no in-process backend "
-                f"in this image: {exc}",
-                profile=profile,
-            ) from exc
-        raise EncoderUnavailableError(
-            profile=profile,
-            service=service,
-            endpoint=None,
-            detail=type(exc).__name__,
-        ) from exc
+        raise encoder_fault(exc, profile=profile) from exc
     except Exception as exc:
         raise EncoderNotConfiguredError(
             f"Profile {profile!r} declares a query encoder that could not be "
